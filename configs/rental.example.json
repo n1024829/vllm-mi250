@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "campaign": "mi210-first-session",
+  "host": null,
+  "stop_utc": null,
+  "reserve_seconds": 900,
+  "gpu_ids": [],
+  "mini_checkpoint": null,
+  "inkling_image_id": null,
+  "inkling_source": null,
+  "export_directory": null,
+  "provider_auto_stop": null,
+  "transfer_cap_bytes": 0,
+  "sample_cap_bytes": 0,
+  "sample_mode": "staged",
+  "sample_directory": null,
+  "reference_scores": null,
+  "max_retries": 1,
+  "enable_tp2": false,
+  "profile": true
+}

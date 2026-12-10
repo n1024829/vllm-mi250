@@ -1,0 +1,44 @@
+from pathlib import Path
+
+from .io import read, sha
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = Path(__file__).resolve().parent / "data"
+MINI = "thinkingmachines/Inkling-2-Mini"
+
+
+def models():
+    return {item["id"]: item for item in read(DATA / "models.lock.json")["models"]}
+
+
+def model_shape(item):
+    config = item["config"].get("text_config", item["config"])
+    return {
+        "hidden": config["hidden_size"],
+        "intermediate": config.get("moe_intermediate_size", config["intermediate_size"]),
+        "experts": config.get("n_routed_experts", config.get("num_experts")),
+        "topk": config["num_experts_per_tok"],
+        "shared_intermediate": config.get("shared_intermediate_size", 0),
+        "loop_passes": (config.get("loop_config") or {}).get("num_passes", 1),
+    }
+
+
+def checkpoint_check(directory, hash_weights=False):
+    model = models()[MINI]
+    missing = []
+    for entry in model["files"]:
+        name = entry["name"]
+        if name.startswith(".") or name == "mtp.safetensors" or name.endswith((".md", ".png", ".jpg")):
+            continue
+        target = Path(directory) / name
+        if not target.is_file() or target.stat().st_size != entry["size"]:
+            missing.append(name)
+        elif hash_weights and entry["sha256"] and sha(target) != entry["sha256"]:
+            missing.append(name + " (SHA-256 mismatch)")
+        elif hash_weights and entry["git_blob"] and not entry["sha256"]:
+            import hashlib
+            content = target.read_bytes()
+            blob_id = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+            if blob_id != entry["git_blob"]:
+                missing.append(name + " (Git blob mismatch)")
+    return missing

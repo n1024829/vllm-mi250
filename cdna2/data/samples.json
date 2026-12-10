@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "comment": "Prefix samples for layout verification. GPU synthetic fixtures exercise full projection dimensions. Headers and prefixes have a shared transfer cap.",
+  "jobs": [
+    {
+      "model": "thinkingmachines/Inkling-2-Small",
+      "format": "nvfp4",
+      "file": "model-00001-of-00024.safetensors",
+      "bytes": 16210440824,
+      "select": "^model\\.llm\\.layers\\.0\\.mlp\\.(experts\\.w(13|2)_weight.*|gate\\.(bias|weight))$",
+      "per_tensor_bytes": 65536
+    },
+    {
+      "model": "thinkingmachines/Inkling-2-Small",
+      "format": "mxfp8",
+      "file": "model-00015-of-00024.safetensors",
+      "bytes": 15306547892,
+      "select": "^model\\.llm\\.layers\\.40\\.mlp\\.(experts\\.w(13|2)_weight.*|gate\\.(bias|weight))$",
+      "per_tensor_bytes": 65536
+    },
+    {
+      "model": "thinkingmachines/Inkling-2-Small-MXFP8",
+      "format": "mxfp8",
+      "file": "model-00001-of-00048.safetensors",
+      "bytes": 14863853728,
+      "select": "^model\\.llm\\.layers\\.0\\.mlp\\.(experts\\.w(13|2)_weight.*|gate\\.(bias|weight))$",
+      "per_tensor_bytes": 65536
+    },
+    {
+      "model": "Amazon-FMR/Ergo",
+      "format": "mxfp4",
+      "file": "model-00003-of-00065.safetensors",
+      "bytes": 9711093768,
+      "select": "^layers\\.1\\.feed_forward\\.(down_proj.*|up_proj.*|.*norm.scale|gate_kernel|router_bias|shared_.*proj)$",
+      "per_tensor_bytes": 65536
+    },
+    {
+      "model": "Amazon-FMR/Ergo-mxfp8",
+      "format": "mxfp8",
+      "file": "model-00003-of-00065.safetensors",
+      "bytes": 18301028360,
+      "select": "^layers\\.1\\.feed_forward\\.(down_proj.*|up_proj.*|.*norm.scale|gate_kernel|router_bias|shared_.*proj)$",
+      "per_tensor_bytes": 65536
+    }
+  ]
+}

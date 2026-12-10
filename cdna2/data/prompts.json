@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "screening": [
+    {
+      "prompt": "What is the chemical symbol for helium?",
+      "contains": "He"
+    },
+    {
+      "prompt": "Return JSON with key total and value 42.",
+      "json": {
+        "total": 42
+      }
+    },
+    {
+      "prompt": "Add 18 and 27. Reply with just the number.",
+      "contains": "45"
+    },
+    {
+      "prompt": "Remember this code N8K3. What was the code?",
+      "contains": "N8K3"
+    }
+  ],
+  "confirmation": [
+    {
+      "prompt": "Return JSON with key ready and value true.",
+      "json": {
+        "ready": true
+      }
+    },
+    {
+      "prompt": "Subtract 58 from 103 and give the result.",
+      "contains": "45"
+    }
+  ]
+}

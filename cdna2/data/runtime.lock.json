@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "inkling_gitlab": "https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles.git",
+  "inkling_revision": "db9e2b9628f90a33655f3102c94108b59c0348cc",
+  "stock_image": "docker.io/vllm/vllm@sha256:3cb773d23f063afa86291ef75773cdd486154ddea94c213300f4ed7cc42b7af1",
+  "inkling_tag": "vllm-0.34.0-inkling:v0.34.0-inkling.16",
+  "source": "efe12305f064b9c5301231d66eb42b7c0db5895f",
+  "source_tar_sha256": "6d8675de3af5ba663cb5bf47cc40e175fafcf40632465bfc24edd98151982fd8",
+  "patched_tree": "eb05188bff97034ab99f8368341b102393b1f3ee",
+  "rocm": "10.0.0",
+  "petit_revision": "d6f5289987ac01234830682840b65bad8256f1b0"
+}

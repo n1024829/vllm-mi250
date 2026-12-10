@@ -1,0 +1,528 @@
+{
+  "headers_only": true,
+  "reserved_bytes": 2133960,
+  "schema_version": 1,
+  "sources": [
+    {
+      "file": "model-00015-of-00024.safetensors",
+      "fixture_kind": "checkpoint_prefix",
+      "format": "mxfp8",
+      "model": "thinkingmachines/Inkling-2-Small",
+      "revision": "885d78bfca61a7e9a498e33cfa7ad35850533b8c",
+      "status": "captured",
+      "tensors": [
+        {
+          "dtype": "F8_E4M3",
+          "offset": 655319732,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            4608
+          ],
+          "tensor": "model.llm.layers.40.mlp.experts.w13_weight",
+          "tensor_bytes": 8153726976
+        },
+        {
+          "dtype": "U8",
+          "offset": 14924341940,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            144
+          ],
+          "tensor": "model.llm.layers.40.mlp.experts.w13_weight_scale",
+          "tensor_bytes": 254803968
+        },
+        {
+          "dtype": "F8_E4M3",
+          "offset": 8809046708,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            2304
+          ],
+          "tensor": "model.llm.layers.40.mlp.experts.w2_weight",
+          "tensor_bytes": 4076863488
+        },
+        {
+          "dtype": "U8",
+          "offset": 15179145908,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            72
+          ],
+          "tensor": "model.llm.layers.40.mlp.experts.w2_weight_scale",
+          "tensor_bytes": 127401984
+        },
+        {
+          "dtype": "F32",
+          "offset": 8372,
+          "prefix_bytes": 1536,
+          "shape": [
+            384
+          ],
+          "tensor": "model.llm.layers.40.mlp.gate.bias",
+          "tensor_bytes": 1536
+        },
+        {
+          "dtype": "BF16",
+          "offset": 199967924,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608
+          ],
+          "tensor": "model.llm.layers.40.mlp.gate.weight",
+          "tensor_bytes": 3538944
+        }
+      ]
+    },
+    {
+      "file": "model-00001-of-00024.safetensors",
+      "fixture_kind": "checkpoint_prefix",
+      "format": "nvfp4",
+      "model": "thinkingmachines/Inkling-2-Small",
+      "revision": "885d78bfca61a7e9a498e33cfa7ad35850533b8c",
+      "status": "captured",
+      "tensors": [
+        {
+          "dtype": "U8",
+          "offset": 3979850360,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            2304
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w13_weight",
+          "tensor_bytes": 4076863488
+        },
+        {
+          "dtype": "F32",
+          "offset": 2081896,
+          "prefix_bytes": 1536,
+          "shape": [
+            384
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w13_weight_amax",
+          "tensor_bytes": 1536
+        },
+        {
+          "dtype": "F32",
+          "offset": 2083432,
+          "prefix_bytes": 4,
+          "shape": [
+            1
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w13_weight_outer_scale_denominator",
+          "tensor_bytes": 4
+        },
+        {
+          "dtype": "F8_E4M3",
+          "offset": 2451026552,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            288
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w13_weight_scale",
+          "tensor_bytes": 509607936
+        },
+        {
+          "dtype": "U8",
+          "offset": 8056713848,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            1152
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w2_weight",
+          "tensor_bytes": 2038431744
+        },
+        {
+          "dtype": "F32",
+          "offset": 2083436,
+          "prefix_bytes": 1536,
+          "shape": [
+            384
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w2_weight_amax",
+          "tensor_bytes": 1536
+        },
+        {
+          "dtype": "F32",
+          "offset": 2084972,
+          "prefix_bytes": 4,
+          "shape": [
+            1
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w2_weight_outer_scale_denominator",
+          "tensor_bytes": 4
+        },
+        {
+          "dtype": "F8_E4M3",
+          "offset": 2960634488,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            144
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w2_weight_scale",
+          "tensor_bytes": 254803968
+        },
+        {
+          "dtype": "F32",
+          "offset": 2084976,
+          "prefix_bytes": 1536,
+          "shape": [
+            384
+          ],
+          "tensor": "model.llm.layers.0.mlp.gate.bias",
+          "tensor_bytes": 1536
+        },
+        {
+          "dtype": "BF16",
+          "offset": 2051110520,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608
+          ],
+          "tensor": "model.llm.layers.0.mlp.gate.weight",
+          "tensor_bytes": 3538944
+        }
+      ]
+    },
+    {
+      "file": "model-00001-of-00048.safetensors",
+      "fixture_kind": "checkpoint_prefix",
+      "format": "mxfp8",
+      "model": "thinkingmachines/Inkling-2-Small-MXFP8",
+      "revision": "14f2cb29a5d0f4c1fda8f645fa339e936c2147a2",
+      "status": "captured",
+      "tensors": [
+        {
+          "dtype": "F8_E4M3",
+          "offset": 2251057312,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            4608
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w13_weight",
+          "tensor_bytes": 8153726976
+        },
+        {
+          "dtype": "U8",
+          "offset": 14481647776,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            144
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w13_weight_scale",
+          "tensor_bytes": 254803968
+        },
+        {
+          "dtype": "F8_E4M3",
+          "offset": 10404784288,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            2304
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w2_weight",
+          "tensor_bytes": 4076863488
+        },
+        {
+          "dtype": "U8",
+          "offset": 14736451744,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608,
+            72
+          ],
+          "tensor": "model.llm.layers.0.mlp.experts.w2_weight_scale",
+          "tensor_bytes": 127401984
+        },
+        {
+          "dtype": "F32",
+          "offset": 2078368,
+          "prefix_bytes": 1536,
+          "shape": [
+            384
+          ],
+          "tensor": "model.llm.layers.0.mlp.gate.bias",
+          "tensor_bytes": 1536
+        },
+        {
+          "dtype": "BF16",
+          "offset": 2051099296,
+          "prefix_bytes": 65536,
+          "shape": [
+            384,
+            4608
+          ],
+          "tensor": "model.llm.layers.0.mlp.gate.weight",
+          "tensor_bytes": 3538944
+        }
+      ]
+    },
+    {
+      "file": "model-00003-of-00065.safetensors",
+      "fixture_kind": "checkpoint_prefix",
+      "format": "mxfp4",
+      "model": "Amazon-FMR/Ergo",
+      "revision": "6c3135eb42c8ef2ae46eb693e1a503f57432ff26",
+      "status": "captured",
+      "tensors": [
+        {
+          "dtype": "U8",
+          "offset": 303072264,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            8192,
+            2048
+          ],
+          "tensor": "layers.1.feed_forward.down_proj",
+          "tensor_bytes": 4294967296
+        },
+        {
+          "dtype": "U8",
+          "offset": 4598039560,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            8192,
+            128
+          ],
+          "tensor": "layers.1.feed_forward.down_proj_scale",
+          "tensor_bytes": 268435456
+        },
+        {
+          "dtype": "F32",
+          "offset": 4866475016,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.expert_output_norm.scale",
+          "tensor_bytes": 8388608
+        },
+        {
+          "dtype": "BF16",
+          "offset": 4874863624,
+          "prefix_bytes": 65536,
+          "shape": [
+            8192,
+            256
+          ],
+          "tensor": "layers.1.feed_forward.gate_kernel",
+          "tensor_bytes": 4194304
+        },
+        {
+          "dtype": "F32",
+          "offset": 4879057928,
+          "prefix_bytes": 1024,
+          "shape": [
+            256
+          ],
+          "tensor": "layers.1.feed_forward.router_bias",
+          "tensor_bytes": 1024
+        },
+        {
+          "dtype": "BF16",
+          "offset": 4879058952,
+          "prefix_bytes": 65536,
+          "shape": [
+            8192,
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.shared_down_proj",
+          "tensor_bytes": 134217728
+        },
+        {
+          "dtype": "F32",
+          "offset": 5013276680,
+          "prefix_bytes": 32768,
+          "shape": [
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.shared_expert_output_norm.scale",
+          "tensor_bytes": 32768
+        },
+        {
+          "dtype": "BF16",
+          "offset": 5013309448,
+          "prefix_bytes": 65536,
+          "shape": [
+            8192,
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.shared_up_proj",
+          "tensor_bytes": 134217728
+        },
+        {
+          "dtype": "U8",
+          "offset": 5147527176,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            4096,
+            4096
+          ],
+          "tensor": "layers.1.feed_forward.up_proj",
+          "tensor_bytes": 4294967296
+        },
+        {
+          "dtype": "U8",
+          "offset": 9442494472,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            4096,
+            256
+          ],
+          "tensor": "layers.1.feed_forward.up_proj_scale",
+          "tensor_bytes": 268435456
+        }
+      ]
+    },
+    {
+      "file": "model-00003-of-00065.safetensors",
+      "fixture_kind": "checkpoint_prefix",
+      "format": "mxfp8",
+      "model": "Amazon-FMR/Ergo-mxfp8",
+      "revision": "b6194d88041d5270a533cafe46c3855cdc378edb",
+      "status": "captured",
+      "tensors": [
+        {
+          "dtype": "F8_E4M3",
+          "offset": 303072264,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            8192,
+            4096
+          ],
+          "tensor": "layers.1.feed_forward.down_proj",
+          "tensor_bytes": 8589934592
+        },
+        {
+          "dtype": "U8",
+          "offset": 8893006856,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            8192,
+            128
+          ],
+          "tensor": "layers.1.feed_forward.down_proj_scale",
+          "tensor_bytes": 268435456
+        },
+        {
+          "dtype": "F32",
+          "offset": 9161442312,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.expert_output_norm.scale",
+          "tensor_bytes": 8388608
+        },
+        {
+          "dtype": "BF16",
+          "offset": 9169830920,
+          "prefix_bytes": 65536,
+          "shape": [
+            8192,
+            256
+          ],
+          "tensor": "layers.1.feed_forward.gate_kernel",
+          "tensor_bytes": 4194304
+        },
+        {
+          "dtype": "F32",
+          "offset": 9174025224,
+          "prefix_bytes": 1024,
+          "shape": [
+            256
+          ],
+          "tensor": "layers.1.feed_forward.router_bias",
+          "tensor_bytes": 1024
+        },
+        {
+          "dtype": "BF16",
+          "offset": 9174026248,
+          "prefix_bytes": 65536,
+          "shape": [
+            8192,
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.shared_down_proj",
+          "tensor_bytes": 134217728
+        },
+        {
+          "dtype": "F32",
+          "offset": 9308243976,
+          "prefix_bytes": 32768,
+          "shape": [
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.shared_expert_output_norm.scale",
+          "tensor_bytes": 32768
+        },
+        {
+          "dtype": "BF16",
+          "offset": 9308276744,
+          "prefix_bytes": 65536,
+          "shape": [
+            8192,
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.shared_up_proj",
+          "tensor_bytes": 134217728
+        },
+        {
+          "dtype": "F8_E4M3",
+          "offset": 9442494472,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            4096,
+            8192
+          ],
+          "tensor": "layers.1.feed_forward.up_proj",
+          "tensor_bytes": 8589934592
+        },
+        {
+          "dtype": "U8",
+          "offset": 18032429064,
+          "prefix_bytes": 65536,
+          "shape": [
+            256,
+            4096,
+            256
+          ],
+          "tensor": "layers.1.feed_forward.up_proj_scale",
+          "tensor_bytes": 268435456
+        }
+      ]
+    }
+  ]
+}

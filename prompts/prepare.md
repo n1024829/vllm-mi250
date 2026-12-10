@@ -1,0 +1,17 @@
+# Single prompt for preparation before renting
+
+Copy the following into a coding session opened in this repository.
+
+~~~text
+Implement Phase A in README.md and the test and analysis system in TESTING.md. Work through A1–A8 autonomously, including writing and testing the code. Do not rent compute, incur charges, start remote GPU jobs or download complete checkpoints in this phase. Prepare the official Inkling 2 Mini mixed checkpoint profile, Inkling 2 Small native NVFP4 and MXFP8 profiles, and Amazon Ergo MXFP4 and MXFP8 profiles. Keep Mistral Large 4 on the metadata watchlist only. Target NVFP4, MXFP4 and MXFP8. Fetch public metadata, pin revisions and check access without logging credentials.
+
+First inspect the checkout and available Linux, container and CPU build tools. Preserve existing work. Create a persistent checklist with task IDs and acceptance evidence so you can resume across interruptions. Work in small, tested increments. Keep the controller and offline analyser usable on Windows and Linux. Put hardware-dependent code behind optional imports.
+
+Start with a complete vertical slice. Implement the campaign schema and CLI, a synthetic replay, a reference fixture, the pinned Mini control profile, an eager versus graph experiment, isolation tests, a mock failure and a generated offline report. Then implement Small and Ergo Q0–Q2 fixtures using each official config, expert shapes and scale layouts. Prepare byte-bounded sample manifests and deterministic synthetic fallbacks. Do not fetch full shards. Test the range and size guards against a server that ignores range requests. Add CPU decoders, GPU kernel tests, switchable small-token candidates and version checks. Keep Petit optional for supported dense FP4 operations. Separate real and synthetic component reports from Mini serving results. Keep unmodified controls. Capture dispatch and numerical semantics explicitly. Never claim a GPU pass from a mock.
+
+Prepare a locked Linux build and a source or wheel alternative where useful. Inspect third-party build scripts before executing them. If no suitable build host exists, produce and test as much of the build recipe as possible, label it unbuilt and continue independent tasks. Do not bypass architecture checks. Keep the full weights external to images and Git. Do not publish anything.
+
+Implement remote execution as one resumable, supervised queue with per-trial timeouts, a separate deadline watchdog, incremental artifact transfer and offline analysis. Include the safe cleanup, budget and failure behaviours in prompts/rental.md. Test interrupted writes, stale locks, timeouts, missing models, OOM, one versus two devices, lost connections, duplicate submissions and shutdown reserve using fake workloads. Demonstrate that a deliberate correctness failure cannot win the ranking.
+
+Run all feasible local tests and a clean end-to-end rehearsal. Inspect the generated report and fix issues. Write READINESS.md with the exact tested commands, image identifiers, separate Mini and fixture transfer and disk estimates, required credentials by name only, pending GPU checks and blockers. Provide a fillable, validated rental configuration with no live credentials or paid defaults. Update the rental prompt to match the implemented commands. Keep working on independent items if one dependency is blocked. Stop when all feasible preparation is finished. Summarise the evidence, the smallest ready campaign and anything still requiring attention before a rental.
+~~~
