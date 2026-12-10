@@ -10,6 +10,7 @@ from . import campaign
 from .io import read, rows
 from .models import ROOT, checkpoint_check, models
 from .report import analyse, export
+from .runtime import runtime
 from .samples import fetch_samples, sample_plan
 
 
@@ -79,6 +80,7 @@ def main(argv=None):
     try:
         if action == "doctor":
             info = campaign.environment()
+            info["runtime"] = runtime()
             if args.checkpoint:
                 info["mini_missing_or_invalid"] = checkpoint_check(args.checkpoint, args.verify_sha)
             print(json.dumps(info, indent=2))

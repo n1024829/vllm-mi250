@@ -11,8 +11,9 @@ import time
 from pathlib import Path
 
 from .io import append, read, rows, save, save_rows, sha
-from .models import DATA, ROOT, checkpoint_check
+from .models import ROOT, checkpoint_check
 from .plan import checked_config, code_hash, make_queue, utc
+from .runtime import plugin_site, runtime, site_hash
 from .telemetry import snapshot
 
 TERMINAL = {"pass", "failed", "unsupported", "blocked", "oom", "crash", "timeout",
@@ -95,6 +96,7 @@ def initialise(run, config, simulated=False, rehearsal=False):
             if diff.returncode == 0:
                 (run / "changes.patch").write_text(diff.stdout, encoding="utf-8")
         save(run / "environment.json", env)
+        save(run / "runtime.lock.json", runtime())
         save_rows(run / "queue.jsonl", jobs)
         save(saved, {"schema_version": 1, "config": config, "simulated": simulated, "code": code_hash(),
                      "queue_sha256": sha(run / "queue.jsonl"), "created": stamp(),
@@ -124,9 +126,15 @@ def completed(run, trial):
 
 
 def image_for(trial, config):
-    if trial["kind"] in {"gate", "mini", "diagnostic", "profile"}:
-        return config.get("inkling_image_id")
-    return read(DATA / "runtime.lock.json")["stock_image"]
+    if trial["runtime"] == "legacy":
+        image = config.get("inkling_image_id")
+    elif trial["runtime"] in {"stock", "plugin"}:
+        image = runtime()["stock_image"]
+    else:
+        raise ValueError("Unknown trial runtime")
+    if trial["image"] != image:
+        raise ValueError("Trial image does not match its runtime pin")
+    return image
 
 
 def docker_args(trial, config, path, name, label):
@@ -143,8 +151,16 @@ def docker_args(trial, config, path, name, label):
             "--ulimit", "memlock=-1", "--cap-add", "IPC_LOCK",
             "-e", "ROCR_VISIBLE_DEVICES=" + ",".join(map(str, trial["gpu_ids"])),
             "-e", "HF_HUB_OFFLINE=1", "-e", "VLLM_NO_USAGE_STATS=1", "-e", "VLLM_USE_RUST_FRONTEND=0",
-            "--mount", f"type=bind,src={ROOT / 'cdna2'},dst=/workspace/cdna2,readonly",
             "--mount", f"type=bind,src={path.resolve()},dst=/trial"]
+    if trial["runtime"] == "plugin":
+        site = plugin_site(config)
+        if site_hash(site) != config.get("plugin_hash") or code_hash(site) != code_hash():
+            raise ValueError("Plugin files changed or differ from the controller. Restage and replan.")
+        args += ["--mount", f"type=bind,src={site},dst=/opt/cdna2,readonly",
+                 "-e", "PYTHONPATH=/opt/cdna2", "-e", "VLLM_PLUGINS=cdna2",
+                 "-e", "CDNA2_INKLING=1", "-e", "VLLM_ROCM_USE_AITER=0"]
+    else:
+        args += ["--mount", f"type=bind,src={ROOT / 'cdna2'},dst=/workspace/cdna2,readonly"]
     if trial["kind"] in {"mini", "profile", "diagnostic"} or trial.get("gate") == "t3":
         if not config.get("mini_checkpoint"):
             raise ValueError("Mini checkpoint path is missing")
@@ -169,12 +185,12 @@ def docker_args(trial, config, path, name, label):
         source = config.get("inkling_source")
         if not source:
             raise ValueError("The diagnostics require the pinned Inkling source checkout")
-        path_in_source = "vllm_0.34.0_inkling/tests/qualification/diag_batch_isolation_tp1.py"
+        path_in_source = runtime()["inkling_tree"] + "/tests/qualification/diag_batch_isolation_tp1.py"
         if not (Path(source) / path_in_source).is_file():
             raise ValueError("Pinned Inkling diagnostic script is absent")
         revision = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True,
                                            timeout=10).strip()
-        if revision != read(DATA / "runtime.lock.json")["inkling_revision"]:
+        if revision != runtime()["inkling_revision"]:
             raise ValueError("Inkling diagnostic checkout does not match the lock")
         args += ["--mount", f"type=bind,src={Path(source).resolve()},dst=/inkling-source,readonly"]
         entry = "python3"
@@ -207,7 +223,7 @@ def available(trial, config, simulated, run):
     if trial.get("when") == "mini_isolation_failed":
         for earlier in rows(run / "queue.jsonl"):
             result = completed(run, earlier)
-            if result and result[1].get("isolation_failed"):
+            if earlier.get("runtime") == trial["runtime"] and result and result[1].get("isolation_failed"):
                 break
         else:
             return "skipped", "No Mini isolation failure recorded"
@@ -216,7 +232,18 @@ def available(trial, config, simulated, run):
         probe = completed(run, device)
         if not probe or probe[1]["verdict"] != "pass":
             return "blocked", "Selected gfx90a devices did not pass the preflight"
-    if not simulated and trial.get("tp") == 2:
+    if not simulated and trial["runtime"] == "plugin" and trial["kind"] != "plugin":
+        jobs = rows(run / "queue.jsonl")
+        probe = completed(run, next(t for t in jobs if t["kind"] == "plugin"))
+        if not probe or probe[1]["verdict"] != "pass":
+            return "blocked", "Plugin registration and kernel smoke must pass before Mini"
+        if trial.get("mode") != "eager" or trial["tp"] != 1:
+            eager = next(t for t in jobs if t["runtime"] == "plugin" and t.get("mode") == "eager"
+                         and t["tp"] == 1)
+            result = completed(run, eager)
+            if not result or result[1]["verdict"] not in {"pass", "provisional"}:
+                return "blocked", "Plugin Mini TP1 eager checks must succeed first"
+    if not simulated and trial["runtime"] == "legacy" and trial.get("tp") == 2:
         if not any((outcome := completed(run, item)) and outcome[1]["verdict"] == "pass"
                    for item in rows(run / "queue.jsonl") if item.get("gate") == "t3" and item.get("tp") == 1):
             return "blocked", "Mini TP1 gate must pass before the TP2 gate"

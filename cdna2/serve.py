@@ -10,7 +10,8 @@ import urllib.request
 from pathlib import Path
 
 from .io import read, save, save_rows
-from .models import DATA
+from .models import DATA, MINI, models
+from .precision import expert_formats
 
 ADDRESS = "http://127.0.0.1:18080"
 MODEL = "mini-campaign"
@@ -165,7 +166,7 @@ def application():
     return records
 
 
-def mini(trial, output, profile=False):
+def serve_command(trial):
     command = ["vllm", "serve", "/model", "--served-model-name", MODEL,
                "--host", "127.0.0.1", "--port", "18080", "--tokenizer-mode", "inkling",
                "--reasoning-parser", "inkling", "--tool-call-parser", "inkling",
@@ -177,7 +178,29 @@ def mini(trial, output, profile=False):
         command.append("--enforce-eager")
     else:
         command.extend(["--compilation-config", '{"cudagraph_capture_sizes":[1,2,4,8,16]}'])
+    if trial["runtime"] == "plugin":
+        command.extend(["--model-impl", "vllm"])
+    return command
+
+
+def worker_evidence(trial, output, formats, version):
+    workers = []
+    for rank in range(trial["tp"]):
+        record = read(output / f"worker-{rank}.json")
+        if (record["vllm"] != version or record["rank"] != rank
+                or record["model"] != "cdna2.mini" or record["experts"] != "cdna2_inkling.moe"
+                or record["loop_passes"] != trial["shape"]["loop_passes"]
+                or tuple(record["formats"]) != formats):
+            raise ValueError(f"Unexpected Mini backend or precision on worker {rank}")
+        workers.append(record)
+    return workers
+
+
+def mini(trial, output, profile=False):
+    command = serve_command(trial)
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0")
+    if trial["runtime"] == "plugin":
+        env["CDNA2_EVIDENCE_DIR"] = str(output.resolve())
     if profile:
         command = ["rocprofv3", "--kernel-trace", "--hip-trace", "--output-directory",
                    str(output / "traces"), "--"] + command
@@ -201,24 +224,33 @@ def mini(trial, output, profile=False):
                 else:
                     break
             save(output / "startup.json", {"seconds": time.monotonic() - start})
+            workers = []
+            if trial["runtime"] == "plugin":
+                from .runtime import check_version
+                layers = models()[MINI]["config"]["text_config"]["num_hidden_layers"]
+                formats = expert_formats(read("/model/hf_quant_config.json"), layers)
+                workers = worker_evidence(trial, output, formats, check_version())
             long = prompt_tokens(" Benchmark prompt using integers, names, and repeated words.")
             if profile:
                 stream_request((long * 128)[:256], 16, "trace")
                 return {"verdict": "diagnostic", "trace": "rocprofv3"}
             with (output / "logs/server.log").open(encoding="utf-8", errors="replace") as server_log:
-                save(output / "dispatch.json", {"mode_requested": trial["mode"],
+                save(output / "dispatch.json", {"mode_requested": trial["mode"], "workers": workers,
                      "backend_log_lines": [line.strip() for line in server_log
                                            if any(key in line.lower() for key in ("backend", "graph", "aiter", "triton"))][-60:],
                      "graph_replay_verified": False if trial["mode"] == "graph" else None})
             for index in range(3):
                 stream_request((long * 1024)[:1024], 32, f"warmup-{index}")
-            # Test the short reproducer first. Longer probes run in the pinned T3 gate.
+            # The stock image does not contain the legacy T3 script.
             for _ in range(3):
                 accuracy.extend(isolation([65]))
                 save_rows(output / "accuracy.jsonl", accuracy)
                 if any(row["verdict"] == "failed" for row in accuracy):
                     break
             if not any(row["verdict"] == "failed" for row in accuracy):
+                if trial["runtime"] == "plugin":
+                    accuracy.extend(isolation([511, 513, 1023, 1025, 2047, 2049]))
+                    save_rows(output / "accuracy.jsonl", accuracy)
                 accuracy.extend(application())
                 if Path("/oracle.json").is_file():
                     accuracy.extend(compare_oracle("/oracle.json", trial["revision"]))

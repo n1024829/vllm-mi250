@@ -4,8 +4,9 @@ import shutil
 import socket
 from pathlib import Path
 
-from .io import digest, sha
+from .io import digest, read, sha
 from .models import DATA, MINI, ROOT, model_shape, models
+from .runtime import plugin_site, runtime, site_hash
 
 
 def utc(value):
@@ -47,19 +48,22 @@ def checked_config(config, simulated=False):
             raise ValueError("Mini checkpoint path must be absolute")
         if config.get("inkling_source") and not Path(config["inkling_source"]).is_absolute():
             raise ValueError("Inkling source path must be absolute")
-        for field in ("sample_directory", "reference_scores"):
+        for field in ("sample_directory", "reference_scores", "plugin_directory"):
             if config.get(field) and not Path(config[field]).is_absolute():
                 raise ValueError(f"{field} must be an absolute path")
         if config.get("inkling_image_id") and not re.fullmatch(r"sha256:[a-f0-9]{64}", config["inkling_image_id"]):
             raise ValueError("Inkling image must be pinned to docker image inspect's immutable ID")
         if not shutil.which("docker"):
             raise ValueError("Docker is required for the real campaign")
+        site = plugin_site(config)
+        config = dict(config, plugin_directory=str(site),
+                      plugin_hash=site_hash(site) if site.is_dir() else None)
     utc(config.get("stop_utc"))
     return config
 
 
 def code_hash(root=ROOT):
-    files = list((root / "cdna2").glob("*.py")) + list((root / "cdna2/data").glob("*.json"))
+    files = list((root / "cdna2").rglob("*.py")) + list((root / "cdna2/data").glob("*.json"))
     return digest({path.relative_to(root).as_posix(): sha(path) for path in files})
 
 
@@ -68,10 +72,15 @@ def make_queue(config, simulated=False, rehearsal=False, host_key=None):
     primary = config["gpu_ids"][:1]
     jobs = []
 
-    def add(kind, model, seconds, *, scope="kernel", fmt=None, fixture="synthetic", **args):
+    lock = runtime()
+
+    def add(kind, model, seconds, *, scope="kernel", fmt=None, fixture="synthetic", runtime="stock", **args):
         trial = {"kind": kind, "model": model, "revision": known[model]["revision"],
                  "timeout": seconds, "gpu_ids": primary, "scope": scope, "format": fmt,
-                 "fixture_kind": fixture, "order": len(jobs)}
+                 "fixture_kind": fixture, "order": len(jobs), "runtime": "simulation" if simulated else runtime}
+        if not simulated:
+            trial["image"] = config["inkling_image_id"] if runtime == "legacy" else lock["stock_image"]
+            trial["version"] = lock["inkling_tag"] if runtime == "legacy" else lock["vllm"]
         trial.update(args)
         jobs.append(trial)
 
@@ -86,36 +95,50 @@ def make_queue(config, simulated=False, rehearsal=False, host_key=None):
             candidate="tp2", gpu_ids=config["gpu_ids"], tp=2, pair="replay-tp2")
     else:
         add("device", MINI, 90, scope="environment", gpu_ids=config["gpu_ids"])
-        profiles = [
-            (MINI, "nvfp4", 1), (MINI, "mxfp8", 32),
-            ("thinkingmachines/Inkling-2-Small", "nvfp4", 1),
-            ("thinkingmachines/Inkling-2-Small", "mxfp8", 32),
-            ("thinkingmachines/Inkling-2-Small-MXFP8", "mxfp8", 32),
-            ("Amazon-FMR/Ergo", "mxfp4", 1), ("Amazon-FMR/Ergo-mxfp8", "mxfp8", 1),
-        ]
+        add("plugin", MINI, 240, scope="environment", runtime="plugin", fmt="mixed")
+        # The metadata's 32x32 MXFP8 recipe stores a scale row for every
+        # physical weight row. Use the stored layout for the shared kernels.
+        profiles = [(MINI, "nvfp4", 1), (MINI, "mxfp8", 1)]
+        for source in read(DATA / "headers.lock.json")["sources"]:
+            tensors = {item["tensor"]: item["shape"] for item in source["tensors"]}
+            groups = {shape[-2] // tensors[name + "_scale"][-2] for name, shape in tensors.items()
+                      if name + "_scale" in tensors and len(shape) == 3}
+            if len(groups) != 1 or source["revision"] != known[source["model"]]["revision"]:
+                raise ValueError(f"Review projection layout for {source['model']}")
+            profiles.append((source["model"], source["format"], groups.pop()))
         for model, fmt, row_group in profiles:
             add("components", model, 90, fmt=fmt, row_group=row_group, tokens=[1, 4], screen=True)
-        add("gate", MINI, 1200, scope="model", fmt="mixed", fixture="official", gate="t2", tp=1)
-        add("gate", MINI, 2100, scope="model", fmt="mixed", fixture="official", gate="t3", tp=1)
-        add("mini", MINI, 1500, scope="model", fmt="mixed", fixture="official", candidate="eager",
-            mode="eager", tp=1, pair="mini-tp1", blocks=5, input_tokens=1024, output_tokens=128,
-            concurrency=1)
-        for arm in "RGK":
-            add("diagnostic", MINI, 660, scope="model", fmt="mixed", fixture="official", arm=arm,
-                when="mini_isolation_failed", tp=1)
-        add("mini", MINI, 1500, scope="model", fmt="mixed", fixture="official", candidate="graph",
-            mode="graph", tp=1, pair="mini-tp1", blocks=5, input_tokens=1024, output_tokens=128,
-            concurrency=1)
+
+        def mini(runtime, mode, tp=1):
+            add("mini", MINI, 1500, scope="model", fmt="mixed", fixture="official", runtime=runtime,
+                candidate=mode, mode=mode, tp=tp, pair=f"{runtime}-mini-tp{tp}", blocks=5,
+                input_tokens=1024, output_tokens=128, concurrency=1, gpu_ids=config["gpu_ids"][:tp])
+
+        mini("plugin", "eager")
+        mini("plugin", "graph")
         if config.get("profile"):
-            add("profile", MINI, 300, fmt="mixed", scope="model", fixture="official", tp=1)
+            add("profile", MINI, 300, fmt="mixed", scope="model", fixture="official", tp=1, runtime="plugin")
         add("projection", MINI, 180, fmt="bf16", screen=False)
         for model, fmt, group in profiles:
             if model != MINI:
                 add("components", model, 210, fmt=fmt, row_group=group, tokens=[1, 4, 16],
                     screen=False)
         if config.get("enable_tp2"):
-            add("gate", MINI, 2700, scope="model", fmt="mixed", fixture="official", gate="t3",
-                tp=2, gpu_ids=config["gpu_ids"])
+            mini("plugin", "eager", tp=2)
+        if config.get("inkling_image_id"):
+            def gate(name, seconds, tp=1):
+                add("gate", MINI, seconds, scope="model", fmt="mixed", fixture="official", runtime="legacy",
+                    gate=name, tp=tp, gpu_ids=config["gpu_ids"][:tp])
+
+            gate("t2", 1200)
+            gate("t3", 2100)
+            mini("legacy", "eager")
+            for arm in "RGK":
+                add("diagnostic", MINI, 660, scope="model", fmt="mixed", fixture="official",
+                    runtime="legacy", arm=arm, when="mini_isolation_failed", tp=1)
+            mini("legacy", "graph")
+            if config.get("enable_tp2"):
+                gate("t3", 2700, tp=2)
     identity = {"code": code_hash(), "host": host_key, "config": config}
     for trial in jobs:
         trial["id"] = digest({"runtime": identity, "trial": trial})[:20]

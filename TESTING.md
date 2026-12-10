@@ -40,10 +40,10 @@ Read pinned configs, tensor indexes and safetensors headers to construct each fi
 
 ### Mini isolation regression
 
-1. Reproduce the pinned T3 real-checkpoint test unmodified and save each assertion and raw comparison. A tiny model pass does not replace this check.
+1. On the stock image, require plugin resolution, signed NVFP4 and MXFP8 projections, and a worker record for each rank. Test the real Mini checkpoint with the loopback client. When comparing the optional legacy control, preserve the unmodified T3 result separately. Plugin checks and T3 are distinct tests.
 2. In fresh engines compare A, B, AA, BB, AB and BA with equal 65-token lengths. Change partner content only. Compare the same request in the same slot using fixed target token IDs. Repeat at least three times, with cold and warm state, prefix cache off then on. Check repeated calls, reordered requests and mixed lengths around 512, 1024 and 2048 tokens.
 3. Separate tiny numerical changes caused by batch geometry from partner-content dependence at constant geometry. Reproduce suspicious differences with the same seed, shape and process mode. Preserve both in-process and multiprocess behaviour. Do not label every top-1 tie a leak.
-4. On failure use the pinned [diagnostic script](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/db9e2b9628f90a33655f3102c94108b59c0348cc/vllm_0.34.0_inkling/tests/qualification/diag_batch_isolation_tp1.py). Run R for metadata, slot ownership and stale buffers, G for partner content and K for production-shape quantisation. Use separate disposable processes for R and G. Keep intrusive probes outside timing runs. If a fix is found, rerun the original failing case and the full relevant matrix from clean engines.
+4. For a plugin failure, save the request pair, worker records, token scores and logs from that runtime. For a legacy failure use the pinned [diagnostic script](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/db9e2b9628f90a33655f3102c94108b59c0348cc/vllm_0.34.0_inkling/tests/qualification/diag_batch_isolation_tp1.py). Run R for metadata, slot ownership and stale buffers, G for partner content and K for production-shape quantisation. Use separate disposable processes for R and G. Keep intrusive probes outside timing runs. If a fix is found, rerun the original failing case and the full relevant matrix from clean engines.
 
 ## 3. Speed and memory
 

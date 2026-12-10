@@ -49,6 +49,32 @@ def test_device(torch, devices, trial, output):
     return {"verdict": "pass", "coverage": "BF16 and device copy smoke"}
 
 
+def plugin_smoke(torch, output):
+    """Exercise the actual packed serving kernels, including activation rounding."""
+    from cdna2_inkling.ops.cdna2 import project
+    from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+
+    ids = torch.tensor([[0], [0]], device="cuda", dtype=torch.int32)
+    routing = moe_align_block_size(ids, 16, 1, torch.zeros(1, dtype=torch.int32, device="cuda"),
+                                   pad_sorted_ids=True, ignore_invalid_experts=True)
+    x = torch.ones((2, 64), device="cuda", dtype=torch.bfloat16)
+    x[1].neg_()
+    unit = torch.ones(1, device="cuda", dtype=torch.float32)
+    rows = []
+    for fmt in ("nvfp4", "mxfp8"):
+        nv = fmt == "nvfp4"
+        # E2M1 0x2 and E4M3 0x38 both encode +1. Each expected dot is +/-64.
+        w = torch.full((1, 32, 32 if nv else 64), 0x22 if nv else 56, dtype=torch.uint8, device="cuda")
+        scale = torch.full((1, 32, 4 if nv else 2), 56 if nv else 127, dtype=torch.uint8, device="cuda")
+        result = project(x, w, scale, unit if nv else None, unit if nv else None, routing, 2, 1)
+        ok = torch.equal(result, (64 * x[:, :32]))
+        rows.append({"case": fmt, "stage": "plugin_projection", "expected": [64, -64],
+                     "observed": result[:, 0].tolist(), "verdict": "pass" if ok else "failed"})
+    save_rows(output / "accuracy.jsonl", rows)
+    return {"verdict": "pass" if all(row["verdict"] == "pass" for row in rows) else "failed",
+            "coverage": "plugin resolution and signed unit NVFP4/MXFP8 projections"}
+
+
 def build_matrix(torch, n, k, fmt, row_group):
     group = 16 if fmt == "nvfp4" else 32
     stride = k if fmt == "mxfp8" else math.ceil(k / 2)

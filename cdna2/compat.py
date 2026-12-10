@@ -1,0 +1,119 @@
+"""CPU-only checks against a vLLM source tree. Never imports the candidate."""
+import argparse
+import ast
+import json
+import re
+import urllib.request
+from collections import Counter
+from functools import cache
+from importlib import metadata
+from pathlib import Path
+
+from .models import git_blob_id, models
+from .plugin import ARCHITECTURES
+from .precision import expert_formats
+from .runtime import runtime, site_hash
+from .serve import serve_command
+
+
+def check_source(upstream, site):
+    site_hash(site)
+    plugins = [ep.value for dist in metadata.distributions(path=[str(site)])
+               for ep in dist.entry_points if ep.group == "vllm.general_plugins" and ep.name == "cdna2"]
+    if plugins != ["cdna2.plugin:register"]:
+        raise ValueError("Expected exactly one installed CDNA 2 general plugin")
+    errors = []
+
+    @cache
+    def source(module):
+        path = upstream.joinpath(*module.split("."))
+        file = path.with_suffix(".py") if not path.is_dir() else path / "__init__.py"
+        if not file.is_file():
+            errors.append(f"Missing module {module}")
+            return ""
+        return file.read_text(encoding="utf-8")
+
+    # Include imports in lazy functions and the generated backend. Some
+    # upstream packages export names lazily through module __getattr__.
+    imports = set()
+    for package in ("cdna2", "cdna2_inkling"):
+        for file in (site / package).rglob("*.py"):
+            for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "vllm":
+                    imports.update((node.module, alias.name) for alias in node.names)
+    for module, symbol in sorted(imports):
+        exports = source(module)
+        for submodule in re.findall(r"^from \.(\w+) import \*", exports, re.MULTILINE):
+            exports += "\n" + source(f"{module}.{submodule}")
+        if not re.search(rf"\b{re.escape(symbol)}\b", exports):
+            errors.append(f"Review {module}.{symbol}")
+
+    required = {
+        "vllm.plugins": ("vllm.general_plugins", "def load_general_plugins("),
+        "vllm.v1.worker.worker_base": ("load_general_plugins()",),
+        "vllm.model_executor.models.registry": ("def register_model(", "def resolve_model_cls("),
+        "vllm.model_executor.layers.quantization": ("def register_quantization_config(", "supported_quantization"),
+        "vllm.config.vllm": ("quant_config.maybe_update_config(",),
+        "vllm.model_executor.layers.attention_layer_base": ("def get_kv_cache_config(",),
+        "vllm.v1.core.single_type_kv_cache_manager": ("def layer_config(",),
+        "vllm.models.inkling2.configs": ("def layer_visit_ids(", "def check_loop_options("),
+        "vllm.models.inkling.amd.sconv_swa_attn": ("class InklingConvState", "class InklingSconvMetadata"),
+        "vllm.platforms.rocm": ("def on_gfx90a(",),
+        "vllm.entrypoints.openai.completion.protocol": ("prompt_logprobs", "return_token_ids"),
+    }
+    for module, markers in required.items():
+        for marker in markers:
+            if marker not in source(module):
+                errors.append(f"Review {module} for {marker}")
+    flags = source("vllm.engine.arg_utils") + source("vllm.entrypoints.common.cli_args")
+    for mode in ("eager", "graph"):
+        for flag in serve_command({"runtime": "plugin", "mode": mode}):
+            if flag.startswith("--"):
+                name = flag.replace("--no-enable-", "--enable-").replace("--disable-extensible-", "--enable-extensible-")
+                if name not in flags and name[2:].replace("-", "_") not in flags:
+                    errors.append(f"Review CLI option {flag}")
+    if (upstream / "vllm/models/inkling2/amd").is_dir():
+        print("Review upstream AMD Inkling support. Retire plugin components after matching gfx90a tests.")
+    if errors:
+        raise ValueError("\n".join(sorted(set(errors))))
+    print(f"Static check passed for {len(imports)} vLLM imports, plugin metadata, API markers and serve flags.")
+
+
+def check_metadata():
+    """Read only the three small publisher sidecars, bounded by the asset lock."""
+    for model in models().values():
+        config = model.get("config", {})
+        if not set(config.get("architectures", [])).intersection(ARCHITECTURES):
+            continue
+        asset = next(a for a in model["assets"] if a["name"] == "hf_quant_config.json")
+        url = f"https://huggingface.co/{model['id']}/resolve/{model['revision']}/{asset['name']}"
+        with urllib.request.urlopen(url, timeout=30) as response:
+            data = response.read(asset["size"] + 1)
+        if len(data) != asset["size"] or git_blob_id(data) != asset["git_blob"]:
+            raise ValueError(f"Precision metadata differs from the lock for {model['id']}")
+        formats = expert_formats(json.loads(data), config["text_config"]["num_hidden_layers"])
+        print(f"{model['id']} verified expert layers {dict(Counter(formats))}")
+
+
+def check_digest():
+    lock = runtime()
+    tag = f"v{lock['vllm']}-rocm"
+    with urllib.request.urlopen(f"https://hub.docker.com/v2/repositories/vllm/vllm/tags/{tag}", timeout=30) as response:
+        digest = json.load(response)["digest"]
+    if lock["stock_image"].split("@")[1] != digest:
+        raise ValueError(f"Review changed registry digest for {tag}: {digest}")
+    print(f"Verified registry digest for {tag}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("upstream", type=Path)
+    parser.add_argument("--site", type=Path, default=Path("staging/plugin/site"))
+    parser.add_argument("--registry", action="store_true")
+    parser.add_argument("--metadata", action="store_true")
+    args = parser.parse_args()
+    check_source(args.upstream, args.site)
+    if args.registry:
+        check_digest()
+    if args.metadata:
+        check_metadata()

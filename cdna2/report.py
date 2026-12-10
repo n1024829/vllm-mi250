@@ -71,8 +71,8 @@ def paired(base, candidate):
 def compare(entry, baseline, simulated):
     current, old = entry["trial"], baseline["trial"]
     result = {"candidate": current["candidate"], "baseline": old["candidate"],
-              "model": current["model"], "eligible": False}
-    for key in ("model", "revision", "format", "gpu_ids", "scope", "fixture_kind", "tp",
+              "model": current["model"], "eligible": False, "runtime": current.get("runtime")}
+    for key in ("runtime", "image", "model", "revision", "format", "gpu_ids", "scope", "fixture_kind", "tp",
                 "concurrency", "input_tokens", "output_tokens"):
         if current.get(key) != old.get(key):
             result["reason"] = f"unmatched {key}"
@@ -143,6 +143,7 @@ def analyse(run):
     eligible = sorted((item for item in comparisons if item["eligible"]),
                       key=lambda item: item["ratio"], reverse=True)
     failures = [{"trial": item["trial"]["id"], "model": item["trial"]["model"], "verdict": item["verdict"],
+                 "runtime": item["trial"].get("runtime"),
                  "reason": item["error"], "first_accuracy_failure": next(
                      (row["case"] for row in item["accuracy"] if row["verdict"] == "failed"), None),
                  "evidence": item["evidence"]} for item in entries
@@ -156,6 +157,8 @@ def analyse(run):
         primary = next((cell for cell in item["metrics"] if cell["input_tokens"] == 1024
                         and cell["concurrency"] == 1), {})
         rows_for_table.append({"model": trial["model"], "revision": trial["revision"], "scope": trial["scope"],
+                               "runtime": trial.get("runtime", "unknown"), "version": trial.get("version"),
+                               "tp": trial.get("tp"),
                                "format": trial["format"], "source": trial["fixture_kind"],
                                "run": trial.get("candidate", trial.get("gate", trial["kind"])),
                                "verdict": item["verdict"], "decode_tps": primary.get("decode_tps"),
@@ -172,18 +175,21 @@ def analyse(run):
               if eligible else "No candidate qualified.")
     tagline = "CPU-only simulation. All GPU measurements below are invented.\n\n" if simulated else ""
     prose = ["# MI210 campaign results", "", tagline + winner, "",
-             "| Model | Scope | Run | Verdict | Decode tokens/s | TTFT ms | Evidence |",
-             "|---|---|---|---|---:|---:|---|"]
+             "| Model | Runtime | Scope | Run | TP | Verdict | Decode tokens/s | TTFT ms | Evidence |",
+             "|---|---|---|---|---:|---|---:|---:|---|"]
     for row in rows_for_table:
         link = f"[raw evidence](../{row['evidence']}/status.json)" if row["evidence"] else ""
-        prose.append(f"| {row['model']} | {row['scope']} | {row['run']} | {row['verdict']} | "
+        prose.append(f"| {row['model']} | {row['runtime']} {row['version'] or ''} | {row['scope']} | "
+                     f"{row['run']} | {row['tp'] or ''} | {row['verdict']} | "
                      f"{display(row['decode_tps'])} | {display(row['ttft_ms'])} | {link} |")
     prose.extend(["", "See comparisons.csv for acceptance decisions and components.csv for per-operation results.",
                   "See failures.json for the first recorded failure and next-run.json for unfinished trials."])
     atomic(report / "summary.md", "\n".join(prose) + "\n")
-    curves = [{"model": item["trial"]["model"], "run": item["trial"].get("candidate"),
+    curves = [{"model": item["trial"]["model"], "runtime": item["trial"].get("runtime"),
+               "run": item["trial"].get("candidate"),
                "verdict": item["verdict"], **cell} for item in entries for cell in item["metrics"]]
-    drift = [{"run": item["trial"].get("candidate"), "stage": row["stage"], "case": row["case"],
+    drift = [{"run": item["trial"].get("candidate"), "runtime": item["trial"].get("runtime"),
+              "stage": row["stage"], "case": row["case"],
               "verdict": row["verdict"], "max_difference": row.get("max_difference"),
               "mean_nll_delta": row.get("mean_nll_delta")} for item in entries for row in item["accuracy"]]
     samples_path = run / "official-prefix-checks.json"
@@ -248,7 +254,7 @@ def export(run, destination):
     public = {key: value for key, value in internal.items() if key != "config"}
     public["config"] = {key: value for key, value in internal["config"].items()
                         if key not in {"mini_checkpoint", "inkling_source", "export_directory",
-                                       "sample_directory", "reference_scores"}}
+                                       "sample_directory", "reference_scores", "plugin_directory"}}
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as handle:
         temporary = Path(handle.name)
     try:

@@ -43,6 +43,9 @@ def execute(trial, output):
     kind = trial["kind"]
     if kind == "fake":
         return fake(trial, output)
+    if trial["runtime"] != "legacy":
+        from .runtime import check_version
+        check_version()
     from . import components
     torch, devices = components.gpu()
     expected = len(trial["gpu_ids"])
@@ -50,6 +53,10 @@ def execute(trial, output):
         raise RuntimeError(f"Expected {expected} selected GPUs, observed {len(devices)}")
     if kind == "device":
         return components.test_device(torch, devices, trial, output)
+    if kind == "plugin":
+        from .plugin import probe
+        save(output / "dispatch.json", probe())
+        return components.plugin_smoke(torch, output)
     if kind in {"mini", "profile"}:
         from .serve import mini
         return mini(trial, output, kind == "profile")

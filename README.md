@@ -1,16 +1,44 @@
-# vLLM on CDNA 2
+# vLLM on AMD Instinct MI210 and MI250
 
-**Project plan · 10 December 2026**
+Run **stock vLLM 0.35.0 on ROCm 10.1** with an experimental plugin for AMD CDNA 2 (`gfx90a`). The plugin adds Inkling 2 model and quantisation support without rebuilding vLLM. The first hardware target is isolated, single-request generation with Inkling 2 Mini on one MI210.
 
-The first milestone is correct, isolated single-request generation with Inkling 2 Mini on one MI210. In the same campaign, test the expert operations needed by Inkling 2 Small and Amazon Ergo on one or two MI210s. Track full-model and component results separately so we can see which improvements transfer as vLLM evolves.
+[Setup and verification](READINESS.md) · [Runtime lock](cdna2/data/runtime.lock.json) · [Patch policy](#runtime-and-patch-policy) · [Test protocol](TESTING.md) · [Compatibility checks](https://github.com/n1024829/vllm-mi250/actions/workflows/compatibility.yml)
 
-See [readiness and tested commands](READINESS.md) for the Phase A implementation and the remaining Linux build and GPU checks. Use [the server prompt](prompts/rental.md) once the runtime is staged and a rental is available. The [test and analysis specification](TESTING.md) defines qualification.
+> [!IMPORTANT]
+> **GPU validation is pending.** The plugin has passed CPU and source checks. Mini still needs a real-checkpoint isolation test on gfx90a. There are no verified MI210 or MI250 performance results yet.
+
+## Quick start
+
+From a checkout with Python 3.10 or later, run the CPU tests and inspect the pinned runtime. These commands require no GPU or model weights.
+
+```sh
+python -m unittest discover -s tests -v
+python -m cdna2 doctor
+```
+
+Build the plugin wheel with Git and either uv or pip. The build fetches four hash-verified AMD source diffs and writes the wheel and its manifest to `staging/plugin/`.
+
+```sh
+python -m cdna2.stage
+```
+
+On a Linux Docker host, [stage the official image and Mini checkpoint](READINESS.md#stage-the-linux-runtime-before-a-paid-run). The [campaign guide](prompts/rental.md) covers running the queue and collecting results.
+
+## What has been verified
+
+| Check | Result |
+|---|---|
+| CPU tests | 23 passed on Windows and Ubuntu WSL |
+| Plugin packaging | Two independent builds produced identical wheels |
+| vLLM 0.35.0 | Verified the ROCm image digest and statically checked 57 imported names, plugin hooks and serving options |
+| Checkpoint metadata | Verified the precision layouts for Mini, Small and Small-MXFP8 |
+| GPU execution | Pending worker registration, kernel checks, accuracy, batch isolation and timing |
 
 ## Scope and evidence
 
 | Official checkpoint | Purpose | First experiment |
 |---|---|---|
-| [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) | Primary workload. Looped MoE with NVFP4 and MXFP8 routed experts | Reproduce the patched TP1 baseline, test isolation, profile one-token decode |
+| [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) | Primary workload. Looped MoE with NVFP4 and MXFP8 routed experts | Verify plugin dispatch on TP1, test isolation, profile one-token decode |
 | [thinkingmachines/Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) and [Small-MXFP8](https://huggingface.co/thinkingmachines/Inkling-2-Small-MXFP8) | Initial target. Native NVFP4 release and official MXFP8 alternative | Test each release’s actual expert layouts, routing and grouped projections. Compare kernels within each release |
 | [Amazon-FMR/Ergo](https://huggingface.co/Amazon-FMR/Ergo) and [Ergo-mxfp8](https://huggingface.co/Amazon-FMR/Ergo-mxfp8) | Initial target. MXFP4 first, MXFP8 second | Validate both formats on Ergo shapes, including top-8 routing, shared expert and expert output normalisation |
 | [mistralai/Mistral-Large-4-1T-A52B-NVFP4](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4) | Watchlist only. NVFP4 experts and FP8 linear layers | Track upstream support and metadata changes only. No default downloads of weights or rental jobs |
@@ -23,9 +51,21 @@ See [readiness and tested commands](READINESS.md) for the Phase A implementation
 - **Small** lists [at least 500 GB of aggregate VRAM for NVFP4 and 800 GB for MXFP8](https://huggingface.co/thinkingmachines/Inkling-2-Small). **Ergo** lists [626 GB of MXFP4 weights and 1.17 TB of MXFP8 weights](https://huggingface.co/Amazon-FMR/Ergo). Two 64 GB MI210s cannot hold these releases in GPU memory. Active parameters per token do not determine storage requirements.
 - For Small and Ergo, prepare bounded samples from official tensor ranges when permitted, plus deterministic fixtures using the published shapes. Run these even if Mini works. Report actual checkpoint samples and synthetic inputs separately. Assess host offload costs from available RAM and measured transfer rates before considering a later full-model campaign. No automatic full downloads or offload runs.
 
-**Baseline to preserve.** The relevant [GitLab Inkling tree](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/tree/db9e2b9628f90a33655f3102c94108b59c0348cc/vllm_0.34.0_inkling) is on `inkling-v0.34.0`, separate from the generic main tree. Start from commit `db9e2b9628f90a33655f3102c94108b59c0348cc`. Use its VERSIONS, series and source hash. Its vLLM source is newer than the 0.34.0 tag. The [decode notes](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/db9e2b9628f90a33655f3102c94108b59c0348cc/docs/plan/items/R17-inkling-mini-decode-profile.md) report roughly 3 tokens/s eager and 10 with graphs on an earlier single-MI210 build. The user's roughly 15 tokens/s MI250 observation is context only. Neither is a matched baseline.
+## Runtime and patch policy
 
-**Correctness comes first.** The branch documents an [unresolved batch-isolation failure](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/db9e2b9628f90a33655f3102c94108b59c0348cc/vllm_0.34.0_inkling/tests/qualification/2026-12-06-batch-isolation-decomposition.md). The inspected [upstream AMD model](https://github.com/vllm-project/vllm/blob/31ee9563f47de4586b86bfc47be879b5d165ebd7/vllm/models/inkling2/amd/model.py#L325-L338) rejects gfx90a and looped Mini. A quantisation plugin alone cannot fix this. Keep the pinned port as a control. Test an external model adapter separately and upstream any small missing hooks.
+The [0.35.0 model registry](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/models/inkling2/__init__.py) resolves both Inkling 2 architectures to NVIDIA implementations. The [general plugin](cdna2/plugin.py) registers lazy AMD models and a dedicated quantisation method through vLLM's extension APIs. The stock image runs device and component checks without the plugin. Mini runs on that same digest with the plugin enabled. No source changes to installed vLLM are required by this design.
+
+| Dependency | Current treatment | When to retire it |
+|---|---|---|
+| Original model, parsers, registration and checkpoint plumbing | Use the stock release plus public model and quantisation registration hooks. No backport of the original model patch | Remove the custom registration after native gfx90a Mini and Small pass equivalent checks |
+| ROCm, CDNA 2, looped Mini and rounded division | [Staging](cdna2/stage.py) verifies four GitLab diffs (0002, 0003, 0004 and 0016) and reconstructs only the AMD model files in an empty scratch tree. Both models share those kernels. No engine, scheduler, registry or platform hunks are applied | Compare native support against the same mixed-format, loop and isolation fixtures before switching |
+| Interface differences | The isolated backend imports stock configs and processing, uses [the cache adapter](cdna2/cache.py), drops an obsolete encoder padding callback and reads [the publisher sidecar](cdna2/quant.py) | Review these boundaries on upgrades. Document a minimal upstream patch only if a required hook is missing |
+| VMM and RCCL workarounds | Disable extensible KV by CLI for this campaign. No global driver or P2P patch. Validate TP2 on the actual interconnect | Recheck the driver before enabling extensible KV |
+| Original patched image | Optional frozen regression control only. Setting `inkling_image_id` appends its own gates and timings. Legacy results stay separate | Keep for reproducibility while investigating discrepancies |
+
+**Upgrade procedure.** Change the release, ROCm version and image digest together in the lock. Build a fresh plugin directory. Run the [compatibility workflow](.github/workflows/compatibility.yml) or its [local equivalent](READINESS.md). The weekly job checks the latest release for API changes without promoting it. Before promotion, reproduce plugin dispatch, signed projection checks and real Mini isolation on gfx90a. Review newly available upstream AMD implementations first. Do not carry forward a workaround that passes the same tests without it.
+
+**Correctness comes first.** The branch documents an [unresolved batch-isolation failure](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/db9e2b9628f90a33655f3102c94108b59c0348cc/vllm_0.34.0_inkling/tests/qualification/2026-12-06-batch-isolation-decomposition.md). The plugin shares parts of that backend. Its output remains provisional until the real checkpoint passes isolation and independent accuracy checks.
 
 **Petit is a dense candidate.** Its [FP4 binding](https://github.com/causalflow-ai/petit-kernel/blob/d6f5289987ac01234830682840b65bad8256f1b0/lib/pybind/fp4.cc) handles gfx90a precision constraints. Its [fused MoE binding](https://github.com/causalflow-ai/petit-kernel/blob/d6f5289987ac01234830682840b65bad8256f1b0/lib/pybind/moe.cc#L37-L55) excludes gfx90a. Do not remove the architecture check. Verify alignment, scale signs, negative zero and subnormal behaviour per the [Petit documentation](https://github.com/causalflow-ai/petit-kernel). A fast dense result is not evidence of faster Mini experts.
 
@@ -36,7 +76,7 @@ Complete these in dependency order. Build infrastructure and independent referen
 | ID | Work | Completion evidence |
 |---|---|---|
 | A1 | Lock Mini, both Small releases and both Ergo releases. Inspect licences, tokenizer, templates, tensor indexes, scales, expert shapes and storage. Keep Mistral metadata-only. | Versioned revision locks, Mini transfer estimate and byte-bounded sample manifests for Small and Ergo, with no credentials |
-| A2 | Prepare two isolated Linux environments. Build the patched Inkling control from the pinned branch and a stock vLLM ROCm control with a separately installed plugin. Keep Petit an optional dense microbenchmark when shapes match. | Immutable image or wheel hashes, import checks, CPU gates and clean rebuild instructions. Record any missing build host or container support explicitly |
+| A2 | Stage the locked stock ROCm image and the separate CDNA 2 wheel. Prepare the frozen control only for a requested comparison. | Immutable image and wheel hashes, import checks and clean rebuild instructions |
 | A3 | Build a small Python package with model profiles, capability checks and one adapter per vLLM interface. Log requested and selected kernel, fallback reason, executed activation precision and weight bytes. | CPU tests for known and unknown formats, mixed layers, plugin registration in workers and unsupported backends. Preserve an unmodified control |
 | A4 | Implement independent CPU reference decoders, packed NVFP4, MXFP4 and MXFP8 fixtures, exact repacking tests and a fixed prompt corpus. Prepare a trusted teacher-forced reference path that does not call candidate kernels. | Versioned golden fixtures for scale boundaries, subnormals, odd shapes, router ties, token order and model-specific loop or shared-expert behaviour. Document gaps in reference coverage |
 | A5 | Implement the [test protocol](TESTING.md), GPU microbenchmarks, generation client, latency instrumentation, resource sampler and trace capture. Port or wrap the branch's T2/T3 and R/G/K diagnostics after reviewing them. | CPU replay of pass, drift, contamination, unsupported, crash, timeout, OOM and interrupted-run cases. Automated tests reject false passes |
@@ -48,13 +88,14 @@ Complete these in dependency order. Build infrastructure and independent referen
 
 | Priority | Testable change | How to decide |
 |---|---|---|
+| P0 | Check each candidate upstream release with the same plugin and fixtures | Record compatibility and retire redundant workarounds after a passing comparison |
 | P0 | Mini eager versus verified graph replay, with identical cache and prompt settings | First establish whether graph replay is correct and actually captured |
 | P0 | Replay single and mixed requests in fresh engines. Capture per-request positions, slots, sequence boundaries and repeated-step buffer state | On failure, isolate the first diverging stage before changing kernels |
 | P1 | A one-token BF16 projection variant that avoids unnecessary split-K partial writes, with the original path for larger inputs | Run when the trace shows non-expert projections dominate |
 | P1 | Mini and Small NVFP4/MXFP8 expert microbenchmarks at real routed shapes. Prepare a small-token grouped Triton variant and original fallback | Always run Small component checks. Tune only if profiling supports it. Preserve each release’s activation rules |
 | P1 | Ergo MXFP4 and MXFP8 routed and shared-expert fixtures using its [published configuration](https://huggingface.co/Amazon-FMR/Ergo/blob/main/config.json) | Check scale layout, routing, normalisation and combine before timing. Report transferability by operation |
 | P2 | Optional Petit dense FP4 comparison where supported | Compare matched dense operations only. Never substitute this for a grouped MoE result |
-| P2 | Independent upstream version with the same plugin and fixtures | Record compatibility and remove redundant workarounds only after a passing comparison |
+| P2 | Run the optional legacy control | Preserve its branch-specific qualification evidence separately |
 
 If an implementation changes the activation quantisation, label it an alternative precision mode and evaluate quality separately. Do not silently claim checkpoint-equivalent arithmetic.
 
@@ -74,9 +115,9 @@ The following **four-hour example** is a scheduling proposal, not a spending aut
 | Elapsed in example | Tasks in order | Result to preserve immediately |
 |---|---|---|
 | 0–15 min | B1. Check ROCm, GPU IDs, clocks, memory, storage, permissions and topology. Verify software locks and staged weights. Run a BF16 smoke test and bounded device-to-device/RCCL checks if two GPUs exist. | Machine manifest, available profiles and actual transfer costs |
-| 15–40 min | B2. Run branch T2, packed NVFP4, MXFP4 and MXFP8 smoke checks and at least one Small and one Ergo component case. Keep each backend isolated. | Evidence by checkpoint, format and fixture source. Preserve partial results even if Mini fails |
-| 40–85 min | B3. Start Mini TP1, eager, BF16 KV, text only, 4096 context, 512 batched tokens, no speculation. Run real-checkpoint T3, fixed-token accuracy and isolation probes. | Clean baseline or minimal failure reproducer, raw logprobs and diagnostics |
-| 85–125 min | B4. Compare verified graph mode with eager. Record concurrency curve and separate traces for decode and prefill. If isolation fails, restrict performance data to diagnostic use and run R/G/K probes instead. | Bottleneck ranking, first-token latency, decode speed and observed memory |
+| 15–40 min | B2. Run plugin registration and kernel checks, packed NVFP4, MXFP4 and MXFP8 smoke checks and at least one Small and one Ergo component case. Keep each backend isolated. | Evidence by checkpoint, format and fixture source. Preserve partial results even if Mini fails |
+| 40–85 min | B3. Start Mini TP1, eager, BF16 KV, text only, 4096 context, 512 batched tokens, no speculation. Check worker evidence, fixed-token accuracy and isolation. Reserve original T3 for the optional control. | Clean baseline or minimal failure reproducer, raw logprobs and diagnostics |
+| 85–125 min | B4. Compare verified graph mode with eager. Record concurrency and separate traces for decode and prefill. If isolation fails, preserve the failing requests and worker logs. Use R/G/K probes only for the legacy control. | Bottleneck ranking, first-token latency, decode speed and observed memory |
 | 125–180 min | B5. Test the most promising prepared variant against a matched control. Fix one demonstrated defect at a time. Repeat accuracy checks and timings after every change. | Candidate patch, raw before/after trials, accepted or rejected decision |
 | 180–216 min | B6. Confirm Mini on held-out prompts and complete Small and Ergo component comparisons. With spare time compare TP2 and two TP1 Mini replicas or check another vLLM version. | Separate model and layer results, per-GPU and total throughput, upgrade status |
 | 216–240 min | B7. Stop new trials, summarise, copy results to the agreed persistent destination, verify checksums, clean up owned processes and report billing state. | Verified archive, recommendation, remaining risks and next queue |

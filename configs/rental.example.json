@@ -6,6 +6,7 @@
   "reserve_seconds": 900,
   "gpu_ids": [],
   "mini_checkpoint": null,
+  "plugin_directory": null,
   "inkling_image_id": null,
   "inkling_source": null,
   "export_directory": null,

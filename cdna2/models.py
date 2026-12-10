@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 from .io import read, sha
@@ -23,6 +24,10 @@ def model_shape(item):
     }
 
 
+def git_blob_id(content):
+    return hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+
+
 def checkpoint_check(directory, hash_weights=False):
     model = models()[MINI]
     missing = []
@@ -35,10 +40,7 @@ def checkpoint_check(directory, hash_weights=False):
             missing.append(name)
         elif hash_weights and entry["sha256"] and sha(target) != entry["sha256"]:
             missing.append(name + " (SHA-256 mismatch)")
-        elif hash_weights and entry["git_blob"] and not entry["sha256"]:
-            import hashlib
-            content = target.read_bytes()
-            blob_id = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
-            if blob_id != entry["git_blob"]:
+        elif entry["git_blob"] and not entry["sha256"] and (hash_weights or name == "hf_quant_config.json"):
+            if git_blob_id(target.read_bytes()) != entry["git_blob"]:
                 missing.append(name + " (Git blob mismatch)")
     return missing

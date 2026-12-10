@@ -3,15 +3,17 @@
 set -euo pipefail
 : "${1:?Usage: bash scripts/build-inkling.sh /path/to/staging}"
 staging=$(realpath "$1")
-root=$(cd "$(dirname "$0")/.." && pwd)
-ref=db9e2b9628f90a33655f3102c94108b59c0348cc
-base=docker.io/vllm/vllm@sha256:3cb773d23f063afa86291ef75773cdd486154ddea94c213300f4ed7cc42b7af1
+source "$(dirname "$0")/runtime.sh"
+ref=$(lock_value inkling_revision)
+base=$(lock_value legacy_base)
 [[ $(git -C "$staging/inkling" rev-parse HEAD) == "$ref" ]]
 [[ -z $(git -C "$staging/inkling" status --porcelain) ]]
-tree="$staging/inkling/vllm_0.34.0_inkling"
+tree="$staging/inkling/$(lock_value inkling_tree)"
 # The repository is immutable and was reviewed for the version variables.
 source "$tree/VERSIONS"
-printf '%s  %s\n' 6d8675de3af5ba663cb5bf47cc40e175fafcf40632465bfc24edd98151982fd8 \
+[[ "$VLLM_SOURCE_SHA" == "$(lock_value source)" && "$VLLM_TREE_SHA" == "$(lock_value patched_tree)" ]]
+[[ "$IMAGE_TAG" == "$(lock_value inkling_tag)" ]]
+printf '%s  %s\n' "$(lock_value source_tar_sha256)" \
   "$staging/source/$VLLM_SOURCE_TARBALL" | sha256sum -c -
 (
   cd "$staging/wheels"
@@ -27,7 +29,7 @@ docker build --network none \
   --build-arg TRITON_KERNELS_PIN="$TRITON_KERNELS_PIN" --build-arg TRITON_KERNELS_SHA256="$TRITON_KERNELS_SHA256" \
   --build-arg VLLM_VERSION_OVERRIDE="$VLLM_VERSION_OVERRIDE" --build-arg FORK_TAG="$FORK_TAG" \
   --build-arg MAX_JOBS="$BUILD_MAX_JOBS" -t "$IMAGE_TAG" "$tree"
-docker run --rm --network none --entrypoint bash "$IMAGE_TAG" /tests/t0-static.sh
+docker run --rm --network none --entrypoint bash "$IMAGE_TAG" /usr/local/bin/inkling-verify
 docker run --rm --network none --entrypoint bash "$IMAGE_TAG" /tests/t1-cpu.sh
 docker image inspect --format '{{.Id}}' "$IMAGE_TAG" > "$staging/inkling-image-id"
 printf 'Use checkout %s for the mounted campaign runner\n' "$root"
