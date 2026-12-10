@@ -48,6 +48,27 @@ def _register():
         ModelRegistry.register_model(arch, f"{module}:{arch}")
 
 
+def parse_profiles():
+    """Use the installed Python frontend, without binding a socket or loading weights."""
+    from vllm.entrypoints.common.cli_args import make_arg_parser, validate_parsed_serve_args
+    from vllm.utils.argparse_utils import FlexibleArgumentParser
+    from .serve import serve_command
+
+    checked = []
+    for mode, cache in (("eager", False), ("eager", True), ("graph", False)):
+        args = serve_command({"runtime": "plugin", "mode": mode, "prefix_cache": cache})
+        try:
+            parsed = make_arg_parser(FlexibleArgumentParser()).parse_args(args[2:])
+            validate_parsed_serve_args(parsed)
+        except SystemExit as exc:
+            raise RuntimeError(f"vLLM rejected {mode} serving arguments") from exc
+        if (parsed.model_tag != "/model" or parsed.tensor_parallel_size != 1
+                or parsed.enable_prefix_caching != cache or bool(parsed.enforce_eager) != (mode == "eager")):
+            raise RuntimeError(f"Unexpected parsed {mode} serving configuration")
+        checked.append({"mode": mode, "prefix_cache": cache})
+    return checked
+
+
 def probe():
     """Exercise vLLM's installed entry point and lazy resolution in a fresh process."""
     from vllm import ModelRegistry
@@ -66,4 +87,10 @@ def probe():
         if cls.__module__ != module or cls.__name__ != arch:
             raise RuntimeError(f"Unexpected model class for {arch}: {cls}")
         resolved[arch] = cls.__module__
-    return {"vllm": check_version(), "models": resolved, "quantization": METHOD}
+    return {"vllm": check_version(), "models": resolved, "quantization": METHOD,
+            "parsed_profiles": parse_profiles()}
+
+
+if __name__ == "__main__":
+    import json
+    print(json.dumps(probe(), indent=2))

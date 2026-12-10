@@ -1,6 +1,8 @@
 {
   "schema_version": 2,
   "vllm": "0.35.0",
+  "vllm_commit": "4cc0dd4cb95e7cbe783e2532778520cfda95b914",
+  "vllm_python_sha256": "b7f7a3d33042c20881d2cf25422a9e6176a607e7db9cb278924f0f62aa127b0b",
   "rocm": "10.1",
   "stock_image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
   "inkling_gitlab": "https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles.git",

@@ -12,7 +12,10 @@ def fake(trial, output):
     case = trial["candidate"]
     time.sleep(0.04)
     if case == "stall":
-        time.sleep(30)
+        for _ in range(300):
+            if (output / "cancel").exists():
+                return {"verdict": "crash", "error": "interrupted by supervisor"}
+            time.sleep(.1)
     if case == "oom":
         return {"verdict": "oom", "error": "simulated OOM"}
     if case == "crash":
@@ -31,6 +34,8 @@ def fake(trial, output):
                            "prompt_id": "fixed", "start": block * 20,
                            "end": block * 20 + 0.2 + 127 / speed, "input_tokens": 1024,
                            "output_tokens": 128, "ttft_s": 0.2, "tpot_s": 1 / speed})
+    for row in collection:
+        row.update(trial=trial["id"], attempt=int(output.name), engine=row["block"] // 6)
     save_rows(output / "requests.jsonl", collection)
     save_rows(output / "accuracy.jsonl", [{"stage": "isolation" if case == "contamination" else "logprobs",
                                            "case": "mock", "verdict": "failed" if bad else "pass"}])
@@ -53,14 +58,19 @@ def execute(trial, output):
         raise RuntimeError(f"Expected {expected} selected GPUs, observed {len(devices)}")
     if kind == "device":
         return components.test_device(torch, devices, trial, output)
+    if kind == "collective":
+        return components.collective(torch, output)
     if kind == "plugin":
         from .plugin import probe
         save(output / "dispatch.json", probe())
         return components.plugin_smoke(torch, output)
+    if kind == "in_process":
+        from .isolation import offline_diagnostic
+        return offline_diagnostic(trial, output)
     if kind in {"mini", "profile"}:
         from .serve import mini
-        return mini(trial, output, kind == "profile")
-    fn = {"components": components.components, "projection": components.projection}[kind]
+        return mini(dict(trial, attempt=trial.get("attempt", output.name)), output, kind == "profile")
+    fn = {"prefix": components.official_components, "components": components.components, "projection": components.projection}[kind]
     torch.cuda.reset_peak_memory_stats()
     result = fn(torch, trial, output)
     result["peak_bytes"] = torch.cuda.max_memory_allocated()
@@ -73,7 +83,15 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
-        result = execute(read(args.trial), args.output)
+        trial = read(args.trial)
+        if trial["kind"] == "fake":
+            from .campaign import lock
+            with lock(args.output / "worker.lock"):
+                if (args.output / "cancel").exists():
+                    return
+                result = execute(trial, args.output)
+        else:
+            result = execute(trial, args.output)
     except Exception as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         is_oom = "out of memory" in str(error).lower()

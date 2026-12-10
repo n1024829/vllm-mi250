@@ -6,7 +6,9 @@ from cdna2_inkling.loop import Inkling2LoopForConditionalGeneration as LoopModel
 from cdna2_inkling.moe import Cdna2MoE
 from vllm.distributed import get_tensor_model_parallel_rank
 
-from .io import save
+from .cache import inspect_pass_caches
+from .io import append, save
+from .precision import constructed_formats
 from .quant import Inkling2QuantConfig
 from .runtime import check_version
 
@@ -19,10 +21,47 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         super().__init__(vllm_config=vllm_config, prefix=prefix)
         if not all(isinstance(layer.mlp, Cdna2MoE) for layer in self.model.layers):
             raise RuntimeError("Unexpected expert implementation for CDNA 2 Mini")
+        formats = constructed_formats(self.model.layers, quant.formats)
+        dtype = str(vllm_config.model_config.dtype).removeprefix("torch.")
+        if dtype != "bfloat16" or vllm_config.cache_config.cache_dtype not in ("auto", dtype):
+            raise ValueError("Expected BF16 model and KV cache")
+        visits = inspect_pass_caches(self.model.layers, self.text_config)
         directory = os.environ.get("CDNA2_EVIDENCE_DIR")
         if directory:
             rank = get_tensor_model_parallel_rank()
+            if os.environ.get("CDNA2_SLOT_DIAGNOSTIC") == "1":
+                install_slot_probe(self.model.layers, Path(directory) / f"rank-{rank}" / "slots.jsonl")
             save(Path(directory) / f"worker-{rank}.json",
                  {"vllm": check_version(), "rank": rank, "model": type(self).__module__,
-                  "experts": Cdna2MoE.__module__, "formats": quant.formats,
+                  "experts": Cdna2MoE.__module__, "formats": formats,
+                  "visits": visits, "activation": "/".join(dict.fromkeys(formats)), "kv": dtype,
                   "loop_passes": self.text_config.num_loop_passes})
+
+
+def install_slot_probe(layers, path):
+    """Opt-in eager diagnostic. Synchronizing metadata reads are excluded from timed runs."""
+    from vllm.forward_context import get_forward_context
+    path.parent.mkdir(exist_ok=True)
+    steps = {}
+
+    def observe(module, args, kwargs):
+        metadata = get_forward_context().attn_metadata
+        p = kwargs.get("pass_idx", 0)
+        owner = module if p == 0 else module.pass_caches[p - 1]
+        conv = module.conv_states[p]
+        if not isinstance(metadata, dict) or owner.prefix not in metadata or conv.prefix not in metadata:
+            return
+        step = steps.get(owner.prefix, 0)
+        if step >= 96:
+            return
+        steps[owner.prefix] = step + 1
+        attn_md, conv_md = metadata[owner.prefix], metadata[conv.prefix]
+        positions = args[0] if args else kwargs["positions"]
+        append(path, {"layer": owner.prefix, "pass": p, "step": step,
+                      "positions": positions.tolist(), "query_start_loc": attn_md.query_start_loc.tolist(),
+                      "seq_lens": attn_md.seq_lens.tolist(), "slots": attn_md.slot_mapping.tolist(),
+                      "conv_slots": conv_md.slot_mapping.tolist(), "seq_idx": conv_md.seq_idx.tolist(),
+                      "query_start": conv_md.query_start.tolist()})
+
+    for i in (0, 6, 17, 20):
+        layers[i].attn.register_forward_pre_hook(observe, with_kwargs=True)

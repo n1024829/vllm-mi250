@@ -4,12 +4,14 @@ import json
 import os
 import subprocess
 import sys
+import secrets
+import time
 from pathlib import Path
 
 from . import campaign
 from .io import read, rows
 from .models import ROOT, checkpoint_check, models
-from .report import analyse, export
+from .report import analyse, export, verify_export
 from .runtime import runtime
 from .samples import fetch_samples, sample_plan
 
@@ -19,12 +21,29 @@ def launch(run):
     read(run / "manifest.json")
     options = {"start_new_session": True} if os.name == "posix" else {
         "creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
-    with campaign.lock(run / "supervisor.lock"):
+    with campaign.lock(run / "submission.lock"):
+        with campaign.lock(run / "supervisor.lock"):
+            if (run / "finished.json").exists():
+                raise ValueError("Campaign already finished")
         for command in ("watchdog", "run"):
+            if command == "watchdog":
+                try:
+                    with campaign.lock(run / "watchdog.lock"):
+                        pass
+                except ValueError:
+                    continue  # Surviving watchdog after a supervisor interruption.
+            submission = secrets.token_hex(12)
             with (run / f"{command}.log").open("ab") as handle:
-                subprocess.Popen([sys.executable, "-m", "cdna2", command, "--run-dir", str(run)],
-                                 cwd=ROOT, stdin=subprocess.DEVNULL, stdout=handle,
+                child = subprocess.Popen([sys.executable, "-m", "cdna2", command, "--run-dir", str(run)],
+                                 cwd=ROOT, env=dict(os.environ, CDNA2_SUBMISSION=submission),
+                                 stdin=subprocess.DEVNULL, stdout=handle,
                                  stderr=subprocess.STDOUT, **options)
+            receipt = run / ("supervisor.json" if command == "run" else "watchdog-ready.json")
+            until = time.monotonic() + 8
+            while not receipt.exists() or read(receipt).get("submission") != submission:
+                if child.poll() is not None or time.monotonic() >= until:
+                    raise ValueError(f"{command} did not acquire its lock. Inspect {command}.log")
+                time.sleep(.05)
 
 
 def status(run):
@@ -37,6 +56,7 @@ def status(run):
     heartbeat = run / "heartbeat.json"
     return {"campaign": manifest["config"]["campaign"], "simulated": manifest["simulated"],
             "counts": counts, "finished": (run / "finished.json").exists(),
+            "export_failed": (run / "export-failed.json").exists(),
             "heartbeat": read(heartbeat) if heartbeat.exists() else None}
 
 
@@ -71,6 +91,8 @@ def parser():
         cmd.add_argument("--run-dir", type=Path, required=True)
         if action == "export":
             cmd.add_argument("--output", type=Path, required=True)
+    verify = sub.add_parser("verify-export", help="Check the archive sidecar and all members offline")
+    verify.add_argument("archive", type=Path)
     return cli
 
 
@@ -78,6 +100,9 @@ def main(argv=None):
     args = parser().parse_args(argv)
     action = args.command
     try:
+        if action == "verify-export":
+            print(f"Verified {verify_export(args.archive)} members")
+            return 0
         if action == "doctor":
             info = campaign.environment()
             info["runtime"] = runtime()

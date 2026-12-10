@@ -6,3 +6,6 @@ __pycache__/
 runs/
 staging/
 rental.private.json
+oracle.private.json
+*.private.jsonl
+*.safetensors

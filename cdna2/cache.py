@@ -16,3 +16,23 @@ def get_kv_cache_config(self, vllm_config):
     if window is not None:
         return SlidingWindowManager.layer_config(spec, sliding_window=window)
     return FullAttentionManager.layer_config(spec)
+
+
+def inspect_pass_caches(layers, config):
+    """Check the actual constructed modules, before the engine binds storage."""
+    if len(layers) != config.num_hidden_layers or config.loop_share_cache:
+        raise ValueError("Unexpected Mini layer count or shared loop cache")
+    ids, names, counts = set(), set(), []
+    for i, layer in enumerate(layers):
+        visits = len(config.layer_visit_ids(i))
+        kv = [layer.attn, *layer.attn.pass_caches]
+        conv = layer.conv_states
+        if len(kv) != visits or len(conv) != visits:
+            raise ValueError(f"Missing pass cache at layer {i}")
+        for owner in (*kv, *conv):
+            if id(owner) in ids or owner.prefix in names:
+                raise ValueError(f"Shared pass cache at layer {i}")
+            ids.add(id(owner))
+            names.add(owner.prefix)
+        counts.append(visits)
+    return counts

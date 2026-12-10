@@ -1,80 +1,85 @@
-# Phase A readiness
+# MI210 readiness and first run
+
+**CPU preparation is ready to reproduce. Linux image staging and MI210 execution are unverified. Production serving remains blocked.** No hardware was rented, no image or complete checkpoint was downloaded and no changes were published.
 
 ## What the preparation produced
 
-| Task | Local evidence | Remaining hardware work |
+| Task | Verified evidence | Gate still open |
 |---|---|---|
-| A1 | [Official model locks](cdna2/data/models.lock.json), [bounded range manifests](cdna2/data/samples.json) and [verified safetensors headers](cdna2/data/headers.lock.json). CPU decoding succeeded for ten expert projection prefixes across five checkpoint and format profiles | Stage the Mini snapshot and verify its hashes on the server |
-| A2 | [Stock digest](cdna2/data/runtime.lock.json), [staging script](scripts/stage-stock.sh) and locally built pure-Python wheel. The v0.35.0 source passed the static import and API checks | Pull and verify the image on Linux. The optional legacy image remains unbuilt |
-| A3 | Opt-in model and quantisation plugins, cache adapter, worker evidence and format checks. The publisher metadata validated for Mini (20 NVFP4 and 4 MXFP8 layers), Small (40 and 8), and Small-MXFP8 (48 MXFP8) | Resolve both classes with vLLM on gfx90a, execute the two packed projection checks and verify each Mini rank |
-| A4 | Scalar fixture decoders, fixed Mini prompts and checksummed official prefixes. Regression and optional independent teacher-forced comparison support | Generate an independent Mini oracle with matching activation rounding and loop behaviour |
-| A5 | Loopback streaming client, Mini correctness probes, T2/T3 and R/G/K wrappers, GPU projection benchmarks and ROCm trace command | Validate server response fields, graph replay, GPU traces and the broader isolation matrix on one MI210 |
-| A6 | Separate eager and graph profiles plus selectable packed FP4/FP8 and BF16 Triton projection screening | Compile and measure kernels on gfx90a. Expert routing, projection and RMS primitives have fixture tests. A full fused MoE adapter and Petit integration remain follow-up experiments |
-| A7 | Detached supervisor, timeouts, watchdog, retry, append-only history, JSONL/HTML/CSV/Markdown analysis and verified export | Verify Docker, VRAM telemetry and mounted export on the actual rental |
-| A8 | 23 CPU tests passed on Windows and Ubuntu WSL. The tests cover a detached supervisor, resume, timeout, duplicate lock, missing checkpoint, one and two simulated devices and checksum export. | Qualify the real ROCm stack and model before performance claims |
+| A1 | [Model lock](cdna2/data/models.lock.json), [headers](cdna2/data/headers.lock.json), five pinned sample groups, ten decoded projection prefixes. Registry and all three Inkling precision sidecars verified | Stage the authorised Mini snapshot and hash every required file |
+| A2 | Two matching builds per toolchain, 20 allowed generated AMD files, one entry point. Stock v0.35.0 commit `4cc0dd4cb95e7cbe783e2532778520cfda95b914` matches the archive and 3,745-file Python source fingerprint. Static check covered 62 imported names and the serving options | Import and parse in the locked Linux image. The legacy control is optional |
+| A3 | WSL loaded the inactive entry point. CPU tests reject non-gfx90a activation, incorrect recipes, invalid cache owners and missing ranks | Resolve both architectures and the selected quantiser under ROCm. Confirm 24 layers and 48 separate KV and convolution visits on Mini |
+| A4 | Exact packing, scales, activation rounding, routing, shard ownership, loop sequence, shared expert and independent logit scoring fixtures | Authorise and verify independent full-model evidence, calibrated numerical envelopes and free-running continuations |
+| A5 | HTTP token accounting, failure replay and fresh-engine orchestration tested with fixtures. Separate in-process and slot diagnostics prepared | Test live co-batching, cache hits, graph replay, eager metadata and production shapes |
+| A6 | Synthetic projections and routing, official prefix probes, grouped and single-row candidates and per-format reporting | Compile and profile on gfx90a. Kernel changes and Petit comparisons depend on measured bottlenecks and supported shapes |
+| A7 | Deadline checks, locks, killed supervisor, failed transfer, retries, offline reconstruction and checksums exercised | Check the target mount, physical device allocation, runtime and provider stop |
+| A8 | Windows and Ubuntu WSL CPU suites and both simulated device counts. The [published workflow](https://github.com/n1024829/vllm-mi250/actions/runs/48650942192) passed at `9cc9d16`. Local edits have no hosted result | Rehearse the handoff on the authorised Linux host |
 
-The local Ubuntu WSL installation has Python and Bash. It has no Docker, Podman or `/dev/kfd`. Two independent local builds produced byte-identical wheels. The scripts were prepared for a separate Linux staging host with a container engine. The host-side tests use the Python standard library. GPU checks, stock container imports, applied Inkling build and full Mini quality checks are unverified.
+WSL exposes an RX 9070 (`gfx1201`) through `/dev/dxg`. It has ROCm tools, with no Docker, Podman, `/dev/kfd`, `/dev/dri`, vLLM, PyTorch or Triton in the inspected environment. This excludes live CDNA 2 testing. No architecture gate was relaxed. MI250 requires separate topology, communication, memory, isolation and performance measurements.
 
 ## Available CPU commands
 
-Use the checkout as the working directory. Windows can use a normal Python installation or `& "$env:USERPROFILE\.venv\Scripts\python.exe"` for the interpreter available during preparation. Linux uses `python3`.
+Use Python 3.10+ and a fresh output path. Windows preparation used `& "$env:USERPROFILE\.venv\Scripts\python.exe"` and Ubuntu used `python3`, both 3.14.4. The controller, tests and offline reports use the standard library. The clean 59-test suite passed on each OS. All five shell scripts passed syntax checks. Both OS rehearsals rebuilt all ten report files byte-for-byte and verified 97 and 103 checksummed members for one and two simulated devices.
 
 ~~~sh
 python -m unittest discover -s tests -v
 python -m cdna2 doctor
 python -m cdna2 prepare
 python -m cdna2 prepare --verify-samples staging/official-prefixes --cap-bytes 5242880
-python -m cdna2 plan --dry-run --rehearsal --gpus 1 --seconds 180 --run-dir runs/replay-one
-python -m cdna2 run --run-dir runs/replay-one
-python -m cdna2 status --run-dir runs/replay-one
-python -m cdna2 analyse --run-dir runs/replay-one
-python -m cdna2 export --run-dir runs/replay-one --output runs/replay-one.zip
+python scripts/rehearse.py runs/local-rehearsal
+for script in scripts/*.sh; do bash -n "$script"; done
 ~~~
 
-Use a fresh campaign directory for a new rehearsal. Run the same `plan` command with `--gpus 2` and a different directory to enable the simulated TP2 arm. `start` submits the queue in the background. After the submitter exits, the supervisor continues to update evidence and the watchdog enforces the working cutoff.
+The rehearsal plans and runs both simulated queues, resumes, analyses, exports, verifies the sidecar and all ZIP members and rebuilds each report from the redacted archive. Expect two deliberate failures, an OOM, a crash, a timeout, one successful retry, a missing model and unsupported capabilities. The faster contaminated and drifting profiles must lose. All simulated rates are fictitious.
 
-The sample reader verified HTTP 206 and exact byte offsets at the pinned publishers. The local `staging/official-prefixes` directory contains the sample manifest and content-addressed prefixes. The verified cap was 5 MiB including headers. A 4 MiB pass stopped before collecting its final scale. The runtime campaign consumes staged data. To reproduce the optional bounded retrieval, use `python -m cdna2 prepare --cap-bytes 5242880 --output staging/official-prefixes`.
+The official pack reserved 4,240,848 bytes including headers, of which 2,106,888 bytes are tensor prefixes. Its canonical manifest digest and each content hash are checked. A 4 MiB cap is insufficient. With explicit transfer room only, use `python -m cdna2 prepare --cap-bytes 5242880 --output staging/official-prefixes`. A rejected or missing pack blocks only its real-prefix trials. The stored rows represent part of expert zero, never full-model inference.
 
 ## Stage the Linux runtime before a paid run
 
-Use Python 3.10+, Git, uv or pip, and Docker on the Linux staging host. The controller requires only the Python standard library. The stock path needs no vLLM checkout or ROCm compiler. The ROCm image has about 9.47 GB of compressed layers for Linux amd64. Allow space for unpacked layers and caches. Stage the 19,526,019,168-byte Mini safetensors file and its configuration separately. MTP is unused.
-
-~~~sh
-bash scripts/stage-stock.sh
-# Verify the external Mini snapshot before planning.
-python3 -m cdna2 doctor --checkpoint /absolute/path/to/staged-mini --verify-sha
-~~~
-
-The default script builds the wheel and pulls the exact stock image digest. It checks the installed vLLM version without starting an engine. Copy `staging/plugin/site` and its sibling `build.json` to the rental along with the same controller checkout. The extracted wheel includes entry-point metadata for vLLM subprocesses. It is mounted read-only. Set `plugin_directory` to the absolute site directory if it lives elsewhere. The planner fingerprints the site, and execution rejects changes or a different controller. Use a fresh output directory for a changed build.
-
-For a standalone install, use `python3 -m pip install --no-deps staging/plugin/*.whl` inside an environment with the locked ROCm build. A plain checkout install omits the generated AMD backend. The wheel remains inactive until explicitly enabled. Run this smoke check on a gfx90a host before launching a server with a local checkpoint.
-
-~~~sh
-CDNA2_INKLING=1 VLLM_PLUGINS=cdna2 VLLM_ROCM_USE_AITER=0 python3 -c 'from cdna2.plugin import probe; print(probe())'
-~~~
-
-The campaign sets these variables automatically for plugin trials. It also disables extensible KV through a serving flag. The standalone probe checks registration and imports. The campaign runs the two GPU projection tests separately.
+Use the [runtime lock](cdna2/data/runtime.lock.json). The stock ROCm 10.1 image is `docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7`. Budget about 9.47 GB compressed plus extraction and cache space. The required Mini files total **19,555,785,477 bytes**, including one 19,526,019,168-byte safetensors file. Exclude MTP. Allow roughly 70–100 GB free for image expansion, model, caches, working files and results, then measure on the actual host. Add space for trace output in full mode. The optional legacy build needs roughly another 100 GB. Avoid double-counting pre-staged data as rental transfer. Measure transfer rate and storage before committing to time.
 
 ### Local build and upgrade checks
 
-These commands also work without Docker or a GPU. The first build downloads four SHA-256-pinned AMD source diffs and Python build dependencies. With cached inputs use `--offline`. Supply a local source checkout or an extracted archive for the second command. The source tree is inspected without executing its code.
+From a clean copy with Git and uv or pip, use these commands with cached source diffs and build dependencies. Omit `--offline` only when fetching the pinned diffs and build tools is permitted. Supply an extracted v0.35.0 tree containing `vllm/`. Use the upstream archive or an LF checkout.
 
 ~~~sh
-python -m cdna2.stage
-python -m cdna2.compat staging/vllm-0.35.0 --registry --metadata
+python -m cdna2.stage --offline --output staging/rebuild-one
+python -m cdna2.stage --offline --output staging/rebuild-two
+python -m cdna2.compat staging/vllm-0.35.0 --site staging/rebuild-one/site --registry --metadata
 ~~~
 
-The second command checks plugin discovery metadata, imported names, cache and quantisation hooks, CLI flags, the Docker Hub digest and the three small publisher precision sidecars. Omit `--registry` and `--metadata` for offline use. Use `--output staging/next` for staging and `--site staging/next/site` for checking a candidate. The [CI workflow](.github/workflows/compatibility.yml) repeats these checks against the pinned release and checks API drift on a weekly schedule. A source check cannot validate binary imports, dispatch or accuracy.
+Compare `wheel_sha256` and `site_hash` in both build manifests. Keep the wheel, site and manifest from the same build together. The compatibility check verifies their integrity. Omit the network switches for offline checks. Only `--drift` allows an unpinned source tree for a non-certifying API review.
+
+| Local build | Wheel SHA-256 |
+|---|---|
+| Ubuntu WSL, setuptools 78.1.1, `staging/preflight-ubuntu-wheel/` | `a8879deec4aa624f52bfc57417a68fdef10770ccb04f36514d5bad4d4e4b8b57` |
+| Windows, setuptools 84.2.1, `staging/preflight-verified/` | `c1bed54dde8b86b7b7db2c221f7c8a3c28be969dca79f97841e227695b3c6a76` |
+
+Each build reproduced on its own toolchain. All Python files, data and entry points matched across platforms. Only the packaging files `METADATA`, `WHEEL` and `RECORD` differed. Use the Ubuntu build for the Linux handoff. Local evidence lives in `runs/preflight/handoff.json` and the resumable checklist in `runs/preflight-progress.md`.
+
+The four diff inputs reconstruct the base AMD files (0002), gfx90a code (0003), Mini loop (0004) and FP32 division rounding (0016). Dropping 0016 changes tie-sensitive activation arithmetic. Keep it until exact activation equivalence is demonstrated. No installed vLLM files, scheduler, registry, KV platform or RCCL sources are patched. DSpark and the old quantisation module are omitted. See the [removal criteria](README.md#runtime-and-patch-policy).
+
+### Linux staging gate
+
+Use a compatible Docker host with an existing approved image or a separately authorised pull. The following first command **pulls the image** and builds a new wheel. Skip it if the image and matching plugin are already staged. The second command never pulls, starts an engine or contacts a model registry. It imports stock vLLM and parses eager, cached and graph profiles. On a gfx90a host add `--gfx90a` after the site path for real registration and class resolution.
+
+~~~sh
+bash scripts/stage-stock.sh --output staging/linux-plugin
+bash scripts/smoke-stock.sh staging/linux-plugin/site
+python3 -m cdna2 doctor --checkpoint /absolute/path/to/staged-mini --verify-sha
+~~~
+
+Stage the directory for revision `fcd43a4241eb71e9f56f5f4d4bb125438cc613d9` externally. Keep the checkout and plugin code identical. A plain checkout install lacks the generated backend. Copy the selected build directory and controller to the authorised host. Use an existing SSH key or agent, Docker authentication where required and the configured credential store for any HF_TOKEN. Never put secrets in a config, command, diff or log. If the host cannot provide Docker with ROCm devices, this supervisor cannot run there. Use a different authorised staging host.
 
 ### Optional patched control
 
-Only for comparing the original branch, run `bash scripts/stage-inkling.sh staging` and then `bash scripts/build-inkling.sh staging`. This separate path downloads the old base, source archive and four pinned wheels. Allow roughly 100 GB for its layers and build cache. Set `inkling_image_id` to the ID written to `staging/inkling-image-id`, and `inkling_source` to the absolute path to `staging/inkling` for its diagnostics. The default queue has no dependency on this build.
-
-For the staging host use existing registry authentication if needed. The pinned checkpoints are public. The rental uses the existing SSH key or agent and an authorised host. Keep any `HF_TOKEN` or registry credentials in their configured credential store. For rootless or restricted rentals, build the image elsewhere and verify whether the provider can expose `/dev/kfd` and `/dev/dri` to its container runtime. The runner currently targets Docker on Linux.
+Only after an explicit comparison request, follow the frozen staging and build scripts with a separate disk and transfer budget. Set the inspected immutable `inkling_image_id`, the pinned checkout `inkling_source` and `scope=full`. Preserve original T2/T3 and disposable R/G/K outputs separately. No claim is made for the legacy image here.
 
 ## Launch on the authorised rental
 
-Copy [the rental configuration template](configs/rental.example.json) to `rental.private.json`. Set the exact hostname, provider's actual UTC cutoff, GPU IDs, Mini checkpoint and existing mounted results destination. Leave the legacy image and source fields null for the default campaign. If available, set `sample_directory` and a 5 MiB cap within the transfer allowance. The sample pack is optional.
+1. Verify the authorised machine, independent UTC cutoff, provider billing and auto-stop, SSH access, Docker image, `/dev/kfd`, `/dev/dri`, host RAM, disk, 8 GiB container shared memory setting and existing persistent export mount. Run `hostname`, `date -u`, `rocminfo`, `amd-smi topology --json`, `df -h` and the no-pull smoke above with `--gfx90a`. Require one selected MI210. Stop on an identity or staging mismatch.
+2. Copy [the template](configs/rental.example.json) to `rental.private.json`. Use `scope=first`, one authorised ROCr index, exact host, UTC `stop_utc`, verified boolean `provider_auto_stop`, absolute `mini_checkpoint`, `plugin_directory` pointing to the chosen **site**, and existing `export_directory`. Set positive approved `storage_cap_bytes` for local evidence and `transfer_cap_bytes` for samples and cumulative ZIP transfers. A sample directory requires at least 4,240,848 sample bytes, preferably 5 MiB. Leave the optional oracle, legacy, TP2 and trace fields off unless separately ready.
+3. Allow at least the entire next trial timeout plus 30 seconds for cleanup before the working deadline. The reserve is the larger of 15 minutes, 10% of time at planning and the configured value. The ten normal first-screen jobs budget 2,460 seconds plus up to 300 seconds for cleanup, then at least 900 seconds for export. Allow additional time for planning, hashing and copies. Five optional prefix jobs add up to 600 seconds including cleanup. These are planning limits, not performance predictions. The deadline does not renew on resume.
 
 ~~~sh
 python3 -m cdna2 plan --config rental.private.json --run-dir runs/mi210-first-session
@@ -82,16 +87,30 @@ python3 -m cdna2 start --run-dir runs/mi210-first-session
 python3 -m cdna2 status --run-dir runs/mi210-first-session
 ~~~
 
-The stock image first checks gfx90a devices. The plugin probe resolves the model and quantisation classes and runs signed NVFP4 and MXFP8 projections. A missing plugin or failed probe blocks plugin Mini trials while stock component checks remain independent. Mini must complete TP1 eager checks before graph, trace or TP2 work. Verify `worker-<rank>.json` and `dispatch.json` alongside the test results. Use a fresh run directory after changing the code, inputs or plugin. The queue exports to `<export_directory>/<run-directory-name>/latest.zip` with a SHA-256 sidecar. Confirm the independent provider stop time.
+4. Inspect `manifest.json`, `queue.jsonl`, `watchdog-ready.json`, `supervisor.json`, `heartbeat.json` and `events.jsonl`. The planner hashes the Mini snapshot. A missing or changed snapshot or plugin blocks dependent work. A failure of BF16/device smoke blocks device jobs. A failed plugin leaves stock components runnable. Require real registration, signed ±64 projections, exact rounded activation fixtures and correct formats on every rank. Worker records check the constructed projection tensors and model/cache configuration. Kernel execution and physical cache ownership still need live confirmation.
+5. Inspect seven independent synthetic screens in order — Mini NVFP4 and MXFP8, Small MXFP8 and NVFP4, Small-MXFP8, Ergo MXFP4 and Ergo MXFP8. Preserve per-operation errors, source, latency and HBM. Require the eager Mini trial to complete two fresh starts, three 65-token matrices each, application checks, an untimed smoke, three warmups and five timed 1,024-in/128-out requests per start. A first difference at or above 0.10 nats stops timing. Inspect `engine-N/first-failure.json`, worker records, launch flags and server log. Reproduce with `python3 -m cdna2.isolation PATH/first-failure.json` against a fresh, identical loopback server. A partner failure enables separate eager slot and in-process probes subject to budget. Real prefix jobs follow. Never interpret a missing result as a pass.
+6. After disconnect check status first. Reissue `start` only for a stopped supervisor under the same deadline. Use a new plan for changed inputs. A single reduced-memory OOM retry has a different ID and cannot pair. Quarantine unhealthy hardware. Do not reset devices or extend the rental. If time is insufficient, preserve the remaining queue and export early.
+
+~~~sh
+python3 -m cdna2 analyse --run-dir runs/mi210-first-session
+python3 -m cdna2 verify-export /absolute/export/mi210-first-session/latest.zip
+~~~
+
+7. Check `finished.json`, its archive digest, the mounted copy and the sidecar. On transfer failure expect `export-failed.json` and no finished marker. Restore the mount and resume within budget. After expiry use an authorised offline copy via `python3 -m cdna2 export --run-dir runs/mi210-first-session --output /approved/path/rescue.zip`. Confirm provider shutdown and billing independently. Stopping a process does not end billing.
 
 ### Independent Mini scores
 
-An optional JSON file at `reference_scores` in the private config can hold publisher-compatible teacher-forced evidence. Give it `revision`, `implementation` and `cases` keys. Each case contains `id`, `token_ids` and `target_logprobs` for every token after the first. Tokenization, loop count and activation quantisation must match the pinned checkpoint. The runner evaluates target logprobs, NLL change and perplexity. The same vLLM runtime is suitable for regression checks only. No independently generated full-model Mini scores are staged.
+Use [the independent reference template](configs/oracle.example.json) with a verified publisher-compatible implementation outside the candidate. The supplied fixed token sequences contain **no scores**. Review its source hash, tokenizer, loop count and activation quantisation before setting `independent=true`. The validator checks declared provenance and consistency. It cannot establish independence from a string or a hash alone. A plain BF16 reconstruction is insufficient.
 
-## Completion criteria for the first rental
+Write one JSONL row per target position in case order. For an independent greedy check, include `greedy_token_ids` in each case of the origin file. Use the same prompt, temperature zero and EOS convention. The candidate fails on the first mismatching continuation token or length. Each logit row carries `id`, one-based `position`, the exact preceding token IDs in `prefix` and 200,058 finite unpadded `logits` in vocabulary order. Build and validate offline.
 
-1. The built image passes hardware smoke on one MI210, with the selected kernels and device identity recorded.
-2. Mini starts on the plugin, confirms the AMD model and mixed precision in every worker and records isolation results. Preserve the original T3 results separately when the legacy control is enabled.
-3. Small and Ergo results include projection accuracy, latency and exact source provenance. Synthetic kernel results and CPU prefix checks establish their respective coverage.
-4. A provisional timing can inform the next experiment. Qualification requires independent accuracy evidence, verified graph replay where applicable and matched confirmation across fresh starts.
-5. The archive is present at the mounted destination and its checksum matches. Rental billing status is recorded separately.
+~~~sh
+python3 -m cdna2.oracle oracle.private.json --logits raw.private.jsonl --output runs/reference.json
+python3 -m cdna2.oracle runs/reference.json
+~~~
+
+Set `reference_scores` to the absolute reviewed file and `reference_sha256` to the printed SHA-256. Keep the reference inputs private. Neither synthetic scores nor the candidate's own outputs qualify.
+
+## Promotion conditions
+
+Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The trace summary includes startup and warm-up and classifies kernel names heuristically. It cannot establish isolated decode shares. Optimise only after a separate steady-state measurement.

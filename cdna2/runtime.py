@@ -40,3 +40,18 @@ def site_hash(site):
 
 def plugin_site(config):
     return Path(config.get("plugin_directory") or ROOT / "staging/plugin/site").resolve()
+
+
+def verified_site(site):
+    """Bind the mounted site and its wheel to the reviewed local build record."""
+    manifest = read(site.parent / "build.json")
+    fingerprint = site_hash(site)
+    if manifest["runtime"] != runtime() or manifest["site_hash"] != fingerprint:
+        raise ValueError("Staged site or runtime differs from the plugin build manifest")
+    name = manifest["wheel"]
+    if not re.fullmatch(r"mi210_campaign-[a-zA-Z0-9_.+-]+-py3-none-any\.whl", name):
+        raise ValueError("Unexpected staged wheel name")
+    wheel = site.parent / name
+    if wheel.is_symlink() or sha(wheel) != manifest["wheel_sha256"]:
+        raise ValueError("Plugin wheel SHA-256 mismatch")
+    return fingerprint

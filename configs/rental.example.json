@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "campaign": "mi210-first-session",
+  "scope": "first",
   "host": null,
   "stop_utc": null,
   "reserve_seconds": 900,
@@ -11,12 +12,14 @@
   "inkling_source": null,
   "export_directory": null,
   "provider_auto_stop": null,
+  "storage_cap_bytes": 0,
   "transfer_cap_bytes": 0,
   "sample_cap_bytes": 0,
   "sample_mode": "staged",
   "sample_directory": null,
   "reference_scores": null,
+  "reference_sha256": null,
   "max_retries": 1,
   "enable_tp2": false,
-  "profile": true
+  "profile": false
 }

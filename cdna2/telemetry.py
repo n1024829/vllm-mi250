@@ -37,6 +37,26 @@ def snapshot():
         value = statistics.get("MemAvailable")
         if value:
             result["host_ram_available_bytes"] = int(value.split()[0]) * 1024
+    counters = _read(Path("/proc/stat"))
+    if counters and counters.startswith("cpu "):
+        values = [int(v) for v in counters.splitlines()[0].split()[1:9]]
+        result["cpu_ticks"] = sum(values)
+        result["idle_ticks"] = values[3] + values[4]
     if hasattr(os, "getloadavg"):
         result["host_load"] = list(os.getloadavg())
     return result
+
+
+def summarize(samples):
+    devices = {}
+    for sample in samples:
+        for device in sample.get("hbm_devices", []):
+            devices.setdefault(device["bus"], []).append(device["used_bytes"])
+    cpu = [s for s in samples if "cpu_ticks" in s]
+    utilization = None
+    if len(cpu) > 1:
+        total = cpu[-1]["cpu_ticks"] - cpu[0]["cpu_ticks"]
+        if total > 0:
+            utilization = 100 * (1 - (cpu[-1]["idle_ticks"] - cpu[0]["idle_ticks"]) / total)
+    return [{"bus": bus, "sampled_peak_bytes": max(values), "last_bytes": values[-1],
+             "samples": len(values), "host_cpu_percent": utilization} for bus, values in devices.items()]

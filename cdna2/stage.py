@@ -8,6 +8,7 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
+from importlib import metadata
 from pathlib import Path
 
 from .io import save, sha
@@ -88,6 +89,25 @@ def assemble(sources, destination):
                 raise ValueError(f"Missing backend file {required}")
 
 
+def inspect_site(site):
+    expected = {"__init__", "attention", "loop", "model", "moe", "sconv", "vision"}
+    expected.update("ops/" + name for name in (
+        "__init__", "activation", "attention", "attn_res", "cdna2", "linear", "loop", "moe",
+        "mxfp8", "norm", "sconv", "triton_bmm", "vision"))
+    backend = site / "cdna2_inkling"
+    actual = {p.relative_to(backend).as_posix() for p in backend.rglob("*") if p.is_file()}
+    if actual != {name + ".py" for name in expected}:
+        raise ValueError("Unexpected AMD backend contents")
+    for child in site.iterdir():
+        if child.name not in ("cdna2", "cdna2_inkling") and not child.name.endswith(".dist-info"):
+            raise ValueError(f"Unexpected wheel package {child.name}")
+    plugins = [(ep.name, ep.value) for dist in metadata.distributions(path=[str(site)])
+               for ep in dist.entry_points if ep.group == "vllm.general_plugins"]
+    if plugins != [("cdna2", "cdna2.plugin:register")]:
+        raise ValueError("Invalid plugin discovery metadata")
+    return sorted(actual)
+
+
 def build(directory, source_dir, offline=False):
     directory.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
@@ -111,6 +131,7 @@ def build(directory, source_dir, offline=False):
         site = Path(tmp) / "site"
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(site)
+        backend_files = inspect_site(site)
         fingerprint = site_hash(site)
         # Never overwrite a plugin that may be in use by a running campaign.
         target = directory / "site"
@@ -121,6 +142,7 @@ def build(directory, source_dir, offline=False):
             site.rename(target)
         shutil.copy2(wheel, directory / wheel.name)
         save(directory / "build.json", {"runtime": runtime(), "site_hash": fingerprint,
+                                        "backend_files": backend_files,
                                         "wheel": wheel.name, "wheel_sha256": sha(wheel)})
         return target
 

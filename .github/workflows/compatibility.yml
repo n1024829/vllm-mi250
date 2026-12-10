@@ -19,6 +19,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -v
           for script in scripts/*.sh; do bash -n "$script"; done
+          python scripts/rehearse.py runs/ci-rehearsal
       - name: Build and inspect the isolated plugin
         run: |
           python -m cdna2.stage
@@ -43,5 +44,5 @@ jobs:
             echo "Checking $latest for API drift from $VLLM_TAG"
             git -C staging/upstream fetch --depth 1 origin "refs/tags/$latest"
             git -C staging/upstream checkout --detach FETCH_HEAD
-            python -m cdna2.compat staging/upstream
+            python -m cdna2.compat staging/upstream --drift
           fi

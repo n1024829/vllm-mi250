@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .io import digest, read, sha
 from .models import DATA, MINI, ROOT, model_shape, models
-from .runtime import plugin_site, runtime, site_hash
+from .runtime import plugin_site, runtime, verified_site
 
 
 def utc(value):
@@ -35,7 +35,15 @@ def checked_config(config, simulated=False):
         raise ValueError("Allow at most one retry and keep samples within the transfer cap")
     if config.get("sample_mode") != "staged":
         raise ValueError("Use staged samples in the supervised queue")
+    if config.get("scope", "full") not in {"first", "full"}:
+        raise ValueError("Choose first or full campaign scope")
     if not simulated:
+        if config["transfer_cap_bytes"] <= config["sample_cap_bytes"]:
+            raise ValueError("Reserve transfer capacity for exports in addition to sample bytes")
+        if type(config.get("storage_cap_bytes")) is not int or config["storage_cap_bytes"] <= 0:
+            raise ValueError("Specify a positive campaign evidence storage cap")
+        if type(config.get("provider_auto_stop")) is not bool:
+            raise ValueError("Record the verified provider_auto_stop status as true or false")
         if config.get("host") != socket.gethostname():
             raise ValueError("The configured host must match the rental's hostname")
         if config["reserve_seconds"] < 900:
@@ -56,8 +64,17 @@ def checked_config(config, simulated=False):
         if not shutil.which("docker"):
             raise ValueError("Docker is required for the real campaign")
         site = plugin_site(config)
-        config = dict(config, plugin_directory=str(site),
-                      plugin_hash=site_hash(site) if site.is_dir() else None)
+        config = dict(config, plugin_directory=str(site))
+        try:
+            config["plugin_hash"] = verified_site(site)
+        except (ValueError, OSError, KeyError, TypeError):
+            config["plugin_hash"] = None  # The plugin gate will block only dependent jobs.
+        if config.get("reference_scores"):
+            from .oracle import validate
+            validate(read(config["reference_scores"]))
+            fingerprint = sha(config["reference_scores"])
+            if config.get("reference_sha256") != fingerprint:
+                raise ValueError("Set reference_sha256 to the reviewed independent score file hash")
     utc(config.get("stop_utc"))
     return config
 
@@ -96,6 +113,8 @@ def make_queue(config, simulated=False, rehearsal=False, host_key=None):
     else:
         add("device", MINI, 90, scope="environment", gpu_ids=config["gpu_ids"])
         add("plugin", MINI, 240, scope="environment", runtime="plugin", fmt="mixed")
+        if len(config["gpu_ids"]) == 2:
+            add("collective", MINI, 120, scope="environment", gpu_ids=config["gpu_ids"])
         # The metadata's 32x32 MXFP8 recipe stores a scale row for every
         # physical weight row. Use the stored layout for the shared kernels.
         profiles = [(MINI, "nvfp4", 1), (MINI, "mxfp8", 1)]
@@ -109,23 +128,48 @@ def make_queue(config, simulated=False, rehearsal=False, host_key=None):
         for model, fmt, row_group in profiles:
             add("components", model, 90, fmt=fmt, row_group=row_group, tokens=[1, 4], screen=True)
 
-        def mini(runtime, mode, tp=1):
-            add("mini", MINI, 1500, scope="model", fmt="mixed", fixture="official", runtime=runtime,
-                candidate=mode, mode=mode, tp=tp, pair=f"{runtime}-mini-tp{tp}", blocks=5,
+        first = config.get("scope") == "first"
+
+        def mini(runtime, mode, tp=1, cache=False):
+            add("mini", MINI, 1500 if first else 2700, scope="model", fmt="mixed", fixture="official", runtime=runtime,
+                candidate=mode + ("-cached" if cache else ""), mode=mode, tp=tp, starts=2,
+                prefix_cache=cache, screen=first, pair=f"{runtime}-mini-tp{tp}-cache{int(cache)}", blocks=5,
                 input_tokens=1024, output_tokens=128, concurrency=1, gpu_ids=config["gpu_ids"][:tp])
 
         mini("plugin", "eager")
-        mini("plugin", "graph")
-        if config.get("profile"):
-            add("profile", MINI, 300, fmt="mixed", scope="model", fixture="official", tp=1, runtime="plugin")
-        add("projection", MINI, 180, fmt="bf16", screen=False)
-        for model, fmt, group in profiles:
-            if model != MINI:
-                add("components", model, 210, fmt=fmt, row_group=group, tokens=[1, 4, 16],
+        add("mini", MINI, 900, scope="model", fmt="mixed", fixture="official", runtime="plugin",
+            tp=1, candidate="diagnostic-slots", mode="eager", slot_diagnostic=True, starts=1,
+            when="mini_isolation_failed", screen=first, prefix_cache=False)
+        add("in_process", MINI, 900, scope="model", fmt="mixed", fixture="official", runtime="plugin",
+            tp=1, candidate="in-process", mode="eager", when="mini_isolation_failed", screen=first)
+        if config.get("sample_directory"):
+            for model, fmt, _ in profiles:
+                if model != MINI:
+                    add("prefix", model, 90, fmt=fmt, fixture="checkpoint_prefix",
+                        sample_cap_bytes=config["sample_cap_bytes"])
+        if not first:
+            mini("plugin", "graph")
+            mini("plugin", "eager", cache=True)
+            if config.get("profile"):
+                add("profile", MINI, 600, fmt="mixed", scope="model", fixture="official", tp=1, runtime="plugin")
+            add("projection", MINI, 180, fmt="bf16", screen=False)
+            for model, fmt, group in profiles:
+                add("components", model, 210, fmt=fmt, row_group=group, tokens=[1, 2, 4, 8, 16, 32, 128, 512],
                     screen=False)
-        if config.get("enable_tp2"):
-            mini("plugin", "eager", tp=2)
-        if config.get("inkling_image_id"):
+            if config.get("enable_tp2"):
+                mini("plugin", "eager", tp=2)
+        if config.get("max_retries"):
+            for orig in list(jobs):
+                if orig.get("slot_diagnostic") or orig["kind"] not in {"components", "mini"} or orig.get("tp", 1) != 1:
+                    continue
+                fallback = dict(orig, order=len(jobs), after_oom=orig["order"], screen=True,
+                                candidate="reduced-memory", pair=None)
+                if orig["kind"] == "components":
+                    fallback["tokens"] = [1]
+                else:
+                    fallback.update(max_seqs=2, blocks=1, starts=1, input_tokens=128, output_tokens=32)
+                jobs.append(fallback)
+        if not first and config.get("inkling_image_id"):
             def gate(name, seconds, tp=1):
                 add("gate", MINI, seconds, scope="model", fmt="mixed", fixture="official", runtime="legacy",
                     gate=name, tp=tp, gpu_ids=config["gpu_ids"][:tp])
@@ -141,7 +185,7 @@ def make_queue(config, simulated=False, rehearsal=False, host_key=None):
                 gate("t3", 2700, tp=2)
     identity = {"code": code_hash(), "host": host_key, "config": config}
     for trial in jobs:
-        trial["id"] = digest({"runtime": identity, "trial": trial})[:20]
         if "config" in known[trial["model"]]:
             trial["shape"] = model_shape(known[trial["model"]])
+        trial["id"] = digest({"runtime": identity, "trial": trial})[:20]
     return jobs

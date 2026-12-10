@@ -13,11 +13,42 @@
     },
     {
       "prompt": "Add 18 and 27. Reply with just the number.",
-      "contains": "45"
+      "exact": "45"
     },
     {
       "prompt": "Remember this code N8K3. What was the code?",
       "contains": "N8K3"
+    },
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Remember label Z7Q."
+        },
+        {
+          "role": "assistant",
+          "content": "Understood."
+        },
+        {
+          "role": "user",
+          "content": "Reply with just the label."
+        }
+      ],
+      "exact": "Z7Q"
+    },
+    {
+      "prompt": "Return only this JSON tool description, without invoking anything. Name is weather and arguments is an object with city Leeds.",
+      "json": {
+        "name": "weather",
+        "arguments": {
+          "city": "Leeds"
+        }
+      }
+    },
+    {
+      "prompt": "Remember key V9J2. {context} Reply with just the original key.",
+      "context_repetitions": 560,
+      "exact": "V9J2"
     }
   ],
   "confirmation": [
@@ -30,6 +61,17 @@
     {
       "prompt": "Subtract 58 from 103 and give the result.",
       "contains": "45"
+    },
+    {
+      "prompt": "Which planet is called the Red Planet? Reply with one word.",
+      "exact": "Mars"
+    },
+    {
+      "prompt": "Return only a JSON object with name equal to clock and arguments equal to an empty object. Do not call tools.",
+      "json": {
+        "name": "clock",
+        "arguments": {}
+      }
     }
   ]
 }

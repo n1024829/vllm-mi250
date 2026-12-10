@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+  "loop_passes": 3,
+  "tokenizer_sha256": "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6",
+  "activation": "nvfp4-fouroversix-mae+mxfp8-nearest",
+  "independent": false,
+  "implementation": null,
+  "source_sha256": null,
+  "cases": [
+    {
+      "id": "short-a",
+      "token_ids": [
+        101,
+        203,
+        310,
+        17,
+        2048,
+        42,
+        158
+      ]
+    },
+    {
+      "id": "short-b",
+      "token_ids": [
+        1000,
+        255,
+        1102,
+        4096,
+        29,
+        81,
+        204,
+        999
+      ]
+    }
+  ]
+}

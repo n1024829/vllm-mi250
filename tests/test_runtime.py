@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from cdna2 import campaign, plugin
 from cdna2.cache import get_kv_cache_config
-from cdna2.io import save, save_rows
+from cdna2.io import save, save_rows, sha
 from cdna2.plan import make_queue
 from cdna2.precision import expert_formats
 from cdna2.report import compare
@@ -152,7 +152,7 @@ class RuntimeTests(unittest.TestCase):
         for job in jobs:
             image = campaign.image_for(job, cfg)
             self.assertEqual(image, cfg["inkling_image_id"] if job["runtime"] == "legacy" else runtime()["stock_image"])
-        eager = [job for job in jobs if job.get("mode") == "eager" and job["tp"] == 1]
+        eager = [job for job in jobs if job.get("candidate") == "eager" and job["tp"] == 1]
         self.assertEqual(len(eager), 2)
         self.assertNotEqual(eager[0]["pair"], eager[1]["pair"])
         self.assertEqual(compare({"trial": eager[0]}, {"trial": eager[1]}, False)["reason"], "unmatched runtime")
@@ -164,7 +164,9 @@ class RuntimeTests(unittest.TestCase):
             path = Path(tmp)
             save_rows(path / "queue.jsonl", jobs)
             for job, verdict in zip(jobs[:2], ["pass", "failed"]):
-                save(path / "trials" / job["id"] / "1/status.json", {"verdict": verdict})
+                attempt = path / "trials" / job["id"] / "1"
+                save(attempt / "config.json", job)
+                save(attempt / "status.json", {"verdict": verdict, "hashes": {"config.json": sha(attempt / "config.json")}})
             mini = next(j for j in jobs if j["kind"] == "mini")
             self.assertEqual(campaign.available(mini, {}, False, path)[0], "blocked")
             self.assertIsNone(campaign.available(jobs[2], {}, False, path))

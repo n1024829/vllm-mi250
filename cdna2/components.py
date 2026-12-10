@@ -4,6 +4,7 @@ import statistics
 
 from .io import save, save_rows
 from .plugin import capability
+from .numerics import activation, bf16, combine, expert, route
 from .reference import decode, error_metrics, matmul, stable_topk
 
 
@@ -49,9 +50,32 @@ def test_device(torch, devices, trial, output):
     return {"verdict": "pass", "coverage": "BF16 and device copy smoke"}
 
 
+def _allreduce(rank, rendezvous):
+    from datetime import timedelta
+    import torch
+    import torch.distributed as dist
+
+    torch.cuda.set_device(rank)
+    dist.init_process_group("nccl", init_method=rendezvous, rank=rank, world_size=2,
+                            timeout=timedelta(seconds=40))
+    try:
+        value = torch.full((1024,), rank + 1., dtype=torch.bfloat16, device=f"cuda:{rank}")
+        dist.all_reduce(value)
+        if not torch.all(value == 3).item():
+            raise RuntimeError("Incorrect two-rank RCCL reduction")
+    finally:
+        dist.destroy_process_group()
+
+
+def collective(torch, output):
+    torch.multiprocessing.spawn(_allreduce, args=((output / "rendezvous").resolve().as_uri(),), nprocs=2)
+    save(output / "dispatch.json", {"ranks": 2, "backend": "RCCL via torch.distributed nccl", "elements": 1024})
+    return {"verdict": "pass", "coverage": "two-rank BF16 all-reduce"}
+
+
 def plugin_smoke(torch, output):
     """Exercise the actual packed serving kernels, including activation rounding."""
-    from cdna2_inkling.ops.cdna2 import project
+    from cdna2_inkling.ops.cdna2 import _quantize_rows, project
     from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
 
     ids = torch.tensor([[0], [0]], device="cuda", dtype=torch.int32)
@@ -70,6 +94,17 @@ def plugin_smoke(torch, output):
         ok = torch.equal(result, (64 * x[:, :32]))
         rows.append({"case": fmt, "stage": "plugin_projection", "expected": [64, -64],
                      "observed": result[:, 0].tolist(), "verdict": "pass" if ok else "failed"})
+        values = ([6, -6, 0.25, -0.75, 1.25, 1.75, 2.5, -3.5, 5, 0, 1, -1, 2, -2, 3, -3] * 2
+                  + [0] * 16 + [i / 128 for i in range(16)])
+        activations = torch.tensor([values, [0] * 64], device="cuda", dtype=torch.bfloat16)
+        rounded = torch.empty_like(activations, dtype=torch.float16 if nv else torch.bfloat16)
+        maxima = torch.empty(2, device="cuda", dtype=torch.float32)
+        _quantize_rows[(2,)](activations, rounded, maxima, 64, 64, nv, enable_fp_fusion=False)
+        expected = [activation(row, fmt)[0] for row in activations.tolist()]
+        observed = rounded.tolist()
+        rows.append({"case": fmt, "stage": "plugin_activation", "expected": expected,
+                     "observed": observed, "tolerance": 0, "reference_id": "scalar-rne-v1",
+                     "verdict": "pass" if observed == expected else "failed"})
     save_rows(output / "accuracy.jsonl", rows)
     return {"verdict": "pass" if all(row["verdict"] == "pass" for row in rows) else "failed",
             "coverage": "plugin resolution and signed unit NVFP4/MXFP8 projections"}
@@ -146,6 +181,7 @@ def components(torch, trial, output):
     evidence.append({"stage": "routing", "case": "full-width-with-ties",
                      "reference_id": "scalar stable routing ordering", "expected": expected,
                      "observed": actual, "verdict": "pass" if expected == actual else "failed"})
+    evidence.extend(layer_fixture(torch, trial))
     if not trial["screen"]:
         grouped_check, grouped_measure = grouped_screen(torch, trial)
         evidence.append(grouped_check)
@@ -236,3 +272,100 @@ def projection(torch, trial, output):
          "samples_ms": timed(torch, fn), "verdict": verdict}
         for name, fn in (("torch_fp32_gemv_from_bf16", baseline), ("triton_bf16_matvec", candidate))])
     return {"verdict": verdict, "coverage": "synthetic projection only"}
+
+
+def layer_fixture(torch, trial):
+    """Synthetic narrow expert arithmetic with the full router width, including ties."""
+    shape = trial["shape"]
+    ergo = bool(shape["shared_intermediate"])
+    from .models import models
+    config = models()[trial["model"]]["config"]
+    config = config.get("text_config", config)
+    factor = config["moe_routed_scaling_factor"] if ergo else config["route_scale"]
+    k = shape["topk"]
+    width = shape["experts"]
+    logits = [float(i % 7 - 3) for i in range(width)]
+    bias = [1.0 if i in (width // 2 - 1, width // 2) else 0.0 for i in range(width)]
+    ids, weights = route(logits, bias, k, factor, ergo=ergo)
+    def tensor(values):
+        return torch.tensor(values, dtype=torch.float64, device="cuda")
+    probs = tensor(logits).sigmoid()
+    picks = torch.argsort(probs + tensor(bias), descending=True, stable=True)[:k]
+    gamma = probs[picks] / probs[picks].sum() * factor
+    x = [2., -1.]
+    up = [[1., 2.], [1., -1.]] if ergo else [[1., 0.], [1., 2.], [0., 1.], [1., -1.]]
+    down = [[1., -1.], [1., 2.]]
+    caps = (config.get("mlp_gate_softcap", 0), config.get("mlp_up_softcap", 0))
+    def run(index, weight):
+        # Different expert scales make a swapped route observable.
+        norm = [1.0 + index / width, 0.5] if ergo else None
+        expected = expert(x, up, down, norm=norm, gamma=weight, caps=caps)
+        a = tensor(up) @ tensor(x)
+        if ergo:
+            act = a.relu().square()
+        else:
+            g, u = a[::2], a[1::2]
+            gate = caps[0] * (g / caps[0]).tanh() if caps[0] else g
+            value = caps[1] * (u / caps[1]).tanh() if caps[1] else u
+            act = gate * g.sigmoid() * value * weight
+        result = tensor(down) @ act
+        if ergo:
+            result = result * torch.rsqrt(result.square().mean() + 1e-12) * tensor(norm) * weight
+        return expected, {"up": a, "activation": act, "down": result}
+    pairs = [run(i, w) for i, w in zip(ids, weights)]
+    shared = run(0, 1.0) if ergo else None
+    target = combine([a["down"] for a, _ in pairs], shared[0]["down"] if shared else None)
+    actual = torch.stack([b["down"] for _, b in pairs]).sum(0)
+    if shared:
+        actual += shared[1]["down"]
+    checks = [("selected_ids", ids, picks.tolist()), ("weights", weights, gamma.tolist())]
+    for name in ("up", "activation", "down"):
+        checks.append((name, [v for a, _ in pairs for v in a[name]],
+                       torch.cat([b[name] for _, b in pairs]).tolist()))
+    if shared:
+        checks.append(("shared", shared[0]["down"], shared[1]["down"].tolist()))
+    checks.append(("combine", target, actual.tolist()))
+    for stage, ref, output in checks:
+        errors = error_metrics(ref, output)
+        tol = 0 if stage == "selected_ids" else 1e-11
+        yield {"stage": stage, "case": "synthetic-fp64-stage", "expected": ref, "observed": output,
+               "tolerance": tol, "reference_id": "scalar-stage-v1", "errors": errors,
+               "verdict": "pass" if errors.get("max_abs", math.inf) <= tol else "failed"}
+
+
+def official_components(torch, trial, output):
+    from .sample_checks import prefixes
+    from .triton_ops import packed_matvec
+    metrics, checks = [], []
+    for row in prefixes("/samples", trial["sample_cap_bytes"], include_data=True):
+        if row["model"] != trial["model"] or row["format"] != trial["format"]:
+            continue
+        n, k, fmt = row["rows"], row["columns"], row["format"]
+        raw = torch.tensor(list(row.pop("packed")), device="cuda", dtype=torch.uint8)
+        scales = torch.tensor(list(row.pop("scales")), device="cuda", dtype=torch.uint8)
+        weights = row.pop("weights")
+        # One-hot probes on each side of a scale boundary avoid reduction error.
+        group = 16 if fmt == "nvfp4" else 32
+        positions = [0, group - 1, group, k - 1]
+        x = torch.zeros((len(positions), k), device="cuda", dtype=torch.bfloat16)
+        x[list(range(len(positions))), positions] = 1
+        out = torch.empty((len(positions), n), device="cuda", dtype=torch.float32)
+        def run():
+            packed_matvec[(n, len(positions))](x, raw, scales, out, k, n, 1, group, fmt, row["outer"],
+                                               256, num_warps=4)
+            return out
+        expected = [bf16(w[j]) for j in positions for w in weights]
+        errors = error_metrics(expected, run().flatten().tolist())
+        good = errors.get("max_abs", math.inf) == 0
+        checks.append({"stage": "prefix_projection", "case": row["tensor"], "source": row,
+                       "observed": errors, "positions": positions, "tolerance": 0,
+                       "reference_id": "scalar-bf16-one-hot-v1", "verdict": "pass" if good else "failed"})
+        if good:
+            samples = timed(torch, run)
+            metrics.append({"operation": row["tensor"], "implementation": "triton_packed_matvec",
+                            "n": n, "k": k, "tokens": len(positions), "latency_ms": statistics.median(samples),
+                            "samples_ms": samples, "verdict": "diagnostic"})
+        save_rows(output / "accuracy.jsonl", checks)
+        save_rows(output / "components.jsonl", metrics)
+    return {"verdict": "provisional" if len(checks) == len(metrics) == 2 else "failed",
+            "coverage": "official expert 0 prefix only, one-hot BF16 probes"}

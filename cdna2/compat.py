@@ -9,15 +9,27 @@ from functools import cache
 from importlib import metadata
 from pathlib import Path
 
+from .io import digest, sha
 from .models import git_blob_id, models
 from .plugin import ARCHITECTURES
 from .precision import expert_formats
-from .runtime import runtime, site_hash
+from .runtime import runtime, verified_site
 from .serve import serve_command
 
 
-def check_source(upstream, site):
-    site_hash(site)
+def check_release(upstream):
+    lock = runtime()
+    tree = {p.relative_to(upstream).as_posix(): sha(p) for p in (upstream / "vllm").rglob("*.py")}
+    if digest(tree) != lock["vllm_python_sha256"]:
+        raise ValueError(f"Expected exact vLLM {lock['vllm']} Python sources at {lock['vllm_commit']}. "
+                         "Use --drift only to inspect a different release.")
+    print(f"Verified {len(tree)} Python files for vLLM {lock['vllm']} ({lock['vllm_commit']}).")
+
+
+def check_source(upstream, site, *, drift=False):
+    if not drift:
+        check_release(upstream)
+    verified_site(site)
     plugins = [ep.value for dist in metadata.distributions(path=[str(site)])
                for ep in dist.entry_points if ep.group == "vllm.general_plugins" and ep.name == "cdna2"]
     if plugins != ["cdna2.plugin:register"]:
@@ -49,6 +61,10 @@ def check_source(upstream, site):
             errors.append(f"Review {module}.{symbol}")
 
     required = {
+        "vllm.v1.worker.gpu.model_runner": ("batch_desc.cg_mode == CUDAGraphMode.FULL", "run_fullgraph(batch_desc)"),
+        "vllm.v1.worker.gpu.cudagraph_utils": ("runtime_mode=str(batch_desc.cg_mode)",),
+        "vllm.entrypoints.common.cli_args": ("def make_arg_parser(", "def validate_parsed_serve_args("),
+        "vllm.config.model": ("quantization_methods + overrides", "method.override_quantization_method("),
         "vllm.plugins": ("vllm.general_plugins", "def load_general_plugins("),
         "vllm.v1.worker.worker_base": ("load_general_plugins()",),
         "vllm.model_executor.models.registry": ("def register_model(", "def resolve_model_cls("),
@@ -66,8 +82,8 @@ def check_source(upstream, site):
             if marker not in source(module):
                 errors.append(f"Review {module} for {marker}")
     flags = source("vllm.engine.arg_utils") + source("vllm.entrypoints.common.cli_args")
-    for mode in ("eager", "graph"):
-        for flag in serve_command({"runtime": "plugin", "mode": mode}):
+    for mode, cache_enabled in (("eager", False), ("eager", True), ("graph", False)):
+        for flag in serve_command({"runtime": "plugin", "mode": mode, "prefix_cache": cache_enabled}):
             if flag.startswith("--"):
                 name = flag.replace("--no-enable-", "--enable-").replace("--disable-extensible-", "--enable-extensible-")
                 if name not in flags and name[2:].replace("-", "_") not in flags:
@@ -109,10 +125,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("upstream", type=Path)
     parser.add_argument("--site", type=Path, default=Path("staging/plugin/site"))
+    parser.add_argument("--drift", action="store_true", help="Inspect an unpinned release without certifying it")
     parser.add_argument("--registry", action="store_true")
     parser.add_argument("--metadata", action="store_true")
     args = parser.parse_args()
-    check_source(args.upstream, args.site)
+    check_source(args.upstream, args.site, drift=args.drift)
     if args.registry:
         check_digest()
     if args.metadata:

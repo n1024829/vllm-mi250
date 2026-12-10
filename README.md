@@ -28,9 +28,9 @@ On a Linux Docker host, [stage the official image and Mini checkpoint](READINESS
 
 | Check | Result |
 |---|---|
-| CPU tests | 23 passed on Windows and Ubuntu WSL |
-| Plugin packaging | Two independent builds produced identical wheels |
-| vLLM 0.35.0 | Verified the ROCm image digest and statically checked 57 imported names, plugin hooks and serving options |
+| CPU tests | 59 passed on each of Windows and Ubuntu WSL. See the [clean preflight and recovery checks](READINESS.md#available-cpu-commands) |
+| Plugin packaging | Two matching offline builds per OS. The Python and data files matched across toolchains. WSL loaded the inactive plugin |
+| vLLM 0.35.0 | Verified the ROCm image digest and checked 3,745 source files and 62 imported names, plugin hooks and serving options |
 | Checkpoint metadata | Verified the precision layouts for Mini, Small and Small-MXFP8 |
 | GPU execution | Pending worker registration, kernel checks, accuracy, batch isolation and timing |
 
@@ -61,7 +61,7 @@ The [0.35.0 model registry](https://github.com/vllm-project/vllm/blob/v0.35.0/vl
 | ROCm, CDNA 2, looped Mini and rounded division | [Staging](cdna2/stage.py) verifies four GitLab diffs (0002, 0003, 0004 and 0016) and reconstructs only the AMD model files in an empty scratch tree. Both models share those kernels. No engine, scheduler, registry or platform hunks are applied | Compare native support against the same mixed-format, loop and isolation fixtures before switching |
 | Interface differences | The isolated backend imports stock configs and processing, uses [the cache adapter](cdna2/cache.py), drops an obsolete encoder padding callback and reads [the publisher sidecar](cdna2/quant.py) | Review these boundaries on upgrades. Document a minimal upstream patch only if a required hook is missing |
 | VMM and RCCL workarounds | Disable extensible KV by CLI for this campaign. No global driver or P2P patch. Validate TP2 on the actual interconnect | Recheck the driver before enabling extensible KV |
-| Original patched image | Optional frozen regression control only. Setting `inkling_image_id` appends its own gates and timings. Legacy results stay separate | Keep for reproducibility while investigating discrepancies |
+| Original patched image | Optional frozen regression control only. Setting `inkling_image_id` in `scope=full` appends its own gates and timings. Legacy results stay separate | Keep for reproducibility while investigating discrepancies |
 
 **Upgrade procedure.** Change the release, ROCm version and image digest together in the lock. Build a fresh plugin directory. Run the [compatibility workflow](.github/workflows/compatibility.yml) or its [local equivalent](READINESS.md). The weekly job checks the latest release for API changes without promoting it. Before promotion, reproduce plugin dispatch, signed projection checks and real Mini isolation on gfx90a. Review newly available upstream AMD implementations first. Do not carry forward a workaround that passes the same tests without it.
 
@@ -109,6 +109,8 @@ If an implementation changes the activation quantisation, label it an alternativ
 - [ ] A1–A8 evidence distinguishes passed, untested and blocked tasks. If Mini is unavailable, retain Small and Ergo component tests. If a sample is unavailable, mark its real-weight test blocked and run the synthetic equivalent.
 
 ## Phase B — on the rented MI210 server
+
+Start with the [first-session procedure](READINESS.md#launch-on-the-authorised-rental). The template selects `scope=first`. It screens seven synthetic model/format combinations, runs eager TP1 twice, then checks the optional real prefixes. A recorded isolation failure unlocks two plugin diagnostics. Use a new plan with `scope=full` for boundary and mixed lengths, graph and cache experiments, broader components, trace or TP2. Keep the first screen provisional.
 
 The following **four-hour example** is a scheduling proposal, not a spending authorisation. Use the actual remaining time. Reserve the last 10% or 15 minutes, whichever is greater, for export. Cap the reserve at the time remaining. Never schedule a job whose estimated duration plus cleanup would exceed the working deadline.
 

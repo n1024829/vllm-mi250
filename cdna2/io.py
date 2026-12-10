@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -34,6 +35,17 @@ def rows(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
+def retry_sharing_violation(operation, *args):
+    """An open status reader can briefly deny rename/delete on Windows."""
+    for attempt in range(6):
+        try:
+            return operation(*args)
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or attempt == 5:
+                raise
+            time.sleep(.01 * (attempt + 1))
+
+
 def atomic(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +55,7 @@ def atomic(path, text):
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        retry_sharing_violation(os.replace, tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)
 

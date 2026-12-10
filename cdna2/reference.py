@@ -22,7 +22,7 @@ def e8m0(code):
 
 
 def unpack(data, length):
-    if len(data) != ceil(length / 2):
+    if length < 0 or len(data) != ceil(length / 2) or (length % 2 and data[-1] & 0xf0):
         raise ValueError("Incorrect FP4 row size")
     return [(data[i // 2] >> (4 * (i % 2))) & 15 for i in range(length)]
 
@@ -45,7 +45,7 @@ def decode(packed, scales, *, n, k, fmt, row_block=1, outer=1.0):
         raise ValueError("Incorrect packed matrix size")
     if len(scales) != ceil(n / row_block) * scale_stride:
         raise ValueError("Incorrect number of block scales")
-    if not isfinite(outer) or outer <= 0:
+    if not isfinite(outer) or outer <= 0 or (fmt != "nvfp4" and outer != 1.0):
         raise ValueError("Invalid outer scale")
     scale_decode = e4m3fn if fmt == "nvfp4" else e8m0
     value_decode = e4m3fn if fmt == "mxfp8" else e2m1

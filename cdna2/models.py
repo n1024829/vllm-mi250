@@ -1,7 +1,7 @@
 import hashlib
 from pathlib import Path
 
-from .io import read, sha
+from .io import digest, read, sha
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(__file__).resolve().parent / "data"
@@ -44,3 +44,17 @@ def checkpoint_check(directory, hash_weights=False):
             if git_blob_id(target.read_bytes()) != entry["git_blob"]:
                 missing.append(name + " (Git blob mismatch)")
     return missing
+
+
+def checkpoint_identity(directory):
+    """Detect changes to a snapshot after its full planning-time hash check."""
+    root = Path(directory)
+    entries = {}
+    for item in models()[MINI]["files"]:
+        name = item["name"]
+        if name.startswith(".") or name == "mtp.safetensors" or name.endswith((".md", ".png", ".jpg")):
+            continue
+        path = root / name
+        stat = path.stat()
+        entries[name] = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+    return digest(entries)
