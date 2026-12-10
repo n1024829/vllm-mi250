@@ -255,7 +255,9 @@ def analyse(run):
                                "coverage": item["coverage"], "evidence": item["evidence"]})
         for metric in item["components"]:
             changes.append({"model": trial["model"], "revision": trial["revision"], "format": trial["format"],
-                            "evidence": item["evidence"], "fixture": trial["fixture_kind"], **metric})
+                            "trial": trial["id"], "kind": trial["kind"], "scope": trial["scope"],
+                            "runtime": trial["runtime"], "evidence": item["evidence"],
+                            "fixture": trial["fixture_kind"], **metric})
     csv_file(report / "trials.csv", rows_for_table)
     csv_file(report / "comparisons.csv", comparisons, ("model", "candidate", "baseline", "eligible", "reason"))
     csv_file(report / "components.csv", changes, ("model", "revision", "format", "fixture", "operation", "latency_ms", "verdict"))
@@ -292,9 +294,12 @@ def analyse(run):
     curves = [{"model": item["trial"]["model"], "runtime": item["trial"].get("runtime"),
                "run": item["trial"].get("candidate"),
                "verdict": item["verdict"], **cell} for item in entries for cell in item["metrics"]]
-    drift = [{"run": item["trial"].get("candidate"), "runtime": item["trial"].get("runtime"),
+    drift = [{"run": item["trial"].get("candidate", item["trial"]["kind"]),
+              "model": item["trial"]["model"], "format": item["trial"]["format"],
+              "trial": item["trial"]["id"], "runtime": item["trial"].get("runtime"),
               "stage": row["stage"], "case": row["case"],
-              "verdict": row["verdict"], "max_difference": row.get("max_difference"),
+              "verdict": row["verdict"], "max_difference": row.get("max_difference",
+                  row["observed"].get("max_abs") if isinstance(row.get("observed"), dict) else None),
               "mean_nll_delta": row.get("mean_nll_delta")} for item in entries for row in item["accuracy"]]
     samples_path = run / "official-prefix-checks.json"
     samples = read(samples_path) if samples_path.exists() else []

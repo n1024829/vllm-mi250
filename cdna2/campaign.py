@@ -282,6 +282,8 @@ def available(trial, config, simulated, run):
         probe = completed(run, next(t for t in jobs if t["kind"] == "plugin"))
         if not probe or probe[1]["verdict"] != "pass":
             return "blocked", "Plugin registration and kernel smoke must pass before Mini"
+        if trial["kind"] == "experts":
+            return None  # Packed Small projections do not load the Mini checkpoint.
         if trial.get("mode") != "eager" or trial.get("prefix_cache") or trial["tp"] != 1:
             eager = next(t for t in jobs if t["runtime"] == "plugin" and t.get("mode") == "eager"
                          and t["tp"] == 1)

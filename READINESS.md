@@ -1,25 +1,25 @@
 # MI210 readiness and first run
 
-**CPU preparation is ready to reproduce. Linux image staging and MI210 execution are unverified. Production serving remains blocked.** No hardware was rented, no image or complete checkpoint was downloaded and no changes were published.
+**CPU preparation is ready to reproduce. Linux image staging and MI210 execution are unverified. Production serving remains blocked.** No hardware was rented, no image or complete checkpoint was downloaded.
 
 ## What the preparation produced
 
 | Task | Verified evidence | Gate still open |
 |---|---|---|
-| A1 | [Model lock](cdna2/data/models.lock.json), [headers](cdna2/data/headers.lock.json), five pinned sample groups, ten decoded projection prefixes. Registry and all three Inkling precision sidecars verified | Stage the authorised Mini snapshot and hash every required file |
+| A1 | [Model lock](cdna2/data/models.lock.json), [headers](cdna2/data/headers.lock.json), five pinned sample groups and 240 complete projection rows across ten matrices. Registry and all three Inkling precision sidecars verified | Stage the authorised Mini snapshot and hash every required file |
 | A2 | Two matching builds per toolchain, 20 allowed generated AMD files, one entry point. Stock v0.35.0 commit `4cc0dd4cb95e7cbe783e2532778520cfda95b914` matches the archive and 3,745-file Python source fingerprint. Static check covered 62 imported names and the serving options | Import and parse in the locked Linux image. The legacy control is optional |
 | A3 | WSL loaded the inactive entry point. CPU tests reject non-gfx90a activation, incorrect recipes, invalid cache owners and missing ranks | Resolve both architectures and the selected quantiser under ROCm. Confirm 24 layers and 48 separate KV and convolution visits on Mini |
 | A4 | Exact packing, scales, activation rounding, routing, shard ownership, loop sequence, shared expert and independent logit scoring fixtures | Authorise and verify independent full-model evidence, calibrated numerical envelopes and free-running continuations |
 | A5 | HTTP token accounting, failure replay and fresh-engine orchestration tested with fixtures. Separate in-process and slot diagnostics prepared | Test live co-batching, cache hits, graph replay, eager metadata and production shapes |
 | A6 | Synthetic projections and routing, official prefix probes, grouped and single-row candidates and per-format reporting | Compile and profile on gfx90a. Kernel changes and Petit comparisons depend on measured bottlenecks and supported shapes |
 | A7 | Deadline checks, locks, killed supervisor, failed transfer, retries, offline reconstruction and checksums exercised | Check the target mount, physical device allocation, runtime and provider stop |
-| A8 | Windows and Ubuntu WSL CPU suites and both simulated device counts. The [published workflow](https://github.com/n1024829/vllm-mi250/actions/runs/48650942192) passed at `9cc9d16`. Local edits have no hosted result | Rehearse the handoff on the authorised Linux host |
+| A8 | Windows and Ubuntu WSL CPU suites and both simulated device counts. Check the [hosted run](https://github.com/n1024829/vllm-mi250/actions/workflows/compatibility.yml) for the exact commit | Rehearse the handoff on the authorised Linux host |
 
 WSL exposes an RX 9070 (`gfx1201`) through `/dev/dxg`. It has ROCm tools, with no Docker, Podman, `/dev/kfd`, `/dev/dri`, vLLM, PyTorch or Triton in the inspected environment. This excludes live CDNA 2 testing. No architecture gate was relaxed. MI250 requires separate topology, communication, memory, isolation and performance measurements.
 
 ## Available CPU commands
 
-Use Python 3.10+ and a fresh output path. Windows preparation used `& "$env:USERPROFILE\.venv\Scripts\python.exe"` and Ubuntu used `python3`, both 3.14.4. The controller, tests and offline reports use the standard library. The clean 59-test suite passed on each OS. All five shell scripts passed syntax checks. Both OS rehearsals rebuilt all ten report files byte-for-byte and verified 97 and 103 checksummed members for one and two simulated devices.
+Use Python 3.10+ and a fresh output path. Windows preparation used `& "$env:USERPROFILE\.venv\Scripts\python.exe"` and Ubuntu used `python3`, both 3.14.4. The controller, tests and offline reports use the standard library. The clean 70-test suite passed on each OS. All five shell scripts passed syntax checks. Both OS rehearsals rebuilt all ten report files byte-for-byte and verified 97 and 103 checksummed members for one and two simulated devices.
 
 ~~~sh
 python -m unittest discover -s tests -v
@@ -32,7 +32,47 @@ for script in scripts/*.sh; do bash -n "$script"; done
 
 The rehearsal plans and runs both simulated queues, resumes, analyses, exports, verifies the sidecar and all ZIP members and rebuilds each report from the redacted archive. Expect two deliberate failures, an OOM, a crash, a timeout, one successful retry, a missing model and unsupported capabilities. The faster contaminated and drifting profiles must lose. All simulated rates are fictitious.
 
-The official pack reserved 4,240,848 bytes including headers, of which 2,106,888 bytes are tensor prefixes. Its canonical manifest digest and each content hash are checked. A 4 MiB cap is insufficient. With explicit transfer room only, use `python -m cdna2 prepare --cap-bytes 5242880 --output staging/official-prefixes`. A rejected or missing pack blocks only its real-prefix trials. The stored rows represent part of expert zero, never full-model inference.
+The official pack reserved 4,240,848 bytes including headers, of which 2,106,888 bytes are tensor prefixes. Its canonical manifest digest and each content hash are checked. A 4 MiB cap is insufficient. With explicit transfer room only, use `python -m cdna2 prepare --cap-bytes 5242880 --output staging/official-prefixes`. A rejected or missing pack blocks only its real-prefix trials. The packed projection rows come from expert zero.
+
+## Small and Ergo before rental
+
+Run these offline checks from the repository root. A staged pack is needed only for the separate `prepare --verify-samples` command above. The CPU matrix emits JSON Lines with one digest per case. It covers the five model/format profiles with 1, 2, 4 and 16 tokens.
+
+~~~sh
+python -m cdna2.expert_fixture
+python -m cdna2.expert_plan ranges
+python -m cdna2.expert_plan residency --gpus 1 --host-gib 512 --bandwidth-gbs 24 --hit-rate 0
+python -m cdna2.expert_plan residency --gpus 2 --host-gib 512 --bandwidth-gbs 24 --hit-rate 0
+~~~
+
+| Official source | Complete up or gate/up rows | Complete down rows | Router coverage |
+|---|---:|---:|---|
+| Small layer 0 NVFP4 | 28 | 56 | 7 of 384 expert rows |
+| Small layer 40 MXFP8 | 14 | 28 | 7 of 384 expert rows |
+| Small-MXFP8 layer 0 | 14 | 28 | 7 of 384 expert rows |
+| Ergo layer 1 MXFP4 | 16 | 32 | 128 input coordinates across all 256 experts |
+| Ergo-mxfp8 layer 1 | 8 | 16 | 128 input coordinates across all 256 experts |
+
+The [probe lock](cdna2/data/probes.lock.json) records regression fingerprints for all complete projection rows, all five bias vectors and the available router rows. Ergo additionally uses four rows from each shared projection, two routed RMS scale vectors and one shared RMS scale vector per release. Small has fewer than eight complete router rows. Only a zero-input bias check can select among all 384 experts with this sample. Ergo uses a sparse input with the unsampled coordinates set to zero. See [the test details](TESTING.md#grouped-expert-diagnostics).
+
+### Additional samples
+
+`ranges` prints an offline plan. The optional expanded sample uses **81 exact byte ranges totalling 28,183,064 bytes**. It includes complete routers, matched rows and scales for experts 191/192 or 127/128 on opposite sides of a two-way shard boundary, and applicable shared and normalisation data. Each request is at most 1 MiB. The existing pack remains separate. No campaign downloads the expanded pack.
+
+Only with an approved transfer allowance, use `python -m cdna2.expert_plan fetch staging/expanded --cap-bytes 28183064`. Reserve the entire allowance before launch. Save the printed receipt hash independently, then run `python -m cdna2.expert_plan verify staging/expanded --receipt-sha256 HASH`. The receipt detects changes after acquisition. It does not independently authenticate the initial download. A failed attempt leaves a reservation in the new directory. Account for that reservation before authorising another attempt. The acquisition path has been exercised with mocked byte ranges only.
+
+### Offload feasibility
+
+The following model assumes 64 GiB HBM per device with 8 GiB reserved on each, perfectly balanced shards, fixed weights resident, no expert cache hits, and 24 GB/s aggregate host-to-device throughput. It estimates one decode token at batch size one. File sizes are a proxy for packed memory. Offloaded bytes are a lower bound on host storage, before CPU buffers, additional runtime copies or allocator overhead.
+
+| Release | Packed GiB | Minimum offloaded GiB, 1 GPU | Minimum offloaded GiB, 2 GPUs | Expert GB per token | Transfer alone, ms |
+|---|---:|---:|---:|---:|---:|
+| Small mixed | 366.5 | 310.5 | 254.5 | 7.84 | 326.5 |
+| Small-MXFP8 | 580.0 | 524.0 | 468.0 | 12.61 | 525.5 |
+| Ergo MXFP4 | 583.1 | 527.1 | 471.1 | 17.98 | 749.4 |
+| Ergo-mxfp8 | 1,087.1 | 1,031.1 | 975.1 | 34.90 | 1,454.0 |
+
+Replace the assumptions with measured host bandwidth and cache reuse before considering an offload experiment. The capacity fraction estimates storage room only. It does not predict cache hits. None of the four releases fits fully in one or two MI210s. Keep the first session component-only for these models.
 
 ## Stage the Linux runtime before a paid run
 
@@ -52,10 +92,10 @@ Compare `wheel_sha256` and `site_hash` in both build manifests. Keep the wheel, 
 
 | Local build | Wheel SHA-256 |
 |---|---|
-| Ubuntu WSL, setuptools 78.1.1, `staging/preflight-ubuntu-wheel/` | `a8879deec4aa624f52bfc57417a68fdef10770ccb04f36514d5bad4d4e4b8b57` |
-| Windows, setuptools 84.2.1, `staging/preflight-verified/` | `c1bed54dde8b86b7b7db2c221f7c8a3c28be969dca79f97841e227695b3c6a76` |
+| Ubuntu WSL, setuptools 78.1.1, `staging/expert-final-linux/` | `38b58d61547f6ccbbea61721182b1f4c5800f0d0ab9a9de7618fff0b002d9b6e` |
+| Windows, setuptools 84.2.1, `staging/expert-final-wheel/` | `822362ea609d1afdfc8ca5076121ea640a46b8edb6f56b5c13775a705e6a0723` |
 
-Each build reproduced on its own toolchain. All Python files, data and entry points matched across platforms. Only the packaging files `METADATA`, `WHEEL` and `RECORD` differed. Use the Ubuntu build for the Linux handoff. Local evidence lives in `runs/preflight/handoff.json` and the resumable checklist in `runs/preflight-progress.md`.
+Each build reproduced on its own toolchain. All Python files, data and entry points matched across platforms. Only the packaging files `METADATA`, `WHEEL` and `RECORD` differed. Use the Ubuntu build for the Linux handoff. Local evidence lives in `runs/preflight/expert-handoff.json` and the resumable checklist in `runs/preflight-progress.md`.
 
 The four diff inputs reconstruct the base AMD files (0002), gfx90a code (0003), Mini loop (0004) and FP32 division rounding (0016). Dropping 0016 changes tie-sensitive activation arithmetic. Keep it until exact activation equivalence is demonstrated. No installed vLLM files, scheduler, registry, KV platform or RCCL sources are patched. DSpark and the old quantisation module are omitted. See the [removal criteria](README.md#runtime-and-patch-policy).
 
@@ -113,4 +153,4 @@ Set `reference_scores` to the absolute reviewed file and `reference_sha256` to t
 
 ## Promotion conditions
 
-Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The trace summary includes startup and warm-up and classifies kernel names heuristically. It cannot establish isolated decode shares. Optimise only after a separate steady-state measurement.
+Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. Five grouped expert trials in full scope each budget 300 seconds plus cleanup. These add at most 27 minutes 30 seconds to the normal work queue. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The trace summary includes startup and warm-up and classifies kernel names heuristically. It cannot establish isolated decode shares. Optimise only after a separate steady-state measurement.

@@ -28,11 +28,13 @@ On a Linux Docker host, [stage the official image and Mini checkpoint](READINESS
 
 | Check | Result |
 |---|---|
-| CPU tests | 59 passed on each of Windows and Ubuntu WSL. See the [clean preflight and recovery checks](READINESS.md#available-cpu-commands) |
+| CPU tests | 70 passed on each of Windows and Ubuntu WSL. See the [clean preflight and recovery checks](READINESS.md#available-cpu-commands) |
 | Plugin packaging | Two matching offline builds per OS. The Python and data files matched across toolchains. WSL loaded the inactive plugin |
 | vLLM 0.35.0 | Verified the ROCm image digest and checked 3,745 source files and 62 imported names, plugin hooks and serving options |
 | Checkpoint metadata | Verified the precision layouts for Mini, Small and Small-MXFP8 |
 | GPU execution | Pending worker registration, kernel checks, accuracy, batch isolation and timing |
+
+The [Small and Ergo checks](READINESS.md#small-and-ergo-before-rental) cover 240 real projection rows and 20 full-width synthetic CPU cases. Use `python -m cdna2.expert_fixture` for the CPU matrix and `python -m cdna2.expert_plan residency` for an offload estimate. These commands use no network or GPU.
 
 ## Scope and evidence
 
@@ -52,6 +54,8 @@ On a Linux Docker host, [stage the official image and Mini checkpoint](READINESS
 - For Small and Ergo, prepare bounded samples from official tensor ranges when permitted, plus deterministic fixtures using the published shapes. Run these even if Mini works. Report actual checkpoint samples and synthetic inputs separately. Assess host offload costs from available RAM and measured transfer rates before considering a later full-model campaign. No automatic full downloads or offload runs.
 
 ## Runtime and patch policy
+
+[Current upstream Ergo registration](https://github.com/vllm-project/vllm/blob/main/vllm/models/ergo/__init__.py) selects an NVIDIA implementation. The pinned v0.35.0 registry has no Ergo entry. Keep Ergo as standalone gfx90a component tests. The upgrade check flags new registration for review. Reuse the public model hook only after a compatible platform implementation passes the same layout, routing, normalisation and shared-branch tests.
 
 The [0.35.0 model registry](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/models/inkling2/__init__.py) resolves both Inkling 2 architectures to NVIDIA implementations. The [general plugin](cdna2/plugin.py) registers lazy AMD models and a dedicated quantisation method through vLLM's extension APIs. The stock image runs device and component checks without the plugin. Mini runs on that same digest with the plugin enabled. No source changes to installed vLLM are required by this design.
 
@@ -110,7 +114,7 @@ If an implementation changes the activation quantisation, label it an alternativ
 
 ## Phase B — on the rented MI210 server
 
-Start with the [first-session procedure](READINESS.md#launch-on-the-authorised-rental). The template selects `scope=first`. It screens seven synthetic model/format combinations, runs eager TP1 twice, then checks the optional real prefixes. A recorded isolation failure unlocks two plugin diagnostics. Use a new plan with `scope=full` for boundary and mixed lengths, graph and cache experiments, broader components, trace or TP2. Keep the first screen provisional.
+Start with the [first-session procedure](READINESS.md#launch-on-the-authorised-rental). The template selects `scope=first`. It screens seven synthetic model/format combinations, runs eager TP1 twice, then checks the optional real prefixes. A recorded isolation failure unlocks two plugin diagnostics. Use a new plan with `scope=full` for boundary and mixed lengths, graph and cache experiments, broader components, the five grouped expert trials, trace or TP2. Keep the first screen provisional.
 
 The following **four-hour example** is a scheduling proposal, not a spending authorisation. Use the actual remaining time. Reserve the last 10% or 15 minutes, whichever is greater, for export. Cap the reserve at the time remaining. Never schedule a job whose estimated duration plus cleanup would exceed the working deadline.
 

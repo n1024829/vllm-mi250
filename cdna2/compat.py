@@ -74,6 +74,8 @@ def check_source(upstream, site, *, drift=False):
         "vllm.v1.core.single_type_kv_cache_manager": ("def layer_config(",),
         "vllm.models.inkling2.configs": ("def layer_visit_ids(", "def check_loop_options("),
         "vllm.models.inkling.amd.sconv_swa_attn": ("class InklingConvState", "class InklingSconvMetadata"),
+        "vllm.model_executor.layers.fused_moe.moe_align_block_size": (
+            "def moe_align_block_size(", "ignore_invalid_experts", "pad_sorted_ids"),
         "vllm.platforms.rocm": ("def on_gfx90a(",),
         "vllm.entrypoints.openai.completion.protocol": ("prompt_logprobs", "return_token_ids"),
     }
@@ -90,6 +92,8 @@ def check_source(upstream, site, *, drift=False):
                     errors.append(f"Review CLI option {flag}")
     if (upstream / "vllm/models/inkling2/amd").is_dir():
         print("Review upstream AMD Inkling support. Retire plugin components after matching gfx90a tests.")
+    if "ErgoForCausalLM" in source("vllm.model_executor.models.registry"):
+        print("Ergo is registered upstream. Check its platform dispatch and expert formats before reuse.")
     if errors:
         raise ValueError("\n".join(sorted(set(errors))))
     print(f"Static check passed for {len(imports)} vLLM imports, plugin metadata, API markers and serve flags.")

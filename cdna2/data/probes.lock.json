@@ -1,0 +1,316 @@
+{
+  "Amazon-FMR/Ergo-mxfp8/layers.1.feed_forward.down_proj": {
+    "dot_sha256": "59f3e4ab715b1e7aa9d069d8f55a6730a1918c19b043e0e06e3ffad9535e9095",
+    "rows": 16,
+    "support": {
+      "bias_entries": 256,
+      "expert_output_norm.scale": {
+        "rms_sha256": "d9c567bfcfef65376b0d2b305fa043ae5f97b78a9df3d175796b7adbba13dc6d",
+        "rows": 2
+      },
+      "router_columns": 256,
+      "router_dot_sha256": "e38bcc24244a5e8725c6eeec5b4d5072481b25b84e4a1f0bc751d360d2f7dd1f",
+      "router_rows": 128,
+      "router_tail_values": 0,
+      "shared_down_proj": {
+        "dot_sha256": "17bc7f860a0823d455fb8ddcdb413ae278e054402bba11c86881bdbec9ba8616",
+        "rows": 4
+      },
+      "shared_expert_output_norm.scale": {
+        "rms_sha256": "314c4b5ea58c114628a8f2bacf623b45dbecbb685436eb977766edf811f4c107",
+        "rows": 1
+      },
+      "shared_up_proj": {
+        "dot_sha256": "14d77102fcfda9e0b2b1bfa95d0bd1da85835fa859bc8e4ceff51440ed44e559",
+        "rows": 4
+      },
+      "sparse_input_topk": [
+        252,
+        231,
+        141,
+        160,
+        168,
+        56,
+        212,
+        237
+      ],
+      "zero_input_topk": [
+        141,
+        231,
+        56,
+        237,
+        189,
+        223,
+        135,
+        83
+      ]
+    }
+  },
+  "Amazon-FMR/Ergo-mxfp8/layers.1.feed_forward.up_proj": {
+    "dot_sha256": "e45971a0e7f2561ee721e5002fcdff776d7a5b80fa6e1ff10fe3d6fdee832494",
+    "rows": 8,
+    "support": {
+      "bias_entries": 256,
+      "expert_output_norm.scale": {
+        "rms_sha256": "d9c567bfcfef65376b0d2b305fa043ae5f97b78a9df3d175796b7adbba13dc6d",
+        "rows": 2
+      },
+      "router_columns": 256,
+      "router_dot_sha256": "e38bcc24244a5e8725c6eeec5b4d5072481b25b84e4a1f0bc751d360d2f7dd1f",
+      "router_rows": 128,
+      "router_tail_values": 0,
+      "shared_down_proj": {
+        "dot_sha256": "17bc7f860a0823d455fb8ddcdb413ae278e054402bba11c86881bdbec9ba8616",
+        "rows": 4
+      },
+      "shared_expert_output_norm.scale": {
+        "rms_sha256": "314c4b5ea58c114628a8f2bacf623b45dbecbb685436eb977766edf811f4c107",
+        "rows": 1
+      },
+      "shared_up_proj": {
+        "dot_sha256": "14d77102fcfda9e0b2b1bfa95d0bd1da85835fa859bc8e4ceff51440ed44e559",
+        "rows": 4
+      },
+      "sparse_input_topk": [
+        252,
+        231,
+        141,
+        160,
+        168,
+        56,
+        212,
+        237
+      ],
+      "zero_input_topk": [
+        141,
+        231,
+        56,
+        237,
+        189,
+        223,
+        135,
+        83
+      ]
+    }
+  },
+  "Amazon-FMR/Ergo/layers.1.feed_forward.down_proj": {
+    "dot_sha256": "c06466a7f79c3f2d8c47604a76945ff00311ea969d7e465e2c298cbe5a48651c",
+    "rows": 32,
+    "support": {
+      "bias_entries": 256,
+      "expert_output_norm.scale": {
+        "rms_sha256": "d9c567bfcfef65376b0d2b305fa043ae5f97b78a9df3d175796b7adbba13dc6d",
+        "rows": 2
+      },
+      "router_columns": 256,
+      "router_dot_sha256": "e38bcc24244a5e8725c6eeec5b4d5072481b25b84e4a1f0bc751d360d2f7dd1f",
+      "router_rows": 128,
+      "router_tail_values": 0,
+      "shared_down_proj": {
+        "dot_sha256": "17bc7f860a0823d455fb8ddcdb413ae278e054402bba11c86881bdbec9ba8616",
+        "rows": 4
+      },
+      "shared_expert_output_norm.scale": {
+        "rms_sha256": "314c4b5ea58c114628a8f2bacf623b45dbecbb685436eb977766edf811f4c107",
+        "rows": 1
+      },
+      "shared_up_proj": {
+        "dot_sha256": "14d77102fcfda9e0b2b1bfa95d0bd1da85835fa859bc8e4ceff51440ed44e559",
+        "rows": 4
+      },
+      "sparse_input_topk": [
+        252,
+        231,
+        141,
+        160,
+        168,
+        56,
+        212,
+        237
+      ],
+      "zero_input_topk": [
+        141,
+        231,
+        56,
+        237,
+        189,
+        223,
+        135,
+        83
+      ]
+    }
+  },
+  "Amazon-FMR/Ergo/layers.1.feed_forward.up_proj": {
+    "dot_sha256": "dfb5495891bbbc2b9c0a7e7258981ff54f6109f372b1ebc4cdf3e47ef8c537b8",
+    "rows": 16,
+    "support": {
+      "bias_entries": 256,
+      "expert_output_norm.scale": {
+        "rms_sha256": "d9c567bfcfef65376b0d2b305fa043ae5f97b78a9df3d175796b7adbba13dc6d",
+        "rows": 2
+      },
+      "router_columns": 256,
+      "router_dot_sha256": "e38bcc24244a5e8725c6eeec5b4d5072481b25b84e4a1f0bc751d360d2f7dd1f",
+      "router_rows": 128,
+      "router_tail_values": 0,
+      "shared_down_proj": {
+        "dot_sha256": "17bc7f860a0823d455fb8ddcdb413ae278e054402bba11c86881bdbec9ba8616",
+        "rows": 4
+      },
+      "shared_expert_output_norm.scale": {
+        "rms_sha256": "314c4b5ea58c114628a8f2bacf623b45dbecbb685436eb977766edf811f4c107",
+        "rows": 1
+      },
+      "shared_up_proj": {
+        "dot_sha256": "14d77102fcfda9e0b2b1bfa95d0bd1da85835fa859bc8e4ceff51440ed44e559",
+        "rows": 4
+      },
+      "sparse_input_topk": [
+        252,
+        231,
+        141,
+        160,
+        168,
+        56,
+        212,
+        237
+      ],
+      "zero_input_topk": [
+        141,
+        231,
+        56,
+        237,
+        189,
+        223,
+        135,
+        83
+      ]
+    }
+  },
+  "thinkingmachines/Inkling-2-Small-MXFP8/model.llm.layers.0.mlp.experts.w13_weight": {
+    "dot_sha256": "489cc07d28a517c7bf33e031ca8fe03bced047abe22c479b5a90a5bb02f3b562",
+    "rows": 14,
+    "support": {
+      "bias_entries": 384,
+      "router_columns": 4608,
+      "router_dot_sha256": "7d252ddb14c7a5f4b61c4ffc85ebe1fd0d2b84c54d0d65536ac77fcde0d52e3a",
+      "router_rows": 7,
+      "router_tail_values": 512,
+      "zero_input_topk": [
+        172,
+        269,
+        30,
+        323,
+        365,
+        59,
+        115,
+        284
+      ]
+    }
+  },
+  "thinkingmachines/Inkling-2-Small-MXFP8/model.llm.layers.0.mlp.experts.w2_weight": {
+    "dot_sha256": "51992c3ed997b018686f930385f1a38ffab2d1734db9eb5dfa7f1ccc29b969fe",
+    "rows": 28,
+    "support": {
+      "bias_entries": 384,
+      "router_columns": 4608,
+      "router_dot_sha256": "7d252ddb14c7a5f4b61c4ffc85ebe1fd0d2b84c54d0d65536ac77fcde0d52e3a",
+      "router_rows": 7,
+      "router_tail_values": 512,
+      "zero_input_topk": [
+        172,
+        269,
+        30,
+        323,
+        365,
+        59,
+        115,
+        284
+      ]
+    }
+  },
+  "thinkingmachines/Inkling-2-Small/model.llm.layers.0.mlp.experts.w13_weight": {
+    "dot_sha256": "915f7e5c26bd9c2a24bd3f7b1b77003ab495fac308f3272918326bb109a7a8fb",
+    "rows": 28,
+    "support": {
+      "bias_entries": 384,
+      "router_columns": 4608,
+      "router_dot_sha256": "7d252ddb14c7a5f4b61c4ffc85ebe1fd0d2b84c54d0d65536ac77fcde0d52e3a",
+      "router_rows": 7,
+      "router_tail_values": 512,
+      "zero_input_topk": [
+        172,
+        269,
+        30,
+        323,
+        365,
+        59,
+        115,
+        284
+      ]
+    }
+  },
+  "thinkingmachines/Inkling-2-Small/model.llm.layers.0.mlp.experts.w2_weight": {
+    "dot_sha256": "87f4e1b0016403464c3a392b8568d1bc0cb27e09f8ff15a1cfff80cdcebd4c7f",
+    "rows": 56,
+    "support": {
+      "bias_entries": 384,
+      "router_columns": 4608,
+      "router_dot_sha256": "7d252ddb14c7a5f4b61c4ffc85ebe1fd0d2b84c54d0d65536ac77fcde0d52e3a",
+      "router_rows": 7,
+      "router_tail_values": 512,
+      "zero_input_topk": [
+        172,
+        269,
+        30,
+        323,
+        365,
+        59,
+        115,
+        284
+      ]
+    }
+  },
+  "thinkingmachines/Inkling-2-Small/model.llm.layers.40.mlp.experts.w13_weight": {
+    "dot_sha256": "1afe70c42947ba06f91ab5360845a76a5bf2b998147adf1c19cfec77d01912dc",
+    "rows": 14,
+    "support": {
+      "bias_entries": 384,
+      "router_columns": 4608,
+      "router_dot_sha256": "40fbdbeefb1fe69faecfc874c067ce3acca9bafc644b4009fcf02051eab3b3e9",
+      "router_rows": 7,
+      "router_tail_values": 512,
+      "zero_input_topk": [
+        221,
+        308,
+        213,
+        227,
+        240,
+        311,
+        71,
+        80
+      ]
+    }
+  },
+  "thinkingmachines/Inkling-2-Small/model.llm.layers.40.mlp.experts.w2_weight": {
+    "dot_sha256": "4a5b0cff75c0211afc0f1dd34eee6091f1e02fa01c5ec6e8d7ea73afdc9ffa0c",
+    "rows": 28,
+    "support": {
+      "bias_entries": 384,
+      "router_columns": 4608,
+      "router_dot_sha256": "40fbdbeefb1fe69faecfc874c067ce3acca9bafc644b4009fcf02051eab3b3e9",
+      "router_rows": 7,
+      "router_tail_values": 512,
+      "zero_input_topk": [
+        221,
+        308,
+        213,
+        227,
+        240,
+        311,
+        71,
+        80
+      ]
+    }
+  }
+}

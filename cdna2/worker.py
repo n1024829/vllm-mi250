@@ -70,7 +70,9 @@ def execute(trial, output):
     if kind in {"mini", "profile"}:
         from .serve import mini
         return mini(dict(trial, attempt=trial.get("attempt", output.name)), output, kind == "profile")
-    fn = {"prefix": components.official_components, "components": components.components, "projection": components.projection}[kind]
+    from .expert_gpu import screen
+    fn = {"prefix": components.official_components, "components": components.components,
+          "projection": components.projection, "experts": screen}[kind]
     torch.cuda.reset_peak_memory_stats()
     result = fn(torch, trial, output)
     result["peak_bytes"] = torch.cuda.max_memory_allocated()

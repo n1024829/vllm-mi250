@@ -27,7 +27,7 @@ def packed_dot(X, Packed, Scale, row, token, K: tl.constexpr,
         if FMT == "nvfp4":
             multiplier = decode_fp8(scale) * OUTER
         else:
-            multiplier = tl.exp2((scale - 127).to(tl.float32))
+            multiplier = tl.where(scale == 255, float("nan"), tl.exp2((scale - 127).to(tl.float32)))
         x = tl.load(X + token * K + k, k < K, other=0).to(tl.float32)
         acc += x * (weight * multiplier).to(tl.bfloat16).to(tl.float32)
     return tl.sum(acc, 0)
@@ -46,16 +46,43 @@ def packed_matvec(X, Packed, Scale, Y, K: tl.constexpr, N: tl.constexpr,
 @triton.jit
 def grouped_matvec(X, Packed, Scale, Routes, Y, K: tl.constexpr, N: tl.constexpr,
                    ACTIVE: tl.constexpr, ROW_GROUP: tl.constexpr, GROUP: tl.constexpr,
-                   FMT: tl.constexpr, BLOCK: tl.constexpr):
+                   FMT: tl.constexpr, BLOCK: tl.constexpr,
+                   SLOTTED: tl.constexpr = False, RELU2: tl.constexpr = False):
     row = tl.program_id(0)
     token = tl.program_id(1)
     slot = tl.program_id(2)
     expert = tl.load(Routes + token * ACTIVE + slot)
     row_bytes: tl.constexpr = K if FMT == "mxfp8" else tl.cdiv(K, 2)
     expert_scales: tl.constexpr = tl.cdiv(N, ROW_GROUP) * tl.cdiv(K, GROUP)
+    source = token * ACTIVE + slot if SLOTTED else token
     value = packed_dot(X, Packed + expert * N * row_bytes, Scale + expert * expert_scales,
-                       row, token, K, ROW_GROUP, GROUP, FMT, 1.0, BLOCK)
+                       row, source, K, ROW_GROUP, GROUP, FMT, 1.0, BLOCK)
+    if RELU2:
+        rectified = tl.maximum(value.to(tl.bfloat16).to(tl.float32), 0.)
+        value = rectified * rectified
     tl.store(Y + (token * ACTIVE + slot) * N + row, value)
+
+
+@triton.jit
+def ergo_merge(Down, Shared, Scale, SharedScale, Routes, Gamma, Output,
+               WIDTH: tl.constexpr, TOP: tl.constexpr, EPS: tl.constexpr):
+    """One token per program. Each routed and shared branch has its own RMS."""
+    token = tl.program_id(0)
+    col = tl.arange(0, WIDTH)
+    accum = tl.full((WIDTH,), 0., tl.float32)
+    for slot in tl.static_range(TOP):
+        row = token * TOP + slot
+        expert = tl.load(Routes + row)
+        x = tl.load(Down + row * WIDTH + col).to(tl.float32)
+        scale = tl.load(Scale + expert * WIDTH + col).to(tl.float32)
+        inv = tl.rsqrt(tl.sum(x * x, 0) / WIDTH + EPS)
+        normalized = (x * inv * scale).to(tl.bfloat16).to(tl.float32)
+        accum += normalized * tl.load(Gamma + row).to(tl.float32)
+    shared = tl.load(Shared + token * WIDTH + col).to(tl.float32)
+    inv = tl.rsqrt(tl.sum(shared * shared, 0) / WIDTH + EPS)
+    other = (shared * inv * tl.load(SharedScale + col)).to(tl.bfloat16).to(tl.float32)
+    result = accum.to(tl.bfloat16).to(tl.float32) + other
+    tl.store(Output + token * WIDTH + col, result.to(tl.bfloat16))
 
 
 @triton.jit
@@ -64,7 +91,8 @@ def decode_fp8(code):
     mantissa = (code & 7).to(tl.float32) / 8.0
     magnitude = tl.where(exponent == 0, mantissa * 0.015625,
                          (1.0 + mantissa) * tl.exp2((exponent - 7).to(tl.float32)))
-    return tl.where(code & 128 != 0, -magnitude, magnitude)
+    magnitude = tl.where((code & 127) == 127, float("nan"), magnitude)
+    return tl.where((code & 128) != 0, -magnitude, magnitude)
 
 
 @triton.jit

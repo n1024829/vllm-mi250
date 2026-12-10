@@ -156,6 +156,12 @@ def make_queue(config, simulated=False, rehearsal=False, host_key=None):
             for model, fmt, group in profiles:
                 add("components", model, 210, fmt=fmt, row_group=group, tokens=[1, 2, 4, 8, 16, 32, 128, 512],
                     screen=False)
+            for model, fmt, group in profiles:
+                if model != MINI:
+                    inkling = model.startswith("thinkingmachines/")
+                    add("experts", model, 300, scope="layer", fmt=fmt, row_group=group, fixture="synthetic_routed",
+                        runtime="plugin" if inkling else "stock", screen=False,
+                        cases=[[1, "reuse"], [2, "spread"], [4, "reuse"], [16, "skew"]])
             if config.get("enable_tp2"):
                 mini("plugin", "eager", tp=2)
         if config.get("max_retries"):
