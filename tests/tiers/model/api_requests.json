@@ -1,0 +1,76 @@
+{
+  "chat": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "What is the chemical symbol for helium?"
+      }
+    ],
+    "temperature": 0,
+    "reasoning_effort": "low",
+    "max_tokens": 128
+  },
+  "tool": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Call get_helium_symbol with no arguments."
+      }
+    ],
+    "temperature": 0,
+    "reasoning_effort": "low",
+    "max_tokens": 128,
+    "include_reasoning": true,
+    "return_token_ids": true,
+    "parallel_tool_calls": false,
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_helium_symbol",
+          "description": "Return the helium symbol",
+          "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "tool_choice": "required"
+  },
+  "json": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Return the helium symbol as JSON."
+      }
+    ],
+    "temperature": 0,
+    "reasoning_effort": "low",
+    "max_tokens": 128,
+    "include_reasoning": true,
+    "return_token_ids": true,
+    "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "helium",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "const": "He"
+            }
+          },
+          "required": [
+            "symbol"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

@@ -7,12 +7,15 @@
   "stock_image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
   "inkling_gitlab": "https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles.git",
   "inkling_revision": "db9e2b9628f90a33655f3102c94108b59c0348cc",
+  "backend_revision": "ce9540500602d8150c6d3c1824cad2327bb8d194",
   "inkling_tree": "vllm_0.34.0_inkling",
   "backend_sources": {
     "0002-inkling2-rocm.patch": "0c35327298fef598232c76d6b0992b73bccdf908e4d8d39285874874be28dc03",
     "0003-inkling2-cdna2-small.patch": "64e1b33791f322103b551581fa3bd63f6b6f1fc0c8edafa8fde8246eaf2fc123",
     "0004-inkling2-mini-loop.patch": "55e8d6d691f719bb5c269f0079a77a47d227a44370e235945cab27c576e5b214",
-    "0016-inkling2-cdna2-rn-div-emulation.patch": "5a4097f031dbf18db8052c5207b62a93f7a517fee7f43f6cd3ebbb610a1c7591"
+    "0010-inkling2-dflash2-aux-id-validation.patch": "e338dd2c5e06eaa033d05bed9e418e562c7bfa2d0cc34198fa19489904f8931e",
+    "0016-inkling2-cdna2-rn-div-emulation.patch": "5a4097f031dbf18db8052c5207b62a93f7a517fee7f43f6cd3ebbb610a1c7591",
+    "0018-inkling2-m-independent-attention.patch": "5b3b367505e5f0e165bdfe5a27082ec93a90b6b563e2cc6cb084cb618db73b3f"
   },
   "legacy_base": "docker.io/vllm/vllm@sha256:3cb773d23f063afa86291ef75773cdd486154ddea94c213300f4ed7cc42b7af1",
   "legacy_wheels": ["xgrammar==0.2.9", "compressed-tensors==0.20.1", "tensorizer==2.12.1", "tblib==3.2.2"],

@@ -22,7 +22,7 @@ def inputs(directory, offline):
     lock = runtime()
     directory.mkdir(parents=True, exist_ok=True)
     project = lock["inkling_gitlab"].removesuffix(".git")
-    base = f"{project}/-/raw/{lock['inkling_revision']}/{lock['inkling_tree']}/patches/series"
+    base = f"{project}/-/raw/{lock['backend_revision']}/{lock['inkling_tree']}/patches/series"
     for name, expected in sorted(lock["backend_sources"].items()):
         path = directory / name
         if not path.exists() and not offline:

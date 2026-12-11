@@ -60,6 +60,88 @@ class MiniTests(unittest.TestCase):
         with patch("cdna2.serve.call", return_value={"choices": []}), self.assertRaises(ValueError):
             serve.teacher([[1, 2]])
 
+    def test_greedy_batch_detects_changed_answer_in_either_slot(self):
+        target, partner = [11] * 65, [22] * 65
+        for bad_slot in (0, 1):
+            def generate(batch):
+                outputs = [{"prompt_token_ids": ids, "token_ids": [31, 32], "logprobs": [-.2, -.3]}
+                           for ids in batch]
+                if len(batch) == 2 and batch[bad_slot] == target:
+                    outputs[bad_slot]["token_ids"][1] = 33
+                return outputs
+            rows = list(isolation.greedy_checks(generate, target, partner))
+            self.assertEqual([r["case"] for r in rows], ["A-vs-AB", "A-vs-BA"])
+            self.assertEqual([r["position"] for r in rows], [2, None] if bad_slot == 0 else [None, 2])
+            self.assertEqual(rows[bad_slot]["verdict"], "failed")
+
+    def test_greedy_order_uses_two_fresh_sessions_and_replays_failure(self):
+        target, partner = [3] * 65, [4] * 65
+
+        def session(history, drift):
+            def generate(batch):
+                # Only a completed, unrelated single request changes the answer.
+                changed = history == [[partner]] and batch == [target]
+                history.append(batch)
+                return [{"prompt_token_ids": ids, "token_ids": [7, 8],
+                         "logprobs": [0., -drift if changed else 0.]} for ids in batch]
+            return generate
+
+        first, second = [], []
+        baseline = list(isolation.greedy_checks(session(first, .1), target, partner))
+        reference = baseline[0]["expected"]
+        setup = dict(target=target, partner=partner, first_request=reference)
+        self.assertEqual(first, [[target], [target, partner], [partner, target]])
+        self.assertTrue(all(r["verdict"] == "pass" for r in baseline))
+        self.assertTrue(all(r["verdict"] == "pass" for r in isolation.greedy_checks(session([], .09), **setup)))
+        failure = next(isolation.greedy_checks(session(second, .1), **setup))
+        self.assertEqual(second, [[partner], [target]])
+        self.assertEqual((failure["case"], failure["verdict"], failure["position"]),
+                         ("A-first-vs-after-B", "failed", 2))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "first-failure.json"
+            save(path, {"schema_version": 2, "greedy_setup": setup, "failure": failure})
+            self.assertEqual(isolation.replay(path, None, session([], .1)), failure)
+            self.assertIsNone(isolation.replay(path, None, session([], 0.)))
+
+    def test_greedy_http_checks_completed_outputs_and_restores_response_order(self):
+        n = isolation.GREEDY_TOKENS
+        def choice(i):
+            return {"index": i, "prompt_token_ids": [i], "token_ids": [i + 4] * n,
+                    "finish_reason": "length", "logprobs": {"token_logprobs": [-.25] * n}}
+        with patch("cdna2.serve.call", return_value={"choices": [choice(1), choice(0)]}) as http:
+            observed = serve.greedy_batch([[0], [1]])
+        self.assertEqual([item["token_ids"][0] for item in observed], [4, 5])
+        payload = http.call_args.args[1]
+        self.assertEqual((payload["temperature"], payload["stream"], payload["max_tokens"]), (0, False, n))
+        for bad in ({"finish_reason": "stop"}, {"token_ids": [4]}, {"prompt_token_ids": [99]},
+                    {"logprobs": {"token_logprobs": [None] * n}}, {"index": 1}):
+            with patch("cdna2.serve.call", return_value={"choices": [dict(choice(0), **bad)]}):
+                with self.assertRaises(ValueError):
+                    serve.greedy_batch([[0]])
+
+    def test_serving_gate_stops_before_matrix_on_second_request_token_flip(self):
+        target, partner = [1] * 65, [2] * 65
+        reference = {"prompt_token_ids": target, "token_ids": [5, 6], "logprobs": [-.2, -.3]}
+        def generate(batch):
+            return [dict(reference, prompt_token_ids=ids, token_ids=[5, 7]) for ids in batch]
+        server = Mock(pid=42)
+        server.poll.side_effect = [None, 0]
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("cdna2.serve.subprocess.Popen", return_value=server), \
+                patch("cdna2.serve.call") as http, patch("cdna2.serve.greedy_batch", side_effect=generate) as gen, \
+                patch("cdna2.serve.matrix") as matrix, patch("cdna2.serve.prompt_tokens", side_effect=[[9], [1], [2]]), \
+                patch("cdna2.serve.read"), patch("cdna2.serve.expert_formats"), \
+                patch("cdna2.serve.worker_evidence", return_value=[]), patch("cdna2.runtime.check_version"):
+            out = Path(temp)
+            result = serve.run_engine({"runtime": "plugin", "tp": 1}, out, False, 1, reference)
+            self.assertEqual([call.args[0] for call in gen.call_args_list], [[partner], [target]])
+            self.assertEqual(http.call_args.args, ("/health",))
+            matrix.assert_not_called()
+            self.assertTrue(result["isolation_failed"])
+            witness = read(out / "first-failure.json")
+            self.assertEqual(witness["failure"]["position"], 2)
+            self.assertEqual(witness["greedy_setup"]["first_request"], reference)
+
     def test_sse_counts_ids_not_chunks_and_checks_usage(self):
         def run(count=3, done=True, reason="length", single=False):
             chunks = [{"choices": [{"index": 0, "prompt_token_ids": [7, 8],
@@ -109,9 +191,11 @@ class MiniTests(unittest.TestCase):
     def test_fresh_engines_and_fail_fast(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
-            def engine(trial, output, profile, index):
+            reference = {"prompt_token_ids": [1], "token_ids": [2], "logprobs": [-.25]}
+            def engine(trial, output, profile, index, first_request):
+                self.assertEqual(first_request, reference if index else None)
                 save(output / "dispatch.json", {"graph_replay_verified": False})
-                return {"verdict": "provisional"}
+                return {"verdict": "provisional", "first_request": reference}
             with patch("cdna2.serve.run_engine", side_effect=engine) as invoke:
                 self.assertEqual(serve.mini({}, path)["fresh_starts"], 2)
                 self.assertEqual(invoke.call_count, 2)

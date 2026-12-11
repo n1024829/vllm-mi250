@@ -111,6 +111,12 @@ def evidence_gap(item):
         if not accuracy or any(r.get("verdict") != "pass" for r in accuracy):
             return "accuracy or isolation failure"
         stages = {r["stage"] for r in accuracy}
+        if not trial["prefix_cache"]:
+            required = {"A-vs-AB", "A-vs-BA"}
+            if index:
+                required.add("A-first-vs-after-B")
+            if not required <= {r["case"] for r in accuracy if r["stage"] == "greedy_isolation"}:
+                return "greedy request isolation evidence missing"
         if not {"independent_teacher_forcing", "independent_greedy", "application", "geometry"} <= stages:
             return "teacher, greedy, application or geometry evidence missing"
         matrix = {(tuple(r["geometry"]), r["repetition"], r["case"]) for r in accuracy
@@ -202,7 +208,14 @@ def analyse(run):
             if trial["kind"] == "profile":
                 entry["requests"] = []  # Instrumented requests never enter serving curves.
                 if (directory / "trace-summary.json").is_file():
-                    traces.append({"trial": trial["id"], **read(directory / "trace-summary.json")})
+                    summary = read(directory / "trace-summary.json")
+                    if "phases" in summary:
+                        for phase, data in summary["phases"].items():
+                            for rank, kernel in enumerate(data["kernels"][:5], 1):
+                                traces.append({"trial": trial["id"], "phase": phase, "rank": rank,
+                                               "tokens_per_s": data["tokens_per_s"], **kernel})
+                    else:
+                        traces.append({"trial": trial["id"], **summary})
             if trial["kind"] == "mini" and len(samples) == trial["tp"]:
                 entry["peak_bytes"] = sum(s["sampled_peak_bytes"] for s in samples)
             witnesses = sorted(directory.rglob("first-failure.json"))
@@ -386,7 +399,16 @@ def export(run, destination):
                 if path.name == "status.json":
                     statuses.append(path)
                     continue
-                content = canonical(public) + "\n" if path == cfg_path else path.read_text(encoding="utf-8", errors="replace")
+                if path.name.endswith(".pt.trace.json"):
+                    # Keep what the offline phase report consumes. Full worker/host metadata
+                    # and arbitrary profiler arguments stay in the original local capture.
+                    events = [{k: e[k] for k in ("name", "ph", "cat", "dur", "ts", "pid", "tid") if k in e}
+                              for e in read(path)["traceEvents"] if e.get("cat") in {"user_annotation", "kernel"}]
+                    content = canonical({"traceEvents": events})
+                elif path == cfg_path:
+                    content = canonical(public) + "\n"
+                else:
+                    content = path.read_text(encoding="utf-8", errors="replace")
                 data = clean(content, internal["config"], run).encode()
                 emit(name, data)
             # Hashes must refer to the public, redacted bytes. Never bless corrupted raw evidence.

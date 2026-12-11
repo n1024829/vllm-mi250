@@ -6,7 +6,7 @@ from cdna2_inkling.loop import Inkling2LoopForConditionalGeneration as LoopModel
 from cdna2_inkling.moe import Cdna2MoE
 from vllm.distributed import get_tensor_model_parallel_rank
 
-from .cache import inspect_pass_caches
+from .cache import inspect_pass_caches, validate_loop_config
 from .io import append, save
 from .precision import constructed_formats
 from .quant import Inkling2QuantConfig
@@ -18,6 +18,7 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         quant = vllm_config.quant_config
         if not isinstance(quant, Inkling2QuantConfig):
             raise ValueError("CDNA 2 Mini requires the plugin quantisation method")
+        validate_loop_config(vllm_config.model_config.hf_config.text_config)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
         if not all(isinstance(layer.mlp, Cdna2MoE) for layer in self.model.layers):
             raise RuntimeError("Unexpected expert implementation for CDNA 2 Mini")

@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 import tempfile
@@ -114,6 +115,25 @@ class PluginTests(unittest.TestCase):
                 list(inputs(directory, True))
             with self.assertRaisesRegex(ValueError, "attention changed"):
                 adapt_attention("class Unrecognised: pass")
+
+    def test_plugin_fetch_is_independent_of_frozen_legacy_revision(self):
+        lock = runtime()
+        self.assertEqual(lock["inkling_revision"], "db9e2b9628f90a33655f3102c94108b59c0348cc")
+        self.assertTrue(lock["inkling_tag"].endswith(":v0.34.0-inkling.16"))
+        patch_name = "0018-inkling2-m-independent-attention.patch"
+        self.assertIn(patch_name, lock["backend_sources"])
+        self.assertNotEqual(lock["backend_revision"], lock["inkling_revision"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / patch_name
+            payload = b"test patch bytes"
+            path.write_bytes(payload)
+            fixture = dict(lock, backend_sources={patch_name: sha(path)})
+            path.unlink()
+            with patch("cdna2.stage.runtime", return_value=fixture), \
+                    patch("cdna2.stage.urllib.request.urlopen", return_value=io.BytesIO(payload)) as fetch:
+                self.assertEqual(list(inputs(path.parent, False)), [path.resolve()])
+            url = f"{lock['inkling_gitlab'][:-4]}/-/raw/{lock['backend_revision']}/{lock['inkling_tree']}"
+            fetch.assert_called_once_with(f"{url}/patches/series/{patch_name}", timeout=45)
 
 
 class RuntimeTests(unittest.TestCase):

@@ -2,6 +2,69 @@
 
 This is the implementation contract for [Phase A](README.md). The primary measure is warm Inkling 2 Mini single-request decode tokens/s on one MI210 at fixed input and output lengths, subject to correctness and available memory. Report concurrent throughput separately. All numerical thresholds below are proposed starting values. Version and freeze the rules before candidate runs.
 
+## Run the pytest tiers
+
+Install the controller tests with `python -m pip install ".[test]"`. Run one row at a time. The default `python -m pytest` selects CPU tests before importing ROCm libraries. A selected runtime or hardware tier that skips a case exits unsuccessfully.
+
+| `--tier` | Requires | What a pass establishes |
+|---|---|---|
+| `cpu` | Python, pytest, jsonschema | Format and activation references, plugin contracts, API validation, campaign recovery, streaming accounting and offline profile analysis |
+| `runtime_cpu` | Pinned vLLM/PyTorch/Triton image and staged plugin, no device | Inkling config, parser, renderer, multimodal preprocessing, gfx90a offline compilation and Triton interpreter numerics |
+| `gpu` | One gfx90a die | Device arithmetic, installed plugin resolution, signed packed projections, batch-independent rows, 64-bit offsets and quantisation repeatability. Two visible dies also exercise RCCL |
+| `architecture` | gfx90a, no checkpoint | Production-shape quantisation, full expert layers, routing, attention, tiny dummy-weight models, pass-specific KV/conv state, graph/eager scores and mixed batches |
+| `model` | gfx90a and the hash-verified official Mini snapshot | Real HTTP server, per-rank backend identity, greedy and streamed tokens, teacher-forced scores, prefix hits/reset, batch isolation, answers, tool calls and JSON framing |
+| `small_model` | Eight gfx90a dies and the local native Small snapshot | TP8 single-request versus mixed-length batch tokens and log probabilities on real Small weights |
+
+Run the CPU tier on the host. The remaining commands use Linux Docker with the [staged stock image and plugin](READINESS.md#linux-staging-gate). Set `CDNA2_PLUGIN_SITE` to the fresh build’s `site` directory. If the image lacks the test extras, point `CDNA2_TEST_WHEELS` at a directory containing pytest, jsonschema and their dependency wheels for the image’s Python and Linux architecture. The wrapper installs these inside the disposable container with network access disabled.
+
+~~~sh
+python -m pytest --tier cpu
+export CDNA2_PLUGIN_SITE="$PWD/staging/linux-plugin/site"
+bash scripts/rocm-python.sh --cpu -m pytest --tier runtime_cpu
+export ROCR_VISIBLE_DEVICES=0
+bash scripts/rocm-python.sh -m pytest --tier gpu
+bash scripts/rocm-python.sh -m pytest --tier architecture
+export INKLING2_MINI_CHECKPOINT=/models/Inkling-2-Mini
+bash scripts/rocm-python.sh -m pytest --tier model --junitxml=/results/mini-tp1.xml
+~~~
+
+Select TP1, TP2, TP4 or TP8 with `--tp` for Mini serving and the tiny selected-TP case. Expose the corresponding dies through `ROCR_VISIBLE_DEVICES`. For Small, set `INKLING2_CHECKPOINT` to the complete native release and run `ROCR_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 bash scripts/rocm-python.sh -m pytest --tier small_model`. Server logs, dispatch evidence and live API fixtures persist under `runs/hardware/`. Set `CDNA2_RESULTS` to choose another directory.
+
+### Coverage from the pinned Inkling repository
+
+| Original gate | Coverage in this checkout |
+|---|---|
+| T0 static image | The stock build checks the wheel, source fingerprint, imports and serving flags. The original T0 checks the frozen image’s exact extension, dependency, Rust binary and build provenance. |
+| T1 CPU | Config, loop guards, parser/renderer, API grammar and negative response cases, precision sidecar and Triton compiler/interpreter cases run in the CPU tiers. Original T1 also exercises the old loader, DFlash draft embedding, candidate head, auxiliary IDs, VMM guard, named RPCs and per-group cache statistics inside the frozen runtime. |
+| T2 gfx90a | The GPU and architecture tiers exercise CDNA2 projections, both quantisation chains, production geometry, routing/MoE, core ops, attention, draft capture IDs and tiny-loop generation. The architecture tier also includes the backend revision’s corrected production oracle and batch-size independence cases. The original T2 preserves its device-specific exclusions. |
+| T3 serving | The architecture tier runs the selected TP tiny model. The model tier runs the real Mini server with cache off and on, mixed-length replay around 1024, token/score equivalence, chat, tool and structured JSON. Original T3 additionally checks its engine’s internal topology, per-group counters and cache-owner RPCs. |
+| Additional checks | Image preprocessing runs on CPU and mixed-prefill graph/eager parity uses a tiny nonloop model. The optional Small tier retains the eight-die checkpoint comparison. The full campaign exposes the original R/G/K isolation diagnostics when the legacy comparison is configured. |
+
+To reproduce an original gate, first build the [frozen control](READINESS.md) and then run the matching command below. Each gate writes to a new directory and propagates the original exit status. Set `GPU_COUNT` and expose matching dies for legacy T3. The legacy scripts and tests remain pinned as a unit, including checks for features specific to that image. [Frozen T0–T3 sources](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/tree/db9e2b9628f90a33655f3102c94108b59c0348cc/vllm_0.34.0_inkling/tests) · [Backend revision](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/tree/ce9540500602d8150c6d3c1824cad2327bb8d194/vllm_0.34.0_inkling/tests)
+
+~~~sh
+bash scripts/test-inkling-control.sh staging t0 runs/control-t0
+bash scripts/test-inkling-control.sh staging t1 runs/control-t1
+bash scripts/test-inkling-control.sh staging t2 runs/control-t2
+bash scripts/test-inkling-control.sh staging t3 runs/control-t3
+bash scripts/test-inkling-control.sh staging small runs/control-small
+~~~
+
+The frozen image also ships upstream tests outside its T0–T3 gates. Run `bash scripts/test-inkling-control.sh staging extended runs/control-extended` for the fused all-reduce, DSpark, vision, image processing and nonloop model suites. Their platform selectors and the JUnit report identify which cases executed on the chosen hardware.
+
+## Profile prefill and decode
+
+On one gfx90a die, point the wrapper at the pinned Mini checkpoint and a new output directory. The first command starts an isolated eager server, verifies the worker, warms it, sends five untraced streaming requests, then captures prefill and decode separately. The second command rebuilds the same report from the saved request log and worker traces on a CPU.
+
+~~~sh
+bash scripts/profile-mini.sh /models/Inkling-2-Mini runs/mini-profile --input-tokens 1024 --output-tokens 64 --requests 5
+python -m cdna2.profile report runs/mini-profile
+~~~
+
+Read the first row under **PREFILL** and **DECODE** for the largest measured GPU-time contributor in each phase. Each row shows the kernel symbol, operation, calls, total milliseconds and share of summed kernel time. Known plugin symbols also identify the source file. `profile.json` contains the full ranking. Scheduler annotations must account for every expected token in the selected phase.
+
+Throughput is the median across the untraced requests. Prefill uses input tokens divided by time to first output token, which includes scheduling, first-token sampling and transport. Decode uses output tokens after the first divided by the first-to-last streaming interval. Overlapping kernels contribute to the sum of GPU durations. A kernel’s share identifies where to investigate, and a repeat of the untraced workload measures the actual gain.
+
 ## 1. Build a repeatable experiment
 
 Implement a Python CLI named `cdna2` with `doctor`, `prepare`, `plan`, `run`, `status`, `resume`, `analyse` and `export`. Provide CPU-only dry-run and replay modes. Make the queue independent of the chat session. A campaign manifest specifies an absolute UTC stop time, reserve, allowed GPU IDs, approved checkpoints, storage/transfer cap, artifact destination and maximum retries. Require a valid deadline for remote execution.
@@ -39,6 +102,10 @@ Read pinned configs, tensor indexes and safetensors headers to construct each fi
 **Initial qualification rules.** Require exact lossless packing and discrete invariants. Derive floating-point envelopes from known rounding operations and independent reference fixtures per format and shape, check them into the test suite and reject uncalibrated cases from qualification. Retain the branch's strict absolute logprob difference below 0.10 where its test applies. For equal-semantics candidate screening, flag mean target NLL deterioration above 0.01 nats/token, target logprob differences above 0.10, any new deterministic task failure or any unexplained high-margin top-1 change. These are additional screening limits, not proof of quality. Report raw distributions and coverage. Never widen thresholds in response to candidate failure.
 
 ### Mini isolation regression
+
+The cache-off plugin trial uses the first generation on each of two fresh servers. On the first server, generate A alone. On the second, finish an unrelated B request before generating the same A alone. On each server also generate [A, B] and [B, A] and compare A to that server's solo A. Each input has 65 tokens. The client waits for all 16 greedy output tokens and compares their IDs and selected-token log probabilities. A changed token or a difference of at least 0.10 nats on a shared prefix fails the trial. The saved witness includes the original token IDs, scores and request order for replay.
+
+The HTTP pairs test logical request ordering. The plugin GPU smoke check also compares identical BF16 rows in the projection and residual kernels at physical batch sizes of 65 and 130. Any differing bit fails that check.
 
 1. On the stock image, require plugin resolution, signed NVFP4 and MXFP8 projections, and a worker record for each rank. Test the real Mini checkpoint with the loopback client. When comparing the optional legacy control, preserve the unmodified T3 result separately. Plugin checks and T3 are distinct tests.
 2. In fresh engines compare A, B, AA, BB, AB and BA with equal 65-token lengths. Change partner content only. Compare the same request in the same slot using fixed target token IDs. Repeat at least three times, with cold and warm state, prefix cache off then on. Check repeated calls, reordered requests and mixed lengths around 512, 1024 and 2048 tokens.
@@ -98,7 +165,7 @@ The first screen covers a subset of the qualification targets above. Real Mini r
 - Compare exact codes and signed unit projections. Official one-hot probes at 0, block−1, block and K−1 must match BF16-rounded CPU values exactly. Synthetic dyadic component inputs have unit or power-of-two scales and binary fractions. Their FP32 products and bounded sums are exactly representable. The existing 1e-4 screening bound and the FP64 1e-11 stage check are diagnostic only. No production-shape rounding envelope has been calibrated.
 - For Inkling, bias changes selection only. Apply the route weight before the down projection. Keep the raw gate for sigmoid, apply caps to the two linear factors and check the interleaved ordering. For Ergo, use squared ReLU, individual RMS normalisation, routing weights and the separately normalised shared branch. The narrow stage fixtures use FP64 and a full-width router. The reference follows [Transformers Ergo](https://github.com/huggingface/transformers/blob/main/src/transformers/models/ergo/modeling_ergo.py), reviewed blob `bc65667ad25f736cf19145f6bb70e0e42faf0691`. Stable low-ID tie selection is a deterministic fixture convention. These checks cover components of the layer.
 - **Q3.** See [independent scores](READINESS.md#independent-mini-scores). Flag top-1 changes with a reference margin above 0.10 nats. Record smaller-margin changes separately. These are next-token decisions under identical prefixes. Supply `greedy_token_ids` for an exact free-running check. A missing continuation leaves that check unresolved.
-- **Q4.** The first matrix uses (65, 65). Full runs use equal lengths 65, 511/512/513, 1023/1024/1025 and 2047/2048/2049 plus (65, N) and (N, 65) for N = 512, 1024, 2048. Run each three times per engine in A, B, AA, BB, AB, BA order. The first sequence begins cold. Subsequent sequences are warm. Test eager cache off, graph cache off and eager cache on separately. Check same-slot partners separately from single-to-batch geometry. Either divergence at or above 0.10 stops that attempt. The HTTP index identifies a logical slot. Actual batch membership and physical slots require the eager diagnostic metadata. The HTTP and in-process diagnostics use the same seed strings with automatic special tokens disabled.
+- **Q4.** The first matrix uses (65, 65). Full runs use equal lengths 65, 511/512/513, 1023/1024/1025 and 2047/2048/2049 plus (65, N) and (N, 65) for N = 512, 1024, 2048. Run each three times per engine in A, B, AA, BB, AB, BA order. The cache-off plugin's teacher-forced matrix begins warm after the greedy checks. Test eager cache off, graph cache off and eager cache on separately. Check same-slot partners separately from single-to-batch geometry. Either divergence at or above 0.10 stops that attempt. The HTTP index identifies a logical slot. Actual batch membership and physical slots require the eager diagnostic metadata. The HTTP and in-process diagnostics use the same seed strings with automatic special tokens disabled.
 - **Q5.** Use screening cases on start one and disjoint confirmation cases on start two. Fail truncated answers, leaked reasoning delimiters, unexpected tool calls, wrong answers and malformed JSON. Never invoke generated tools.
 - **Performance.** Reject missing stream end markers, usage or token IDs, changed prompt tokens and non-length finishes. For a coalesced single event TPOT is unavailable. Pair identical token IDs, engine, block and prompt. Resample paired blocks. Reject duplicate keys and missing requests. Under v0.35.0 only completed FULL runtime statistics map to the full-graph replay branch. Capture messages and PIECEWISE stats do not suffice. Log windows are coarse, so require independent trace confirmation before promotion.
 - **Recovery.** Verify the sidecar and every member. Redacted status hashes refer to archived bytes. An unverified attempt cannot unlock a dependent trial. The transfer cap accounts for reserved samples and each attempted mounted ZIP plus sidecar. Storage polling is a soft stop. Use a filesystem quota for a hard ceiling. Keep the private manifest and credentials outside the exported evidence.

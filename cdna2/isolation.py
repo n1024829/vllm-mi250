@@ -30,6 +30,39 @@ def inputs(alpha, beta, geometry):
 
 # Each tuple compares the same token sequence in the same logical slot.
 PAIRS = (("AA", "AB", 0), ("AA", "BA", 1), ("BB", "BA", 0), ("BB", "AB", 1))
+GREEDY_TOKENS = 16
+
+
+def compare_continuations(case, expected, observed):
+    if expected["prompt_token_ids"] != observed["prompt_token_ids"]:
+        raise ValueError("Greedy comparison target changed")
+    position = None
+    max_difference = 0.
+    for i, (a, b, lp_a, lp_b) in enumerate(zip(
+            expected["token_ids"], observed["token_ids"],
+            expected["logprobs"], observed["logprobs"], strict=True), 1):
+        if a != b:
+            position = position or i
+            break  # Subsequent scores now condition on different prefixes.
+        delta = abs(lp_a - lp_b)
+        max_difference = max(max_difference, delta)
+        if delta >= .10 and position is None:
+            position = i
+    return {"stage": "greedy_isolation", "case": case, "position": position,
+            "expected": expected, "observed": observed, "max_difference": max_difference,
+            "tolerance": .10, "verdict": "failed" if position is not None else "pass"}
+
+
+def greedy_checks(generate, target, partner, first_request=None):
+    """Each generate call waits for the entire non-streaming completion."""
+    if first_request is not None:
+        generate([partner])
+    solo, = generate([target])
+    if first_request is not None:
+        yield compare_continuations("A-first-vs-after-B", first_request, solo)
+    for case, batch, slot in (("A-vs-AB", [target, partner], 0),
+                              ("A-vs-BA", [partner, target], 1)):
+        yield compare_continuations(case, solo, generate(batch)[slot])
 
 
 def measure(teacher, prompts, repetition, state):
@@ -55,18 +88,19 @@ def measure(teacher, prompts, repetition, state):
                **({"expected": ref, "observed": actual} if first else {})}
 
 
-def matrix(teacher, alpha, beta, directory, *, geometries=GEOMETRIES, repetitions=3):
+def matrix(teacher, alpha, beta, directory, *, geometries=GEOMETRIES, repetitions=3, greedy_setup=None):
     history = []
     for rep in range(repetitions):
         for geometry in geometries:
             prompts = inputs(alpha, beta, geometry)
             history.append([rep, list(geometry)])
-            state = "cold-engine" if len(history) == 1 else "warm-engine"
+            state = "cold-engine" if len(history) == 1 and greedy_setup is None else "warm-engine"
             for row in measure(teacher, prompts, rep, state):
                 if row["verdict"] == "failed":
                     witness = directory / "first-failure.json"
                     if not witness.exists():
-                        save(witness, {"schema_version": 1, "alpha": alpha, "beta": beta,
+                        save(witness, {"schema_version": 2, "alpha": alpha, "beta": beta,
+                                       "greedy_setup": greedy_setup,
                                        "history": history, "prompts": prompts, "failure": row,
                                        "replay": "python3 -m cdna2.isolation first-failure.json"})
                     yield row
@@ -74,8 +108,16 @@ def matrix(teacher, alpha, beta, directory, *, geometries=GEOMETRIES, repetition
                 yield row
 
 
-def replay(path, teacher):
+def replay(path, teacher, generate=None):
     witness = read(path)
+    if witness.get("greedy_setup") is not None:
+        if generate is None:
+            from .serve import greedy_batch as generate
+        for row in greedy_checks(generate, **witness["greedy_setup"]):
+            if row["verdict"] == "failed":
+                return row
+            if row["case"] == witness["failure"]["case"] and witness["failure"]["stage"] == "greedy_isolation":
+                return None
     for i, (rep, shape) in enumerate(witness["history"]):
         prompts = inputs(witness["alpha"], witness["beta"], shape)
         if i == len(witness["history"]) - 1 and prompts != witness["prompts"]:

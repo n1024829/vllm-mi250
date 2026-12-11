@@ -73,6 +73,39 @@ def collective(torch, output):
     return {"verdict": "pass", "coverage": "two-rank BF16 all-reduce"}
 
 
+def attention_batch_checks(torch):
+    """Run the two 0018 kernels at the actual 65-row and 130-row shapes on gfx90a."""
+    from cdna2_inkling.ops.attn_res import attn_res
+    from cdna2_inkling.ops.linear import linear_k_groups
+
+    generator = torch.Generator(device="cpu").manual_seed(20261211)
+
+    def tensor(shape, dtype):
+        return torch.randn(shape, generator=generator, device="cpu").to(device="cuda", dtype=dtype)
+
+    x = tensor((130, 2048), torch.bfloat16)
+    weight = tensor((512, 2048), torch.bfloat16)
+    last = tensor((130, 512), torch.bfloat16)
+    addend = tensor(last.shape, torch.bfloat16)
+    stack = tensor((5, 130, 512), torch.bfloat16)
+    queries = tensor((3, 512), torch.float32)
+    norm = tensor(queries.shape, torch.float32)
+
+    def residual(tokens):
+        return attn_res(stack[:, :tokens].contiguous(), last[:tokens], addend[:tokens],
+                        queries, norm, 1e-6, True)
+
+    pairs = [
+        ("attention_projection", linear_k_groups(x[:65], weight, x.dtype),
+         linear_k_groups(x, weight, x.dtype)[:65]),
+        ("attention_residual", residual(65), residual(130)[:, :65]),
+    ]
+    for case, solo, batch in pairs:
+        mismatches = (solo.view(torch.int16) != batch.view(torch.int16)).sum().item()
+        yield {"stage": "attention_batch", "case": case, "geometry": [65, 130],
+               "mismatched_bf16_values": mismatches, "verdict": "failed" if mismatches else "pass"}
+
+
 def plugin_smoke(torch, output):
     """Exercise the actual packed serving kernels, including activation rounding."""
     from cdna2_inkling.ops.cdna2 import _quantize_rows, project
@@ -105,9 +138,10 @@ def plugin_smoke(torch, output):
         rows.append({"case": fmt, "stage": "plugin_activation", "expected": expected,
                      "observed": observed, "tolerance": 0, "reference_id": "scalar-rne-v1",
                      "verdict": "pass" if observed == expected else "failed"})
+    rows.extend(attention_batch_checks(torch))
     save_rows(output / "accuracy.jsonl", rows)
     return {"verdict": "pass" if all(row["verdict"] == "pass" for row in rows) else "failed",
-            "coverage": "plugin resolution and signed unit NVFP4/MXFP8 projections"}
+            "coverage": "NVFP4/MXFP8 projections, activation rounding and 65/130-row attention"}
 
 
 def build_matrix(torch, n, k, fmt, row_group):

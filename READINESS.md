@@ -19,10 +19,11 @@ WSL exposes an RX 9070 (`gfx1201`) through `/dev/dxg`. It has ROCm tools, with n
 
 ## Available CPU commands
 
-Use Python 3.10+ and a fresh output path. Windows preparation used `& "$env:USERPROFILE\.venv\Scripts\python.exe"` and Ubuntu used `python3`, both 3.14.4. The controller, tests and offline reports use the standard library. The clean 70-test suite passed on each OS. All five shell scripts passed syntax checks. Both OS rehearsals rebuilt all ten report files byte-for-byte and verified 97 and 103 checksummed members for one and two simulated devices.
+Use Python 3.10+ and a fresh output path. The controller and offline reports use the standard library. The CPU pytest tier passed 105 cases on each of Windows and Ubuntu WSL. The scripts passed Bash syntax checks on Ubuntu. Earlier rehearsals rebuilt all ten report files byte-for-byte and verified 97 and 103 checksummed members for one and two simulated devices. Hardware prerequisites, coverage from the frozen image and the standalone profiling commands are in the [test guide](TESTING.md#run-the-pytest-tiers).
 
 ~~~sh
-python -m unittest discover -s tests -v
+python -m pip install ".[test]"
+python -m pytest --tier cpu
 python -m cdna2 doctor
 python -m cdna2 prepare
 python -m cdna2 prepare --verify-samples staging/official-prefixes --cap-bytes 5242880
@@ -92,12 +93,12 @@ Compare `wheel_sha256` and `site_hash` in both build manifests. Keep the wheel, 
 
 | Local build | Wheel SHA-256 |
 |---|---|
-| Ubuntu WSL, setuptools 78.1.1, `staging/expert-final-linux/` | `38b58d61547f6ccbbea61721182b1f4c5800f0d0ab9a9de7618fff0b002d9b6e` |
-| Windows, setuptools 84.2.1, `staging/expert-final-wheel/` | `822362ea609d1afdfc8ca5076121ea640a46b8edb6f56b5c13775a705e6a0723` |
+| Ubuntu WSL, setuptools 78.1.1, `staging/inkling-0018-linux/` | `3fb6e9296f7475885e8738e54ab90d67a2ca5168051f1adb15f0a7bfdeabc48e` |
+| Windows, setuptools 84.2.1, `staging/inkling-0018-windows/` | `f788100df71277c6376afa8262d52dd92223c55833a872c8a3ef7851d6d42902` |
 
-Each build reproduced on its own toolchain. All Python files, data and entry points matched across platforms. Only the packaging files `METADATA`, `WHEEL` and `RECORD` differed. Use the Ubuntu build for the Linux handoff. Local evidence lives in `runs/preflight/expert-handoff.json` and the resumable checklist in `runs/preflight-progress.md`.
+The two recorded hashes above predate the addition of 0010. Rebuild from the current lock for the Linux handoff. Set `plugin_directory` to the new absolute `site` path on the target host. Each build has its own `build.json` manifest.
 
-The four diff inputs reconstruct the base AMD files (0002), gfx90a code (0003), Mini loop (0004) and FP32 division rounding (0016). Dropping 0016 changes tie-sensitive activation arithmetic. Keep it until exact activation equivalence is demonstrated. No installed vLLM files, scheduler, registry, KV platform or RCCL sources are patched. DSpark and the old quantisation module are omitted. See the [removal criteria](README.md#runtime-and-patch-policy).
+The plugin reconstructs the base AMD files (0002), gfx90a code (0003), Mini loop (0004), target capture-ID validation (0010), FP32 division rounding (0016) and batch-independent attention (0018) from `backend_revision`. The legacy build and its diagnostics use the separate `inkling_revision` for `.16`. See the [runtime lock](cdna2/data/runtime.lock.json).
 
 ### Linux staging gate
 
@@ -153,4 +154,4 @@ Set `reference_scores` to the absolute reviewed file and `reference_sha256` to t
 
 ## Promotion conditions
 
-Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. Five grouped expert trials in full scope each budget 300 seconds plus cleanup. These add at most 27 minutes 30 seconds to the normal work queue. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The trace summary includes startup and warm-up and classifies kernel names heuristically. It cannot establish isolated decode shares. Optimise only after a separate steady-state measurement.
+Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. Five grouped expert trials in full scope each budget 300 seconds plus cleanup. These add at most 27 minutes 30 seconds to the normal work queue. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The profile trial records separate warm prefill and decode captures, verifies the scheduled token counts and ranks exact kernel symbols by summed GPU duration. It reports throughput from separate untraced requests. Older rocprof CSV captures retain their process-lifetime attribution.

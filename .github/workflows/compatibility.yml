@@ -17,7 +17,8 @@ jobs:
           python-version: "3.14"
       - name: Test the controller, plugin contracts and shell scripts
         run: |
-          python -m unittest discover -s tests -v
+          python -m pip install '.[test]'
+          python -m pytest --tier cpu
           for script in scripts/*.sh; do bash -n "$script"; done
           python scripts/rehearse.py runs/ci-rehearsal
       - name: Build and inspect the isolated plugin

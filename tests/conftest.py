@@ -1,0 +1,86 @@
+"""Select prerequisites before importing tests that depend on the GPU stack."""
+import os
+from pathlib import Path
+
+import pytest
+
+TIERS = ("cpu", "runtime_cpu", "gpu", "architecture", "model", "small_model")
+TIER_ROOT = Path(__file__).parent / "tiers"
+
+
+def pytest_addoption(parser):
+    parser.addoption("--tier", choices=TIERS, default="cpu",
+                     help="Run one tier (default: cpu)")
+    parser.addoption("--checkpoint", default=os.environ.get("INKLING2_MINI_CHECKPOINT"),
+                     help="Local pinned Inkling 2 Mini snapshot for the model tier")
+    parser.addoption("--tp", type=int, choices=(1, 2, 4, 8), default=1,
+                     help="Tensor-parallel size for the selected-TP tests")
+
+
+def tier_for(path):
+    if path.is_relative_to(TIER_ROOT) and path != TIER_ROOT:
+        return path.relative_to(TIER_ROOT).parts[0]
+    return "cpu"
+
+
+def pytest_configure(config):
+    tier = config.getoption("--tier")
+    if tier != "cpu":
+        os.environ.update(HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1", VLLM_USE_RUST_FRONTEND="0",
+                          VLLM_ROCM_USE_AITER="0")
+        if tier != "runtime_cpu":
+            os.environ.update(CDNA2_INKLING="1", VLLM_PLUGINS="cdna2")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if exitstatus == 0 and session.config.getoption("--tier") != "cpu":
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter and reporter.stats.get("skipped"):
+            reporter.write_sep("=", "A selected hardware/runtime case skipped; this tier is incomplete")
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_ignore_collect(collection_path, config):
+    if collection_path.parent == TIER_ROOT:
+        return collection_path.name != config.getoption("--tier")
+    if collection_path.name.startswith("test_") and collection_path.suffix == ".py":
+        return tier_for(collection_path) != config.getoption("--tier")
+    return None
+
+
+def pytest_collection_modifyitems(config, items):
+    # Explicit file arguments can bypass pytest_ignore_collect.
+    for item in items:
+        tier = tier_for(item.path)
+        if tier != config.getoption("--tier"):
+            raise pytest.UsageError(f"{item.nodeid} requires --tier {tier}")
+        item.add_marker(tier)
+
+
+@pytest.fixture(scope="session")
+def gfx90a():
+    from cdna2.components import gpu
+    return gpu()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def selected_runtime(request):
+    tier = request.config.getoption("--tier")
+    if tier != "cpu":
+        from cdna2.runtime import check_version
+        check_version()
+        if tier != "runtime_cpu":
+            request.getfixturevalue("gfx90a")
+
+
+@pytest.fixture(scope="session")
+def checkpoint(pytestconfig):
+    from cdna2.models import checkpoint_check
+    value = pytestconfig.getoption("--checkpoint")
+    if not value:
+        pytest.fail("Supply --checkpoint with a complete local Inkling 2 Mini snapshot")
+    path = Path(value).resolve()
+    errors = checkpoint_check(path, hash_weights=True)
+    if errors:
+        pytest.fail(f"Incomplete or changed Mini checkpoint at {path}: {errors}")
+    return path

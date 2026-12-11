@@ -1,6 +1,16 @@
 """vLLM layer cache interface for both the first and subsequent loop passes."""
 
 
+def validate_loop_config(config):
+    """The AMD loop backend consumes two AttnRes blocks and owns a cache per pass."""
+    if config.loop_share_cache:
+        raise ValueError("loop_share_cache is not supported by the CDNA 2 backend")
+    core = config.loop_core_layers
+    block = config.n_layers_per_attn_res_block
+    if block < 1 or core.start % block or len(core) != 2 * block:
+        raise ValueError("Inkling2 loop core must span two aligned AttnRes blocks")
+
+
 def get_kv_cache_config(self, vllm_config):
     from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager, SlidingWindowManager
     from vllm.v1.kv_cache_interface import AttentionSpec

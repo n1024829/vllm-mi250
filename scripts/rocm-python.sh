@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Run pytest or cdna2.profile in the staged stock image and current checkout.
+set -euo pipefail
+source "$(dirname "$0")/runtime.sh"
+cd "$root"
+site=$(realpath -e "${CDNA2_PLUGIN_SITE:-staging/plugin/site}")
+python3 -c 'from pathlib import Path; from cdna2.runtime import verified_site; import sys; print(verified_site(Path(sys.argv[1])))' "$site"
+mkdir -p "${CDNA2_RESULTS:-runs/hardware}"
+out=$(realpath -e "${CDNA2_RESULTS:-runs/hardware}")
+args=(--rm --init --pull never --network none --shm-size 8g -w /workspace
+      --mount "type=bind,src=$root/cdna2,dst=/workspace/cdna2,readonly"
+      --mount "type=bind,src=$root/tests,dst=/workspace/tests,readonly"
+      --mount "type=bind,src=$root/pyproject.toml,dst=/workspace/pyproject.toml,readonly"
+      --mount "type=bind,src=$site,dst=/opt/cdna2,readonly"
+      --mount "type=bind,src=$out,dst=/results"
+      -e PYTHONPATH=/workspace:/opt/cdna2 -e PYTHONDONTWRITEBYTECODE=1 -e CDNA2_TEST_RESULTS=/results
+      -e HF_HUB_OFFLINE=1 -e VLLM_USE_RUST_FRONTEND=0 -e VLLM_NO_USAGE_STATS=1)
+if [[ ${1:-} == --cpu ]]; then
+    shift
+else
+    args+=(--device /dev/kfd --device /dev/dri -e "ROCR_VISIBLE_DEVICES=${ROCR_VISIBLE_DEVICES:-0}"
+           -e VLLM_PLUGINS=cdna2 -e CDNA2_INKLING=1 -e VLLM_ROCM_USE_AITER=0)
+fi
+if [[ -n ${INKLING2_MINI_CHECKPOINT:-} ]]; then
+    model=$(realpath -e "$INKLING2_MINI_CHECKPOINT")
+    args+=(--mount "type=bind,src=$model,dst=/model,readonly" -e INKLING2_MINI_CHECKPOINT=/model)
+fi
+if [[ -n ${INKLING2_CHECKPOINT:-} ]]; then
+    small=$(realpath -e "$INKLING2_CHECKPOINT")
+    args+=(--mount "type=bind,src=$small,dst=/small,readonly" -e INKLING2_CHECKPOINT=/small)
+fi
+if [[ -n ${CDNA2_TEST_WHEELS:-} ]]; then
+    wheels=$(realpath -e "$CDNA2_TEST_WHEELS")
+    args+=(--mount "type=bind,src=$wheels,dst=/test-wheels,readonly" --entrypoint bash)
+    exec docker run "${args[@]}" "$(lock_value stock_image)" -ec '
+        python3 -m pip install --no-index --find-links=/test-wheels --target=/tmp/test-deps \
+            "pytest>=8,<10" "jsonschema>=4.18,<5"
+        export PYTHONPATH="$PYTHONPATH:/tmp/test-deps"
+        exec python3 "$@"
+    ' bash "$@"
+fi
+exec docker run "${args[@]}" --entrypoint python3 "$(lock_value stock_image)" "$@"

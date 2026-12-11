@@ -12,11 +12,12 @@ Run **stock vLLM 0.35.0 on ROCm 10.1** with an experimental plugin for AMD CDNA 
 From a checkout with Python 3.10 or later, run the CPU tests and inspect the pinned runtime. These commands require no GPU or model weights.
 
 ```sh
-python -m unittest discover -s tests -v
+python -m pip install ".[test]"
+python -m pytest --tier cpu
 python -m cdna2 doctor
 ```
 
-Build the plugin wheel with Git and either uv or pip. The build fetches four hash-verified AMD source diffs and writes the wheel and its manifest to `staging/plugin/`.
+Build the plugin wheel with Git and either uv or pip. The build fetches six hash-verified AMD source diffs and writes the wheel and its manifest to `staging/plugin/`. For an existing installation, pass a fresh `--output` directory and set `plugin_directory` to its `site` subdirectory.
 
 ```sh
 python -m cdna2.stage
@@ -24,12 +25,14 @@ python -m cdna2.stage
 
 On a Linux Docker host, [stage the official image and Mini checkpoint](READINESS.md#stage-the-linux-runtime-before-a-paid-run). The [campaign guide](prompts/rental.md) covers running the queue and collecting results.
 
+Run the [pytest tiers](TESTING.md#run-the-pytest-tiers) to progress from CPU checks to an actual serving test. To rank kernels by GPU time for prefill and decode, use the [Mini profiling script](TESTING.md#profile-prefill-and-decode).
+
 ## What has been verified
 
 | Check | Result |
 |---|---|
-| CPU tests | 70 passed on each of Windows and Ubuntu WSL. See the [clean preflight and recovery checks](READINESS.md#available-cpu-commands) |
-| Plugin packaging | Two matching offline builds per OS. The Python and data files matched across toolchains. WSL loaded the inactive plugin |
+| CPU tests | 105 pytest cases passed on each of Windows and Ubuntu WSL, including the original 75 controller tests |
+| Plugin packaging | Rebuilt the six-diff wheel offline on Windows. See the [build checks](READINESS.md#local-build-and-upgrade-checks) |
 | vLLM 0.35.0 | Verified the ROCm image digest and checked 3,745 source files and 62 imported names, plugin hooks and serving options |
 | Checkpoint metadata | Verified the precision layouts for Mini, Small and Small-MXFP8 |
 | GPU execution | Pending worker registration, kernel checks, accuracy, batch isolation and timing |
@@ -62,14 +65,14 @@ The [0.35.0 model registry](https://github.com/vllm-project/vllm/blob/v0.35.0/vl
 | Dependency | Current treatment | When to retire it |
 |---|---|---|
 | Original model, parsers, registration and checkpoint plumbing | Use the stock release plus public model and quantisation registration hooks. No backport of the original model patch | Remove the custom registration after native gfx90a Mini and Small pass equivalent checks |
-| ROCm, CDNA 2, looped Mini and rounded division | [Staging](cdna2/stage.py) verifies four GitLab diffs (0002, 0003, 0004 and 0016) and reconstructs only the AMD model files in an empty scratch tree. Both models share those kernels. No engine, scheduler, registry or platform hunks are applied | Compare native support against the same mixed-format, loop and isolation fixtures before switching |
+| ROCm, CDNA 2, looped Mini and attention | [Staging](cdna2/stage.py) verifies six GitLab diffs (0002, 0003, 0004, 0010, 0016 and 0018) and reconstructs the AMD model files. Both models use rounded division and the batch-independent attention projections and residual kernel | Compare native support against the same mixed-format, loop and isolation fixtures before switching |
 | Interface differences | The isolated backend imports stock configs and processing, uses [the cache adapter](cdna2/cache.py), drops an obsolete encoder padding callback and reads [the publisher sidecar](cdna2/quant.py) | Review these boundaries on upgrades. Document a minimal upstream patch only if a required hook is missing |
 | VMM and RCCL workarounds | Disable extensible KV by CLI for this campaign. No global driver or P2P patch. Validate TP2 on the actual interconnect | Recheck the driver before enabling extensible KV |
 | Original patched image | Optional frozen regression control only. Setting `inkling_image_id` in `scope=full` appends its own gates and timings. Legacy results stay separate | Keep for reproducibility while investigating discrepancies |
 
 **Upgrade procedure.** Change the release, ROCm version and image digest together in the lock. Build a fresh plugin directory. Run the [compatibility workflow](.github/workflows/compatibility.yml) or its [local equivalent](READINESS.md). The weekly job checks the latest release for API changes without promoting it. Before promotion, reproduce plugin dispatch, signed projection checks and real Mini isolation on gfx90a. Review newly available upstream AMD implementations first. Do not carry forward a workaround that passes the same tests without it.
 
-**Correctness comes first.** The branch documents an [unresolved batch-isolation failure](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/db9e2b9628f90a33655f3102c94108b59c0348cc/vllm_0.34.0_inkling/tests/qualification/2026-12-06-batch-isolation-decomposition.md). The plugin shares parts of that backend. Its output remains provisional until the real checkpoint passes isolation and independent accuracy checks.
+The plugin pins [attention patch 0018](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/commit/ce9540500602d8150c6d3c1824cad2327bb8d194) separately from the frozen `.16` comparison image. The real Mini checkpoint still needs to pass the batch and completed-request isolation checks on gfx90a. See the [test procedure](TESTING.md#mini-isolation-regression).
 
 **Petit is a dense candidate.** Its [FP4 binding](https://github.com/causalflow-ai/petit-kernel/blob/d6f5289987ac01234830682840b65bad8256f1b0/lib/pybind/fp4.cc) handles gfx90a precision constraints. Its [fused MoE binding](https://github.com/causalflow-ai/petit-kernel/blob/d6f5289987ac01234830682840b65bad8256f1b0/lib/pybind/moe.cc#L37-L55) excludes gfx90a. Do not remove the architecture check. Verify alignment, scale signs, negative zero and subnormal behaviour per the [Petit documentation](https://github.com/causalflow-ai/petit-kernel). A fast dense result is not evidence of faster Mini experts.
 

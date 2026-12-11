@@ -13,7 +13,8 @@ ROOT_FILES = {"manifest.json", "queue.jsonl", "events.jsonl", "environment.json"
 EVIDENCE = {"config.json", "status.json", "command.json", "dispatch.json", "server-command.json",
             "startup.json", "result.json", "requests.jsonl", "accuracy.jsonl", "telemetry.jsonl",
             "components.jsonl", "warmups.jsonl", "first-failure.json", "worker.log", "server.log",
-            "worker-0.json", "worker-1.json", "trace-summary.json", "slots.jsonl"}
+            "worker-0.json", "worker-1.json", "trace-summary.json", "slots.jsonl",
+            "profile-requests.jsonl", "workload.json", "profile.json"}
 
 
 def include(path):
@@ -25,7 +26,9 @@ def include(path):
         return path.name in {"summary.md", "index.html", "trials.csv", "comparisons.csv", "components.csv",
                              "accuracy.csv", "requests.csv", "next-run.json", "failures.json", "telemetry.csv"}
     return (path.parts[0] == "trials" and (path.name in EVIDENCE
-            or ("traces" in path.parts and path.suffix == ".csv")))
+            or ("traces" in path.parts and path.suffix == ".csv")
+            or (path.parent.name == "traces" and path.name.startswith(("prefill_", "decode_"))
+                and path.name.endswith(".pt.trace.json"))))
 
 
 def clean(text, config, run):

@@ -1,17 +1,19 @@
 """Loopback Mini probes used inside the pinned container."""
 import concurrent.futures
+from contextlib import contextmanager
 import json
 import math
 import os
 import signal
 import re
+import socket
 import subprocess
 import time
 import urllib.request
 from pathlib import Path
 
 from .io import append, read, rows, save, save_rows
-from .isolation import GEOMETRIES, matrix, seeds
+from .isolation import GEOMETRIES, GREEDY_TOKENS, greedy_checks, inputs, matrix, seeds
 from .numerics import visits
 from .oracle import validate
 from .models import DATA, MINI, models
@@ -50,6 +52,7 @@ def stream_request(tokens, length, case_id):
     done = False
     prompt_match = False
     token_events = 0
+    first_event_tokens = 0
     with urllib.request.urlopen(request, timeout=150) as response:
         for line in response:
             if not line.startswith(b"data:"):
@@ -72,6 +75,8 @@ def stream_request(tokens, length, case_id):
                 if choice.get("finish_reason"):
                     finish = choice["finish_reason"]
                 if ids:
+                    if token_events == 0:
+                        first_event_tokens = len(ids)
                     token_events += 1
                     last = time.perf_counter()
                     first = last if first is None else first
@@ -84,6 +89,7 @@ def stream_request(tokens, length, case_id):
                      and usage.get("prompt_tokens") == len(tokens))
     return {"prompt_id": case_id, "start": start, "end": end, "input_tokens": len(tokens),
             "output_tokens": len(observed), "finish_reason": finish, "token_events": token_events,
+            "first_event_tokens": first_event_tokens,
             "first": first, "last": last, "done": done, "output_token_ids": observed, "prompt_token_ids": tokens,
             "status": "pass" if trusted_count and len(observed) == length else "failed",
             "error": None if trusted_count and len(observed) == length else "length or token accounting mismatch",
@@ -104,6 +110,25 @@ def forced_logprobs(value):
             raise ValueError("Invalid target logprob")
         scores.append(score)
     return scores
+
+
+def greedy_batch(prompts):
+    result = call("/v1/completions", {"model": MODEL, "prompt": prompts, "max_tokens": GREEDY_TOKENS,
+                                      "temperature": 0, "seed": 7, "ignore_eos": True, "stream": False,
+                                      "return_token_ids": True, "add_special_tokens": False, "logprobs": 1})
+    choices = sorted(result["choices"], key=lambda choice: choice["index"])
+    outputs = []
+    for index, (prompt, choice) in enumerate(zip(prompts, choices, strict=True)):
+        ids = choice["token_ids"]
+        scores = choice["logprobs"]["token_logprobs"]
+        if (choice["index"] != index or choice["prompt_token_ids"] != prompt
+                or choice["finish_reason"] != "length" or len(ids) != GREEDY_TOKENS
+                or any(type(token) is not int or token < 0 for token in ids)
+                or len(scores) != len(ids) or any(type(s) not in (int, float) or not math.isfinite(s)
+                                                   or s > 0 for s in scores)):
+            raise ValueError("Incomplete or mismatched greedy isolation response")
+        outputs.append({"prompt_token_ids": prompt, "token_ids": ids, "logprobs": scores})
+    return outputs
 
 
 def teacher(prompts, *, details=False):
@@ -212,7 +237,7 @@ def graph_counts(log):
 
 
 def serve_command(trial):
-    command = ["vllm", "serve", "/model", "--served-model-name", MODEL,
+    command = ["vllm", "serve", str(trial.get("checkpoint", "/model")), "--served-model-name", MODEL,
                "--host", "127.0.0.1", "--port", "18080", "--tokenizer-mode", "inkling",
                "--reasoning-parser", "inkling", "--tool-call-parser", "inkling",
                "--tensor-parallel-size", str(trial.get("tp", 1)), "--distributed-executor-backend", "mp",
@@ -224,6 +249,8 @@ def serve_command(trial):
         command.append("--enforce-eager")
     else:
         command.extend(["--cudagraph-metrics", "--compilation-config", '{"cudagraph_capture_sizes":[1,2,4,8,16]}'])
+    if trial.get("api_validation"):
+        command.extend(["--enable-auto-tool-choice", "--enable-prompt-tokens-details"])
     if trial["runtime"] == "plugin":
         command.extend(["--model-impl", "vllm"])
     return command
@@ -250,17 +277,28 @@ def worker_evidence(trial, output, formats, version):
     return workers
 
 
-def run_engine(trial, output, profile, engine):
+@contextmanager
+def serving(trial, output, *, profile=False, engine=0):
+    """Own one isolated loopback server and verify the worker backend before requests."""
+    with socket.socket() as port_check:
+        port_check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        port_check.bind(("127.0.0.1", 18080))
     (output / "logs").mkdir(parents=True, exist_ok=True)
     command = serve_command(trial)
-    env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0")
+    env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
+    if trial.get("api_validation"):
+        env["VLLM_SERVER_DEV_MODE"] = "1"
     if trial["runtime"] == "plugin":
-        env["CDNA2_EVIDENCE_DIR"] = str(output.resolve())
+        env.update(CDNA2_EVIDENCE_DIR=str(output.resolve()), CDNA2_INKLING="1",
+                   VLLM_PLUGINS="cdna2", VLLM_ROCM_USE_AITER="0")
     if trial.get("slot_diagnostic"):
         env["CDNA2_SLOT_DIAGNOSTIC"] = "1"
     if profile:
-        command = ["rocprofv3", "--kernel-trace", "--hip-trace", "--output-format", "csv", "--output-directory",
-                   str(output / "traces"), "--"] + command
+        command.extend(["--profiler-config", json.dumps({
+            "profiler": "torch", "torch_profiler_dir": str((output / "traces").resolve()),
+            "ignore_frontend": True, "torch_profiler_with_stack": False,
+            "torch_profiler_dump_cuda_time_total": False, "torch_profiler_use_gzip": False,
+        })])
     save(output / "server-command.json", command)
     with (output / "logs/server.log").open("w", encoding="utf-8") as logs:
         process = subprocess.Popen(command, env=env, stdout=logs, stderr=subprocess.STDOUT,
@@ -283,90 +321,13 @@ def run_engine(trial, output, profile, engine):
             if trial["runtime"] == "plugin":
                 from .runtime import check_version
                 layers = models()[MINI]["config"]["text_config"]["num_hidden_layers"]
-                formats = expert_formats(read("/model/hf_quant_config.json"), layers)
+                formats = expert_formats(read(Path(trial.get("checkpoint", "/model")) / "hf_quant_config.json"), layers)
                 workers = worker_evidence(trial, output, formats, check_version())
             dispatch = {"mode_requested": trial.get("mode", "eager"), "workers": workers,
                         "engine": engine, "prefix_cache": trial.get("prefix_cache", False),
                         "server_pid": process.pid, "graph_replay_verified": False}
             save(output / "dispatch.json", dispatch)
-            long = prompt_tokens(" Benchmark prompt using integers, names, and repeated words." if engine == 0
-                                 else " Held-out measurements for a forest station on the hill.")
-            if profile:
-                for i in range(3):
-                    sample = stream_request((long * 256)[:256], 16, f"trace-{i}")
-                    sample.update(block=i, concurrency=1, engine=engine, trial=trial["id"])
-                    append(output / "requests.jsonl", sample)
-                    if sample["status"] != "pass":
-                        return {"verdict": "failed", "error": "Invalid trace request"}
-                return {"verdict": "diagnostic", "trace": "rocprofv3"}
-            alpha, beta = seeds(prompt_tokens)
-            geometries = [(65, 65)] if trial.get("screen") else GEOMETRIES
-            for row in matrix(teacher, alpha, beta, output, geometries=geometries):
-                append(output / "accuracy.jsonl", dict(row, engine=engine))
-                if row["verdict"] != "pass":
-                    return {"verdict": "failed", "isolation_failed": row["stage"] == "isolation",
-                            "error": f"First divergence {row['case']} at position {row['position']}"}
-            if trial.get("slot_diagnostic"):
-                if not all((output / f"rank-{r}/slots.jsonl").is_file() for r in range(trial["tp"])):
-                    raise ValueError("Missing per-rank diagnostic slot evidence")
-                return {"verdict": "diagnostic", "coverage": "eager metadata and slots"}
-            scores = Path("/oracle.json").is_file()
-            if scores:
-                for row in compare_oracle("/oracle.json", trial["revision"]):
-                    append(output / "accuracy.jsonl", dict(row, engine=engine))
-                    if row["verdict"] != "pass":
-                        return {"verdict": "failed", "error": "Independent score regression"}
-            for row in application("screening" if engine == 0 else "confirmation"):
-                append(output / "accuracy.jsonl", dict(row, engine=engine))
-                if row["verdict"] != "pass":
-                    return {"verdict": "failed", "error": "Application regression"}
-            for length, size, label in [(128, 32, "smoke"), *((trial["input_tokens"], trial["output_tokens"], f"warmup-{i}") for i in range(3))]:
-                row = stream_request((long * length)[:length], size, label)
-                append(output / "warmups.jsonl", row)
-                if row["status"] != "pass":
-                    return {"verdict": "failed", "error": f"Invalid {label}"}
-            cells = [(trial["input_tokens"], trial["concurrency"], trial["blocks"])]
-            if not trial.get("screen") and not trial.get("prefix_cache") and engine == 0:
-                cells += [(1024, n, 3) for n in (2, 4, 8, 16)]
-                cells += [(n, c, 3) for n in (128, 3840) for c in (1, 4)]
-            logpath = output / "logs/server.log"
-            for length, concurrency, repeats in cells:
-                offset = logpath.stat().st_size
-                for block in range(repeats):
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-                        batch = []
-                        for slot in range(concurrency):
-                            case = f"{length}-{block}-{slot}"
-                            tokens = (long * length)[:length]
-                            start = time.perf_counter()
-                            batch.append((pool.submit(stream_request, tokens, trial["output_tokens"], case),
-                                          case, start))
-                        for job, case, start in batch:
-                            try:
-                                row = job.result()
-                            except (OSError, ValueError, KeyError) as exc:
-                                row = {"status": "failed", "error": str(exc), "prompt_id": case,
-                                       "start": start, "end": time.perf_counter(), "input_tokens": length,
-                                       "output_tokens": None, "ttft_s": None, "tpot_s": None}
-                            row.update(block=block, concurrency=concurrency, engine=engine,
-                                       trial=trial["id"], attempt=trial.get("attempt"))
-                            append(output / "requests.jsonl", row)
-                if trial.get("mode") == "graph":
-                    with logpath.open("rb") as handle:
-                        handle.seek(offset)
-                        counts = graph_counts(handle.read().decode(errors="replace"))
-                    dispatch.setdefault("graph_cells", []).append({
-                        "length": length, "concurrency": concurrency, "full_graph_counts": counts,
-                        "observed": counts.get(str(concurrency), 0) >= 2})
-            log = logpath.read_text(encoding="utf-8", errors="replace")
-            dispatch["backend_log_lines"] = [line.strip() for line in log.splitlines()
-                if any(k in line.lower() for k in ("backend", "graph", "aiter", "triton"))][-60:]
-            if trial.get("mode") == "graph":
-                dispatch["graph_replay_verified"] = all(c["observed"] for c in dispatch["graph_cells"])
-            save(output / "dispatch.json", dispatch)
-            ok = all(r["status"] == "pass" and r["tpot_s"] and r["tpot_s"] > 0
-                     for r in rows(output / "requests.jsonl"))
-            return {"verdict": "provisional" if ok else "failed", "independent_reference": scores}
+            yield dispatch
         finally:
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -377,13 +338,110 @@ def run_engine(trial, output, profile, engine):
                     process.wait()
 
 
+def run_engine(trial, output, profile, engine, first_request=None):
+    with serving(trial, output, profile=profile, engine=engine) as dispatch:
+        if profile:
+            from .profile import collect
+            collect(output, trial.get("input_tokens", 512), trial.get("output_tokens", 32),
+                    trial.get("blocks", 3))
+            return {"verdict": "diagnostic", "trace": "torch ROCm worker kernels"}
+        long = prompt_tokens(" Benchmark prompt using integers, names, and repeated words." if engine == 0
+                             else " Held-out measurements for a forest station on the hill.")
+        alpha, beta = seeds(prompt_tokens)
+        greedy_setup = None
+        if trial["runtime"] == "plugin" and not trial.get("prefix_cache"):
+            if engine and first_request is None:
+                raise ValueError("Missing first-engine greedy reference")
+            target, partner = inputs(alpha, beta, (65, 65))["AB"]
+            greedy_setup = {"target": target, "partner": partner, "first_request": first_request}
+            for row in greedy_checks(greedy_batch, **greedy_setup):
+                append(output / "accuracy.jsonl", dict(row, engine=engine))
+                if row["verdict"] == "failed":
+                    save(output / "first-failure.json", {"schema_version": 2, "greedy_setup": greedy_setup,
+                                                         "failure": row})
+                    return {"verdict": "failed", "isolation_failed": True,
+                            "error": f"First divergence {row['case']} at generated token {row['position']}"}
+                if engine == 0 and row["case"] == "A-vs-AB":
+                    first_request = row["expected"]
+        geometries = [(65, 65)] if trial.get("screen") else GEOMETRIES
+        for row in matrix(teacher, alpha, beta, output, geometries=geometries, greedy_setup=greedy_setup):
+            append(output / "accuracy.jsonl", dict(row, engine=engine))
+            if row["verdict"] != "pass":
+                return {"verdict": "failed", "isolation_failed": row["stage"] == "isolation",
+                        "error": f"First divergence {row['case']} at position {row['position']}"}
+        if trial.get("slot_diagnostic"):
+            if not all((output / f"rank-{r}/slots.jsonl").is_file() for r in range(trial["tp"])):
+                raise ValueError("Missing per-rank diagnostic slot evidence")
+            return {"verdict": "diagnostic", "coverage": "eager metadata and slots"}
+        scores = Path("/oracle.json").is_file()
+        if scores:
+            for row in compare_oracle("/oracle.json", trial["revision"]):
+                append(output / "accuracy.jsonl", dict(row, engine=engine))
+                if row["verdict"] != "pass":
+                    return {"verdict": "failed", "error": "Independent score regression"}
+        for row in application("screening" if engine == 0 else "confirmation"):
+            append(output / "accuracy.jsonl", dict(row, engine=engine))
+            if row["verdict"] != "pass":
+                return {"verdict": "failed", "error": "Application regression"}
+        for length, size, label in [(128, 32, "smoke"), *((trial["input_tokens"], trial["output_tokens"], f"warmup-{i}") for i in range(3))]:
+            row = stream_request((long * length)[:length], size, label)
+            append(output / "warmups.jsonl", row)
+            if row["status"] != "pass":
+                return {"verdict": "failed", "error": f"Invalid {label}"}
+        cells = [(trial["input_tokens"], trial["concurrency"], trial["blocks"])]
+        if not trial.get("screen") and not trial.get("prefix_cache") and engine == 0:
+            cells += [(1024, n, 3) for n in (2, 4, 8, 16)]
+            cells += [(n, c, 3) for n in (128, 3840) for c in (1, 4)]
+        logpath = output / "logs/server.log"
+        for length, concurrency, repeats in cells:
+            offset = logpath.stat().st_size
+            for block in range(repeats):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+                    batch = []
+                    for slot in range(concurrency):
+                        case = f"{length}-{block}-{slot}"
+                        tokens = (long * length)[:length]
+                        start = time.perf_counter()
+                        batch.append((pool.submit(stream_request, tokens, trial["output_tokens"], case),
+                                      case, start))
+                    for job, case, start in batch:
+                        try:
+                            row = job.result()
+                        except (OSError, ValueError, KeyError) as exc:
+                            row = {"status": "failed", "error": str(exc), "prompt_id": case,
+                                   "start": start, "end": time.perf_counter(), "input_tokens": length,
+                                   "output_tokens": None, "ttft_s": None, "tpot_s": None}
+                        row.update(block=block, concurrency=concurrency, engine=engine,
+                                   trial=trial["id"], attempt=trial.get("attempt"))
+                        append(output / "requests.jsonl", row)
+            if trial.get("mode") == "graph":
+                with logpath.open("rb") as handle:
+                    handle.seek(offset)
+                    counts = graph_counts(handle.read().decode(errors="replace"))
+                dispatch.setdefault("graph_cells", []).append({
+                    "length": length, "concurrency": concurrency, "full_graph_counts": counts,
+                    "observed": counts.get(str(concurrency), 0) >= 2})
+        log = logpath.read_text(encoding="utf-8", errors="replace")
+        dispatch["backend_log_lines"] = [line.strip() for line in log.splitlines()
+            if any(k in line.lower() for k in ("backend", "graph", "aiter", "triton"))][-60:]
+        if trial.get("mode") == "graph":
+            dispatch["graph_replay_verified"] = all(c["observed"] for c in dispatch["graph_cells"])
+        save(output / "dispatch.json", dispatch)
+        ok = all(r["status"] == "pass" and r["tpot_s"] and r["tpot_s"] > 0
+                 for r in rows(output / "requests.jsonl"))
+        return {"verdict": "provisional" if ok else "failed", "independent_reference": scores,
+                "first_request": first_request}
+
+
 def mini(trial, output, profile=False):
     engines = []
     result = {}
+    first_request = None
     for index in range(1 if profile else trial.get("starts", 2)):
         directory = output / f"engine-{index}"
         try:
-            result = run_engine(trial, directory, profile, index)
+            result = run_engine(trial, directory, profile, index, first_request)
+            first_request = result.pop("first_request", None)
         finally:
             for filename in ("accuracy.jsonl", "requests.jsonl"):
                 items = rows(directory / filename)
@@ -394,11 +452,7 @@ def mini(trial, output, profile=False):
             save(output / "dispatch.json", {"engines": engines,
                  "graph_replay_verified": bool(engines) and all(e["graph_replay_verified"] for e in engines)})
         if profile and result.get("verdict") == "diagnostic":
-            from .trace import summarize
-            summary = summarize(directory / "traces")
-            save(output / "trace-summary.json", summary)
-            if not summary["kernel_ns"]:
-                return {"verdict": "unsupported", "error": "No usable rocprofv3 kernel CSV"}
+            save(output / "trace-summary.json", read(directory / "profile.json"))
         if result["verdict"] != "provisional":
             break
     if profile or trial.get("slot_diagnostic"):
