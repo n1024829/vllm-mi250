@@ -11,7 +11,8 @@ from pathlib import Path
 
 from .io import digest, sha
 from .models import git_blob_id, models
-from .plugin import ARCHITECTURES
+from .plugin import TARGETS
+from .ergo_dspark import check_registry
 from .precision import expert_formats
 from .runtime import runtime, verified_site
 from .serve import serve_command
@@ -61,6 +62,13 @@ def check_source(upstream, site, *, drift=False):
             errors.append(f"Review {module}.{symbol}")
 
     required = {
+        "vllm.models.inkling2.speculator": ("model.attach_target(", "self.model.compute_f_rnn("),
+        "vllm.models.inkling2.speculator_config": ("class Inkling2DSparkSpeculatorConfig",),
+        "vllm.config.speculative": ("Inkling2DSparkConfig.from_target(hf_config)", "config_cls.apply_options(self)"),
+        "vllm.v1.worker.gpu.spec_decode.dspark.utils": ("get_draft_quant_config(vllm_config)", "share_target_lm_head("),
+        "vllm.v1.attention.backends.triton_attn": ("def supports_non_causal(", "def do_kv_cache_update(",
+                                                   "kv_cache.transpose(1, 2).split(self.head_size, dim=-1)"),
+        "vllm.model_executor.model_loader.default_loader": ("if allow_patterns_overrides is not None:",),
         "vllm.v1.worker.gpu.spec_decode.speculator_config": ("def register_speculative_method(",),
         "vllm.v1.worker.gpu.spec_decode.dflash.speculator": ("def load_draft_model(",),
         "vllm.v1.worker.gpu.spec_decode.dflash2.speculator": (
@@ -92,10 +100,13 @@ def check_source(upstream, site, *, drift=False):
         for marker in markers:
             if marker not in source(module):
                 errors.append(f"Review {module} for {marker}")
+    if not drift:
+        print(check_registry(source("vllm.model_executor.models.registry"), source("vllm.config.speculative")))
     flags = source("vllm.engine.arg_utils") + source("vllm.entrypoints.common.cli_args")
-    for mode, cache_enabled, draft in (("eager", False, None), ("eager", True, None),
-                                       ("graph", False, None), ("eager", False, str(site.resolve()))):
-        for flag in serve_command({"runtime": "plugin", "mode": mode, "prefix_cache": cache_enabled, "draft": draft}):
+    for profile in ({"mode": "eager"}, {"prefix_cache": True}, {"mode": "graph"},
+                    {"method": "dflash2", "draft": str(site.resolve())},
+                    {"method": "dspark", "mtp": str(site.resolve()), "mode": "decode-graph"}):
+        for flag in serve_command({"runtime": "plugin", **profile}):
             if flag.startswith("--"):
                 name = flag.replace("--no-enable-", "--enable-").replace("--disable-extensible-", "--enable-extensible-")
                 if name not in flags and name[2:].replace("-", "_") not in flags:
@@ -110,10 +121,10 @@ def check_source(upstream, site, *, drift=False):
 
 
 def check_metadata():
-    """Read only the three small publisher sidecars, bounded by the asset lock."""
+    """Read the pinned Inkling precision sidecars, bounded by the asset lock."""
     for model in models().values():
         config = model.get("config", {})
-        if not set(config.get("architectures", [])).intersection(ARCHITECTURES):
+        if not set(config.get("architectures", [])).intersection(TARGETS):
             continue
         asset = next(a for a in model["assets"] if a["name"] == "hf_quant_config.json")
         url = f"https://huggingface.co/{model['id']}/resolve/{model['revision']}/{asset['name']}"

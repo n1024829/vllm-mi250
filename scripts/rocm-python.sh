@@ -29,6 +29,10 @@ if [[ -n ${INKLING2_DFLASH2_CHECKPOINT:-} ]]; then
     draft=$(realpath -e "$INKLING2_DFLASH2_CHECKPOINT")
     args+=(--mount "type=bind,src=$draft,dst=/draft,readonly")
 fi
+if [[ -n ${INKLING2_DSPARK_CHECKPOINT:-} ]]; then
+    mtp=$(realpath -e "$INKLING2_DSPARK_CHECKPOINT")
+    args+=(--mount "type=bind,src=$mtp,dst=/mtp,readonly" -e INKLING2_DSPARK_CHECKPOINT=/mtp)
+fi
 if [[ -n ${CDNA2_KERNEL_CACHE:-} ]]; then
     # Reuse compilation artefacts only between trusted runs of this same build.
     cache=$(realpath -e "$CDNA2_KERNEL_CACHE")

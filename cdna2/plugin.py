@@ -5,10 +5,11 @@ from types import SimpleNamespace
 
 from .runtime import check_version
 
-ARCHITECTURES = {
+TARGETS = {
     "Inkling2LoopForConditionalGeneration": "cdna2.mini",
     "Inkling2ForConditionalGeneration": "cdna2_inkling.model",
 }
+ARCHITECTURES = {**TARGETS, "Inkling2DSparkModel": "cdna2_inkling.dspark"}
 METHOD = "cdna2_inkling2"
 
 
@@ -57,14 +58,20 @@ def parse_profiles():
 
     from vllm.entrypoints.common.cli_args import make_arg_parser, validate_parsed_serve_args
     from vllm.utils.argparse_utils import FlexibleArgumentParser
-    from .dflash import spec_args
+    from .speculation import spec_args
     from .serve import serve_command
 
     checked = []
     draft = str(Path("/draft").resolve())
-    for mode, cache, path in (("eager", False, None), ("eager", True, None), ("graph", False, None),
-                              ("decode-graph", False, None), ("eager", False, draft), ("decode-graph", False, draft)):
-        trial = {"runtime": "plugin", "mode": mode, "prefix_cache": cache, "draft": path}
+    profiles = [("eager", False, "none"), ("eager", True, "none"), ("graph", False, "none"),
+                ("decode-graph", False, "none")]
+    profiles += [(mode, False, name) for name in ("dspark", "dflash2") for mode in ("eager", "decode-graph")]
+    for mode, cache, name in profiles:
+        trial = {"runtime": "plugin", "mode": mode, "prefix_cache": cache, "method": name}
+        if name == "dflash2":
+            trial["draft"] = draft
+        elif name == "dspark":
+            trial["mtp"] = str(Path("/mtp").resolve())
         args = serve_command(trial)
         try:
             parsed = make_arg_parser(FlexibleArgumentParser()).parse_args(args[2:])
@@ -72,10 +79,10 @@ def parse_profiles():
         except SystemExit as exc:
             raise RuntimeError(f"vLLM rejected {mode} serving arguments") from exc
         if (parsed.model_tag != "/model" or parsed.tensor_parallel_size != 1
-                or parsed.speculative_config != (spec_args(trial) if path else None)
+                or parsed.speculative_config != spec_args(trial)
                 or parsed.enable_prefix_caching != cache or bool(parsed.enforce_eager) != (mode == "eager")):
             raise RuntimeError(f"Unexpected parsed {mode} serving configuration")
-        checked.append({"mode": mode, "prefix_cache": cache, "dflash2": bool(path)})
+        checked.append({"mode": mode, "prefix_cache": cache, "method": name, "dflash2": name == "dflash2"})
     return checked
 
 

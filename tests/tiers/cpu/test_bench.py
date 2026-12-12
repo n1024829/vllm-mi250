@@ -1,9 +1,11 @@
+from contextlib import contextmanager
 import json
+from threading import Barrier
 
 import pytest
 
 from cdna2 import bench, serve, stage
-from cdna2.io import read, rows, save, save_rows
+from cdna2.io import append, read, rows, save, save_rows
 
 
 def test_decode_graph_only():
@@ -11,6 +13,77 @@ def test_decode_graph_only():
     config = json.loads(command[command.index("--compilation-config") + 1])
     assert config == {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2]}
     assert "--cudagraph-metrics" in command and "--enforce-eager" not in command
+
+
+@pytest.mark.parametrize("serial_only", [False, True])
+def test_mini_load_checks_on_first_start_only(tmp_path, monkeypatch, serial_only):
+    captures = []
+    gates = {size: Barrier(size, timeout=5) for size in (4, 8)}
+    root = tmp_path / "graph"
+    log = root / "engine-0/logs/server.log"
+
+    @contextmanager
+    def server(trial, out, engine):
+        command = serve.serve_command(trial)
+        captures.append(json.loads(command[command.index("--compilation-config") + 1])["cudagraph_capture_sizes"])
+        (out / "logs").mkdir()
+        (out / "logs/server.log").touch()
+        yield dict(engine=engine, mode_requested=trial["mode"])
+
+    def checks(out, index, first, full):
+        append(out / "accuracy.jsonl", dict(case="A-vs-AB", expected={}, verdict="pass"))
+
+    def stream(tokens, length, case):
+        slot = 0
+        if "-c" in case:
+            _, level, number = case.split("-")
+            size, slot = int(level[1:]), int(number)
+            gates[size].wait()  # A serial client cannot satisfy the barrier.
+            if not slot:
+                with log.open("a", encoding="utf-8") as handle:
+                    handle.write(f"| {size} | {size} | 0 | FULL | 90 |\n")
+        first = 1 + slot / 10
+        return dict(status="pass", done=True, finish_reason="length", prompt_id=case, prompt_token_ids=tokens,
+                    input_tokens=len(tokens), output_tokens=length, output_token_ids=[2] * length,
+                    error=None, token_events=length, first_event_tokens=1, start=0, first=first, last=14,
+                    end=16, ttft_s=first, tpot_s=(14 - first) / 127)
+
+    monkeypatch.setattr(bench, "checkpoint_check", lambda *a, **k: [])
+    monkeypatch.setattr(bench, "build_identity", lambda: dict(build_sha256="a" * 64))
+    monkeypatch.setattr(bench, "checks", checks)
+    monkeypatch.setattr(serve, "serving", server)
+    monkeypatch.setattr(serve, "application", lambda group, only: [dict(case=group, verdict="fail")])
+    monkeypatch.setattr(serve, "prompt_tokens", lambda text: [ord(c) for c in text])
+    monkeypatch.setattr(serve, "stream_request", stream)
+    for i in (0, 1):
+        bench.run(root, tmp_path, "decode-graph", True, engine=i, serial_only=serial_only)
+        assert len(rows(root / f"engine-{i}/requests.jsonl")) == 5
+        assert len(rows(root / f"engine-{i}/warmups.jsonl")) == 3
+    assert captures == [([1, 2] if serial_only else [1, 2, 4, 8]), [1, 2]]
+    assert not (root / "engine-1/concurrent.jsonl").exists()
+    report = read(root / "result.json")
+    assert report["failed_application_cases"]
+    serial, *loads = report["metrics"]
+    assert serial["requests"] == 10 and serial["concurrency"] == 1
+    out = root / "engine-0"
+    raw = rows(out / "concurrent.jsonl")
+    if serial_only:
+        assert not loads and not raw
+        return
+    assert [r["concurrency"] for r in raw] == [4] * 4 + [8] * 8
+    assert loads == read(out / "metrics.json")[1:]
+    for result, size in zip(loads, (4, 8), strict=True):
+        assert result["successes"] == result["concurrency"] == size
+        assert result["aggregate_tps"] == size * 128 / 16
+        assert result["elapsed_s"] == 16 and result["full_graph_steps"] == 90
+        assert result["user_decode_tps"] == pytest.approx([127 / (13 - i / 10) for i in range(size)])
+    # Incomplete or non-overlapping streams cannot produce performance claims.
+    raw[0]["status"] = "failed"
+    raw[-1].update(start=15, first=16, last=29, end=31, ttft_s=1, tpot_s=13 / 127)
+    save_rows(out / "concurrent.jsonl", raw)
+    four, eight = bench.concurrent_metrics(out, (4, 8))
+    assert "error" in four and "aggregate_tps" not in four
+    assert "overlap" in eight["error"] and "decode_tps" not in eight
 
 
 def test_mini_cache_alignment_uses_live_group_sizes():

@@ -14,6 +14,9 @@ from .runtime import check_version
 
 
 class Inkling2LoopForConditionalGeneration(LoopModel):
+    # An MTP file is never a target shard, even in a bundled publisher snapshot.
+    allow_patterns_overrides = ["model-00001-of-00001.safetensors"]
+
     def __init__(self, *, vllm_config, prefix=""):
         quant = vllm_config.quant_config
         if not isinstance(quant, Inkling2QuantConfig):
@@ -30,6 +33,10 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         directory = os.environ.get("CDNA2_EVIDENCE_DIR")
         if directory:
             rank = get_tensor_model_parallel_rank()
+            spec = vllm_config.speculative_config
+            selected = "none" if spec is None else (spec.custom_method or spec.method)
+            if selected == "cdna2_dflash2":
+                selected = "dflash2"
             if os.environ.get("CDNA2_SLOT_DIAGNOSTIC") == "1":
                 install_slot_probe(self.model.layers, Path(directory) / f"rank-{rank}" / "slots.jsonl")
             if os.environ.get("CDNA2_LAYER_DIAGNOSTIC") == "1":
@@ -44,7 +51,7 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
                  {"vllm": check_version(), "rank": rank, "model": type(self).__module__,
                   "experts": Cdna2MoE.__module__, "formats": formats,
                   "visits": visits, "activation": "/".join(dict.fromkeys(formats)), "kv": dtype,
-                  "loop_passes": self.text_config.num_loop_passes})
+                  "loop_passes": self.text_config.num_loop_passes, "method": selected})
 
 
 def install_slot_probe(layers, path):

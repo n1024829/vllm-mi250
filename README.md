@@ -7,7 +7,9 @@ Run **stock vLLM 0.35.0 on ROCm 10.1** with an experimental plugin for AMD CDNA 
 > [!IMPORTANT]
 > **Inkling 2 Mini reached 37.66 decode tokens/s on one MI210** with the [opt-in expert and BF16 settings](TESTING.md#compare-mini-packed-weight-loading-on-a-single-mi210). The two-warp control reproduced 21.68 tokens/s. All measured output IDs matched. The original long-context recall and numerical checks still fail, so [these results](READINESS.md#single-request-mini-results) remain diagnostic. Production use and MI250 remain unqualified.
 
-**Speculative decoding is opt-in.** The [Mini DFlash2 experiment](TESTING.md#mini-dflash2) uses the stock custom speculator interface and a separately verified draft. Real-weight CPU tests exercised acceptance, rejection and bonus tokens. [CPU results and limits](READINESS.md#dflash2-on-the-desktop) are available. The MI210 numbers above all used conventional decoding.
+**Ordinary decoding remains the default.** [DSpark for Mini](TESTING.md#mini-dspark) is the primary opt-in experiment. Select `dspark` with the separately staged Mini MTP, `dflash2` with the [Inco draft](TESTING.md#mini-dflash2), or `none` with the target alone. Both drafts use seven proposals, greedy decoding, TP1 and BF16 KV with prefix caching off. All MI210 results above used conventional decoding.
+
+The [DSpark evidence](READINESS.md#dspark-offline-results) covers real Mini weights on CPU, synthetic Small components and Amazon Ergo metadata. Only Mini has a launch profile. The pinned image and hardware checks are pending. Run `bash scripts/dspark-mi210.sh --dry-run` to print the [ordered handoff](TESTING.md#first-dspark-run-on-one-mi210) without accessing a device.
 
 ## Quick start
 
@@ -33,29 +35,29 @@ Run the [pytest tiers](TESTING.md#run-the-pytest-tiers) to progress from CPU che
 
 | Check | Result |
 |---|---|
-| CPU tests | 141 controller tests passed on Windows and Ubuntu WSL. The optional PyTorch draft tier passed 18 tests on Windows |
-| Plugin packaging | Rebuilt the seven-diff wheel offline, including the vision rounding helper. See the [build checks](READINESS.md#local-build-and-upgrade-checks) |
-| vLLM 0.35.0 | Verified the ROCm image digest and checked 3,745 source files and 67 imported names, plugin hooks and serving options |
-| Checkpoint metadata | Verified the precision layouts for Mini, Small and Small-MXFP8 |
+| CPU tests | 179 controller tests passed on both Windows and Ubuntu WSL. The optional PyTorch draft tier passed 31 tests on Windows |
+| Plugin packaging | Two offline builds matched byte for byte, including the AMD draft and the vision rounding helper. See [hashes and transfer sizes](READINESS.md#dspark-artifacts) |
+| vLLM 0.35.0 | Checked the locked fingerprint for 3,745 source files, 77 imported names, plugin hooks and serving options. The new CLI profiles still need the installed runtime |
+| Checkpoint metadata | Verified the precision layouts for Mini and native Small |
 | GPU execution | MI210, 11–12 December 2026. All 91 overnight component checks and 8 plugin checks passed. In the follow-up, each mode passed 581 isolation checks across two fresh engines and 10 of 11 application prompts. See [measurements](READINESS.md#single-request-mini-results) and [reproduction steps](TESTING.md#diagnose-mini-recall-and-compare-decode-modes) |
 
-The [Small and Ergo checks](READINESS.md#small-and-ergo-before-rental) cover 240 real projection rows and 20 full-width synthetic CPU cases. Use `python -m cdna2.expert_fixture` for the CPU matrix and `python -m cdna2.expert_plan residency` for an offload estimate. These commands use no network or GPU.
+The [Small and Ergo checks](READINESS.md#small-and-ergo-before-rental) cover 174 real projection rows and 12 full-width synthetic CPU cases. Use `python -m cdna2.expert_fixture` for the CPU matrix and `python -m cdna2.expert_plan residency` for an offload estimate. These commands use no network or GPU.
 
 ## Scope and evidence
 
 | Official checkpoint | Purpose | First experiment |
 |---|---|---|
 | [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) | Primary workload. Looped MoE with NVFP4 and MXFP8 routed experts | Verify plugin dispatch on TP1, test isolation, profile one-token decode |
-| [thinkingmachines/Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) and [Small-MXFP8](https://huggingface.co/thinkingmachines/Inkling-2-Small-MXFP8) | Initial target. Native NVFP4 release and official MXFP8 alternative | Test each release’s actual expert layouts, routing and grouped projections. Compare kernels within each release |
-| [Amazon-FMR/Ergo](https://huggingface.co/Amazon-FMR/Ergo) and [Ergo-mxfp8](https://huggingface.co/Amazon-FMR/Ergo-mxfp8) | Initial target. MXFP4 first, MXFP8 second | Validate both formats on Ergo shapes, including top-8 routing, shared expert and expert output normalisation |
+| [thinkingmachines/Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) | Native release with 40 NVFP4 and 8 MXFP8 expert layers | Test routing and grouped projections for both layer formats |
+| [Amazon-FMR/Ergo](https://huggingface.co/Amazon-FMR/Ergo) | MXFP4 release | Validate top-8 routing, the shared expert and expert output normalisation |
 | [mistralai/Mistral-Large-4-1T-A52B-NVFP4](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4) | Watchlist only. NVFP4 experts and FP8 linear layers | Track upstream support and metadata changes only. No default downloads of weights or rental jobs |
 
-**The target formats are NVFP4, MXFP4 and MXFP8.** Read the publisher’s tensor groups and scales, including [Mini’s mixed-precision metadata](https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/main/hf_quant_config.json). Preserve E4M3 decoding wherever these formats require it. Standalone NVIDIA ModelOpt FP8, AWQ, GPTQ and community requantisations are outside the campaign. Keep publisher weights immutable. Allow lossless, checksummed repacks separately. Record activation and KV precision independently.
+**Target the FP4 releases.** Keep MXFP8 support for the layers that use it in Mini and native Small. Read the publisher’s tensor groups and scales, including [Mini’s mixed-precision metadata](https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/main/hf_quant_config.json). Preserve E4M3 decoding wherever these formats require it. Standalone NVIDIA ModelOpt FP8, AWQ, GPTQ and community requantisations are outside the campaign. Keep publisher weights immutable. Allow lossless, checksummed repacks separately. Record activation and KV precision independently.
 
 ### What fits on the rental
 
 - **Mini** has about [20 GB of files](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/main). It is the full-model target. Measure actual peak memory, including workspaces and KV cache.
-- **Small** lists [at least 500 GB of aggregate VRAM for NVFP4 and 800 GB for MXFP8](https://huggingface.co/thinkingmachines/Inkling-2-Small). **Ergo** lists [626 GB of MXFP4 weights and 1.17 TB of MXFP8 weights](https://huggingface.co/Amazon-FMR/Ergo). Two 64 GB MI210s cannot hold these releases in GPU memory. Active parameters per token do not determine storage requirements.
+- **Small** lists [at least 500 GB of aggregate VRAM for NVFP4](https://huggingface.co/thinkingmachines/Inkling-2-Small). **Ergo** lists [626 GB of MXFP4 weights](https://huggingface.co/Amazon-FMR/Ergo). Two 64 GB MI210s cannot hold these releases in GPU memory. Active parameters per token do not determine storage requirements.
 - For Small and Ergo, prepare bounded samples from official tensor ranges when permitted, plus deterministic fixtures using the published shapes. Run these even if Mini works. Report actual checkpoint samples and synthetic inputs separately. Assess host offload costs from available RAM and measured transfer rates before considering a later full-model campaign. No automatic full downloads or offload runs.
 
 ## Runtime and patch policy
@@ -84,7 +86,7 @@ Complete these in dependency order. Build infrastructure and independent referen
 
 | ID | Work | Completion evidence |
 |---|---|---|
-| A1 | Lock Mini, both Small releases and both Ergo releases. Inspect licences, tokenizer, templates, tensor indexes, scales, expert shapes and storage. Keep Mistral metadata-only. | Versioned revision locks, Mini transfer estimate and byte-bounded sample manifests for Small and Ergo, with no credentials |
+| A1 | Lock Mini, native Small and MXFP4 Ergo. Inspect licences, tokenizer, templates, tensor indexes, scales, expert shapes and storage. Keep Mistral metadata-only. | Versioned revision locks, Mini transfer estimate and byte-bounded sample manifests for Small and Ergo, with no credentials |
 | A2 | Stage the locked stock ROCm image and the separate CDNA 2 wheel. Prepare the frozen control only for a requested comparison. | Immutable image and wheel hashes, import checks and clean rebuild instructions |
 | A3 | Build a small Python package with model profiles, capability checks and one adapter per vLLM interface. Log requested and selected kernel, fallback reason, executed activation precision and weight bytes. | CPU tests for known and unknown formats, mixed layers, plugin registration in workers and unsupported backends. Preserve an unmodified control |
 | A4 | Implement independent CPU reference decoders, packed NVFP4, MXFP4 and MXFP8 fixtures, exact repacking tests and a fixed prompt corpus. Prepare a trusted teacher-forced reference path that does not call candidate kernels. | Versioned golden fixtures for scale boundaries, subnormals, odd shapes, router ties, token order and model-specific loop or shared-expert behaviour. Document gaps in reference coverage |
@@ -102,7 +104,7 @@ Complete these in dependency order. Build infrastructure and independent referen
 | P0 | Replay single and mixed requests in fresh engines. Capture per-request positions, slots, sequence boundaries and repeated-step buffer state | On failure, isolate the first diverging stage before changing kernels |
 | P1 | A one-token BF16 projection variant that avoids unnecessary split-K partial writes, with the original path for larger inputs | Run when the trace shows non-expert projections dominate |
 | P1 | Mini and Small NVFP4/MXFP8 expert microbenchmarks at real routed shapes. Prepare a small-token grouped Triton variant and original fallback | Always run Small component checks. Tune only if profiling supports it. Preserve each release’s activation rules |
-| P1 | Ergo MXFP4 and MXFP8 routed and shared-expert fixtures using its [published configuration](https://huggingface.co/Amazon-FMR/Ergo/blob/main/config.json) | Check scale layout, routing, normalisation and combine before timing. Report transferability by operation |
+| P1 | Ergo MXFP4 routed and shared-expert fixtures using its [published configuration](https://huggingface.co/Amazon-FMR/Ergo/blob/main/config.json) | Check scale layout, routing, normalisation and combine before timing. Report transferability by operation |
 | P2 | Optional Petit dense FP4 comparison where supported | Compare matched dense operations only. Never substitute this for a grouped MoE result |
 | P2 | Run the optional legacy control | Preserve its branch-specific qualification evidence separately |
 
@@ -119,7 +121,7 @@ If an implementation changes the activation quantisation, label it an alternativ
 
 ## Phase B — on the rented MI210 server
 
-Start with the [first-session procedure](READINESS.md#launch-on-the-authorised-rental). The template selects `scope=first`. It screens seven synthetic model/format combinations, runs eager TP1 twice, then checks the optional real prefixes. A recorded isolation failure unlocks two plugin diagnostics. Use a new plan with `scope=full` for boundary and mixed lengths, graph and cache experiments, broader components, the five grouped expert trials, trace or TP2. Keep the first screen provisional.
+Start with the [first-session procedure](READINESS.md#launch-on-the-authorised-rental). The template selects `scope=first`. It screens five synthetic model/format combinations, runs eager TP1 twice, then checks the optional real prefixes. A recorded isolation failure unlocks two plugin diagnostics. Use a new plan with `scope=full` for boundary and mixed lengths, graph and cache experiments, broader components, the three grouped expert trials, trace or TP2. Keep the first screen provisional.
 
 The following **four-hour example** is a scheduling proposal, not a spending authorisation. Use the actual remaining time. Reserve the last 10% or 15 minutes, whichever is greater, for export. Cap the reserve at the time remaining. Never schedule a job whose estimated duration plus cleanup would exceed the working deadline.
 

@@ -16,7 +16,7 @@ testpaths = ["tests"]
 addopts = "--strict-markers -ra"
 markers = [
     "cpu: offline controller and reference tests",
-    "draft_cpu: PyTorch CPU tests for the optional Mini DFlash2 reference",
+    "draft_cpu: PyTorch CPU tests for the optional DSpark and DFlash2 references",
     "runtime_cpu: pinned runtime CPU, interpreter and compiler checks",
     "gpu: gfx90a device and kernel smoke tests",
     "architecture: gfx90a production geometry and dummy-model tests",

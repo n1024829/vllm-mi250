@@ -18,6 +18,7 @@ from .numerics import visits
 from .oracle import validate
 from .models import DATA, MINI, models
 from .precision import expert_formats
+from .speculation import method, spec_args
 
 ADDRESS = "http://127.0.0.1:18080"
 MODEL = "mini-campaign"
@@ -290,6 +291,7 @@ def graph_counts(log):
 
 
 def serve_command(trial):
+    spec = spec_args(trial)
     command = ["vllm", "serve", str(trial.get("checkpoint", "/model")), "--served-model-name", MODEL,
                "--host", "127.0.0.1", "--port", "18080", "--tokenizer-mode", "inkling",
                "--reasoning-parser", "inkling", "--tool-call-parser", "inkling",
@@ -301,10 +303,10 @@ def serve_command(trial):
     if trial.get("mode", "eager") == "eager":
         command.append("--enforce-eager")
     elif trial["mode"] == "decode-graph":
-        # Capture serial decode and two-request isolation, without compiling prefill.
-        # Specify requests for DFlash2. Each spans eight target positions.
+        # Only the first Mini benchmark engine needs extra graphs for the load checks.
+        # Each speculative request spans eight target positions.
         sizes = ({"decode_cudagraph_capture_request_sizes": [1, 2], "prefill_cudagraph_capture_token_sizes": []}
-                 if trial.get("draft") else {"cudagraph_capture_sizes": [1, 2]})
+                 if spec else {"cudagraph_capture_sizes": [1, 2, *trial.get("concurrent_users", [])]})
         command.extend(["--cudagraph-metrics", "--compilation-config", json.dumps({
             "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", **sizes,
         })])
@@ -314,9 +316,8 @@ def serve_command(trial):
         command.extend(["--enable-auto-tool-choice", "--enable-prompt-tokens-details"])
     if trial["runtime"] == "plugin":
         command.extend(["--model-impl", "vllm"])
-    if trial.get("draft") is not None:
-        from .dflash import spec_args
-        command.extend(["--speculative-config", json.dumps(spec_args(trial))])
+    if spec:
+        command.extend(["--speculative-config", json.dumps(spec)])
     return command
 
 
@@ -324,6 +325,8 @@ def worker_evidence(trial, output, formats, version):
     workers = []
     for rank in range(trial["tp"]):
         record = read(output / f"worker-{rank}.json")
+        if record.get("method", "none") != method(trial):
+            raise ValueError("Unexpected speculative method on Mini worker")
         if (record["vllm"] != version or record["rank"] != rank
                 or record["model"] != "cdna2.mini" or record["experts"] != "cdna2_inkling.moe"
                 or record["loop_passes"] != trial["shape"]["loop_passes"]
@@ -390,7 +393,7 @@ def serving(trial, output, *, profile=False, engine=0):
                 layers = models()[MINI]["config"]["text_config"]["num_hidden_layers"]
                 formats = expert_formats(read(Path(trial.get("checkpoint", "/model")) / "hf_quant_config.json"), layers)
                 workers = worker_evidence(trial, output, formats, check_version())
-            dispatch = {"mode_requested": trial.get("mode", "eager"), "workers": workers,
+            dispatch = {"mode_requested": trial.get("mode", "eager"), "workers": workers, "method": method(trial),
                         "engine": engine, "prefix_cache": trial.get("prefix_cache", False),
                         "server_pid": process.pid, "graph_replay_verified": False}
             save(output / "dispatch.json", dispatch)

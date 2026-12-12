@@ -1,9 +1,12 @@
 """Matched, diagnostic Mini runs. Never promote them to qualified campaign trials."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 import math
 from pathlib import Path
 import re
 import statistics
+from threading import Barrier
 import uuid
 
 from . import isolation, serve
@@ -14,19 +17,32 @@ from .runtime import runtime, site_hash
 
 PROMPTS = (" Benchmark prompt using integers, names, and repeated words.",
            " Held-out measurements for a forest station on the hill.")
+CONCURRENCY = (4, 8)
+LOAD_PROMPTS = (PROMPTS[0],
+                " The morning train stops at the harbour before crossing the river.",
+                " Add the numbers 14, 38, 52 and 76, then double the result.",
+                " Write a Python function to sort a list of dates in reverse order.",
+                " A baker measures flour and water for three loaves of bread.",
+                " Which planets can be seen in the sky shortly after sunset?",
+                " Describe the colours and shapes in a stained glass window.",
+                " Translate the following sentence into French and Spanish.")
 
 
-def complete(row):
+def complete(row, concurrency=1):
     return (row["status"] == "pass" and row["done"] and row["finish_reason"] == "length"
-            and row["first_event_tokens"] == row["concurrency"] == 1
+            and row["first_event_tokens"] == 1 and row["concurrency"] == concurrency
             and len(row["prompt_token_ids"]) == row["input_tokens"] == 1024
             and len(row["output_token_ids"]) == row["output_tokens"] == 128
             and all(t and t > 0 and math.isfinite(t) for t in (row["tpot_s"], row["ttft_s"])))
 
 
+def prompt(text):
+    seed = serve.prompt_tokens(text)
+    return (seed * math.ceil(1024 / len(seed)))[:1024]
+
+
 def measure(out, index):
-    seed = serve.prompt_tokens(PROMPTS[index])
-    tokens = (seed * math.ceil(1024 / len(seed)))[:1024]
+    tokens = prompt(PROMPTS[index])
     for block in range(-3, 5):
         row = serve.stream_request(tokens, 128, f"1024-{block}-0")
         row.update(engine=index, concurrency=1, block=block)
@@ -35,6 +51,57 @@ def measure(out, index):
             raise ValueError(f"Incomplete streaming evidence for block {block}")
         print(f"engine {index} block {block}: {1 / row['tpot_s']:.3f} tok/s, "
               f"TTFT {1000 * row['ttft_s']:.1f} ms", flush=True)
+
+
+def measure_concurrent(out, levels, dispatch):
+    """One simultaneous cohort per size, after the first engine's serial timings."""
+    prompts = [prompt(text) for text in LOAD_PROMPTS[:max(levels)]]
+    log = out / "logs/server.log"
+    for size in levels:
+        ready = Barrier(size)
+
+        def stream(slot):
+            case = f"1024-c{size}-{slot}"
+            ready.wait(timeout=10)
+            try:
+                return serve.stream_request(prompts[slot], 128, case)
+            except (OSError, HTTPException, ValueError, KeyError) as exc:
+                return dict(prompt_id=case, status="failed", error=str(exc))
+
+        offset = log.stat().st_size
+        with ThreadPoolExecutor(max_workers=size) as pool:
+            batch = list(pool.map(stream, range(size)))
+        for row in batch:
+            append(out / "concurrent.jsonl", dict(row, engine=0, block=0, concurrency=size))
+        if dispatch["mode_requested"] == "decode-graph":
+            counts = serve.graph_counts(log.read_bytes()[offset:].decode(errors="replace"))
+            dispatch.setdefault("concurrent_graph_counts", {})[str(size)] = counts
+            save(out / "dispatch.json", dispatch)
+
+
+def concurrent_metrics(out, levels):
+    """Never report a partial or serialised cohort as a concurrency result."""
+    if not levels:
+        return []
+    data = rows(out / "concurrent.jsonl")
+    dispatch = read(out / "dispatch.json")
+    results = []
+    for size in levels:
+        batch = [r for r in data if r["concurrency"] == size]
+        result = dict(concurrency=size, requests=len(batch))
+        if dispatch["mode_requested"] == "decode-graph":
+            counts = dispatch.get("concurrent_graph_counts", {}).get(str(size), {})
+            result["full_graph_steps"] = counts.get(str(size), 0)
+        if (len(batch) != size or not all(complete(r, size) and valid_stream(r) for r in batch)
+                or len({tuple(r["prompt_token_ids"]) for r in batch}) != size):
+            result["error"] = "Missing, invalid or duplicate streams"
+        elif max(r["first"] for r in batch) >= min(r["last"] for r in batch):
+            result["error"] = "Decode intervals did not all overlap"
+        else:
+            result.update(request_metrics(batch)[0], user_decode_tps=[1 / r["tpot_s"] for r in batch],
+                          elapsed_s=max(r["end"] for r in batch) - min(r["start"] for r in batch))
+        results.append(result)
+    return results
 
 
 def checks(out, index, first, full):
@@ -70,7 +137,7 @@ def build_identity():
     return identity
 
 
-def run(directory, checkpoint, mode, full, engine=None):
+def run(directory, checkpoint, mode, full, engine=None, *, serial_only=False):
     errors = checkpoint_check(checkpoint, hash_weights=True)
     if errors:
         raise ValueError(f"Checkpoint verification failed: {errors}")
@@ -82,6 +149,9 @@ def run(directory, checkpoint, mode, full, engine=None):
                  model=MINI, shape=model_shape(model), revision=model["revision"], full_matrix=full,
                  image=runtime()["stock_image"], input_tokens=1024, output_tokens=128, concurrency=1,
                  **build_identity())
+    levels = [] if serial_only else list(CONCURRENCY)
+    if levels:
+        trial["concurrent_users"] = levels
     first = None
     data = []
     failed = []
@@ -101,7 +171,8 @@ def run(directory, checkpoint, mode, full, engine=None):
             continue
         out = directory / f"engine-{index}"
         out.mkdir()
-        with serve.serving(trial, out, engine=index) as dispatch:
+        config = trial if index == 0 else dict(trial, concurrent_users=[])
+        with serve.serving(config, out, engine=index) as dispatch:
             # PIDs can repeat across separate Docker namespaces.
             dispatch.update(start_id=uuid.uuid4().hex, build_sha256=trial["build_sha256"])
             save(out / "dispatch.json", dispatch)
@@ -115,16 +186,23 @@ def run(directory, checkpoint, mode, full, engine=None):
                 counts = serve.graph_counts(log.read_bytes()[offset:].decode(errors="replace"))
                 dispatch.update(full_graph_counts=counts, graph_replay_verified=counts.get("1", 0) >= 5 * 127)
                 save(out / "dispatch.json", dispatch)
+            metrics = request_metrics(rows(out / "requests.jsonl"))
+            if index == 0 and levels:
+                measure_concurrent(out, levels, dispatch)
+                for result in concurrent_metrics(out, levels):
+                    metrics.append(result)
+                    print(f"{result['concurrency']} users: {result}", flush=True)
             for i in range(len(read(serve.DATA / "prompts.json")[group])):
                 row, = serve.application(group, only=i)
                 append(out / "accuracy.jsonl", dict(row, engine=index))
                 if row["verdict"] != "pass":
                     failed.append(row["case"])
-            save(out / "metrics.json", request_metrics(rows(out / "requests.jsonl")))
+            save(out / "metrics.json", metrics)
     if engine == 0:
         return
+    metrics = request_metrics(data) + concurrent_metrics(directory / "engine-0", levels)
     save(directory / "result.json", dict(verdict="diagnostic", failed_application_cases=failed,
-                                         metrics=request_metrics(data), fresh_starts=2))
+                                         metrics=metrics, fresh_starts=2))
 
 
 def compare(baseline, candidate):
@@ -171,7 +249,8 @@ def compare(baseline, candidate):
         name = mode if warps == 4 else f"{mode}-{warps}warps"
         if build_test:
             name = ("control", "candidate")[j]
-        result["runs"][name] = {"metrics": request_metrics(data),
+        metrics = request_metrics(data) + concurrent_metrics(engines[0], old.get("concurrent_users"))
+        result["runs"][name] = {"metrics": metrics,
                                 "build_sha256": hashes[j],
                                 "total_s": statistics.median(r["end"] - r["start"] for r in data),
                                 "application_failures": summary["failed_application_cases"]}
@@ -216,13 +295,14 @@ def main():
     launch.add_argument("--checkpoint", type=Path, required=True)
     launch.add_argument("--output", type=Path, required=True)
     launch.add_argument("--full-matrix", action="store_true")
+    launch.add_argument("--serial-only", action="store_true", help="Skip the four- and eight-user spot checks")
     launch.add_argument("--engine", type=int, choices=(0, 1), help="Run only one start for AB/BA scheduling")
     analysis = commands.add_parser("compare")
     analysis.add_argument("baseline", type=Path)
     analysis.add_argument("candidate", type=Path)
     args = parser.parse_args()
     if args.action == "run":
-        run(args.output, args.checkpoint, args.mode, args.full_matrix, args.engine)
+        run(args.output, args.checkpoint, args.mode, args.full_matrix, args.engine, serial_only=args.serial_only)
     else:
         import json
         print(json.dumps(compare(args.baseline, args.candidate), indent=2))

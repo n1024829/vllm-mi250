@@ -67,7 +67,8 @@ class PreflightTests(unittest.TestCase):
                                       "vllm.utils.argparse_utils": NS(FlexibleArgumentParser=Mock())}):
             profiles = parse_profiles()
             self.assertEqual([p["mode"] for p in profiles if p["dflash2"]], ["eager", "decode-graph"])
-            self.assertEqual(frontend.validate_parsed_serve_args.call_count, 6)
+            self.assertEqual([p["mode"] for p in profiles if p["method"] == "dspark"], ["eager", "decode-graph"])
+            self.assertEqual(frontend.validate_parsed_serve_args.call_count, 8)
             parser.parse_args.side_effect = SystemExit(2)
             with self.assertRaisesRegex(RuntimeError, "rejected"):
                 parse_profiles()

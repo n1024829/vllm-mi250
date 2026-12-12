@@ -65,7 +65,7 @@ class PluginTests(unittest.TestCase):
             modules["vllm.platforms.rocm"].on_gfx90a = lambda: True
             plugin.register()
             plugin.register()
-            self.assertEqual(model.register_model.call_count, 2)
+            self.assertEqual(model.register_model.call_count, 3)
             for arch, module in plugin.ARCHITECTURES.items():
                 model.register_model.assert_any_call(arch, f"{module}:{arch}")
             quant.assert_called_once_with(plugin.METHOD)
@@ -73,6 +73,7 @@ class PluginTests(unittest.TestCase):
             cls = quant.return_value.call_args.args[0]
             config = NS(architectures=["Inkling2LoopForConditionalGeneration"], text_config=NS(num_hidden_layers=2))
             self.assertIsNone(cls.override_quantization_method({}, None, NS(architectures=["Other"])))
+            self.assertIsNone(cls.override_quantization_method({}, None, NS(architectures=["Inkling2DSparkModel"])))
             self.assertEqual(cls.override_quantization_method({}, None, config), plugin.METHOD)
             with self.assertRaises(ValueError):
                 cls.override_quantization_method({}, "fp8", config)

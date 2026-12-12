@@ -5,7 +5,7 @@ from vllm.model_executor.layers.quantization import QuantizationConfig
 
 from .io import read
 from .precision import expert_formats
-from .plugin import ARCHITECTURES, METHOD
+from .plugin import TARGETS, METHOD
 
 
 class Inkling2QuantConfig(QuantizationConfig):
@@ -34,7 +34,7 @@ class Inkling2QuantConfig(QuantizationConfig):
 
     @classmethod
     def override_quantization_method(cls, hf_quant_cfg, user_quant, hf_config=None):
-        if not set(getattr(hf_config, "architectures", None) or ()).intersection(ARCHITECTURES):
+        if not set(getattr(hf_config, "architectures", None) or ()).intersection(TARGETS):
             return None
         if user_quant not in (None, METHOD):
             raise ValueError(f"Expected {METHOD}, got {user_quant}")

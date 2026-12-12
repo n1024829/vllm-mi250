@@ -69,7 +69,8 @@ def test_assembly_includes_vision_rounding_helper(tmp_path, monkeypatch):
 
     monkeypatch.setattr(stage.subprocess, "run", apply)
     monkeypatch.setattr(stage, "adapt_attention", lambda text: text)
+    monkeypatch.setattr(stage, "adapt_dspark", lambda text: "adapted = True")
     stage.assemble(["test.patch"], tmp_path)
     assert (tmp_path / "ops/dspark.py").is_file()
-    assert not (tmp_path / "dspark.py").exists()
+    assert (tmp_path / "dspark.py").read_text() == "adapted = True"
     assert not (tmp_path / "quant_config.py").exists()

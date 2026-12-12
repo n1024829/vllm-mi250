@@ -132,7 +132,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_first_scope_and_oom_reduction_are_isolated(self):
         jobs = make_queue(dict(self.cfg, scope="first", sample_directory="/samples"))
-        self.assertEqual(len([j for j in jobs if j["kind"] == "prefix"]), 5)
+        self.assertEqual(len([j for j in jobs if j["kind"] == "prefix"]), 3)
         primary = [j for j in jobs if j["kind"] == "mini" and "after_oom" not in j and not j.get("slot_diagnostic")]
         self.assertEqual(len(primary), 1)
         self.assertTrue(any(j.get("slot_diagnostic") and j.get("when") == "mini_isolation_failed" for j in jobs))

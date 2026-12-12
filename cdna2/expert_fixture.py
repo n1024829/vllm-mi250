@@ -111,7 +111,7 @@ def reference(model, fmt, *, count=2, pattern="spread", width=64):
     cfg = item["config"].get("text_config", item["config"])
     shape = model_shape(item)
     ergo = bool(shape["shared_intermediate"])
-    if fmt not in ({"mxfp4", "mxfp8"} if ergo else {"nvfp4", "mxfp8"}):
+    if fmt not in ({"mxfp4"} if ergo else {"nvfp4", "mxfp8"}):
         raise ValueError("Incompatible activation recipe")
     routes = routing(model, count, pattern)
     hidden, mid = (shape["hidden"], shape["intermediate"]) if width is None else (width, width)

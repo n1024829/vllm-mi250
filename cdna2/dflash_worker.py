@@ -6,9 +6,10 @@ from vllm.v1.worker.gpu.spec_decode.dflash2.speculator import DFlash2Speculator
 
 from .dflash import CAP, VOCAB, bind_draft, cap_edges
 from .io import save
+from .draft_evidence import DraftExecution
 
 
-class MiniDFlashSpeculator(DFlash2Speculator):
+class MiniDFlashSpeculator(DraftExecution, DFlash2Speculator):
     def load_draft_model(self, target_model, target_attn_layer_names):
         draft = super().load_draft_model(target_model, target_attn_layer_names)
         bind_draft(target_model, draft)

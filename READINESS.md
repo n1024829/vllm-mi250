@@ -1,6 +1,59 @@
 # MI210 readiness and first run
 
-**The corrected plugin served the verified Mini checkpoint on one MI210.** Production serving remains unqualified. Follow the [diagnostic procedure](TESTING.md#diagnose-mini-recall-and-compare-decode-modes) to reproduce the checks.
+**Earlier MI210 measurements cover ordinary Mini decoding only.** Production serving remains unqualified. The DSpark build has reached the CPU and offline compiler boundary. Its first installed-runtime and hardware tests are [listed in order](TESTING.md#first-dspark-run-on-one-mi210).
+
+## DSpark offline results
+
+On 12 December 2026 the controller suite rose from 143 to 179 passing tests on Windows. The final Ubuntu WSL run also passed 179. The Windows PyTorch draft suite rose from 18 to 31, including DFlash2 regressions. The [reproduction commands](TESTING.md#reproduce-the-offline-checks) use fresh output directories. The local log index is `runs/dspark/checklist.md`.
+
+| Model | What the checks establish | Next dependency |
+|---|---|---|
+| Inkling 2 Mini | All 54 BF16 MTP tensors verified. Three draft layers at width 2,304 use raw visits 5, 23, 41 and final norm 48. An eight-position block carries one anchor and seven proposals. | Pinned runtime, then MI210 kernel checks and eager comparison |
+| Native Inkling 2 Small | Stock config, full-shape metadata for 84 tensors, reduced synthetic AMD weight loading and reference math. Five layers at width 4,608 use 5, 11, 17, 23, 29, 35, 41 and 48. Seven proposals. | Real weights and a separately validated parallel serving profile |
+| Amazon Ergo | [Published draft config](https://huggingface.co/Amazon-FMR/Ergo-dspark/blob/dd6ea892381880c614a3b6167efb37ebd6dc781f/config.json) and [local lock](cdna2/data/ergo-dspark.lock.json) pair eight proposals with target `6c3135eb42c8ef2ae46eb693e1a503f57432ff26`. Stock vLLM rewrites the Qwen3 `DSparkDraftModel` to `Qwen3DSparkModel`. The raw registry key refers to DeepSeek V4. | Serving disabled. The pinned registry lacks `ErgoForCausalLM`. No Small or Ergo weights were fetched. |
+
+**Source and imports.** The compatibility check fingerprinted 3,745 Python files at vLLM `4cc0dd4cb95e7cbe783e2532778520cfda95b914`, checked 77 imported names, public plugin hooks and CLI flags. The packaged inactive entry point and frozen Inkling config module loaded on CPU. Isolated stock auxiliary-ID and loader methods preserved the raw visits and selected only the intended shard even with both files present. The AMD loop returned three distinct captured tensors and the final norm marker last. The installed vLLM frontend, active plugin registration and full engine remain untested on this build. Neither the pinned image nor a usable installed vLLM runtime was cached locally.
+
+**Numerical evidence.** PyTorch 2.15.0+cpu and Transformers 5.25.1 ran the verified packed target with a CPU expert adapter. The staged AMD draft classes used their loader, shared embedding, learned norm and head with CPU replacements for vLLM layers and device operations. A separate PyTorch calculation used unmerged matrices, an explicit attention mask and a recurrent Markov head. Both selected the same 42 proposals over two consecutive steps per prompt. Raw hidden-state maximum absolute differences reached 0.125, 0.25 and 0.5 respectively. This is token agreement, with differences in intermediate rounding.
+
+The committed IDs matched both a new causal pass over the committed prefix and a separate target-only process generating one token per forward from its own previous outputs. The latter reproduced **27/27 IDs**. See `runs/dspark/replay-final/` and `runs/dspark/greedy/`.
+
+| Short Mini input | Accepted out of 14 | IDs matching both target replays |
+|---|---:|---:|
+| Counting | 14 | 17/17 |
+| Prose | 1 | 4/4 |
+| Code | 3 | 6/6 |
+
+The CPU replay recomputes prefixes without live paged KV. Synthetic tests cover all accepted lengths 0–7, corrections, bonus tokens, discarded suffixes, mixed requests, window boundaries, padded vocabulary and BF16 rounding. These short cases cannot predict sustained acceptance or establish target correctness. The [earlier recall and numerical failures](#correctness-limits) remain open, including the original `low` request and positions 2 and 6 beyond 0.02. The local Transformers reference previously disagreed with MI210. Keep the original thresholds and require a fresh same-build control. The historical 37.66 tokens/s is diagnostic context only.
+
+**Implementation and cache layout.** The plugin registers AMD `Inkling2DSparkModel` through the public model registry. Stock DSpark owns scheduling, verification and KV management. The explicit MTP directory prevents the default draft from inheriting target quantisation. The target retains ModelOpt sidecar validation, 20 NVFP4 and four MXFP8 expert layers, and all three loop passes. The dense BF16 draft has no expert quantiser. DFlash2 alone converts capture IDs by adding one.
+
+The draft uses Triton attention for cache ownership and writes. Its BF16 page layout is `[pages, KV heads, page length, 2 × head dimension]`. Transposing the middle axes and splitting the last gives the AMD kernel its K and V views. Accepted context and the complete non-causal query block use separate slot mappings. Layers one and three see 1,024 context tokens plus the full block. The middle layer sees all context. The adapter removes the FlashAttention dependency and uses explicit FP32 inputs for the Markov matrix products. Live cache updates, rejection recovery and aliasing of all three target modules still require worker evidence.
+
+**Interpreter and compilation.** Triton 3.9.0 on WSL interpreted FP32 feature mixing (maximum absolute error 4.77e-7), eight mixed prefix pairs, padding, rejected slot disposal and FP32 cache writes. The offline gfx90a compiler emitted these 22 code objects, with constants and hashes in `runs/dspark/gfx90a.json`. No device code ran.
+
+| Kernel | Variants |
+|---|---:|
+| `_mix_rmsnorm_kernel`, `_silu_and_mul_kernel`, `_markov_gate_kernel`, `_add_softcap_kernel`, `_prepare_dflash_inputs_kernel` | 1 each |
+| `_qk_norm_rope_kernel`, `reshape_and_cache_kernel_flash`, `_split_combine_kernel` | 2 each |
+| `_rms_norm_kernel` | 3 |
+| `_rel_attention_kernel` | 8 covering 16/64-token pages, local/full and split/unsplit |
+
+The DFlash2 regression compiled `_dflash2_grouped_conv_kernel`, `_dflash2_score_edges_kernel` and `_selector_walk_kernel` separately. Mocked parser tests and synthetic benchmark runs exercised the control, both drafts, eager and graph gates. An injected final-token mismatch suppressed speed ratios. No timing or HBM value from that rehearsal is a measurement.
+
+### DSpark artifacts
+
+Both clean Windows builds used the seven locked AMD diffs at `1977034556e71d16fbaa3d9d849c908f9ac7f185`, two expert warps, `lut-32x128+lut-32x64`, [the MI210 linear plan](scripts/mini-mi210-linear.json) and three decode waves. The manifests and wheels matched byte for byte. All 90 members matched the two installed trees. Transfer one complete build directory including the wheel, manifest and site.
+
+| Artifact | Bytes | SHA-256 or site fingerprint |
+|---|---:|---|
+| `staging/dspark-a/mi210_campaign-0.1.0-py3-none-any.whl` | 236,720 | `80e0a25f41f659d0f5e90669bf8d0aa5c62cb833872bd6c56aab010dc59c10e1` |
+| `site/` without bytecode | 724,615 | `cca17142ea60b6743905993488b27baf9f77392d6ad359faa678ef3ddd5d8ce8` |
+| `build.json` | 3,534 | `e9d68dd89c54731affd09fea693382b1bd9c89e00a00f13dc19029d2f2df170f` |
+| Mini `mtp.safetensors` | 635,801,416 | `7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2` |
+| Inco `model.safetensors` | 989,975,616 | `217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee` |
+
+Keep Mini revision `fcd43a4241eb71e9f56f5f4d4bb125438cc613d9` in its own directory (19,555,785,477 bytes). The MTP directory includes the same 2,722-byte config. The Inco directory includes its own 1,311-byte config. Together these directories require **21,181,566,542 bytes**, or **1,625,781,065 additional bytes** when the target is already staged. Add the source bundle, any offline test wheels and the [pinned stock image](cdna2/data/runtime.lock.json) if absent, about 9.47 GB compressed. Allow the [base storage budget](#stage-the-linux-runtime-before-a-paid-run) plus both drafts and space for caches, logs and exports. Count only missing artifacts toward transfer. No images or weights are part of the plugin wheel.
 
 ## Single-request Mini results
 
@@ -21,7 +74,7 @@ All 1,280 timed and 768 warmup output token IDs matched. All 581 isolation cases
 
 ### Earlier comparison of execution modes
 
-On 12 December 2026, one 64 GiB MI210 ran stock vLLM 0.35.0 with ROCm 10.1 and the corrected CDNA 2 plugin. Mini revision `fcd43a4241eb71e9f56f5f4d4bb125438cc613d9` passed full file verification. The wheel now retains the BF16 helper in `ops/dspark.py`. The no-pull CLI and plugin probes both use the selected GPU. The corrected build has 21 backend files and the stock source check covers 63 imported names.
+On 12 December 2026, one 64 GiB MI210 ran stock vLLM 0.35.0 with ROCm 10.1 and the corrected CDNA 2 plugin. Mini revision `fcd43a4241eb71e9f56f5f4d4bb125438cc613d9` passed full file verification. That wheel retained the BF16 helper in `ops/dspark.py`. The no-pull CLI and plugin probes both used the selected GPU. That build had 21 backend files and the stock source check covered 63 imported names.
 
 | Mode | Decode tokens/s | First token | Wall time per request | Matched tokens | Application passes |
 |---|---:|---:|---:|---:|---:|
@@ -65,7 +118,7 @@ Isolated checks against the pinned vLLM source matched 20/20 convolution sides u
 
 | Task | Verified evidence | Gate still open |
 |---|---|---|
-| A1 | [Model lock](cdna2/data/models.lock.json), [headers](cdna2/data/headers.lock.json), five pinned sample groups and 240 complete projection rows across ten matrices. Registry and all three Inkling precision sidecars verified | Stage the authorised Mini snapshot and hash every required file |
+| A1 | [Model lock](cdna2/data/models.lock.json), [headers](cdna2/data/headers.lock.json), three pinned sample groups and 174 complete projection rows across six matrices. Registry and both Inkling precision sidecars verified | Stage the authorised Mini snapshot and hash every required file |
 | A2 | Two matching builds per toolchain, 20 allowed generated AMD files, one entry point. Stock v0.35.0 commit `4cc0dd4cb95e7cbe783e2532778520cfda95b914` matches the archive and 3,745-file Python source fingerprint. Static check covered 62 imported names and the serving options | Import and parse in the locked Linux image. The legacy control is optional |
 | A3 | WSL loaded the inactive entry point. CPU tests reject non-gfx90a activation, incorrect recipes, invalid cache owners and missing ranks | Resolve both architectures and the selected quantiser under ROCm. Confirm 24 layers and 48 separate KV and convolution visits on Mini |
 | A4 | Exact packing, scales, activation rounding, routing, shard ownership, loop sequence, shared expert and independent logit scoring fixtures | Authorise and verify independent full-model evidence, calibrated numerical envelopes and free-running continuations |
@@ -85,18 +138,18 @@ python -m pip install ".[test]"
 python -m pytest --tier cpu
 python -m cdna2 doctor
 python -m cdna2 prepare
-python -m cdna2 prepare --verify-samples staging/official-prefixes --cap-bytes 5242880
+python -m cdna2 prepare --verify-samples staging/official-prefixes --cap-bytes 2290984
 python scripts/rehearse.py runs/local-rehearsal
 for script in scripts/*.sh; do bash -n "$script"; done
 ~~~
 
 The rehearsal plans and runs both simulated queues, resumes, analyses, exports, verifies the sidecar and all ZIP members and rebuilds each report from the redacted archive. Expect two deliberate failures, an OOM, a crash, a timeout, one successful retry, a missing model and unsupported capabilities. The faster contaminated and drifting profiles must lose. All simulated rates are fictitious.
 
-The official pack reserved 4,240,848 bytes including headers, of which 2,106,888 bytes are tensor prefixes. Its canonical manifest digest and each content hash are checked. A 4 MiB cap is insufficient. With explicit transfer room only, use `python -m cdna2 prepare --cap-bytes 5242880 --output staging/official-prefixes`. A rejected or missing pack blocks only its real-prefix trials. The packed projection rows come from expert zero.
+The official pack requires 2,290,984 bytes including headers, of which 1,219,592 bytes are tensor prefixes. Verification checks the canonical manifest digest and each content hash. Older five-source packs have a different digest. With an approved transfer budget, stage the three current sources in a fresh directory using `python -m cdna2 prepare --cap-bytes 2290984 --output staging/official-prefixes`. A rejected or missing pack blocks only its real-prefix trials. The packed projection rows come from expert zero.
 
 ## Small and Ergo before rental
 
-Run these offline checks from the repository root. A staged pack is needed only for the separate `prepare --verify-samples` command above. The CPU matrix emits JSON Lines with one digest per case. It covers the five model/format profiles with 1, 2, 4 and 16 tokens.
+Run these offline checks from the repository root. A staged pack is needed only for the separate `prepare --verify-samples` command above. The CPU matrix emits JSON Lines with one digest per case. It tests the two expert formats in native Small and the MXFP4 experts in Ergo with 1, 2, 4 and 16 tokens.
 
 ~~~sh
 python -m cdna2.expert_fixture
@@ -109,17 +162,15 @@ python -m cdna2.expert_plan residency --gpus 2 --host-gib 512 --bandwidth-gbs 24
 |---|---:|---:|---|
 | Small layer 0 NVFP4 | 28 | 56 | 7 of 384 expert rows |
 | Small layer 40 MXFP8 | 14 | 28 | 7 of 384 expert rows |
-| Small-MXFP8 layer 0 | 14 | 28 | 7 of 384 expert rows |
 | Ergo layer 1 MXFP4 | 16 | 32 | 128 input coordinates across all 256 experts |
-| Ergo-mxfp8 layer 1 | 8 | 16 | 128 input coordinates across all 256 experts |
 
-The [probe lock](cdna2/data/probes.lock.json) records regression fingerprints for all complete projection rows, all five bias vectors and the available router rows. Ergo additionally uses four rows from each shared projection, two routed RMS scale vectors and one shared RMS scale vector per release. Small has fewer than eight complete router rows. Only a zero-input bias check can select among all 384 experts with this sample. Ergo uses a sparse input with the unsampled coordinates set to zero. See [the test details](TESTING.md#grouped-expert-diagnostics).
+The [probe lock](cdna2/data/probes.lock.json) records regression fingerprints for all complete projection rows, all three bias vectors and the available router rows. Ergo additionally uses four rows from each shared projection, two routed RMS scale vectors and one shared RMS scale vector. Small has fewer than eight complete router rows. Only a zero-input bias check can select among all 384 experts with this sample. Ergo uses a sparse input with the unsampled coordinates set to zero. See [the test details](TESTING.md#grouped-expert-diagnostics).
 
 ### Additional samples
 
-`ranges` prints an offline plan. The optional expanded sample uses **81 exact byte ranges totalling 28,183,064 bytes**. It includes complete routers, matched rows and scales for experts 191/192 or 127/128 on opposite sides of a two-way shard boundary, and applicable shared and normalisation data. Each request is at most 1 MiB. The existing pack remains separate. No campaign downloads the expanded pack.
+`ranges` prints an offline plan. The optional expanded sample uses **50 exact byte ranges totalling 15,717,400 bytes**. It includes complete routers, matched rows and scales for experts 191/192 or 127/128 on opposite sides of a two-way shard boundary, and applicable shared and normalisation data. Each request is at most 1 MiB. The existing pack remains separate. No campaign downloads the expanded pack.
 
-Only with an approved transfer allowance, use `python -m cdna2.expert_plan fetch staging/expanded --cap-bytes 28183064`. Reserve the entire allowance before launch. Save the printed receipt hash independently, then run `python -m cdna2.expert_plan verify staging/expanded --receipt-sha256 HASH`. The receipt detects changes after acquisition. It does not independently authenticate the initial download. A failed attempt leaves a reservation in the new directory. Account for that reservation before authorising another attempt. The acquisition path has been exercised with mocked byte ranges only.
+Only with an approved transfer allowance, use `python -m cdna2.expert_plan fetch staging/expanded --cap-bytes 15717400`. Reserve the entire allowance before launch. Save the printed receipt hash independently, then run `python -m cdna2.expert_plan verify staging/expanded --receipt-sha256 HASH`. The receipt detects changes after acquisition. It does not independently authenticate the initial download. A failed attempt leaves a reservation in the new directory. Account for that reservation before authorising another attempt. The acquisition path has been exercised with mocked byte ranges only.
 
 ### Offload feasibility
 
@@ -128,15 +179,13 @@ The following model assumes 64 GiB HBM per device with 8 GiB reserved on each, p
 | Release | Packed GiB | Minimum offloaded GiB, 1 GPU | Minimum offloaded GiB, 2 GPUs | Expert GB per token | Transfer alone, ms |
 |---|---:|---:|---:|---:|---:|
 | Small mixed | 366.5 | 310.5 | 254.5 | 7.84 | 326.5 |
-| Small-MXFP8 | 580.0 | 524.0 | 468.0 | 12.61 | 525.5 |
 | Ergo MXFP4 | 583.1 | 527.1 | 471.1 | 17.98 | 749.4 |
-| Ergo-mxfp8 | 1,087.1 | 1,031.1 | 975.1 | 34.90 | 1,454.0 |
 
-Replace the assumptions with measured host bandwidth and cache reuse before considering an offload experiment. The capacity fraction estimates storage room only. It does not predict cache hits. None of the four releases fits fully in one or two MI210s. Keep the first session component-only for these models.
+Replace the assumptions with measured host bandwidth and cache reuse before considering an offload experiment. The capacity fraction estimates storage room only. It does not predict cache hits. Neither release fits fully in one or two MI210s. Keep the first session component-only for these models.
 
 ## Stage the Linux runtime before a paid run
 
-Use the [runtime lock](cdna2/data/runtime.lock.json). The stock ROCm 10.1 image is `docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7`. Budget about 9.47 GB compressed plus extraction and cache space. The required Mini files total **19,555,785,477 bytes**, including one 19,526,019,168-byte safetensors file. Exclude MTP. Allow roughly 70–100 GB free for image expansion, model, caches, working files and results, then measure on the actual host. Add space for trace output in full mode. The optional legacy build needs roughly another 100 GB. Avoid double-counting pre-staged data as rental transfer. Measure transfer rate and storage before committing to time.
+Use the [runtime lock](cdna2/data/runtime.lock.json). The stock ROCm 10.1 image is `docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7`. Budget about 9.47 GB compressed plus extraction and cache space. The required Mini files total **19,555,785,477 bytes**, including one 19,526,019,168-byte safetensors file. Keep MTP outside the target directory and [stage it separately for DSpark](#dspark-artifacts). Allow roughly 70–100 GB free for image expansion, model, caches, working files and results, then measure on the actual host. Add space for trace output in full mode. The optional legacy build needs roughly another 100 GB. Avoid double-counting pre-staged data as rental transfer. Measure transfer rate and storage before committing to time.
 
 ### Local build and upgrade checks
 
@@ -157,7 +206,7 @@ Compare `wheel_sha256` and `site_hash` in both build manifests. Keep the wheel, 
 | Model and score diagnostic, four warps, Windows, `staging/mi210-followup6/` | `aecd43a225e81b7c4517c7147e1bd46cf152eae484ae3ba6b3ce0fe53d9775f0` |
 | Experimental Mini launch, two warps, Windows, `staging/mi210-followup8/` | `21d10b9475fb4d2303ec6749df64bf5f208d305340fa099d92457f3cc7b0e0b7` |
 
-Copy the complete verified build directory for the rental. Set `plugin_directory` to its absolute `site` path on that host. The manifest binds the site and wheel to the current runtime lock. Rebuild any old 20-file wheel. The 21-file backend includes `ops/dspark.py`, which supplies the BF16 rounding helper used by vision. The top-level draft model stays excluded.
+Copy the complete verified build directory for the rental. Set `plugin_directory` to its absolute `site` path on that host. The manifest binds the site and wheel to the current runtime lock. The earlier 21-file backend included the vision helper in `ops/dspark.py`. Use the [22-file build](#dspark-artifacts) for DSpark, which also includes the top-level draft model.
 
 From the extracted project on the rental, with the stock image and Mini snapshot already staged, check both the parser and the plugin on the allocated device. Supply the actual snapshot and rebuilt plugin paths.
 
@@ -191,8 +240,8 @@ Only after an explicit comparison request, follow the frozen staging and build s
 ## Launch on the authorised rental
 
 1. Verify the authorised machine, independent UTC cutoff, provider billing and auto-stop, SSH access, Docker image, `/dev/kfd`, `/dev/dri`, host RAM, disk, 8 GiB container shared memory setting and existing persistent export mount. Run `hostname`, `date -u`, `rocminfo`, `amd-smi topology --json`, `df -h` and the no-pull smoke above with `--gfx90a`. Require one selected MI210. Stop on an identity or staging mismatch.
-2. Copy [the template](configs/rental.example.json) to `rental.private.json`. Use `scope=first`, one authorised ROCr index, exact host, UTC `stop_utc`, verified boolean `provider_auto_stop`, absolute `mini_checkpoint`, `plugin_directory` pointing to the chosen **site**, and existing `export_directory`. Set positive approved `storage_cap_bytes` for local evidence and `transfer_cap_bytes` for samples and cumulative ZIP transfers. A sample directory requires at least 4,240,848 sample bytes, preferably 5 MiB. Leave the optional oracle, legacy, TP2 and trace fields off unless separately ready.
-3. Allow at least the entire next trial timeout plus 30 seconds for cleanup before the working deadline. The reserve is the larger of 15 minutes, 10% of time at planning and the configured value. The ten normal first-screen jobs budget 2,460 seconds plus up to 300 seconds for cleanup, then at least 900 seconds for export. Allow additional time for planning, hashing and copies. Five optional prefix jobs add up to 600 seconds including cleanup. These are planning limits, not performance predictions. The deadline does not renew on resume.
+2. Copy [the template](configs/rental.example.json) to `rental.private.json`. Use `scope=first`, one authorised ROCr index, exact host, UTC `stop_utc`, verified boolean `provider_auto_stop`, absolute `mini_checkpoint`, `plugin_directory` pointing to the chosen **site**, and existing `export_directory`. Set positive approved `storage_cap_bytes` for local evidence and `transfer_cap_bytes` for samples and cumulative ZIP transfers. For the optional sample pack, set `sample_cap_bytes` to at least 2,290,984. Leave the optional oracle, legacy, TP2 and trace fields off unless separately ready.
+3. Allow at least the entire next trial timeout plus 30 seconds for cleanup before the working deadline. The reserve is the larger of 15 minutes, 10% of time at planning and the configured value. The eight normal first-screen jobs budget 2,280 seconds plus up to 240 seconds for cleanup, then at least 900 seconds for export. Allow additional time for planning, hashing and copies. Three optional prefix jobs add up to 360 seconds including cleanup. The deadline does not renew on resume.
 
 ~~~sh
 python3 -m cdna2 plan --config rental.private.json --run-dir runs/mi210-first-session
@@ -201,7 +250,7 @@ python3 -m cdna2 status --run-dir runs/mi210-first-session
 ~~~
 
 4. Inspect `manifest.json`, `queue.jsonl`, `watchdog-ready.json`, `supervisor.json`, `heartbeat.json` and `events.jsonl`. The planner hashes the Mini snapshot. A missing or changed snapshot or plugin blocks dependent work. A failure of BF16/device smoke blocks device jobs. A failed plugin leaves stock components runnable. Require real registration, signed ±64 projections, exact rounded activation fixtures and correct formats on every rank. Worker records check the constructed projection tensors and model/cache configuration. Kernel execution and physical cache ownership still need live confirmation.
-5. Inspect seven independent synthetic screens in order — Mini NVFP4 and MXFP8, Small MXFP8 and NVFP4, Small-MXFP8, Ergo MXFP4 and Ergo MXFP8. Preserve per-operation errors, source, latency and HBM. Require the eager Mini trial to complete two fresh starts, three 65-token matrices each, application checks, an untimed smoke, three warmups and five timed 1,024-in/128-out requests per start. A first difference at or above 0.10 nats stops timing. Inspect `engine-N/first-failure.json`, worker records, launch flags and server log. Reproduce with `python3 -m cdna2.isolation PATH/first-failure.json` against a fresh, identical loopback server. A partner failure enables separate eager slot and in-process probes subject to budget. Real prefix jobs follow. Never interpret a missing result as a pass.
+5. Inspect the five synthetic screens in order — Mini NVFP4 and MXFP8, native Small MXFP8 and NVFP4, then Ergo MXFP4. Preserve per-operation errors, source, latency and HBM. Require the eager Mini trial to complete two fresh starts, three 65-token matrices each, application checks, an untimed smoke, three warmups and five timed 1,024-in/128-out requests per start. A first difference at or above 0.10 nats stops timing. Inspect `engine-N/first-failure.json`, worker records, launch flags and server log. Reproduce with `python3 -m cdna2.isolation PATH/first-failure.json` against a fresh, identical loopback server. A partner failure enables separate eager slot and in-process probes subject to budget. Real prefix jobs follow. Never interpret a missing result as a pass.
 6. After disconnect check status first. Reissue `start` only for a stopped supervisor under the same deadline. Use a new plan for changed inputs. A single reduced-memory OOM retry has a different ID and cannot pair. Quarantine unhealthy hardware. Do not reset devices or extend the rental. If time is insufficient, preserve the remaining queue and export early.
 
 ~~~sh
@@ -226,4 +275,4 @@ Set `reference_scores` to the absolute reviewed file and `reference_sha256` to t
 
 ## Promotion conditions
 
-Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. Five grouped expert trials in full scope each budget 300 seconds plus cleanup. These add at most 27 minutes 30 seconds to the normal work queue. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The profile trial records separate warm prefill and decode captures, verifies the scheduled token counts and ranks exact kernel symbols by summed GPU duration. It reports throughput from separate untraced requests. Older rocprof CSV captures retain their process-lifetime attribution.
+Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. The three grouped expert trials each budget 300 seconds plus cleanup, adding at most 16 minutes 30 seconds to the normal work queue. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The profile trial records separate warm prefill and decode captures, verifies the scheduled token counts and ranks exact kernel symbols by summed GPU duration. It reports throughput from separate untraced requests. Older rocprof CSV captures retain their process-lifetime attribution.

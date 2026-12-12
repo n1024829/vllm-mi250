@@ -56,6 +56,29 @@ def adapt_attention(source):
     return "".join(lines)
 
 
+def adapt_dspark(source):
+    # Stock TritonAttentionImpl writes the same [B,H,N,2D] BF16 pages
+    # consumed by AMD block_decode_attention. It never computes the attention.
+    changes = {
+        "from ..speculator_config import Inkling2DSparkSpeculatorConfig":
+            "from cdna2.dspark_config import MiniDSparkConfig as Inkling2DSparkSpeculatorConfig",
+        "from vllm.v1.attention.backends.flash_attn import": "from vllm.v1.attention.backends.triton_attn import",
+        "FlashAttention": "TritonAttention",
+        # Avoid the CUDA-only out_dtype overload. Both terms accumulate in FP32.
+        "inputs.flatten(0, 1), weight.T, out_dtype=torch.float32": "inputs.flatten(0, 1).float(), weight.T.float()",
+        "context, inputs, weight.T, out_dtype=torch.float32": "context, inputs.float(), weight.T.float()",
+        "        assert vllm_config.speculative_config is not None":
+            "        if vllm_config.quant_config is not None:\n"
+            '            raise ValueError("Inkling DSpark requires unquantized BF16 weights")\n'
+            "        assert vllm_config.speculative_config is not None",
+    }
+    for old, new in changes.items():
+        if old not in source:
+            raise ValueError(f"Review AMD DSpark adapter: {old}")
+        source = source.replace(old, new)
+    return source
+
+
 def tune_mini_experts(source):
     """Change only the grouped projection launch for TP1 Mini weight shapes."""
     old = "        num_warps=4,"
@@ -218,9 +241,7 @@ def assemble(sources, destination, mini_expert_warps=4, mini_projection="grouped
                            cwd=tmp, check=True, timeout=30)
         base = Path(tmp) / AMD
         for file in sorted(base.rglob("*.py")):
-            # Vision imports the BF16 rounding helper from ops/dspark.py.
-            # Only the top-level draft model and replaced quant config are omitted.
-            if file.relative_to(base).as_posix() in {"dspark.py", "quant_config.py"}:
+            if file == base / "quant_config.py":
                 continue
             source = file.read_text(encoding="utf-8")
             source = source.replace("from ..configs import ", "from vllm.models.inkling2.configs import ")
@@ -229,6 +250,8 @@ def assemble(sources, destination, mini_expert_warps=4, mini_projection="grouped
             source = source.replace("from vllm.models.inkling2.amd.ops.norm import ", "from .norm import ")
             if file == base / "attention.py":
                 source = adapt_attention(source)
+            if file == base / "dspark.py":
+                source = adapt_dspark(source)
             if mini_expert_warps == 2:
                 if file == base / "ops/cdna2.py":
                     source = tune_mini_experts(source)
@@ -259,13 +282,13 @@ def assemble(sources, destination, mini_expert_warps=4, mini_projection="grouped
             target.parent.mkdir(parents=True, exist_ok=True)
             compile(source, str(target), "exec")
             target.write_text(source, encoding="utf-8", newline="\n")
-        for required in ("loop.py", "model.py", "attention.py", "ops/cdna2.py"):
+        for required in ("loop.py", "model.py", "attention.py", "ops/cdna2.py", "dspark.py", "ops/dspark.py"):
             if not (destination / required).is_file():
                 raise ValueError(f"Missing backend file {required}")
 
 
 def inspect_site(site):
-    expected = {"__init__", "attention", "loop", "model", "moe", "sconv", "vision"}
+    expected = {"__init__", "attention", "loop", "model", "moe", "sconv", "vision", "dspark"}
     expected.update("ops/" + name for name in (
         "__init__", "activation", "attention", "attn_res", "cdna2", "dspark", "linear", "loop", "moe",
         "mxfp8", "norm", "sconv", "triton_bmm", "vision"))

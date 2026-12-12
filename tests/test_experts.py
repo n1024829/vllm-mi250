@@ -10,7 +10,7 @@ from cdna2.io import digest, read
 from cdna2.models import DATA, model_shape, models
 from cdna2.plan import make_queue
 from cdna2.reference import decode
-from cdna2.samples import MAX_SLICE
+from cdna2.samples import MAX_SLICE, sample_plan
 
 SMALL = "thinkingmachines/Inkling-2-Small"
 ERGO = "Amazon-FMR/Ergo"
@@ -19,9 +19,12 @@ ERGO = "Amazon-FMR/Ergo"
 class PrefixTests(unittest.TestCase):
     def test_lock_covers_every_complete_row_and_real_support_tensors(self):
         gold = read(DATA / "probes.lock.json")
-        self.assertEqual(len(gold), 10)
-        self.assertEqual(sum(r["rows"] for r in gold.values()), 240)
-        for source in read(DATA / "headers.lock.json")["sources"]:
+        self.assertEqual(len(gold), 6)
+        self.assertEqual(sum(r["rows"] for r in gold.values()), 174)
+        sources = read(DATA / "headers.lock.json")["sources"]
+        self.assertCountEqual([(s["model"], s["format"], s["file"]) for s in sources],
+                              [(j["model"], j["format"], j["file"]) for j in sample_plan()["jobs"]])
+        for source in sources:
             metas = {t["tensor"]: t for t in source["tensors"]}
             for name, t in metas.items():
                 if name + "_scale" not in metas:
@@ -71,15 +74,13 @@ class ExpertTests(unittest.TestCase):
             self.assertEqual(len(data["combine"]), 128)
             self.assertEqual(len(data["down"]), 2 * 8 * 64)
             self.assertEqual(digest(data), expected[model, fmt])
-        # These signed unit weights are exactly representable in either Ergo format.
-        self.assertEqual(digest(fixture.reference(ERGO + "-mxfp8", "mxfp8")), expected[ERGO, "mxfp4"])
-        self.assertEqual(digest(fixture.reference(SMALL + "-MXFP8", "mxfp8")), expected[SMALL, "mxfp8"])
-        with self.assertRaises(ValueError):
-            fixture.reference(ERGO, "nvfp4")
+        for fmt in ("nvfp4", "mxfp8"):
+            with self.assertRaises(ValueError):
+                fixture.reference(ERGO, fmt)
 
     def test_sparse_oracle_agrees_with_byte_decode_across_group_boundaries(self):
         x = fixture.inputs(1, 96)[0]
-        for fmt, ergo in (("nvfp4", False), ("mxfp8", False), ("mxfp8", True), ("mxfp4", True)):
+        for fmt, ergo in (("nvfp4", False), ("mxfp8", False), ("mxfp4", True)):
             for idx in (0, 127, 192, 383):
                 w = decode(*fixture.layout(fmt, 128, 96, idx), n=128, k=96, fmt=fmt)
                 self.assertEqual(fixture._project(x, w, fmt, ergo),
@@ -106,7 +107,8 @@ class ExpertTests(unittest.TestCase):
         self.assertFalse(any(t["kind"] == "experts" for t in make_queue(dict(cfg, scope="first"))))
         queue = make_queue(cfg)
         jobs = [t for t in queue if t["kind"] == "experts"]
-        self.assertEqual(len(jobs), 5)
+        self.assertCountEqual([(j["model"], j["format"]) for j in jobs],
+                              [(SMALL, "nvfp4"), (SMALL, "mxfp8"), (ERGO, "mxfp4")])
         for job in jobs:
             ergo = "Ergo" in job["model"]
             self.assertEqual(job["runtime"], "stock" if ergo else "plugin")
@@ -124,8 +126,8 @@ class ExpertTests(unittest.TestCase):
 class PlanTests(unittest.TestCase):
     def test_ranges_are_aligned_bounded_and_match_at_the_shard_boundary(self):
         record = plan.range_plan()
-        self.assertEqual(record["bytes"], 28183064)
-        self.assertEqual(len(record["ranges"]), 81)
+        self.assertEqual(record["bytes"], 15717400)
+        self.assertEqual(len(record["ranges"]), 50)
         self.assertEqual(record["bytes"], sum(r["length"] for r in record["ranges"]))
         for item in record["ranges"]:
             self.assertLessEqual(item["length"], MAX_SLICE)
@@ -164,7 +166,7 @@ class PlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "test-pack"
             summary = plan.acquire(root, plan.MAX_PACK, reader=reader)
-            self.assertEqual(summary["ranges"], 81)
+            self.assertEqual(summary["ranges"], 50)
             with self.assertRaisesRegex(ValueError, "receipt"):
                 plan.verify(root, "b" * 64)
             next(root.glob("*.bin")).write_bytes(b"corrupt")

@@ -9,7 +9,7 @@ Install the controller tests with `python -m pip install ".[test]"`. Run one row
 | `--tier` | Requires | What a pass establishes |
 |---|---|---|
 | `cpu` | Python, pytest, jsonschema | Format and activation references, plugin contracts, API validation, campaign recovery, streaming accounting and offline profile analysis |
-| `draft_cpu` | CPU PyTorch, safetensors and pytest | Mini DFlash2 adapter, expert projections, selector arithmetic and recovery for all eight possible accepted prefix lengths |
+| `draft_cpu` | CPU PyTorch, safetensors and pytest | Mini DSpark and DFlash2 arithmetic, expert projections, capture order and recovery for all eight possible accepted prefix lengths |
 | `runtime_cpu` | Pinned vLLM/PyTorch/Triton image and staged plugin, no device | Inkling config, parser, renderer, multimodal preprocessing, gfx90a offline compilation and Triton interpreter numerics |
 | `gpu` | One gfx90a die | Device arithmetic, installed plugin resolution, signed packed projections, batch-independent rows, 64-bit offsets and quantisation repeatability. Two visible dies also exercise RCCL |
 | `architecture` | gfx90a, no checkpoint | Production-shape quantisation, full expert layers, routing, attention, tiny dummy-weight models, pass-specific KV/conv state, graph/eager scores and mixed batches |
@@ -53,6 +53,91 @@ bash scripts/test-inkling-control.sh staging small runs/control-small
 
 The frozen image also ships upstream tests outside its T0–T3 gates. Run `bash scripts/test-inkling-control.sh staging extended runs/control-extended` for the fused all-reduce, DSpark, vision, image processing and nonloop model suites. Their platform selectors and the JUnit report identify which cases executed on the chosen hardware.
 
+## Mini DSpark
+
+Use the [locked inputs and build hashes](READINESS.md#dspark-artifacts). Normal serving needs no draft or PyTorch reference environment. The `dspark` profile requires an absolute `mtp` directory. A legacy `draft` path selects Inco DFlash2 only. The comparison CLI retains its DFlash2 default for existing scripts. Always pass `--method` in new experiments. The launch profiles reject other models, TP sizes, non-greedy sampling, prefix caching and untested graph modes.
+
+### Reproduce the offline checks
+
+These PowerShell commands use the existing Windows controller and CPU PyTorch environments. Use fresh names for new outputs throughout. Keep the original target intact. If the separate MTP directory is missing, stage just the locked file as follows. A local file in the target directory takes precedence over the bounded fetch. To use a different existing file, replace the cap option with `--local PATH`. Staging verifies both files before renaming the temporary directory.
+
+~~~powershell
+$ctl = '.\.venv\Scripts\python.exe'
+$cpu = '.\staging\dflash-cpu\Scripts\python.exe'
+& $ctl -m cdna2 doctor --checkpoint staging/mini-fcd43a4 --verify-sha
+& $ctl -m cdna2.dspark --checkpoint staging/mini-fcd43a4 --output staging/dspark-mini-mtp --cap-bytes 635801416
+~~~
+
+Use the seven locked diffs in `staging/adapter-input`, the extracted vLLM source and the same linear plan for every arm. The build retains both `ops/dspark.py` and `dspark.py`.
+
+~~~powershell
+& $ctl -m pytest --tier cpu -q
+& $cpu -m pytest --tier draft_cpu -q
+foreach ($out in 'staging/dspark-a','staging/dspark-b') {
+    & $ctl -m cdna2.stage --offline --mini-expert-warps 2 --mini-projection lut-32x128+lut-32x64 --mini-linear-plan scripts/mini-mi210-linear.json --mini-decode-waves 3 --output $out
+    Get-FileHash "$out/*.whl","$out/build.json"
+}
+& $ctl -m cdna2.compat staging/vllm-0.35.0 --site staging/dspark-a/site
+$env:PYTHONPATH = "$PWD"
+& $ctl scripts/dspark-rehearse.py runs/dspark/rehearsal-final
+& $cpu -u -m cdna2.dspark_cpu --checkpoint staging/mini-fcd43a4 --mtp staging/dspark-mini-mtp --site staging/dspark-a/site --steps 2 --output runs/dspark/replay-final
+$env:PYTHONPATH = "$PWD/staging/dspark-a/site"
+$env:PYTHONDONTWRITEBYTECODE = '1'
+& $cpu scripts/dspark-check.py --source staging/vllm-0.35.0 --site staging/dspark-a/site --output runs/dspark/source-check-extended.json
+& $cpu -u scripts/dspark-greedy.py --checkpoint staging/mini-fcd43a4 --comparison runs/dspark/replay-final --output runs/dspark/greedy
+~~~
+
+Run the packaged entry point check with `CDNA2_INKLING` unset. It uses real stock config classes and isolates selected method bodies. The first replay compares the AMD draft logic with a PyTorch implementation and checks a fresh causal forward over committed IDs. The second starts a new target-only process and feeds back one greedy ID at a time. Each JSON records a per-case replay command and the first divergence. The separate rehearsal substitutes engines, counters, streams and HBM. A synthetic error at zero-based output position 127 must block qualification.
+
+For Ubuntu WSL with the cached dependencies, run these from the checkout. Both DSpark paths check the installed site and source fingerprint. The compiler targets gfx90a explicitly. The interpreter runs on CPU.
+
+~~~sh
+PYTHONPATH=. uv run --offline --no-project --with pytest --with jsonschema python -m pytest --tier cpu -q
+TRITON_INTERPRET=1 PYTHONPATH=. uv run --offline --no-project --with triton==3.9.0 --with numpy==2.4.6 python scripts/dspark-compile.py staging/vllm-0.35.0 --site staging/dspark-a/site --output runs/dspark/interpreter.json
+PYTHONPATH=. uv run --offline --no-project --with triton python scripts/dspark-compile.py staging/vllm-0.35.0 --site staging/dspark-a/site --output runs/dspark/gfx90a.json
+PYTHONPATH=. uv run --offline --no-project --with triton python scripts/dflash-compile.py staging/vllm-0.35.0 --output runs/dspark/dflash-gfx90a.json
+bash -n scripts/dspark-mi210.sh
+bash -n scripts/rocm-python.sh
+bash scripts/dspark-mi210.sh --dry-run
+~~~
+
+The portable handoff contains the controller, verified site, wheel, build manifest, launch scripts, selected tests and instructions. It excludes snapshots, external source caches, images and results. Create it in the checkout with a fresh output path. Compare its printed SHA-256 after transfer and extract it into an empty working directory. Re-run the dry run from there.
+
+~~~powershell
+$env:PYTHONPATH = "$PWD"
+& $ctl scripts/dspark-bundle.py --build staging/dspark-a --output staging/dspark-mi210.tar.gz
+~~~
+
+### First DSpark run on one MI210
+
+**Hardware phase pending.** Use the following only after separate authorisation, with an independent stop time and export reserve, an isolated 64 GiB MI210, the [pinned image, three directories and complete build](READINESS.md#dspark-artifacts) already local, and working Docker. Set `CDNA2_TEST_WHEELS` if the image needs offline pytest dependencies. The wrapper mounts the target, Mini draft and Inco draft read-only at `/model`, `/mtp` and `/draft`. No image pull or container network is required.
+
+~~~sh
+export ROCR_VISIBLE_DEVICES=0
+export CDNA2_PLUGIN_SITE="$PWD/staging/dspark-a/site"
+export INKLING2_MINI_CHECKPOINT=/models/Inkling-2-Mini
+export INKLING2_DSPARK_CHECKPOINT=/models/dspark-mini-mtp
+export INKLING2_DFLASH2_CHECKPOINT=/models/Inkling-2-Mini-DFlash2
+export CDNA2_RESULTS="$PWD/runs/mi210-dspark-01"
+bash scripts/dspark-mi210.sh --execute
+~~~
+
+The launcher requires a new results path, checks controller and package identity, and stops on any failed step. It runs the following commands in order. This listing documents the launcher, so run the sequence only once. The first two commands use the installed image without devices. The third is the first hardware check.
+
+~~~sh
+bash scripts/smoke-stock.sh "$CDNA2_PLUGIN_SITE"
+bash scripts/rocm-python.sh --cpu -m pytest --tier runtime_cpu tests/tiers/runtime_cpu/test_dspark.py tests/tiers/runtime_cpu/test_dflash.py
+bash scripts/smoke-stock.sh "$CDNA2_PLUGIN_SITE" --gfx90a
+bash scripts/rocm-python.sh -m pytest --tier gpu tests/tiers/gpu/test_dspark.py tests/tiers/gpu/test_dflash.py
+bash scripts/rocm-python.sh -m cdna2.spec_bench --method dspark --mode eager --smoke --output /results/smoke
+bash scripts/rocm-python.sh -m cdna2.spec_bench --method all --mode eager --output /results/eager
+bash scripts/rocm-python.sh -m cdna2.spec_bench --method all --mode decode-graph --eager-results /results/eager --output /results/graph
+~~~
+
+The smoke pair runs recovery probes and one 1,024-input / 128-output request per method. The full comparison starts fresh engines in order `none, dspark, dflash2` for one prompt and in reverse order for another. Each start has three warmups and five timed serial requests. Require identical greedy IDs, including warmups and recovery, matching worker and weight bindings, successful draft calls, positive acceptance and isolated continuations in both slot orders. The graph phase rechecks the eager plan, evidence hashes, counters and streams. Check FULL target replay separately from draft graph execution.
+
+Inspect each mode's `result.json`, paired request logs, `isolation.json`, Prometheus snapshots, `draft.json`, `draft-execution.json`, `graphs.json` where applicable, and one-second HBM samples. Report acceptance per proposal position, median decode tokens/s, first-token and total latency, and sampled peak HBM. On divergence keep `first-failure.json` with its replay command. Missing evidence, eager fallback or a failed gate invalidates the comparison. Treat any passing speed ratios as diagnostic while the existing recall and score failures remain open.
+
 ## Mini DFlash2
 
 This diagnostic is limited to Mini TP1, greedy decoding, seven proposals and prefix caching off. Stock vLLM loads the model and handles scheduling, verification and KV state. The plugin registers `cdna2_dflash2` through the custom speculative method interface. It leaves installed vLLM and the normal serving command unchanged. The draft is the [external Inco release](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/tree/4f9088ea66c21f2b99ed657d1941c306b03e84d2). Mini's own `mtp.safetensors` belongs to a different method.
@@ -95,7 +180,7 @@ bash scripts/rocm-python.sh -m cdna2.spec_bench --mode eager --output /results/e
 bash scripts/rocm-python.sh -m cdna2.spec_bench --mode decode-graph --output /results/graph
 ~~~
 
-The wrapper mounts both checkpoints read-only. Each mode starts four engines, with the control first for one prompt and last for the other. Per start, three warmups precede five serial 1,024-input and 128-output requests. The benchmark keeps raw streams, command lines, worker identity, draft binding evidence, Prometheus snapshots and logs. It reports prefill and decode durations separately, plus proposed, verified and accepted tokens and draft steps. A greedy mismatch records the first differing position and suppresses the paired speedup. Missing counters, zero acceptance or missing FULL target replay in graph mode fail the run. Graph checks cover the target. Inspect the draft attention backend and capture logs for any eager fallback before interpreting timings.
+The wrapper mounts both checkpoints read-only. Each mode starts four engines, with the control first for one prompt and last for the other. Each start has three warmups and five serial 1,024-input and 128-output requests. The same [evidence gates](#first-dspark-run-on-one-mi210) apply to DFlash2. Graph mode reads the sibling `eager` results directory by default and checks target replay and draft execution separately.
 
 ## Diagnose Mini recall and compare decode modes
 
@@ -117,7 +202,11 @@ python -m cdna2.bench compare runs/eager runs/decode-graph
 
 The recall diagnostic replays screening-6 using the original low reasoning setting and 256 output tokens. A length finish triggers a separate 1,024-token test. A third request sets reasoning effort to none at the original limit. Each row records the visible answer, finish reason, prompt and completion token usage, and reasoning counts when supplied. The client discards the reasoning text. Only an exact key, a normal stop and no tool call can pass. An alternate request never replaces a failed screening row.
 
-The paired diagnostic starts two engines per mode, checking greedy output before and after a different first request. With `--full-matrix` each engine tests all 16 geometries three times. A divergence stops the run and saves a replay witness. It then warms up three times and times five serial 1,024-token prompts with 128 generated tokens each. The second engine uses held-out text. Both modes use the same inputs and the original application prompts. Decode graph capture requests only one and two sequences, with compilation disabled for prefill. Check the observed FULL counts and output agreement before interpreting the paired ratio.
+The paired diagnostic starts two engines per mode, checking greedy output before and after a different first request. With `--full-matrix` each engine tests all 16 geometries three times. A divergence stops the run and saves a replay witness. It then warms up three times and times five serial 1,024-token prompts with 128 generated tokens each. The second engine uses held-out text. Both modes use the same inputs and the original application prompts. Check the observed FULL counts and output agreement before interpreting the paired ratio.
+
+After the first engine's serial timings, `cdna2.bench run` sends **one batch of four concurrent requests and one of eight**. Each user has a distinct 1,024-token prompt and generates 128 tokens. The first four prompts are the same in both batches. The checks reuse the warm server without additional starts, retries or dedicated batch warmups. The first engine requests decode graphs for 1, 2, 4 and 8 sequences. The second requests only 1 and 2. Prefill stays eager. Use `--serial-only` on both starts of both builds to reproduce the earlier schedule.
+
+Read the `concurrency` rows in `result.json` or `cdna2.bench compare`. For each load check, `user_decode_tps` gives individual streaming rates in prompt order, `decode_tps` their median and `ttft_ms` median first-token latency. `aggregate_tps` divides all generated tokens by `elapsed_s` from first submission to last completion, including prompt processing. Inspect `engine-0/concurrent.jsonl` for raw streams. Missing, incomplete or non-overlapping streams suppress the batch timing. Graph logs are periodic, so a zero `full_graph_steps` means replay was unverified in that window. Each batch is a single observation and may include first-use overhead. Only serial streams enter the paired speedup and confidence interval.
 
 These timings are diagnostic. The separate campaign still enforces all application and independent score checks before a production recommendation. The diagnostic leaves application failures visible and does not feed the qualification table.
 
@@ -227,8 +316,8 @@ Capture the exact image digest, source SHA, dirty diff, package versions, driver
 | Model | Required coverage on MI210 | Reported metric |
 |---|---|---|
 | Inkling 2 Mini | Q0–Q5 on the official mixed NVFP4/MXFP8 checkpoint. Test transitions between expert formats and repeated loop passes | End-to-end quality, isolation, latency, tokens/s and memory |
-| Inkling 2 Small | Q0–Q2 for the native NVFP4 and alternative MXFP8 profiles. Derive layouts per layer from each release. Include routed gate/up and down projections and combine | Error and latency per operation, routed rows/s and memory per shape |
-| Amazon Ergo | Q0–Q2 for MXFP4 and MXFP8. Model 256 routed experts, 8 selected per token and one shared expert. Check routing weights, output RMS normalisation and merge order against the pinned implementation | Report per-stage and combined layer results only for the stages actually exercised |
+| Inkling 2 Small | Q0–Q2 for native Small. Test its 40 NVFP4 and 8 MXFP8 expert layers using the published layouts. Include routed gate/up and down projections and combine | Error and latency per operation, routed rows/s and memory per shape |
+| Amazon Ergo | Q0–Q2 for MXFP4. Model 256 routed experts, 8 selected per token and one shared expert. Check routing weights, output RMS normalisation and merge order against the pinned implementation | Report per-stage and combined layer results only for the stages actually exercised |
 | Mistral Large 4 | Metadata watchlist outside the default queue | No performance verdict |
 
 Read pinned configs, tensor indexes and safetensors headers to construct each fixture. Keep only the required rows, blocks, scale tensors and matching expert IDs. Where authorised, fetch bounded byte ranges, verify range support before accepting the body and abort if a server sends a whole shard unexpectedly. Record source revision, offsets, shapes, byte counts and hashes. Enforce the cumulative transfer budget. Use separate fixture kinds for real weights and synthetic inputs. For synthetic routing preserve the full router dimension and distinguish sampled active experts from a complete layer. Never infer full-model accuracy, throughput or memory residency from a layer test.
@@ -265,7 +354,7 @@ The cache-off model tier replays the seven upstream ARM D prompts through the HT
 
 ## 3. Speed and memory
 
-Apply the full request matrix to Mini. For Small and Ergo run the kernel rows for both official variants, with one-token decode and a batched case first. Measure routing, unpacking, gate/up, activation, down and combine separately from any fused path. Include warm-up, execution mode, shapes, active experts and tensor source. Compare variants of the same kernel against a matched baseline within the same release. Switching checkpoint precision is a separate experiment.
+Apply the full request matrix to Mini. Run the kernel rows for both expert formats in native Small and for MXFP4 in Ergo, starting with one-token decode and a batched case. Measure routing, unpacking, gate/up, activation, down and combine separately from any fused path. Include warm-up, execution mode, shapes, active experts and tensor source. Compare each kernel variant against a matched baseline for the same checkpoint and layer format.
 
 | Stage | Inputs and concurrency | Repetition |
 |---|---|---|
@@ -323,12 +412,12 @@ The first screen covers a subset of the qualification targets above. Real Mini r
 
 ## Grouped expert diagnostics
 
-The first scope continues to exercise the independent weight-only projection and router checks. Full scope adds five `experts` trials, one per non-Mini profile. Each runs a 64-wide fixture with a separate scalar byte decoder before testing both projections at the release dimensions. Only the selected bank of 8–16 experts is allocated. Signed, one-nonzero-per-row synthetic weights make every output independently computable at full width. These fixtures test dispatch and arithmetic. They do not model the distribution of real activations or qualify a full model.
+The first scope continues to exercise the independent weight-only projection and router checks. Full scope adds three `experts` trials, two for native Small and one for Ergo. Each runs a 64-wide fixture with a separate scalar byte decoder before testing both projections at the release dimensions. Only the selected bank of 8–16 experts is allocated. Signed, one-nonzero-per-row synthetic weights make every output independently computable at full width. These fixtures test dispatch and arithmetic. They do not model the distribution of real activations or qualify a full model.
 
 1. Use 384 router columns for Small and 256 for Ergo. Choose eight experts per token. Exercise repeat visits to one bank, reversed order, spread across the two shard halves, and a skewed case with seven experts in common. Validate global expert IDs and compact local indices before either projection.
 2. For Small, use the staged CDNA 2 `project` function for gate/up and down, including its NVFP4 or MXFP8 activation rounding. Use the stock vLLM route aligner, interleaved pairs, sigmoid of the original gate and the configured softcaps. Apply the route weight before the down projection. The new Small checks depend on plugin smoke and run independently of Mini weights.
-3. For Ergo, use BF16 activations and packed MXFP4 or MXFP8 weights. Compare an unfused projection followed by squared ReLU to a fused projection with an explicit BF16 boundary. Read the correct routed activation slot in the down projection. Normalise each output separately, apply its expert scale and BF16 routing weight, accumulate in FP32 and round the routed sum to BF16. Compare a fused RMS/merge candidate against the unfused implementation. Add the separately normalised shared branch last. The shared fixture uses identity and negative identity BF16 weights. Treat activation equivalence to the released quantised models as unverified.
+3. For Ergo, use BF16 activations and packed MXFP4 weights. Compare an unfused projection followed by squared ReLU to a fused projection with an explicit BF16 boundary. Read the correct routed activation slot in the down projection. Normalise each output separately, apply its expert scale and BF16 routing weight, accumulate in FP32 and round the routed sum to BF16. Compare a fused RMS/merge candidate against the unfused implementation. Add the separately normalised shared branch last. The shared fixture uses identity and negative identity BF16 weights. Activation equivalence to the MXFP4 checkpoint remains unverified.
 4. Require exact IDs and BF16 stage outputs on these deterministic fixtures. Allow up to 1e-6 absolute error on Small FP32 routing weights. Record each stage immediately in `accuracy.jsonl`, halt a failed case before timing and retain its pattern, stage and worst coordinate. Compare diagnostic medians only for matching model, format, pattern, operation and dimensions. Deployment needs calibrated envelopes on representative data, device evidence and an independent reference.
-5. Use `python -m cdna2.expert_fixture` to reproduce the 20 full-width CPU reference digests. Use `python -m cdna2 prepare --verify-samples staging/official-prefixes --cap-bytes 5242880` separately. This checks the hashes of the downloaded bytes, all complete decoded projection rows with signed dyadic dot products, and real support tensors. The probe fingerprints are derived regression anchors. They cannot certify publisher-level equivalence.
+5. Use `python -m cdna2.expert_fixture` to reproduce the 12 full-width CPU reference digests. Use `python -m cdna2 prepare --verify-samples staging/official-prefixes --cap-bytes 2290984` separately. This checks the hashes of the downloaded bytes, all complete decoded projection rows with signed dyadic dot products, and real support tensors. The probe fingerprints are derived regression anchors. They cannot certify publisher-level equivalence.
 
 The [vLLM registry on main](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/registry.py) lists Ergo. Its [platform dispatch](https://github.com/vllm-project/vllm/blob/main/vllm/models/ergo/__init__.py) imports the NVIDIA implementation in the reviewed blob `cb1d233e03b59e6289870e473a6ca7933231e615`. The pinned v0.35.0 registry has no Ergo entry. Recheck platform dispatch, weight layout, router rounding, per-expert RMS and shared merge before using future upstream support. The independent stock component trials stay available if the plugin fails.
