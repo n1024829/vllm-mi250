@@ -32,6 +32,14 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             rank = get_tensor_model_parallel_rank()
             if os.environ.get("CDNA2_SLOT_DIAGNOSTIC") == "1":
                 install_slot_probe(self.model.layers, Path(directory) / f"rank-{rank}" / "slots.jsonl")
+            if os.environ.get("CDNA2_LAYER_DIAGNOSTIC") == "1":
+                from .layer_probe import install
+                if os.environ.get("CDNA2_UNSPLIT_DIAGNOSTIC") == "1":
+                    # Isolated diagnostic worker only. Use the existing prefill
+                    # implementation for decode and verification as well.
+                    from cdna2_inkling import attention
+                    attention.plan_decode_attention = lambda *args, **kwargs: 0
+                install(self.model.layers, Path(directory))
             save(Path(directory) / f"worker-{rank}.json",
                  {"vllm": check_version(), "rank": rank, "model": type(self).__module__,
                   "experts": Cdna2MoE.__module__, "formats": formats,

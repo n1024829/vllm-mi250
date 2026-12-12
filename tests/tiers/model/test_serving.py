@@ -5,8 +5,8 @@ from tempfile import mkdtemp
 
 import pytest
 
-from cdna2 import isolation, serve
-from cdna2.io import read, save
+from cdna2 import isolation, recall, serve
+from cdna2.io import append, read, save, sha
 from cdna2.models import MINI, model_shape, models
 
 
@@ -15,7 +15,7 @@ def server(request, pytestconfig, checkpoint, gfx90a, tmp_path_factory):
     tp = pytestconfig.getoption("--tp")
     assert len(gfx90a[1]) >= tp, f"TP{tp} requires {tp} visible gfx90a dies"
     trial = dict(runtime="plugin", checkpoint=str(checkpoint), shape=model_shape(models()[MINI]),
-                 tp=tp, prefix_cache=request.cls.cached, api_validation=True)
+                 tp=tp, prefix_cache=request.cls.cached, api_validation=True, mode=pytestconfig.getoption("--mini-mode"))
     name = f"mini-tp{tp}-cache{int(request.cls.cached)}"
     parent = os.getenv("CDNA2_TEST_RESULTS")
     out = Path(mkdtemp(prefix=name + "-", dir=parent)) if parent else tmp_path_factory.mktemp(name)
@@ -27,7 +27,13 @@ def server(request, pytestconfig, checkpoint, gfx90a, tmp_path_factory):
         assert parallel["pipeline_parallel_size"] == parallel["data_parallel_size"] == 1
         assert [w["rank"] for w in dispatch["workers"]] == list(range(tp))
         assert info["cache_config"]["enable_prefix_caching"] is request.cls.cached
+        offset = (out / "logs/server.log").stat().st_size
         yield out, info
+        if trial["mode"] == "decode-graph":
+            counts = serve.graph_counts((out / "logs/server.log").read_bytes()[offset:].decode(errors="replace"))
+            dispatch.update(full_graph_counts=counts, graph_replay_verified=counts.get("1", 0) >= 2)
+            save(out / "dispatch.json", dispatch)
+            assert dispatch["graph_replay_verified"], counts
 
 
 def complete(ids):
@@ -44,9 +50,21 @@ def complete(ids):
 
 
 class PrefixControls:
+    def test_lower_effort_application(self, server):
+        """Repeat the exact tasks with effort none on both fresh cache configurations."""
+        out, _ = server
+        failures = []
+        for group in ("screening", "confirmation"):
+            for index in range(len(read(serve.DATA / "prompts.json")[group])):
+                row, = serve.application(group, only=index, effort="none")
+                append(out / "effort-none.jsonl", row)
+                if row["verdict"] != "pass":
+                    failures.append(row["case"])
+        assert not failures, failures
+
     def test_cache_replay_suffix_and_reset(self, server):
-        _, info = server
-        block = info["cache_config"]["block_size"]
+        out, info = server
+        block = serve.mini_cache_alignment(info["cache_config"]) if self.cached else None
         for length in (130, 1023, 1024, 1025):
             assert serve.call("/reset_prefix_cache", {})["success"]
             ids = list(range(2, length + 2))
@@ -54,6 +72,9 @@ class PrefixControls:
             assert hits == 0
             expected = ((length - 1) // block) * block if self.cached else 0
             replay = complete(ids)
+            append(out / "components.jsonl", dict(length=length, alignment=block, expected=expected,
+                                                   replay=replay[2], first=hits, token_match=replay[0] == token,
+                                                   score_difference=abs(replay[1] - lp)))
             assert replay[0] == token and abs(replay[1] - lp) < .10 and replay[2] == expected
             assert complete(ids[:-1] + [4001])[2] == expected
             after = complete(ids)
@@ -64,6 +85,21 @@ class PrefixControls:
 
 class TestMini(PrefixControls):
     cached = False
+
+    if os.environ.get("CDNA2_DIAGNOSTIC_SCORES"):
+        def test_independent_scores(self, server):
+            self.compare_independent_scores(server, os.environ["CDNA2_DIAGNOSTIC_SCORES"])
+
+    def compare_independent_scores(self, server, path):
+        data = read(path)
+        assert data.get("diagnostic") is True
+        out, _ = server
+        results = serve.compare_oracle(path, models()[MINI]["revision"], diagnostic=True)
+        save(out / "score.json", {"scores_sha256": sha(path), "checks": results})
+        assert {r["stage"] for r in results} == {"independent_teacher_forcing", "independent_greedy"}
+        assert all(r["verdict"] == "pass" for r in results), [
+            (r["case"], r["stage"], r.get("max_difference"), r.get("position")) for r in results
+            if r["verdict"] != "pass"]
 
     def test_chat_tool_and_json(self, server, checkpoint):
         from inkling_helpers.inkling_api_contract import validate_chat
@@ -83,14 +119,9 @@ class TestMini(PrefixControls):
         validate_live_json(str(checkpoint), out / "json.json", preflight)
 
     def test_decode_matches_teacher_prefill_and_stream(self, server):
-        prompt = list(range(2, 130))
-        generated, = serve.greedy_batch([prompt])
-        ids = generated["token_ids"]
-        scores, top = serve.teacher([prompt + ids], details=True)[0]
-        for i, (token, score) in enumerate(zip(ids, generated["logprobs"], strict=True), len(prompt) - 1):
-            assert top[i][0][0] == token and abs(scores[i] - score) < .02
-        stream = serve.stream_request(prompt, len(ids), "full-model")
-        assert stream["status"] == "pass" and stream["output_token_ids"] == ids
+        result = serve.decode_consistency(server[0], list(range(2, 130)))
+        failures = [row for row in result["checks"] if not row["passed"]]
+        assert result["stream_match"] and not failures, (result["stream_match"], failures)
 
     def test_batch_isolation(self, server):
         alpha, beta = isolation.seeds(serve.prompt_tokens)
@@ -124,10 +155,19 @@ class TestMini(PrefixControls):
         end = tokenizer.encode_special("<|end_message|>")
         assert end == 200010 and end not in tokenizer.encode_text("<|end_message|>")
 
-    def test_application_prompts(self, server):
+    def test_application_prompts(self, server, pytestconfig):
+        out, info = server
+        failures = []
         for group in ("screening", "confirmation"):
             for row in serve.application(group):
-                assert row["verdict"] == "pass", row
+                append(out / "effort-low.jsonl", row)
+                if row["verdict"] != "pass":
+                    failures.append(row["case"])
+                if (pytestconfig.getoption("--probe-context-limit") and row["case"] == "screening-6"
+                        and row["finish_reason"] == "length"):
+                    retry = recall.context_limit(row, info["model_config"]["max_model_len"])
+                    append(out / "accuracy.jsonl", retry)
+        assert not failures, failures
 
 
 class TestMiniPrefixCache(PrefixControls):

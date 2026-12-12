@@ -62,8 +62,8 @@ class PreflightTests(unittest.TestCase):
         parser.parse_args.side_effect = parse
         with patch.dict(sys.modules, {"vllm.entrypoints.common.cli_args": frontend,
                                       "vllm.utils.argparse_utils": NS(FlexibleArgumentParser=Mock())}):
-            self.assertEqual(len(parse_profiles()), 3)
-            self.assertEqual(frontend.validate_parsed_serve_args.call_count, 3)
+            self.assertEqual(len(parse_profiles()), 4)
+            self.assertEqual(frontend.validate_parsed_serve_args.call_count, 4)
             parser.parse_args.side_effect = SystemExit(2)
             with self.assertRaisesRegex(RuntimeError, "rejected"):
                 parse_profiles()

@@ -13,6 +13,10 @@ def pytest_addoption(parser):
                      help="Run one tier (default: cpu)")
     parser.addoption("--checkpoint", default=os.environ.get("INKLING2_MINI_CHECKPOINT"),
                      help="Local pinned Inkling 2 Mini snapshot for the model tier")
+    parser.addoption("--mini-mode", choices=("eager", "decode-graph"), default="eager",
+                     help="Execution mode for the Mini model tier")
+    parser.addoption("--probe-context-limit", action="store_true",
+                     help="Record an extra low-effort recall attempt using all remaining context")
     parser.addoption("--tp", type=int, choices=(1, 2, 4, 8), default=1,
                      help="Tensor-parallel size for the selected-TP tests")
 

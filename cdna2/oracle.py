@@ -52,8 +52,10 @@ def score_logits(values, target):
     return score(target), [[i, score(i)] for i in top]
 
 
-def validate(data):
+def validate(data, *, allow_diagnostic=False):
     validate_origin(data)
+    if data.get("diagnostic") and not allow_diagnostic:
+        raise ValueError("Diagnostic scores cannot qualify a serving configuration")
     seen = set()
     if not data.get("cases"):
         raise ValueError("Empty reference")

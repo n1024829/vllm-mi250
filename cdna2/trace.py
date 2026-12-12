@@ -7,7 +7,7 @@ from collections import defaultdict
 def category(name):
     for kind, pattern in (("collective", "rccl|nccl|all_reduce"), ("attention", "attn|attention|sconv"),
                           ("quantisation", "quantize|dequant"), ("routing/combine", "route|sort|combine|align_block"),
-                          ("experts", "grouped_mm|grouped_matvec|moe|expert"),
+                          ("experts", "grouped_mm|grouped_matvec|mini_one|moe|expert"),
                           ("projection", "gemm|matvec|linear|k_group")):
         if re.search(pattern, name, re.I):
             return kind

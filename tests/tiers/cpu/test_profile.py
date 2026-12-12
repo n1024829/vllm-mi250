@@ -71,6 +71,24 @@ def test_measurement_and_offline_report(capture):
     assert "PREFILL  1026.0" in output and "DECODE  8.0" in output
 
 
+def test_empty_steps_and_overlapping_kernel_intervals(tmp_path):
+    path = trace_file(tmp_path, "decode", ["execute_context_0(0)_generation_1(1)",
+                      "execute_context_0(0)_generation_0(0)"], [("a", 10), ("b", 4), ("c", 5)])
+    with gzip.open(path, "rt") as handle:
+        trace = json.load(handle)
+    for event, ts in zip((e for e in trace["traceEvents"] if e["cat"] == "kernel"), [0, 1, 15], strict=True):
+        event["ts"] = ts
+    with gzip.open(path, "wt") as handle:
+        json.dump(trace, handle)
+    result = profile.trace_summary(path, "decode", 1)
+    assert result["empty_steps"] == 1 and result["uncovered_pct"] == 25
+    assert result["scheduled_tokens"] == 1 and result["kernel_span_ms"] == .02
+    with pytest.raises(ValueError, match="expected 2"):
+        profile.trace_summary(path, "decode", 2)
+    with pytest.raises(ValueError, match="Unexpected prefill"):
+        profile.trace_summary(path, "prefill", 1)
+
+
 @pytest.mark.parametrize("steps,kernels,reason", [
     (["execute_context_1(10)_generation_1(1)"], [("mixed", 3)], "Unexpected decode"),
     (["execute_context_0(0)_generation_1(1)"], [], "No timed GPU"),

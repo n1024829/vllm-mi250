@@ -52,6 +52,108 @@ bash scripts/test-inkling-control.sh staging small runs/control-small
 
 The frozen image also ships upstream tests outside its T0–T3 gates. Run `bash scripts/test-inkling-control.sh staging extended runs/control-extended` for the fused all-reduce, DSpark, vision, image processing and nonloop model suites. Their platform selectors and the JUnit report identify which cases executed on the chosen hardware.
 
+## Diagnose Mini recall and compare decode modes
+
+Run these focused diagnostics on the approved single-device host. Keep the server on loopback, use the locked image and checkpoint and select fresh output directories. The shell wrapper launches one container at a time. Apply the rental deadline, process timeouts and evidence caps outside it. An optional `CDNA2_KERNEL_CACHE` points to an existing private directory for this build only. Do not share it with untrusted jobs.
+
+~~~sh
+export CDNA2_PLUGIN_SITE="$PWD/staging/rebuild-one/site"
+export INKLING2_MINI_CHECKPOINT=/models/Inkling-2-Mini
+export ROCR_VISIBLE_DEVICES=0
+bash scripts/smoke-stock.sh "$CDNA2_PLUGIN_SITE" --gfx90a
+CDNA2_RESULTS="$PWD/runs/recall" timeout -k 60 1480 bash scripts/rocm-python.sh \
+  -u -m cdna2.recall --checkpoint /model --output /results
+for mode in eager decode-graph; do
+  CDNA2_RESULTS="$PWD/runs/$mode" timeout --signal=INT -k 75 5400 bash scripts/rocm-python.sh \
+    -u -m cdna2.bench run --mode "$mode" --checkpoint /model --output /results --full-matrix || break
+done
+python -m cdna2.bench compare runs/eager runs/decode-graph
+~~~
+
+The recall diagnostic replays screening-6 using the original low reasoning setting and 256 output tokens. A length finish triggers a separate 1,024-token test. A third request sets reasoning effort to none at the original limit. Each row records the visible answer, finish reason, prompt and completion token usage, and reasoning counts when supplied. The client discards the reasoning text. Only an exact key, a normal stop and no tool call can pass. An alternate request never replaces a failed screening row.
+
+The paired diagnostic starts two engines per mode, checking greedy output before and after a different first request. With `--full-matrix` each engine tests all 16 geometries three times. A divergence stops the run and saves a replay witness. It then warms up three times and times five serial 1,024-token prompts with 128 generated tokens each. The second engine uses held-out text. Both modes use the same inputs and the original application prompts. Decode graph capture requests only one and two sequences, with compilation disabled for prefill. Check the observed FULL counts and output agreement before interpreting the paired ratio.
+
+These timings are diagnostic. The separate campaign still enforces all application and independent score checks before a production recommendation. The diagnostic leaves application failures visible and does not feed the qualification table.
+
+### Validate the optimisation on a single MI210
+
+Using the same exports as above, run the tests below one at a time. The expert sweep uses the checkpoint's real weights for layers 0 and 20 with synthetic inputs and top-eight routes. It compares one, two and four warps at 1, 2, 16 and 512 tokens. Inspect the output equality checks before using timings to change a kernel. The separate Transformers run tests two short token sequences and two greedy steps per sequence. Its PyTorch adapter uses the packed expert weights and explicit activation rounding, with no vLLM calls. These local reference scores have limited coverage and cannot qualify a campaign.
+
+~~~sh
+CDNA2_RESULTS="$PWD/runs/matrix" bash scripts/rocm-python.sh -m cdna2.expert_timing \
+  --checkpoint /model --output /results
+CDNA2_RESULTS="$PWD/runs/reference" bash scripts/rocm-python.sh -m cdna2.hf_reference \
+  --checkpoint /model --output /results/score.json
+for mode in eager decode-graph; do
+  CDNA2_DIAGNOSTIC_SCORES="$PWD/runs/reference/score.json" \
+  CDNA2_RESULTS="$PWD/runs/model-$mode" timeout --signal=INT -k 70 3850 \
+    bash scripts/rocm-python.sh -m pytest -p no:cacheprovider --tier model \
+    --mini-mode "$mode" --probe-context-limit --junitxml=/results/test-results.xml
+done
+~~~
+
+Each model run includes a cache-disabled and a cache-enabled engine. The original low-effort suite runs with caching off. Both engines test the alternate `reasoning_effort="none"` setting. It can still yield reasoning tokens. If the original recall row ends at the length limit, `--probe-context-limit` records one extra low-effort attempt with the same prompt using the remaining context. Passing the retry leaves the original failure in place. The graph mode requires observed FULL counts for serial generation. Test failures return a nonzero exit code. Run both modes separately if your shell stops on the first failure.
+
+### Compare Mini expert launches
+
+Use the same trusted build inputs and a different output directory. The opt-in build uses two warps only for a grouped launch with 128 experts, output width 2,304 and input width 1,152 or 2,304. All other shapes use four. No checkpoint, dtype, quantisation or routing settings change. First run the default four-warp graph benchmark above, then run the candidate on the same GPU.
+
+~~~sh
+python -m cdna2.stage --offline --output staging/two-warps --mini-expert-warps 2
+CDNA2_PLUGIN_SITE="$PWD/staging/two-warps/site" CDNA2_RESULTS="$PWD/runs/two-warps" \
+  timeout --signal=INT -k 75 5400 bash scripts/rocm-python.sh -u -m cdna2.bench run \
+    --mode decode-graph --checkpoint /model --output /results --full-matrix
+python -m cdna2.bench compare runs/decode-graph runs/two-warps
+~~~
+
+Confirm FULL replay on both builds and inspect every paired output. The comparison rejects a simultaneous change to graph mode and launch size. An earlier diagnostic archive without a warp field used the fixed four-warp launch.
+
+### Compare Mini packed weight loading on a single MI210
+
+Keep the stock image, verified snapshot, device and cache settings from the preceding section. Build into fresh directories. The first command retains the two-warp grouped control. The second selects a grouped loader that reads each packed byte and each block scale once per tile. It uses a nibble lookup for NVFP4 and an FP16 representation of E4M3 followed by exact power-of-two scaling for MXFP8. Activation rounding, FP32 accumulation order and the three loop passes stay unchanged.
+
+~~~sh
+python -m cdna2.stage --offline --output staging/group-control --mini-expert-warps 2
+python -m cdna2.stage --offline --output staging/group-lut --mini-expert-warps 2 \
+  --mini-projection lut-32x128+lut-32x64
+python -m cdna2.stage --offline --output staging/mini-linear --mini-expert-warps 2 \
+  --mini-projection lut-32x128+lut-32x64 --mini-linear-plan scripts/mini-mi210-linear.json
+export CDNA2_PLUGIN_SITE="$PWD/staging/group-control/site"
+CDNA2_RESULTS="$PWD/runs/control-profile" bash scripts/rocm-python.sh -u -m cdna2.profile run \
+  --checkpoint /model --output /results --mode decode-graph --input-tokens 1024 --output-tokens 9 --requests 3
+CDNA2_RESULTS="$PWD/runs/direct-sweep" bash scripts/rocm-python.sh -u -m cdna2.expert_timing \
+  --checkpoint /model --output /results --single
+export CDNA2_PLUGIN_SITE="$PWD/staging/group-lut/site"
+CDNA2_RESULTS="$PWD/runs/group-sweep" bash scripts/rocm-python.sh -u -m cdna2.packed_timing \
+  --checkpoint /model --output /results
+CDNA2_RESULTS="$PWD/runs/linear-sweep" bash scripts/rocm-python.sh -u -m cdna2.linear_timing --output /results
+CDNA2_PLUGIN_SITE="$PWD/staging/mini-linear/site" CDNA2_RESULTS="$PWD/runs/schedule-sweep" \
+  bash scripts/rocm-python.sh -u -m cdna2.packed_timing --checkpoint /model --output /results --schedule
+~~~
+
+The third build adds one-row BF16 launch settings. Each plan row gives stream count (zero for ordinary projections), output width, input width, column tile, warps and split-K flag. Other shapes and multirow launches retain their defaults. The optional schedule sweep varies compiler settings individually on the selected expert tiles.
+
+To test the occupancy hint, use a separate build with the third command and add `--mini-decode-waves 3`. It applies `waves_per_eu=3` only when the guarded Mini loader has exactly eight routed slots. It leaves the two expert warps unchanged. Compare this build with the third build, keeping the same linear plan.
+
+The direct sweep records rejected single-row reductions and direct MFMA variants on fixed layer 0 and 20 weights. The grouped sweep uses the experimental build's retained original kernel branch for its control. It validates BF16 output bits and mixed rows before timing captured launches at 1, 2, 16 and 512 tokens. Timings from these sweeps have different launch methods. Compare variants within each sweep. The linear sweep uses synthetic BF16 projections at Mini dimensions.
+
+Run the model tier and profile separately on each finalist. Use `-m cdna2.layer_probe --checkpoint /model --output /results` in a fresh diagnostic container to compare the streamed decode against teacher prefill. The probe checks the replayed positions and all 48 layer visits. A separate control with `--unsplit` uses prefill attention on both paths. These probes add GPU buffers and must stay out of performance runs.
+
+~~~sh
+for item in group-control:0 group-lut:0 group-lut:1 group-control:1; do
+  build=${item%:*}
+  CDNA2_PLUGIN_SITE="$PWD/staging/$build/site" CDNA2_RESULTS="$PWD/runs/$build" \
+    timeout --signal=INT -k 75 3300 bash scripts/rocm-python.sh -u -m cdna2.bench run \
+      --checkpoint /model --output /results --mode decode-graph --full-matrix --engine "${item#*:}" || break
+done
+python -m cdna2.bench compare runs/group-control runs/group-lut
+~~~
+
+Start 1 uses the first start's single-request reference. Each new server has a unique start ID since Linux process IDs may repeat across containers. Same-mode build comparisons require distinct mounted site hashes, unchanged inputs, verified serial FULL metrics, three complete warmups and five complete streams per start. Inspect the separate trace for actual graph launches and the 1 Hz host samples for peak HBM. See the [single-device measurements and limitations](READINESS.md#single-request-mini-results).
+
+The optional sequential runner `scripts/mini-queue.sh` expects `MI210_EXPECTED_HOST` to match the authorised machine's short hostname, `WORK_END_UTC` to give the absolute work cutoff and `INKLING2_MINI_CHECKPOINT` to point at the verified Mini directory. Arrange shutdown separately. To run a profile using the control from above, use `bash scripts/mini-queue.sh group-control:profile:control-profile` on the designated host.
+
 ## Profile prefill and decode
 
 On one gfx90a die, point the wrapper at the pinned Mini checkpoint and a new output directory. The first command starts an isolated eager server, verifies the worker, warms it, sends five untraced streaming requests, then captures prefill and decode separately. The second command rebuilds the same report from the saved request log and worker traces on a CPU.

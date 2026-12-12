@@ -5,7 +5,7 @@ Run **stock vLLM 0.35.0 on ROCm 10.1** with an experimental plugin for AMD CDNA 
 [Setup and verification](READINESS.md) · [Runtime lock](cdna2/data/runtime.lock.json) · [Patch policy](#runtime-and-patch-policy) · [Test protocol](TESTING.md) · [Compatibility checks](https://github.com/n1024829/vllm-mi250/actions/workflows/compatibility.yml)
 
 > [!IMPORTANT]
-> **GPU validation is pending.** The plugin has passed CPU and source checks. Mini still needs a real-checkpoint isolation test on gfx90a. There are no verified MI210 or MI250 performance results yet.
+> **Inkling 2 Mini reached 37.66 decode tokens/s on one MI210** with the [opt-in expert and BF16 settings](TESTING.md#compare-mini-packed-weight-loading-on-a-single-mi210). The two-warp control reproduced 21.68 tokens/s. All measured output IDs matched. The original long-context recall and numerical checks still fail, so [these results](READINESS.md#single-request-mini-results) remain diagnostic. Production use and MI250 remain unqualified.
 
 ## Quick start
 
@@ -17,7 +17,7 @@ python -m pytest --tier cpu
 python -m cdna2 doctor
 ```
 
-Build the plugin wheel with Git and either uv or pip. The build fetches six hash-verified AMD source diffs and writes the wheel and its manifest to `staging/plugin/`. For an existing installation, pass a fresh `--output` directory and set `plugin_directory` to its `site` subdirectory.
+Build the plugin wheel with Git and either uv or pip. The build fetches seven hash-verified AMD source diffs and writes the wheel and its manifest to `staging/plugin/`. For an existing installation, pass a fresh `--output` directory and set `plugin_directory` to its `site` subdirectory.
 
 ```sh
 python -m cdna2.stage
@@ -31,11 +31,11 @@ Run the [pytest tiers](TESTING.md#run-the-pytest-tiers) to progress from CPU che
 
 | Check | Result |
 |---|---|
-| CPU tests | 105 pytest cases passed on each of Windows and Ubuntu WSL, including the original 75 controller tests |
-| Plugin packaging | Rebuilt the six-diff wheel offline on Windows. See the [build checks](READINESS.md#local-build-and-upgrade-checks) |
-| vLLM 0.35.0 | Verified the ROCm image digest and checked 3,745 source files and 62 imported names, plugin hooks and serving options |
+| CPU tests | 119 pytest cases passed on both Windows and Ubuntu WSL |
+| Plugin packaging | Rebuilt the seven-diff wheel offline, including the vision rounding helper. See the [build checks](READINESS.md#local-build-and-upgrade-checks) |
+| vLLM 0.35.0 | Verified the ROCm image digest and checked 3,745 source files and 63 imported names, plugin hooks and serving options |
 | Checkpoint metadata | Verified the precision layouts for Mini, Small and Small-MXFP8 |
-| GPU execution | Pending worker registration, kernel checks, accuracy, batch isolation and timing |
+| GPU execution | MI210, 11–12 December 2026. All 91 overnight component checks and 8 plugin checks passed. In the follow-up, each mode passed 581 isolation checks across two fresh engines and 10 of 11 application prompts. See [measurements](READINESS.md#single-request-mini-results) and [reproduction steps](TESTING.md#diagnose-mini-recall-and-compare-decode-modes) |
 
 The [Small and Ergo checks](READINESS.md#small-and-ergo-before-rental) cover 240 real projection rows and 20 full-width synthetic CPU cases. Use `python -m cdna2.expert_fixture` for the CPU matrix and `python -m cdna2.expert_plan residency` for an offload estimate. These commands use no network or GPU.
 

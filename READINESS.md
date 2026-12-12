@@ -1,8 +1,51 @@
 # MI210 readiness and first run
 
-**The Linux plugin is built for the first MI210 experiment. Deployment still needs target-host verification.** The local checks cover the wheel, pinned vLLM source and CPU campaign. The Docker image, complete Mini checkpoint and ROCm serving path still need verification on the rental. Production serving remains unqualified.
+**The corrected plugin served the verified Mini checkpoint on one MI210.** Production serving remains unqualified. Follow the [diagnostic procedure](TESTING.md#diagnose-mini-recall-and-compare-decode-modes) to reproduce the checks.
 
-## What the preparation produced
+## Single-request Mini results
+
+### Optimised two-warp decode on one MI210
+
+On 12 December 2026 the [opt-in builds](TESTING.md#compare-mini-packed-weight-loading-on-a-single-mi210) used the same pinned Mini weights, quantisation, three loop passes and stock vLLM 0.35.0 with ROCm 10.1. With one client, 1,024 input tokens, 128 output tokens and prefix caching off, the fastest build improved median paired decode throughput by **73.74%** over the fresh control. The 95% paired bootstrap interval was 73.25–74.27%. Peak HBM sampled once per second was 60.76 GiB for both.
+
+| Build | Decode tokens/s | First token | Total time | Gain over paired control |
+|---|---:|---:|---:|---:|
+| Original two-warp graph control | 21.68 | 1.948 s | 7.809 s | Baseline |
+| Packed expert loads and lookup conversion | 34.21 | 0.665 s | 4.378 s | 57.85% over 21.68 |
+| Add one-row BF16 launch plan | 35.42 | 0.666 s | 4.252 s | 4.07% over a fresh 34.03 |
+| Add three-wave occupancy hint for one token | 37.66 | 0.665 s | 4.037 s | 5.89% over a fresh 35.57 |
+
+Each comparison alternated the order of two fresh starts per build, with three warmups and five timed streams per start. The second start used held-out text. The interval uses 2,000 resamples of ten paired request blocks. Only two prompts were tested. Separate traces showed eight graph launches in eight decode steps and none in prefill. Grouped expert time fell from 24.75 to 6.82 ms per traced decode token.
+
+All 1,280 timed and 768 warmup output token IDs matched. All 581 isolation cases passed. The control and optimised builds passed the same eight of eleven detailed tests. The [correctness limits](#correctness-limits) below still apply. The first decode versus prefill difference appeared in layer 0 attention on loop pass 0. Using prefill attention during decode cleared position 2, but position 6 still differed by 0.04408, first at layer 5 attention convolution. This diagnostic was excluded from performance runs.
+
+### Earlier comparison of execution modes
+
+On 12 December 2026, one 64 GiB MI210 ran stock vLLM 0.35.0 with ROCm 10.1 and the corrected CDNA 2 plugin. Mini revision `fcd43a4241eb71e9f56f5f4d4bb125438cc613d9` passed full file verification. The wheel now retains the BF16 helper in `ops/dspark.py`. The no-pull CLI and plugin probes both use the selected GPU. The corrected build has 21 backend files and the stock source check covers 63 imported names.
+
+| Mode | Decode tokens/s | First token | Wall time per request | Matched tokens | Application passes |
+|---|---:|---:|---:|---:|---:|
+| Eager | 4.21 | 2.389 s | 32.55 s | Baseline | 10/11 |
+| Decode graph | 18.94 | 2.391 s | 9.10 s | 1,280/1,280 | 10/11 |
+| Decode graph with two warps | 21.65 | 1.950 s | 7.81 s | 1,280/1,280 | 10/11 |
+
+Medians cover ten serial requests per mode at 1,024 input and 128 generated tokens with prefix caching disabled. Each mode used two fresh engines, three warmups and five measurements per engine. The second engine used a held-out prompt. The median paired decode gain was **4.50×** (individual pairs 4.39–4.64×). Eager ran first. This is a repeated comparison on one device with two prompts. It gives no estimate for other contexts, concurrent load or MI250. Time to first token was effectively unchanged. Both graph engines logged FULL replay for serial decode. Capture sizes were one and two, with prefill left in eager execution.
+
+The [optional two-warp build](TESTING.md#compare-mini-expert-launches) ran last. The two-warp launch was faster than four in all 16 projection cases and produced bitwise-identical outputs for those fixtures. Full-model graph decode improved by another 14.3% and paired first-token latency fell by 18.5%. Across both changes the median paired decode speedup was **5.14×**. The two-warp build remains opt-in. The detailed model-tier score and cache checks below used the standard four-warp backend.
+
+Each configuration passed 576 teacher-forced comparisons across 16 geometries and five greedy checks, including a first-request order change on a fresh engine. All three failed the original long-context key request with 254 reasoning tokens out of 256 and no visible answer. Extending eager generation to 1,024 also exhausted the limit. Setting reasoning effort to `none` returned the exact key in 230 tokens including 219 reasoning tokens. The prompt length changed from 1,710 to 1,708. This is a separate diagnostic.
+
+In a separate eager profile with 512 input tokens and six output tokens, `_grouped_mm.kd` accounted for 89.0% of summed GPU kernel duration during prefill and 58.5% during decode. Gaps between recorded GPU kernels occupied 82.6% of the traced decode span. Profiling can itself add gaps. The speed comparison above uses untraced requests.
+
+### Correctness limits
+
+* The original `low` prompt also failed in graph mode with the full remaining 2,386-token budget. It used 2,384 reasoning tokens and gave no visible answer. With effort `none` all 11 tasks passed in each of four trials covering eager and graph modes with prefix caching off and on. This changes the request and cannot clear the original gate.
+* Live chat, JSON, tool requests, tokenizer framing and chunked prefill passed in both modes. The cache reset and suffix cases passed at 130, 1,023, 1,024 and 1,025 input tokens. Mini uses 16- and 64-token groups here. The effective hit boundary was 64 tokens. A test that assumed the local block size alone initially expected 1,008 cached tokens at length 1,023. The corrected test derived 960 independently from the engine configuration and confirmed it on replay.
+* Streaming and non-streaming returned identical 16-token sequences. All 16 teacher top choices agreed. Positions 2 and 6 exceeded the per-token 0.02 log probability limit with differences of 0.16452 and 0.05476. The eager and graph scores were identical. The tiny model passed this check.
+* A separate Transformers 5.25.1 run with a local packed-expert adapter disagreed with both modes. Mean negative log likelihood increased by 0.01189 and 0.08512 on two four-token cases. One of two greedy continuations diverged at token one. This small, uncalibrated reference cannot establish which implementation is correct. Publisher scores and a wider calibration set remain open.
+* The locked runtime passed 224 renderer and other runtime checks after restoring a missing fixture constant. The MI210 passed seven GPU tests and 339 architecture tests. The original four renderer failures and the model failures remain in the evidence.
+
+## Original pre-rental checks
 
 | Task | Verified evidence | Gate still open |
 |---|---|---|
@@ -19,7 +62,7 @@ WSL exposes an RX 9070 (`gfx1201`) through `/dev/dxg`. It has ROCm tools, with n
 
 ## Available CPU commands
 
-Use Python 3.10+ and a fresh output path. The controller and offline reports use the standard library. The CPU pytest tier passed 105 cases on each of Windows and Ubuntu WSL. The scripts passed Bash syntax checks on Ubuntu. Earlier rehearsals rebuilt all ten report files byte-for-byte and verified 97 and 103 checksummed members for one and two simulated devices. Hardware prerequisites, coverage from the frozen image and the standalone profiling commands are in the [test guide](TESTING.md#run-the-pytest-tiers).
+Use Python 3.10+ and a fresh output path. The controller and offline reports use the standard library. The CPU pytest tier passed 119 cases on each of Windows and Ubuntu WSL. The scripts passed Bash syntax checks on Ubuntu. Earlier rehearsals rebuilt all ten report files byte-for-byte and verified 97 and 103 checksummed members for one and two simulated devices. Hardware prerequisites, coverage from the frozen image and the standalone profiling commands are in the [test guide](TESTING.md#run-the-pytest-tiers).
 
 ~~~sh
 python -m pip install ".[test]"
@@ -93,21 +136,23 @@ Compare `wheel_sha256` and `site_hash` in both build manifests. Keep the wheel, 
 
 | Local build | Wheel SHA-256 |
 |---|---|
-| Ubuntu WSL, setuptools 78.1.1, `staging/inkling-0019-linux/` | `cfa3e3037ef349343648626acabab271dc80ae0979d94adbeb5acfd7406cb9d9` |
-| Windows, setuptools 84.2.1, `staging/inkling-0019-windows/` | `cde2c50f240155b9ed2beefa1283ad5b6bbf69b16ad916fe0305102f34df630d` |
+| Initial repaired rental wheel, Linux | `d7a67ead662cb169e7f4aef72521a2f5b603561f44fbeb40d247e3584f5a70b6` |
+| Initial matched experiment, Windows, `staging/mi210-followup2/` | `c1f0cac9e073a7cb13399e7f63ae3344d7fb83bc32854511d27009aa09397288` |
+| Model and score diagnostic, four warps, Windows, `staging/mi210-followup6/` | `aecd43a225e81b7c4517c7147e1bd46cf152eae484ae3ba6b3ce0fe53d9775f0` |
+| Experimental Mini launch, two warps, Windows, `staging/mi210-followup8/` | `21d10b9475fb4d2303ec6749df64bf5f208d305340fa099d92457f3cc7b0e0b7` |
 
-Copy the complete Linux build directory for the rental. Set `plugin_directory` to its absolute `site` path on that host. The manifest binds the site and wheel to the current runtime lock.
+Copy the complete verified build directory for the rental. Set `plugin_directory` to its absolute `site` path on that host. The manifest binds the site and wheel to the current runtime lock. Rebuild any old 20-file wheel. The 21-file backend includes `ops/dspark.py`, which supplies the BF16 rounding helper used by vision. The top-level draft model stays excluded.
 
-For the prepared 0019 handoff, run the following from the extracted project on the rental, with the stock image and Mini snapshot already staged. Both commands must exit successfully before starting Mini. Supply the allocated ROCr index and the actual snapshot path.
+From the extracted project on the rental, with the stock image and Mini snapshot already staged, check both the parser and the plugin on the allocated device. Supply the actual snapshot and rebuilt plugin paths.
 
 ~~~sh
-ROCR_VISIBLE_DEVICES=0 bash scripts/smoke-stock.sh staging/inkling-0019-linux/site --gfx90a
+ROCR_VISIBLE_DEVICES=0 bash scripts/smoke-stock.sh staging/rebuild-one/site --gfx90a
 python3 -m cdna2 doctor --checkpoint /absolute/path/to/staged-mini --verify-sha
 ~~~
 
 The plugin reconstructs the base AMD files (0002), gfx90a code (0003), Mini loop (0004), target capture-ID validation (0010), FP32 division rounding (0016), batch-independent attention (0018) and dynamic convolution taps (0019). The separate `.16` pin preserves the original comparison image. [Runtime lock](cdna2/data/runtime.lock.json)
 
-The subsequent upstream commit `0ebc52d` adds patch 0020 for an unquantized BF16 output head. The official Mini config at the locked revision inherits the FP32 head from stock vLLM 0.35.0. Patch 0020 leaves that code path unchanged. The architecture tier checks the instantiated Mini head dtype and compares the stock FP32 projection at the upstream batch sizes. Its bitwise result and cost on gfx90a remain open. [Upstream 0020](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/commit/0ebc52dba5f829e8f029db4073dfef3c239f9355) · [Stock Inkling config](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/inkling2/configs.py#L220)
+The subsequent upstream commit `0ebc52d` adds patch 0020 for an unquantized BF16 output head. The official Mini config at the locked revision inherits the FP32 head from stock vLLM 0.35.0. Patch 0020 leaves that code path unchanged. The architecture tier checks the instantiated Mini head dtype and compares the stock FP32 projection at the upstream batch sizes. The 130- and 512-row checks passed on the MI210. The standalone cost of the head remains open. [Upstream 0020](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/commit/0ebc52dba5f829e8f029db4073dfef3c239f9355) · [Stock Inkling config](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/inkling2/configs.py#L220)
 
 **Speculative decoding.** Upstream reports that DFlash2 served on `.11`. Before the embedding fix its acceptance was 0%. With the fix a single seven-token draft matched the greedy continuation. Sustained acceptance and matched decode speed on gfx90a are still unreported. The pinned stock 0.35.0 DFlash loader shares the target embedding table without the learned embedding norm used by that fix. Keep speculation off for the first rental. A later DFlash2 comparison needs the verified draft path, accepted and proposed token counts, verification steps, greedy parity, and matched spec-on/off decode and prefill timings. [Upstream serving status](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/docs/plan/TASKS.md) · [Probe and qualification gates](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/vllm_0.34.0_inkling/tests/qualification/2026-12-03-r20-dflash2-probe.md)
 

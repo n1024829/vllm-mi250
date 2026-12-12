@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import re
 import statistics
+import time
 
 from . import serve
 from .io import append, read, rows, save
@@ -16,7 +17,7 @@ from .trace import category
 # vLLM 0.35.0 GPUWorker.annotate_profile, detailed_trace_annotation=False.
 STEP = re.compile(r"execute_context_(\d+)\((\d+)\)_generation_(\d+)\((\d+)\)")
 KERNEL_FILES = {
-    "_quantize_rows": "cdna2", "_grouped_mm": "cdna2",
+    "_quantize_rows": "cdna2", "_grouped_mm": "cdna2", "_mini_one": "cdna2",
     "_rel_attention_kernel": "attention", "_split_combine_kernel": "attention",
     "_gate_sink_kernel": "attention", "_log_scaling_tau_kernel": "attention",
     "_attn_res_row_kernel": "attn_res", "_k_group_kernel": "linear",
@@ -64,20 +65,30 @@ def collect(directory, input_tokens, output_tokens, repeats):
     return result
 
 
-def kernel_table(path, phase, expected_tokens):
+def trace_summary(path, phase, expected_tokens):
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt", encoding="utf-8") as stream:
         events = json.load(stream)["traceEvents"]
     total_tokens = 0
     totals = defaultdict(float)
     calls = defaultdict(int)
+    intervals = []
+    empty_steps = 0
+    launches = []
     for event in events:
         if event.get("ph") != "X":
             continue
         name = event.get("name", "")
+        if re.search(r"(?:hip|cuda)GraphLaunch", name, re.I):
+            launches.append(event.get("ts"))
         step = STEP.fullmatch(name)
         if step and event.get("cat") == "user_annotation":
             ctx, inputs, gen, outputs = map(int, step.groups())
+            if (ctx, inputs, gen, outputs) == (0, 0, 0, 0):
+                # Stock ROCm workers can perform empty scheduler steps at the
+                # end of a request. Never count these as generated tokens.
+                empty_steps += 1
+                continue
             active, tokens, other, extra = ((ctx, inputs, gen, outputs) if phase == "prefill"
                                             else (gen, outputs, ctx, inputs))
             if (active, other, extra) != (1, 0, 0) or tokens <= 0:
@@ -89,14 +100,34 @@ def kernel_table(path, phase, expected_tokens):
                 raise ValueError(f"Invalid GPU kernel event in {path.name}")
             totals[name] += duration
             calls[name] += 1
+            if "ts" in event and math.isfinite(event["ts"]):
+                intervals.append((event["ts"], event["ts"] + duration))
     if total_tokens != expected_tokens:
         raise ValueError(f"{phase} trace covers {total_tokens} scheduled tokens, expected {expected_tokens}")
     elapsed = sum(totals.values())
     if elapsed <= 0:
         raise ValueError(f"No timed GPU kernels in {path.name}. Check ROCm PyTorch profiler support.")
-    return [{"name": name, "operation": category(name), "calls": calls[name],
+    summary = {"empty_steps": empty_steps, "scheduled_tokens": total_tokens,
+               "graph_launches": len(launches), "kernel_ms_per_token": elapsed / 1000 / total_tokens}
+    if len(intervals) == sum(calls.values()):
+        intervals.sort()
+        start = right = intervals[0][0]
+        gaps = 0.0
+        for left, end in intervals:
+            gaps += max(0, left - right)
+            right = max(end, right)
+        span = right - start
+        if span > 0:
+            summary.update(kernel_span_ms=span / 1000, uncovered_ms=gaps / 1000,
+                           uncovered_pct=100 * gaps / span)
+    summary["kernels"] = [{"name": name, "operation": category(name), "calls": calls[name],
              "total_ms": totals[name] / 1000, "share_pct": 100 * totals[name] / elapsed}
             for name in sorted(totals, key=lambda n: (-totals[n], n))]
+    return summary
+
+
+def kernel_table(path, phase, expected_tokens):
+    return trace_summary(path, phase, expected_tokens)["kernels"]
 
 
 def analyse(directory):
@@ -124,9 +155,8 @@ def analyse(directory):
                   if p.name.endswith((".pt.trace.json", ".pt.trace.json.gz"))]
         if len(traces) != 1:
             raise ValueError(f"Expected one TP1 worker trace for {phase}, found {len(traces)}")
-        phases[phase] = {"tokens_per_s": statistics.median(rates[phase]),
-                         "scheduled_tokens": expected_tokens, "trace": traces[0].name,
-                         "kernels": kernel_table(traces[0], phase, expected_tokens)}
+        phases[phase] = {"tokens_per_s": statistics.median(rates[phase]), "trace": traces[0].name,
+                         **trace_summary(traces[0], phase, expected_tokens)}
     return {**settings, "phases": phases}
 
 
@@ -139,10 +169,13 @@ def render(result):
         lines += ["", f"{phase.upper()}  {data['tokens_per_s']:.1f} tokens/s ({metric})",
                   "  GPU share   Total ms    Calls  Operation and kernel"]
         for row in data["kernels"][:5]:
-            source = KERNEL_FILES.get(row["name"])
+            source = KERNEL_FILES.get(row["name"].removesuffix(".kd"))
             location = f"  (cdna2_inkling/ops/{source}.py)" if source else ""
             lines.append(f"  {row['share_pct']:7.1f}% {row['total_ms']:10.2f} {row['calls']:8d}  "
                          f"{row['operation']}  {row['name']}{location}")
+        if "uncovered_pct" in data:
+            lines.append(f"  Gaps between recorded kernels cover {data['uncovered_pct']:.1f}% of the "
+                         "traced interval. This includes any profiler or scheduling overhead.")
     lines += ["", "Investigate the largest GPU-time contributor in each phase first. Shares use summed "
               "kernel durations and can include overlapping work. TTFT includes scheduling and transport."]
     return "\n".join(lines)
@@ -157,6 +190,7 @@ def main():
     run.add_argument("--input-tokens", type=int, default=512)
     run.add_argument("--output-tokens", type=int, default=32)
     run.add_argument("--requests", type=int, default=3)
+    run.add_argument("--mode", choices=("eager", "decode-graph"), default="eager")
     subs.add_parser("report", help="Rebuild the ranking from raw traces on CPU").add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.action == "report":
@@ -171,9 +205,29 @@ def main():
     if any(args.output.iterdir()):
         parser.error(f"Choose a new or empty evidence directory: {args.output}")
     (args.output / "traces").mkdir()  # Exclusive reservation, also for an empty bind mount.
-    trial = dict(runtime="plugin", tp=1, checkpoint=str(checkpoint), shape=model_shape(models()[MINI]))
-    with serve.serving(trial, args.output, profile=True):
-        collect(args.output, args.input_tokens, args.output_tokens, args.requests)
+    from .bench import build_identity
+    trial = dict(runtime="plugin", tp=1, mode=args.mode, prefix_cache=False, checkpoint=str(checkpoint),
+                 shape=model_shape(models()[MINI]), **build_identity())
+    save(args.output / "config.json", trial)
+    with serve.serving(trial, args.output, profile=True) as dispatch:
+        log = args.output / "logs/server.log"
+        offset = log.stat().st_size
+        result = collect(args.output, args.input_tokens, args.output_tokens, args.requests)
+        if args.mode == "decode-graph":
+            # Runtime metrics are periodic. Wait outside all measured requests.
+            expected = (args.requests + 2) * (args.output_tokens - 1)
+            for _ in range(12):
+                counts = serve.graph_counts(log.read_bytes()[offset:].decode(errors="replace"))
+                if counts.get("1", 0) >= expected:
+                    break
+                time.sleep(1)
+            phases = result["phases"]
+            verified = (counts.get("1", 0) >= expected and not phases["prefill"]["graph_launches"]
+                        and phases["decode"]["graph_launches"] == args.output_tokens - 1)
+            dispatch.update(full_graph_counts=counts, graph_replay_verified=verified)
+            save(args.output / "dispatch.json", dispatch)
+            if not verified:
+                raise ValueError("Inspect FULL statistics and graph launch trace")
 
 
 if __name__ == "__main__":

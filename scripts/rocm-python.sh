@@ -25,6 +25,19 @@ if [[ -n ${INKLING2_MINI_CHECKPOINT:-} ]]; then
     model=$(realpath -e "$INKLING2_MINI_CHECKPOINT")
     args+=(--mount "type=bind,src=$model,dst=/model,readonly" -e INKLING2_MINI_CHECKPOINT=/model)
 fi
+if [[ -n ${CDNA2_KERNEL_CACHE:-} ]]; then
+    # Reuse compilation artefacts only between trusted runs of this same build.
+    cache=$(realpath -e "$CDNA2_KERNEL_CACHE")
+    args+=(--mount "type=bind,src=$cache,dst=/kernel-cache"
+           -e TRITON_CACHE_DIR=/kernel-cache/triton -e VLLM_CACHE_ROOT=/kernel-cache/vllm
+           -e TORCHINDUCTOR_CACHE_DIR=/kernel-cache/inductor)
+fi
+if [[ -n ${CDNA2_DIAGNOSTIC_SCORES:-} ]]; then
+    scores=$(realpath -e "$CDNA2_DIAGNOSTIC_SCORES")
+    test -f "$scores"
+    args+=(--mount "type=bind,src=$scores,dst=/diagnostic-scores.json,readonly"
+           -e CDNA2_DIAGNOSTIC_SCORES=/diagnostic-scores.json)
+fi
 if [[ -n ${INKLING2_CHECKPOINT:-} ]]; then
     small=$(realpath -e "$INKLING2_CHECKPOINT")
     args+=(--mount "type=bind,src=$small,dst=/small,readonly" -e INKLING2_CHECKPOINT=/small)

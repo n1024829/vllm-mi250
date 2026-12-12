@@ -95,6 +95,10 @@ class NumericsTests(unittest.TestCase):
                     independent=True, source_sha256="a" * 64,
                     cases=[{"id": "test", "token_ids": [0, 1], "target_logprobs": [score], "top": [top]}])
         self.assertEqual(oracle.validate(data), data)
+        diagnostic = dict(data, diagnostic=True)
+        with self.assertRaisesRegex(ValueError, "Diagnostic scores"):
+            oracle.validate(diagnostic)
+        self.assertEqual(oracle.validate(diagnostic, allow_diagnostic=True), diagnostic)
         for changes in ({"revision": "bad"}, {"implementation": "vLLM"}, {"activation": "bf16"},
                         {"loop_passes": 1}, {"independent": False}, {"cases": data["cases"] * 2}):
             with self.assertRaises(ValueError):

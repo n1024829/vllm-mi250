@@ -55,7 +55,7 @@ def parse_profiles():
     from .serve import serve_command
 
     checked = []
-    for mode, cache in (("eager", False), ("eager", True), ("graph", False)):
+    for mode, cache in (("eager", False), ("eager", True), ("graph", False), ("decode-graph", False)):
         args = serve_command({"runtime": "plugin", "mode": mode, "prefix_cache": cache})
         try:
             parsed = make_arg_parser(FlexibleArgumentParser()).parse_args(args[2:])

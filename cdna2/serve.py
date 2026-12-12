@@ -156,8 +156,31 @@ def teacher(prompts, *, details=False):
     return out
 
 
-def compare_oracle(path, revision):
-    data = validate(read(path))
+def decode_consistency(output, prompt):
+    """Retain the full decode comparison even when an early position fails."""
+    generated, = greedy_batch([prompt])
+    ids = generated["token_ids"]
+    stream = stream_request(prompt, len(ids), "full-model")
+    save(output / "result.json", {"generated": generated, "stream": stream})
+    scores, top = teacher([prompt + ids], details=True)[0]
+    checks = []
+    for step, (token, score) in enumerate(zip(ids, generated["logprobs"], strict=True)):
+        # The first prompt position has no score and was removed by teacher().
+        i = len(prompt) + step - 1
+        delta = abs(scores[i] - score)
+        winner = top[i][0][0]
+        checks.append(dict(position=step + 1, token=token, teacher_top=winner,
+                           teacher_logprob=scores[i], decode_logprob=score, difference=delta,
+                           passed=winner == token and delta < .02))
+    result = {"generated": generated, "stream": stream, "checks": checks,
+              "stream_match": stream["status"] == "pass" and stream["output_token_ids"] == ids,
+              "max_difference": max(row["difference"] for row in checks)}
+    save(output / "result.json", result)
+    return result
+
+
+def compare_oracle(path, revision, *, diagnostic=False):
+    data = validate(read(path), allow_diagnostic=diagnostic)
     if data["revision"] != revision:
         raise ValueError("Wrong reference checkpoint")
     out = []
@@ -195,17 +218,22 @@ def compare_oracle(path, revision):
             out.append({"stage": "independent_greedy", "case": case["id"], "position": first,
                         "reference_id": data["implementation"], "expected": expected, "observed": actual_ids,
                         "verdict": "pass" if first is None else "failed"})
+    if diagnostic:
+        for row in out:
+            row["diagnostic"] = True
     return out
 
 
-def application(group="screening"):
+def application(group="screening", *, only=None, max_tokens=256, effort="low"):
     records = []
     for index, case in enumerate(read(DATA / "prompts.json")[group]):
+        if only is not None and index != only:
+            continue
         messages = case.get("messages") or [{"role": "user", "content": case["prompt"].replace(
             "{context}", "blue pebble " * case.get("context_repetitions", 0))}]
         question = {"model": MODEL, "messages": messages, "temperature": 0, "seed": 7,
-                    "reasoning_effort": "low", "max_tokens": 256}
-        result = call("/v1/chat/completions", question)
+                    "reasoning_effort": effort, "max_tokens": max_tokens}
+        result = call("/v1/chat/completions", question, timeout=max(180, max_tokens // 2))
         choice, = result["choices"]
         message = choice["message"]
         text = message.get("content") or ""
@@ -220,10 +248,35 @@ def application(group="screening"):
             ok = ok and text.strip() == case["exact"]
         else:
             ok = ok and bool(re.search(r"(?<!\w)" + re.escape(case["contains"]) + r"(?!\w)", text))
+        usage = result.get("usage") or {}
+        details = usage.get("completion_tokens_details") or {}
+        reasoning = message.get("reasoning") or message.get("reasoning_content")
         records.append({"stage": "application", "case": f"{group}-{index}", "observed": text,
+                        "max_tokens": max_tokens, "reasoning_effort": effort,
+                        "prompt_tokens": usage.get("prompt_tokens"),
+                        "completion_tokens": usage.get("completion_tokens"),
+                        "reasoning_tokens": details.get("reasoning_tokens"),
+                        "reasoning_chars": len(reasoning) if isinstance(reasoning, str) else None,
                         "finish_reason": choice["finish_reason"], "expected": case,
                         "verdict": "pass" if ok else "failed"})
     return records
+
+
+def mini_cache_alignment(cache):
+    """Use Mini's live hybrid hit boundary, independent of the replay response."""
+    # The 0.35.0 frontend may only receive the effective full-attention
+    # size from EngineCore. Mini's local and full groups must both align.
+    reported = cache.get("cache_hit_alignment_tokens")
+    if reported is not None:
+        if type(reported) is not int or reported < 1:
+            raise ValueError("Invalid prefix hit alignment")
+        return reported
+    local = cache["block_size"]
+    full = cache.get("effective_attention_block_size")
+    if (any(type(n) is not int or n < 1 for n in (local, full))
+            or cache.get("prefix_match_unit") is not None):
+        raise ValueError("Missing Mini hybrid prefix alignment evidence")
+    return math.lcm(local, full)
 
 
 def graph_counts(log):
@@ -247,6 +300,11 @@ def serve_command(trial):
                "--disable-custom-all-reduce", "--disable-extensible-kv-cache", "--limit-mm-per-prompt", '{"image":0}']
     if trial.get("mode", "eager") == "eager":
         command.append("--enforce-eager")
+    elif trial["mode"] == "decode-graph":
+        # Capture serial decode and two-request isolation, without compiling prefill.
+        command.extend(["--cudagraph-metrics", "--compilation-config", json.dumps({
+            "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2],
+        })])
     else:
         command.extend(["--cudagraph-metrics", "--compilation-config", '{"cudagraph_capture_sizes":[1,2,4,8,16]}'])
     if trial.get("api_validation"):
@@ -293,6 +351,9 @@ def serving(trial, output, *, profile=False, engine=0):
                    VLLM_PLUGINS="cdna2", VLLM_ROCM_USE_AITER="0")
     if trial.get("slot_diagnostic"):
         env["CDNA2_SLOT_DIAGNOSTIC"] = "1"
+    if trial.get("layer_diagnostic"):
+        env["CDNA2_LAYER_DIAGNOSTIC"] = "1"
+        env["CDNA2_UNSPLIT_DIAGNOSTIC"] = str(int(trial.get("unsplit", False)))
     if profile:
         command.extend(["--profiler-config", json.dumps({
             "profiler": "torch", "torch_profiler_dir": str((output / "traces").resolve()),

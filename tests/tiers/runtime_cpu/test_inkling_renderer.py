@@ -26,6 +26,10 @@ from vllm.renderers.inkling_encoding import (
 )
 from vllm.renderers.params import ChatParams
 
+# Model label used by the pinned upstream ChatCompletionRequest fixture.
+# The local renderer exercises a fake tokenizer without fetching a checkpoint.
+INKLING2_TOKENIZER = "thinkingmachines/Inkling-2-Small"
+
 
 @pytest.fixture()
 def should_do_global_cleanup_after_test() -> bool:
