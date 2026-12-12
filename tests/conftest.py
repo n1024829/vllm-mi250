@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-TIERS = ("cpu", "runtime_cpu", "gpu", "architecture", "model", "small_model")
+TIERS = ("cpu", "draft_cpu", "runtime_cpu", "gpu", "architecture", "model", "small_model")
 TIER_ROOT = Path(__file__).parent / "tiers"
 
 
@@ -32,7 +32,7 @@ def pytest_configure(config):
     if tier != "cpu":
         os.environ.update(HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1", VLLM_USE_RUST_FRONTEND="0",
                           VLLM_ROCM_USE_AITER="0")
-        if tier != "runtime_cpu":
+        if tier not in ("runtime_cpu", "draft_cpu"):
             os.environ.update(CDNA2_INKLING="1", VLLM_PLUGINS="cdna2")
 
 
@@ -70,7 +70,7 @@ def gfx90a():
 @pytest.fixture(scope="session", autouse=True)
 def selected_runtime(request):
     tier = request.config.getoption("--tier")
-    if tier != "cpu":
+    if tier not in ("cpu", "draft_cpu"):
         from cdna2.runtime import check_version
         check_version()
         if tier != "runtime_cpu":

@@ -41,8 +41,11 @@ def _register():
     if not on_gfx90a():
         raise RuntimeError("CDNA2_INKLING requires gfx90a")
     from vllm.model_executor.layers.quantization import register_quantization_config
+    from vllm.v1.worker.gpu.spec_decode.speculator_config import register_speculative_method
+    from .dflash import METHOD as DFLASH_METHOD
     from .quant import Inkling2QuantConfig
 
+    register_speculative_method(DFLASH_METHOD, "cdna2.dflash_config.MiniDFlashConfig")
     register_quantization_config(METHOD)(Inkling2QuantConfig)
     for arch, module in ARCHITECTURES.items():
         ModelRegistry.register_model(arch, f"{module}:{arch}")
@@ -50,22 +53,29 @@ def _register():
 
 def parse_profiles():
     """Use the installed Python frontend, without binding a socket or loading weights."""
+    from pathlib import Path
+
     from vllm.entrypoints.common.cli_args import make_arg_parser, validate_parsed_serve_args
     from vllm.utils.argparse_utils import FlexibleArgumentParser
+    from .dflash import spec_args
     from .serve import serve_command
 
     checked = []
-    for mode, cache in (("eager", False), ("eager", True), ("graph", False), ("decode-graph", False)):
-        args = serve_command({"runtime": "plugin", "mode": mode, "prefix_cache": cache})
+    draft = str(Path("/draft").resolve())
+    for mode, cache, path in (("eager", False, None), ("eager", True, None), ("graph", False, None),
+                              ("decode-graph", False, None), ("eager", False, draft), ("decode-graph", False, draft)):
+        trial = {"runtime": "plugin", "mode": mode, "prefix_cache": cache, "draft": path}
+        args = serve_command(trial)
         try:
             parsed = make_arg_parser(FlexibleArgumentParser()).parse_args(args[2:])
             validate_parsed_serve_args(parsed)
         except SystemExit as exc:
             raise RuntimeError(f"vLLM rejected {mode} serving arguments") from exc
         if (parsed.model_tag != "/model" or parsed.tensor_parallel_size != 1
+                or parsed.speculative_config != (spec_args(trial) if path else None)
                 or parsed.enable_prefix_caching != cache or bool(parsed.enforce_eager) != (mode == "eager")):
             raise RuntimeError(f"Unexpected parsed {mode} serving configuration")
-        checked.append({"mode": mode, "prefix_cache": cache})
+        checked.append({"mode": mode, "prefix_cache": cache, "dflash2": bool(path)})
     return checked
 
 

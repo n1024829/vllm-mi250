@@ -58,7 +58,7 @@ def check_rounding(torch, device):
             raise ValueError(f"Scalar activation check failed for {fmt}")
 
 
-def load(torch, directory, weights, device):
+def load(torch, directory, weights, device, *, cpu_projection=None):
     from transformers.models.inkling2_loop import modeling_inkling2_loop as hf
 
     class Packed(torch.nn.Module):
@@ -84,6 +84,8 @@ def load(torch, directory, weights, device):
             values, maximum = round_inputs(torch, x, self.nv)
             repetitions = len(ids) // len(values)
             values = values.repeat_interleave(repetitions, dim=0)
+            if cpu_projection is not None and values.device.type == "cpu":
+                return cpu_projection(self.tensors, name, ids, values, maximum, repetitions)
             raw = self.tensors[name][ids]
             scales = self.tensors[name + "_scale"][ids]
             if self.nv:

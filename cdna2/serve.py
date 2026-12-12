@@ -302,8 +302,11 @@ def serve_command(trial):
         command.append("--enforce-eager")
     elif trial["mode"] == "decode-graph":
         # Capture serial decode and two-request isolation, without compiling prefill.
+        # Specify requests for DFlash2. Each spans eight target positions.
+        sizes = ({"decode_cudagraph_capture_request_sizes": [1, 2], "prefill_cudagraph_capture_token_sizes": []}
+                 if trial.get("draft") else {"cudagraph_capture_sizes": [1, 2]})
         command.extend(["--cudagraph-metrics", "--compilation-config", json.dumps({
-            "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2],
+            "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", **sizes,
         })])
     else:
         command.extend(["--cudagraph-metrics", "--compilation-config", '{"cudagraph_capture_sizes":[1,2,4,8,16]}'])
@@ -311,6 +314,9 @@ def serve_command(trial):
         command.extend(["--enable-auto-tool-choice", "--enable-prompt-tokens-details"])
     if trial["runtime"] == "plugin":
         command.extend(["--model-impl", "vllm"])
+    if trial.get("draft") is not None:
+        from .dflash import spec_args
+        command.extend(["--speculative-config", json.dumps(spec_args(trial))])
     return command
 
 

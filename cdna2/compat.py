@@ -61,6 +61,15 @@ def check_source(upstream, site, *, drift=False):
             errors.append(f"Review {module}.{symbol}")
 
     required = {
+        "vllm.v1.worker.gpu.spec_decode.speculator_config": ("def register_speculative_method(",),
+        "vllm.v1.worker.gpu.spec_decode.dflash.speculator": ("def load_draft_model(",),
+        "vllm.v1.worker.gpu.spec_decode.dflash2.speculator": (
+            "self._score_candidates(", "return self.model.model.candidate_selector("),
+        "vllm.model_executor.models.qwen3_dflash2": ("self.candidate_logits_processor.get_top_k_tokens(",),
+        "vllm.model_executor.layers.logits_processor": ("self._mask_outside_vocab(logits, lm_head)",
+                                                        "cutoff = self.org_vocab_size -"),
+        "vllm.v1.spec_decode.metrics": ("spec_decode_num_verified_tokens", "spec_decode_num_drafts"),
+        "vllm.v1.metrics.loggers": ("request_prefill_time_seconds", "request_decode_time_seconds"),
         "vllm.v1.worker.gpu.model_runner": ("batch_desc.cg_mode == CUDAGraphMode.FULL", "run_fullgraph(batch_desc)"),
         "vllm.v1.worker.gpu.cudagraph_utils": ("runtime_mode=str(batch_desc.cg_mode)",),
         "vllm.entrypoints.common.cli_args": ("def make_arg_parser(", "def validate_parsed_serve_args("),
@@ -84,8 +93,9 @@ def check_source(upstream, site, *, drift=False):
             if marker not in source(module):
                 errors.append(f"Review {module} for {marker}")
     flags = source("vllm.engine.arg_utils") + source("vllm.entrypoints.common.cli_args")
-    for mode, cache_enabled in (("eager", False), ("eager", True), ("graph", False)):
-        for flag in serve_command({"runtime": "plugin", "mode": mode, "prefix_cache": cache_enabled}):
+    for mode, cache_enabled, draft in (("eager", False, None), ("eager", True, None),
+                                       ("graph", False, None), ("eager", False, str(site.resolve()))):
+        for flag in serve_command({"runtime": "plugin", "mode": mode, "prefix_cache": cache_enabled, "draft": draft}):
             if flag.startswith("--"):
                 name = flag.replace("--no-enable-", "--enable-").replace("--disable-extensible-", "--enable-extensible-")
                 if name not in flags and name[2:].replace("-", "_") not in flags:

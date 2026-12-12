@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -57,13 +58,16 @@ class PreflightTests(unittest.TestCase):
         frontend = NS(make_arg_parser=lambda p: parser, validate_parsed_serve_args=Mock())
         def parse(args):
             return NS(model_tag=args[0], tensor_parallel_size=1,
+                      speculative_config=(json.loads(args[args.index("--speculative-config") + 1])
+                                          if "--speculative-config" in args else None),
                       enforce_eager="--enforce-eager" in args,
                       enable_prefix_caching="--enable-prefix-caching" in args)
         parser.parse_args.side_effect = parse
         with patch.dict(sys.modules, {"vllm.entrypoints.common.cli_args": frontend,
                                       "vllm.utils.argparse_utils": NS(FlexibleArgumentParser=Mock())}):
-            self.assertEqual(len(parse_profiles()), 4)
-            self.assertEqual(frontend.validate_parsed_serve_args.call_count, 4)
+            profiles = parse_profiles()
+            self.assertEqual([p["mode"] for p in profiles if p["dflash2"]], ["eager", "decode-graph"])
+            self.assertEqual(frontend.validate_parsed_serve_args.call_count, 6)
             parser.parse_args.side_effect = SystemExit(2)
             with self.assertRaisesRegex(RuntimeError, "rejected"):
                 parse_profiles()

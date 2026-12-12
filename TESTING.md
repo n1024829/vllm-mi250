@@ -9,6 +9,7 @@ Install the controller tests with `python -m pip install ".[test]"`. Run one row
 | `--tier` | Requires | What a pass establishes |
 |---|---|---|
 | `cpu` | Python, pytest, jsonschema | Format and activation references, plugin contracts, API validation, campaign recovery, streaming accounting and offline profile analysis |
+| `draft_cpu` | CPU PyTorch, safetensors and pytest | Mini DFlash2 adapter, expert projections, selector arithmetic and recovery for all eight possible accepted prefix lengths |
 | `runtime_cpu` | Pinned vLLM/PyTorch/Triton image and staged plugin, no device | Inkling config, parser, renderer, multimodal preprocessing, gfx90a offline compilation and Triton interpreter numerics |
 | `gpu` | One gfx90a die | Device arithmetic, installed plugin resolution, signed packed projections, batch-independent rows, 64-bit offsets and quantisation repeatability. Two visible dies also exercise RCCL |
 | `architecture` | gfx90a, no checkpoint | Production-shape quantisation, full expert layers, routing, attention, tiny dummy-weight models, pass-specific KV/conv state, graph/eager scores and mixed batches |
@@ -51,6 +52,50 @@ bash scripts/test-inkling-control.sh staging small runs/control-small
 ~~~
 
 The frozen image also ships upstream tests outside its T0–T3 gates. Run `bash scripts/test-inkling-control.sh staging extended runs/control-extended` for the fused all-reduce, DSpark, vision, image processing and nonloop model suites. Their platform selectors and the JUnit report identify which cases executed on the chosen hardware.
+
+## Mini DFlash2
+
+This diagnostic is limited to Mini TP1, greedy decoding, seven proposals and prefix caching off. Stock vLLM loads the model and handles scheduling, verification and KV state. The plugin registers `cdna2_dflash2` through the custom speculative method interface. It leaves installed vLLM and the normal serving command unchanged. The draft is the [external Inco release](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/tree/4f9088ea66c21f2b99ed657d1941c306b03e84d2). Mini's own `mtp.safetensors` belongs to a different method.
+
+### Desktop tests
+
+Use the verified Mini directory and a dedicated directory containing only the [draft lock's](cdna2/data/dflash2.lock.json) two files, `config.json` and `model.safetensors`. Neither command downloads weights. The reference uses a short single sequence, a maximum of 128 positions and no live KV cache. Install the test and draft extras in a separate environment with a CPU PyTorch build. The following PowerShell examples use the existing local staging paths.
+
+~~~powershell
+$python = 'staging/dflash-cpu/Scripts/python.exe'
+$weights = @('--checkpoint','staging/mini-fcd43a4','--draft','staging/dflash2-4f9088e')
+& $python -m pytest --tier draft_cpu
+& $python -m cdna2.dflash_cpu @weights --output runs/dflash-repeat/windows.json
+& $python -m cdna2.dflash_cpu @weights --steps 2 --text '1, 2, 3, 4, 5, 6,' --output runs/dflash-repeat/counting.json
+& $python -m cdna2.dflash_cpu @weights --steps 3 --text 'The little red boat drifted across the lake. On the far shore,' --output runs/dflash-repeat/prose.json
+~~~
+
+Use new output files each time. The default test compares normalised and raw lookups only where the supplied suffix follows Mini's greedy choices. With `--steps`, a verification pass accepts the longest matching prefix, discards the remaining proposals and chooses the correction or bonus as the next anchor. The final sequence must match a fresh target replay. Review [the desktop results](READINESS.md#dflash2-on-the-desktop) separately from GPU evidence.
+
+For an optional Linux compiler check, use a local copy of the pinned vLLM Python sources and Triton 3.9.0. The script checks the complete source fingerprint before loading the kernel definitions. It requires no GPU.
+
+~~~sh
+PYTHONPATH=. python scripts/dflash-compile.py staging/vllm-0.35.0 --output runs/dflash-repeat/gfx90a.json
+~~~
+
+### MI210 comparison
+
+Use an already staged stock image, a verified two-warp plugin build, and the two local directories above. To build from the cached source diffs, run `python -m cdna2.stage --offline --mini-expert-warps 2 --output staging/dflash-mini`. Set `CDNA2_TEST_WHEELS` if the image needs pytest extras. Run the CPU and device checks first. Start with eager execution. Continue to graph mode after the eager comparison shows nonzero acceptance and exact greedy agreement.
+
+~~~sh
+export CDNA2_PLUGIN_SITE="$PWD/staging/dflash-mini/site"
+export INKLING2_MINI_CHECKPOINT=/models/Inkling-2-Mini
+export INKLING2_DFLASH2_CHECKPOINT=/models/Inkling-2-Mini-DFlash2
+export CDNA2_RESULTS="$PWD/runs/dflash-hardware"
+export ROCR_VISIBLE_DEVICES=0
+bash scripts/smoke-stock.sh "$CDNA2_PLUGIN_SITE" --gfx90a
+bash scripts/rocm-python.sh --cpu -m pytest --tier runtime_cpu tests/tiers/runtime_cpu/test_dflash.py
+bash scripts/rocm-python.sh -m pytest --tier gpu tests/tiers/gpu/test_dflash.py
+bash scripts/rocm-python.sh -m cdna2.spec_bench --mode eager --output /results/eager
+bash scripts/rocm-python.sh -m cdna2.spec_bench --mode decode-graph --output /results/graph
+~~~
+
+The wrapper mounts both checkpoints read-only. Each mode starts four engines, with the control first for one prompt and last for the other. Per start, three warmups precede five serial 1,024-input and 128-output requests. The benchmark keeps raw streams, command lines, worker identity, draft binding evidence, Prometheus snapshots and logs. It reports prefill and decode durations separately, plus proposed, verified and accepted tokens and draft steps. A greedy mismatch records the first differing position and suppresses the paired speedup. Missing counters, zero acceptance or missing FULL target replay in graph mode fail the run. Graph checks cover the target. Inspect the draft attention backend and capture logs for any eager fallback before interpreting timings.
 
 ## Diagnose Mini recall and compare decode modes
 

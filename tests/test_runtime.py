@@ -48,8 +48,10 @@ class PluginTests(unittest.TestCase):
         self.addCleanup(plugin._register.cache_clear)
         model = Mock()
         quant = Mock()
+        register_spec = Mock()
         platform = NS(is_rocm=lambda: True)
         modules = {"vllm": NS(ModelRegistry=model), "vllm.platforms": NS(current_platform=platform),
+                   "vllm.v1.worker.gpu.spec_decode.speculator_config": NS(register_speculative_method=register_spec),
                    "vllm.platforms.rocm": NS(on_gfx90a=lambda: False),
                    "vllm.model_executor.layers.quantization": NS(register_quantization_config=quant,
                                                                   QuantizationConfig=object)}
@@ -67,6 +69,7 @@ class PluginTests(unittest.TestCase):
             for arch, module in plugin.ARCHITECTURES.items():
                 model.register_model.assert_any_call(arch, f"{module}:{arch}")
             quant.assert_called_once_with(plugin.METHOD)
+            register_spec.assert_called_once_with("cdna2_dflash2", "cdna2.dflash_config.MiniDFlashConfig")
             cls = quant.return_value.call_args.args[0]
             config = NS(architectures=["Inkling2LoopForConditionalGeneration"], text_config=NS(num_hidden_layers=2))
             self.assertIsNone(cls.override_quantization_method({}, None, NS(architectures=["Other"])))

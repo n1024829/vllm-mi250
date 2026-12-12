@@ -45,6 +45,22 @@ In a separate eager profile with 512 input tokens and six output tokens, `_group
 * A separate Transformers 5.25.1 run with a local packed-expert adapter disagreed with both modes. Mean negative log likelihood increased by 0.01189 and 0.08512 on two four-token cases. One of two greedy continuations diverged at token one. This small, uncalibrated reference cannot establish which implementation is correct. Publisher scores and a wider calibration set remain open.
 * The locked runtime passed 224 renderer and other runtime checks after restoring a missing fixture constant. The MI210 passed seven GPU tests and 339 architecture tests. The original four renderer failures and the model failures remain in the evidence.
 
+## DFlash2 on the desktop
+
+The [opt-in Mini experiment](TESTING.md#mini-dflash2) uses the [pinned Inco DFlash2 checkpoint](cdna2/data/dflash2.lock.json). The [worker](cdna2/dflash_worker.py) subclasses stock vLLM 0.35's DFlash2 speculator. After the loader shares the target embedding and output tables, the adapter applies Mini's learned embedding norm to the anchor and mask tokens. It limits candidate ranking to the 200,058 real tokens and applies the cap of 30 after the selector adds its correction. The raw visit IDs 5, 23, 41 and 48 must resolve to 6, 24, 42 and 49. The last feature comes from the final norm. Default profiles leave speculation off.
+
+On 12 December 2026, the Windows CPU run used PyTorch 2.15.0+cpu and Transformers 5.25.1. Both local checkpoints passed full verification. The diagnostic loaded the 24-layer packed target and checked the order of all 48 visits. All 81 BF16 draft tensors were finite.
+
+| CPU probe | Result |
+|---|---|
+| Four overlapping prefixes of the same counting sequence | The normalised draft matched 7/7 greedy tokens in each window. The raw lookup missed the first token in all four. The 17-token prefix reproduced the [upstream probe](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/vllm_0.34.0_inkling/tests/qualification/2026-12-03-r20-dflash2-probe.md) |
+| Counting, two verification steps | Accepted 7 then 4 proposals. All 14 emitted tokens matched a fresh greedy replay, including the bonus and correction |
+| Short prose, three verification steps | Accepted 2, 0 and 0 proposals. All six emitted tokens matched a fresh greedy replay |
+
+These are short, prompt-dependent CPU checks. The replay recomputed the target over committed tokens without reusing rejected rows. It used the same Transformers reference, which has known numerical differences from the MI210 runs. The checks cannot establish live cache behaviour, representative acceptance or throughput.
+
+Isolated checks against the pinned vLLM source matched 20/20 convolution sides using the CPU operation order. With real selector weights and synthetic inputs, 32/32 greedy walks matched an independent FP32 accumulation calculation. In one of these 32 cases, rounding the dot product to BF16 before the unary addition, as the stock CPU fallback does, changed the selected token. The [device test](tests/tiers/gpu/test_dflash.py) constructs a close pair to check the GPU kernel. WSL Triton 3.9.0 compiled the convolution, edge scoring and greedy walk kernels to gfx90a code objects offline. The pinned ROCm image, GPU execution, greedy parity, graph replay, sustained acceptance and matched timing remain to be tested for DFlash2.
+
 ## Original pre-rental checks
 
 | Task | Verified evidence | Gate still open |
@@ -154,7 +170,7 @@ The plugin reconstructs the base AMD files (0002), gfx90a code (0003), Mini loop
 
 The subsequent upstream commit `0ebc52d` adds patch 0020 for an unquantized BF16 output head. The official Mini config at the locked revision inherits the FP32 head from stock vLLM 0.35.0. Patch 0020 leaves that code path unchanged. The architecture tier checks the instantiated Mini head dtype and compares the stock FP32 projection at the upstream batch sizes. The 130- and 512-row checks passed on the MI210. The standalone cost of the head remains open. [Upstream 0020](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/commit/0ebc52dba5f829e8f029db4073dfef3c239f9355) · [Stock Inkling config](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/models/inkling2/configs.py#L220)
 
-**Speculative decoding.** Upstream reports that DFlash2 served on `.11`. Before the embedding fix its acceptance was 0%. With the fix a single seven-token draft matched the greedy continuation. Sustained acceptance and matched decode speed on gfx90a are still unreported. The pinned stock 0.35.0 DFlash loader shares the target embedding table without the learned embedding norm used by that fix. Keep speculation off for the first rental. A later DFlash2 comparison needs the verified draft path, accepted and proposed token counts, verification steps, greedy parity, and matched spec-on/off decode and prefill timings. [Upstream serving status](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/docs/plan/TASKS.md) · [Probe and qualification gates](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/vllm_0.34.0_inkling/tests/qualification/2026-12-03-r20-dflash2-probe.md)
+**Speculative decoding.** Upstream reported 0% acceptance before the embedding fix. A single corrected seven-token draft matched the greedy continuation. The [desktop checks](#dflash2-on-the-desktop) extend that probe to the opt-in plugin and CPU reference. Keep speculation off in the baseline and run the [matched comparison](TESTING.md#mi210-comparison) separately. [Upstream serving status](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/docs/plan/TASKS.md) · [Probe and qualification gates](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/vllm_0.34.0_inkling/tests/qualification/2026-12-03-r20-dflash2-probe.md)
 
 ### Linux staging gate
 

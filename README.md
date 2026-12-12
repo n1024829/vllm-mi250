@@ -7,6 +7,8 @@ Run **stock vLLM 0.35.0 on ROCm 10.1** with an experimental plugin for AMD CDNA 
 > [!IMPORTANT]
 > **Inkling 2 Mini reached 37.66 decode tokens/s on one MI210** with the [opt-in expert and BF16 settings](TESTING.md#compare-mini-packed-weight-loading-on-a-single-mi210). The two-warp control reproduced 21.68 tokens/s. All measured output IDs matched. The original long-context recall and numerical checks still fail, so [these results](READINESS.md#single-request-mini-results) remain diagnostic. Production use and MI250 remain unqualified.
 
+**Speculative decoding is opt-in.** The [Mini DFlash2 experiment](TESTING.md#mini-dflash2) uses the stock custom speculator interface and a separately verified draft. Real-weight CPU tests exercised acceptance, rejection and bonus tokens. [CPU results and limits](READINESS.md#dflash2-on-the-desktop) are available. The MI210 numbers above all used conventional decoding.
+
 ## Quick start
 
 From a checkout with Python 3.10 or later, run the CPU tests and inspect the pinned runtime. These commands require no GPU or model weights.
@@ -31,9 +33,9 @@ Run the [pytest tiers](TESTING.md#run-the-pytest-tiers) to progress from CPU che
 
 | Check | Result |
 |---|---|
-| CPU tests | 119 pytest cases passed on both Windows and Ubuntu WSL |
+| CPU tests | 141 controller tests passed on Windows and Ubuntu WSL. The optional PyTorch draft tier passed 18 tests on Windows |
 | Plugin packaging | Rebuilt the seven-diff wheel offline, including the vision rounding helper. See the [build checks](READINESS.md#local-build-and-upgrade-checks) |
-| vLLM 0.35.0 | Verified the ROCm image digest and checked 3,745 source files and 63 imported names, plugin hooks and serving options |
+| vLLM 0.35.0 | Verified the ROCm image digest and checked 3,745 source files and 67 imported names, plugin hooks and serving options |
 | Checkpoint metadata | Verified the precision layouts for Mini, Small and Small-MXFP8 |
 | GPU execution | MI210, 11–12 December 2026. All 91 overnight component checks and 8 plugin checks passed. In the follow-up, each mode passed 581 isolation checks across two fresh engines and 10 of 11 application prompts. See [measurements](READINESS.md#single-request-mini-results) and [reproduction steps](TESTING.md#diagnose-mini-recall-and-compare-decode-modes) |
 
