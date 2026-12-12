@@ -68,7 +68,7 @@ $cpu = '.\staging\dflash-cpu\Scripts\python.exe'
 & $ctl -m cdna2.dspark --checkpoint staging/mini-fcd43a4 --output staging/dspark-mini-mtp --cap-bytes 635801416
 ~~~
 
-Use the seven locked diffs in `staging/adapter-input`, the extracted vLLM source and the same linear plan for every arm. The build retains both `ops/dspark.py` and `dspark.py`.
+Use the [vendored AMD source](vendor/cdna2_inkling), the extracted vLLM source and the same linear plan for every arm. The build retains both `ops/dspark.py` and `dspark.py`. The offline compiler checks the draft modules against the local baseline.
 
 ~~~powershell
 & $ctl -m pytest --tier cpu -q
@@ -101,7 +101,7 @@ bash -n scripts/rocm-python.sh
 bash scripts/dspark-mi210.sh --dry-run
 ~~~
 
-The portable handoff contains the controller, verified site, wheel, build manifest, launch scripts, selected tests and instructions. It excludes snapshots, external source caches, images and results. Create it in the checkout with a fresh output path. Compare its printed SHA-256 after transfer and extract it into an empty working directory. Re-run the dry run from there.
+The portable handoff contains the controller, vendored AMD sources and notices, verified site, wheel, build manifest, launch scripts, selected tests and instructions. It excludes snapshots, external source caches, images and results. Create it in the checkout with a fresh output path. Compare its printed SHA-256 after transfer and extract it into an empty working directory. Re-run the dry run from there.
 
 ~~~powershell
 $env:PYTHONPATH = "$PWD"
@@ -165,7 +165,7 @@ PYTHONPATH=. python scripts/dflash-compile.py staging/vllm-0.35.0 --output runs/
 
 ### MI210 comparison
 
-Use an already staged stock image, a verified two-warp plugin build, and the two local directories above. To build from the cached source diffs, run `python -m cdna2.stage --offline --mini-expert-warps 2 --output staging/dflash-mini`. Set `CDNA2_TEST_WHEELS` if the image needs pytest extras. Run the CPU and device checks first. Start with eager execution. Continue to graph mode after the eager comparison shows nonzero acceptance and exact greedy agreement.
+Use an already staged stock image, a verified two-warp plugin build, and the two local directories above. To build from the vendored sources, run `python -m cdna2.stage --offline --mini-expert-warps 2 --output staging/dflash-mini`. Set `CDNA2_TEST_WHEELS` if the image needs pytest extras. Run the CPU and device checks first. Start with eager execution. Continue to graph mode after the eager comparison shows nonzero acceptance and exact greedy agreement.
 
 ~~~sh
 export CDNA2_PLUGIN_SITE="$PWD/staging/dflash-mini/site"

@@ -226,9 +226,21 @@ def test_linear_shapes_and_families():
             stage.linear_plan(bad)
 
 
+def test_tuning_preserves_vendored_sources(tmp_path):
+    baseline = stage.check_tree(stage.BACKEND, "stock")
+    graph = tmp_path / "graph-control"
+    stage.assemble(graph, mini_expert_warps=2)
+    assert {name for name in baseline if (graph / name).read_text(encoding="utf8") != baseline[name]} == {
+        "__init__.py", "ops/cdna2.py"}
+    stage.assemble(tmp_path / "measured", mini_expert_warps=2, mini_projection="lut-32x128+lut-32x64",
+                   mini_linear=read(stage.ROOT / "scripts/mini-mi210-linear.json"), mini_decode_waves=3)
+    stage.check_tree(tmp_path / "measured", "measured")
+    assert stage.check_tree(stage.BACKEND, "stock") == baseline
+
+
 def test_expert_launch_guard():
     with pytest.raises(ValueError, match="occupancy"):
-        stage.assemble([], None, 2, mini_decode_waves=3)
+        stage.assemble(None, 2, mini_decode_waves=3)
     source = "    _grouped_mm[grid](\n        num_warps=4,\n    )"
     assert "n == 2304 and k in (1152, 2304) else 4" in stage.tune_mini_experts(source)
     with pytest.raises(ValueError):

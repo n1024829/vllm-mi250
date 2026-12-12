@@ -8,6 +8,7 @@ from pathlib import Path
 
 from cdna2.io import read, sha
 from cdna2.runtime import verified_site
+from cdna2.stage import BACKEND, NOTICES, check_tree
 
 
 def bundle(build, output):
@@ -22,6 +23,8 @@ def bundle(build, output):
         "READINESS.md",
         "TESTING.md",
         "pyproject.toml",
+        "vendor/upstream.json",
+        *("vendor/" + name for name in NOTICES),
         "scripts/runtime.sh",
         "scripts/rocm-python.sh",
         "scripts/smoke-stock.sh",
@@ -32,6 +35,8 @@ def bundle(build, output):
         "tests/tiers/runtime_cpu/conftest.py",
     ):
         files[name] = Path(name)
+    for name in check_tree(BACKEND, "stock"):
+        files["vendor/cdna2_inkling/" + name] = BACKEND / name
     for path in Path("scripts").glob("dspark*.py"):
         files[path.as_posix()] = path
     for tier in ("runtime_cpu", "gpu"):

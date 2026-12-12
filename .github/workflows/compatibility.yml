@@ -21,9 +21,14 @@ jobs:
           python -m pytest --tier cpu
           for script in scripts/*.sh; do bash -n "$script"; done
           python scripts/rehearse.py runs/ci-rehearsal
-      - name: Build and inspect the isolated plugin
+      - name: Build the controller and cache Python build tools
         run: |
-          python -m cdna2.stage
+          python -m pip install uv
+          uv build --wheel --out-dir staging/controller
+      - name: Build the plugin offline from vendored AMD sources
+        run: |
+          python -m cdna2.stage --offline
+          python -m cdna2.stage --offline --profile measured --output staging/measured
           echo "VLLM_TAG=v$(python -c 'from cdna2.runtime import runtime; print(runtime()["vllm"])')" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:

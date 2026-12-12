@@ -1,0 +1,39 @@
+{
+  "repository": "https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles.git",
+  "revision": "1977034556e71d16fbaa3d9d849c908f9ac7f185",
+  "directory": "vllm_0.34.0_inkling/patches/series",
+  "patch_sha256": {
+    "0002-inkling2-rocm.patch": "0c35327298fef598232c76d6b0992b73bccdf908e4d8d39285874874be28dc03",
+    "0003-inkling2-cdna2-small.patch": "64e1b33791f322103b551581fa3bd63f6b6f1fc0c8edafa8fde8246eaf2fc123",
+    "0004-inkling2-mini-loop.patch": "55e8d6d691f719bb5c269f0079a77a47d227a44370e235945cab27c576e5b214",
+    "0010-inkling2-dflash2-aux-id-validation.patch": "e338dd2c5e06eaa033d05bed9e418e562c7bfa2d0cc34198fa19489904f8931e",
+    "0016-inkling2-cdna2-rn-div-emulation.patch": "5a4097f031dbf18db8052c5207b62a93f7a517fee7f43f6cd3ebbb610a1c7591",
+    "0018-inkling2-m-independent-attention.patch": "5b3b367505e5f0e165bdfe5a27082ec93a90b6b563e2cc6cb084cb618db73b3f",
+    "0019-inkling2-m-independent-dynamic-taps.patch": "8c83a076be10f21facffc10c560f80cfdc1dbe3ed8908412478b3682a40e9b86"
+  },
+  "raw": {
+    "__init__.py": "751d7cfe3d453702acb2a59719126b7344d3e55278ed9bedadfe3b75f734c637",
+    "attention.py": "ab33d0a45837816e4185c3a255ae9851823376a3a32431969f920d53dba8d7b7",
+    "dspark.py": "89fe1c4b4f57eb9eed065463576021d117259d1309fbfa27b636f9144750a90d",
+    "loop.py": "bc10c43570fdd903ff7c5d4058de67d70a91deb6aaf6caf79cd4753aeb9e6fd0",
+    "model.py": "afab1e53ce63d44cee339caea8648c9461b3350ae0561250a9e86764bc617628",
+    "moe.py": "8f5f7e622cd6e03b9b02729611840dc89c36dc5e842737dbd3d1a51362b2440c",
+    "ops/__init__.py": "751d7cfe3d453702acb2a59719126b7344d3e55278ed9bedadfe3b75f734c637",
+    "ops/activation.py": "a38aadc4e3d76b0beb12f6eb0bc81fc5e2e533eba5eec282e8bd8e2af6caae92",
+    "ops/attention.py": "6bc62a6c29c50a49682cbf17e0a952e8f7532e2dc52ccd289a4f57623b49ba75",
+    "ops/attn_res.py": "bb4921dde85ffb3afd909a8b500a7fb2ed2e8ba58c9a898a1f930b7368a76233",
+    "ops/cdna2.py": "e1d9feead134987acd6c11b8906fb3f14dbe7df030bf8bc496918a167f892401",
+    "ops/dspark.py": "9b1e36d78f818823409849e51dda35d4327028465f61fcb745c1ce78a1feecfb",
+    "ops/linear.py": "530aa6ce28a2aa2c0a964675f7ebb9514e545df3397ff502f645821c005dd8f9",
+    "ops/loop.py": "fec79f3e875fec6040f559828a321dbee8aac22a5050e27d4ff2eb0f4043bafc",
+    "ops/moe.py": "1543f0d0f5a721d163054145de8fe971dde8119ac9b5166085f0f429ed098d3c",
+    "ops/mxfp8.py": "dc346871222450a71c5fbf46936c5cc9361d5b0c12255ec14d31d95fd7133802",
+    "ops/norm.py": "cdd03550dffcf2ea601558d6289ff3d6de57e00acff7b92990e538305b3e7a0d",
+    "ops/sconv.py": "7adaddd7775ce5d570bc6277efa6ba026b16827bde616000b041a3b62399fb36",
+    "ops/triton_bmm.py": "f1a24a398564134fb9412ae7fb0c4454f4a144471a11b66f905d36266b8741bc",
+    "ops/vision.py": "0e97a402ed0ef1870b6e069a762bf47d61862be031a2e46e8419a43bb60c8c7a",
+    "quant_config.py": "42c1634492ef3f28c358eae608adcd04d26f36c0ef403b1bae1c2c3f85ccc03b",
+    "sconv.py": "e82ed52d414682ca0f23299d520b1bba7c5bcff097610d66194f3f3ce28cc9ef",
+    "vision.py": "67be0fbaf57ce66beb1681662c8b184337417c06d21f5c05cfb702c7c0d011bd"
+  }
+}

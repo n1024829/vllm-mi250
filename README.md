@@ -21,7 +21,7 @@ python -m pytest --tier cpu
 python -m cdna2 doctor
 ```
 
-Build the plugin wheel with Git and either uv or pip. The build fetches seven hash-verified AMD source diffs and writes the wheel and its manifest to `staging/plugin/`. For an existing installation, pass a fresh `--output` directory and set `plugin_directory` to its `site` subdirectory.
+Build the plugin wheel from the [22 local AMD modules](vendor/cdna2_inkling) with uv or pip. The build needs no Git checkout, GitLab access or patch cache. Add `--offline` when the Python build tools are available locally. The wheel, manifest and extracted site go to `staging/plugin/` by default. If you have an older build, choose a fresh `--output` directory and set `plugin_directory` to its `site` subdirectory.
 
 ```sh
 python -m cdna2.stage
@@ -36,7 +36,7 @@ Run the [pytest tiers](TESTING.md#run-the-pytest-tiers) to progress from CPU che
 | Check | Result |
 |---|---|
 | CPU tests | 179 controller tests passed on both Windows and Ubuntu WSL. The optional PyTorch draft tier passed 31 tests on Windows |
-| Plugin packaging | Two offline builds matched byte for byte, including the AMD draft and the vision rounding helper. See [hashes and transfer sizes](READINESS.md#dspark-artifacts) |
+| Plugin packaging | Offline builds from the checkout and source archive matched for stock, graph-control and measured. See the [backend hashes](cdna2/data/backend.lock.json) and [source history](vendor/upstream.json) |
 | vLLM 0.35.0 | Checked the locked fingerprint for 3,745 source files, 77 imported names, plugin hooks and serving options. The new CLI profiles still need the installed runtime |
 | Checkpoint metadata | Verified the precision layouts for Mini and native Small |
 | GPU execution | MI210, 11–12 December 2026. All 91 overnight component checks and 8 plugin checks passed. In the follow-up, each mode passed 581 isolation checks across two fresh engines and 10 of 11 application prompts. See [measurements](READINESS.md#single-request-mini-results) and [reproduction steps](TESTING.md#diagnose-mini-recall-and-compare-decode-modes) |
@@ -69,7 +69,7 @@ The [0.35.0 model registry](https://github.com/vllm-project/vllm/blob/v0.35.0/vl
 | Dependency | Current treatment | When to retire it |
 |---|---|---|
 | Original model, parsers, registration and checkpoint plumbing | Use the stock release plus public model and quantisation registration hooks. No backport of the original model patch | Remove the custom registration after native gfx90a Mini and Small pass equivalent checks |
-| ROCm, CDNA 2, looped Mini and attention | [Staging](cdna2/stage.py) verifies seven GitLab diffs (0002, 0003, 0004, 0010, 0016, 0018 and 0019) and reconstructs the AMD model files. Dynamic convolution taps now use the same ordered accumulation across batch sizes as the attention projections. | Compare native support against the same mixed-format, loop and isolation fixtures before switching |
+| ROCm, CDNA 2, looped Mini and attention | [Staging](cdna2/stage.py) checks the [vendored backend](vendor/cdna2_inkling) against the [source hashes](cdna2/data/backend.lock.json) before tuning a private copy. The [source map](vendor/NOTICE.txt) records upstream origins and local changes. | Compare native support against the same mixed-format, loop and isolation fixtures before switching |
 | Interface differences | The isolated backend imports stock configs and processing, uses [the cache adapter](cdna2/cache.py), drops an obsolete encoder padding callback and reads [the publisher sidecar](cdna2/quant.py) | Review these boundaries on upgrades. Document a minimal upstream patch only if a required hook is missing |
 | VMM and RCCL workarounds | Disable extensible KV by CLI for this campaign. No global driver or P2P patch. Validate TP2 on the actual interconnect | Recheck the driver before enabling extensible KV |
 | Original patched image | Optional frozen regression control only. Setting `inkling_image_id` in `scope=full` appends its own gates and timings. Legacy results stay separate | Keep for reproducibility while investigating discrepancies |

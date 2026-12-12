@@ -1,5 +1,5 @@
-import io
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-from cdna2 import campaign, plugin
+from cdna2 import campaign, plugin, stage
 from cdna2.cache import get_kv_cache_config
 from cdna2.io import save, save_rows, sha
 from cdna2.plan import make_queue
@@ -15,7 +15,6 @@ from cdna2.precision import expert_formats
 from cdna2.report import compare
 from cdna2.runtime import check_version, runtime, site_hash
 from cdna2.serve import serve_command, worker_evidence
-from cdna2.stage import adapt_attention, inputs
 
 
 def group(layer, fmt):
@@ -110,35 +109,44 @@ class PluginTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 get_kv_cache_config(layer, config)
 
-    def test_changed_inputs_are_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            name = sorted(runtime()["backend_sources"])[0]
-            (directory / name).write_bytes(b"modified")
-            with self.assertRaisesRegex(ValueError, "SHA-256"):
-                list(inputs(directory, True))
-            with self.assertRaisesRegex(ValueError, "attention changed"):
-                adapt_attention("class Unrecognised: pass")
+    def test_vendored_backend_requires_no_network_git_or_patch_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("urllib.request.urlopen", side_effect=AssertionError("network")), \
+                patch("subprocess.run", side_effect=AssertionError("external command")):
+            dest = Path(tmp) / "cdna2_inkling"
+            stage.assemble(dest)
+            sources = stage.check_tree(dest, "stock")
+            self.assertEqual(len(sources), 22)
+            for name in sources:
+                self.assertEqual(sha(dest / name), sha(stage.BACKEND / name))
+            self.assertNotIn("quant_config.py", sources)
+            self.assertIn("from cdna2.quant import", sources["model.py"])
+            self.assertIn("def _round_bf16(", sources["ops/dspark.py"])
+            self.assertIn("class Inkling2DSparkModel", sources["dspark.py"])
 
-    def test_plugin_fetch_is_independent_of_frozen_legacy_revision(self):
+    def test_reject_backend_drift_before_writing_any_modules(self):
+        for change in ("modified", "missing", "extra"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "sources"
+                shutil.copytree(stage.BACKEND, root)
+                module = root / "ops/vision.py"
+                if change == "modified":
+                    module.write_text("# modified")
+                elif change == "missing":
+                    module.unlink()
+                else:
+                    (root / "unexpected.py").write_text("pass")
+                dest = Path(tmp) / "site"
+                with patch.object(stage, "BACKEND", root), self.assertRaisesRegex(ValueError, "source drift"):
+                    stage.assemble(dest, mini_expert_warps=2)
+                self.assertFalse(dest.exists())
+
+    def test_legacy_revision_is_independent_of_local_plugin(self):
         lock = runtime()
         self.assertEqual(lock["inkling_revision"], "db9e2b9628f90a33655f3102c94108b59c0348cc")
         self.assertTrue(lock["inkling_tag"].endswith(":v0.34.0-inkling.16"))
-        self.assertIn("0018-inkling2-m-independent-attention.patch", lock["backend_sources"])
-        patch_name = "0019-inkling2-m-independent-dynamic-taps.patch"
-        self.assertIn(patch_name, lock["backend_sources"])
-        self.assertNotEqual(lock["backend_revision"], lock["inkling_revision"])
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / patch_name
-            payload = b"test patch bytes"
-            path.write_bytes(payload)
-            fixture = dict(lock, backend_sources={patch_name: sha(path)})
-            path.unlink()
-            with patch("cdna2.stage.runtime", return_value=fixture), \
-                    patch("cdna2.stage.urllib.request.urlopen", return_value=io.BytesIO(payload)) as fetch:
-                self.assertEqual(list(inputs(path.parent, False)), [path.resolve()])
-            url = f"{lock['inkling_gitlab'][:-4]}/-/raw/{lock['backend_revision']}/{lock['inkling_tree']}"
-            fetch.assert_called_once_with(f"{url}/patches/series/{patch_name}", timeout=45)
+        self.assertNotIn("backend_sources", lock)
+        self.assertNotIn("inkling_gitlab", lock)
 
 
 class RuntimeTests(unittest.TestCase):

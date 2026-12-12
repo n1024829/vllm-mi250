@@ -4,7 +4,6 @@ import argparse
 import ast
 import hashlib
 import os
-import tempfile
 from pathlib import Path
 
 import triton
@@ -16,19 +15,18 @@ from triton.compiler import ASTSource
 from cdna2.compat import check_release
 from cdna2.io import save, sha
 from cdna2.runtime import runtime, verified_site
-from cdna2.stage import assemble, inputs
+from cdna2.stage import BACKEND, check_tree
 
 
-def sources(tree, site, patches):
+def sources(tree, site):
     check_release(tree)
     fingerprint = verified_site(site)
     amd = site / "cdna2_inkling"
     paths = [amd / "ops" / f"{module}.py" for module in ("dspark", "norm", "attention")]
-    with tempfile.TemporaryDirectory() as tmp:
-        assemble(inputs(patches, offline=True), Path(tmp))
-        for file in [*paths, amd / "dspark.py"]:
-            if sha(file) != sha(Path(tmp) / file.relative_to(amd)):
-                raise ValueError(f"Staged source differs from locked AMD input: {file}")
+    baseline = check_tree(BACKEND, "stock")
+    for file in [*paths, amd / "dspark.py"]:
+        if file.read_text(encoding="utf-8") != baseline[file.relative_to(amd).as_posix()]:
+            raise ValueError(f"Staged source differs from vendored AMD input: {file}")
     paths.extend(
         tree / "vllm/v1" / p
         for p in (
@@ -176,12 +174,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
     p.add_argument("--site", type=Path, required=True)
-    p.add_argument("--patches", type=Path, default=Path("staging/adapter-input"))
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
     if args.output.exists():
         p.error("Choose a fresh output")
-    env, report = sources(args.source, args.site, args.patches)
+    env, report = sources(args.source, args.site)
     if os.environ.get("TRITON_INTERPRET") == "1":
         from dspark_interpret import interpret
 

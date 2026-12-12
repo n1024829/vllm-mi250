@@ -1,0 +1,42 @@
+Inkling 2 AMD backend for gfx90a
+
+Copyright contributors to the vLLM project
+The 22 Python files in cdna2_inkling carry Apache-2.0 identifiers.
+See LICENSE-2.0.txt for the licence text. This notice applies to that
+backend and does not assign a licence to the rest of the project.
+
+Source: https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles
+Revision: 1977034556e71d16fbaa3d9d849c908f9ac7f185
+Directory: vllm_0.34.0_inkling/patches/series
+Original package: vllm/models/inkling2/amd
+
+Source map and local changes, recorded 2026-12-12
+
+File                  Series entries       Changes from the reconstructed file
+__init__.py           0002                 Tuned builds add profile constants
+attention.py          0002 0004 0018       Stock config imports and cache adapter
+dspark.py             0002                 Stock config, local speculator, Triton
+                                           attention, FP32 products and BF16 guard
+loop.py               0004                 Stock config and local quantiser
+model.py              0002 0003 0004 0010  Stock config and processing, local
+                                           quantiser and stock vision padding
+moe.py                0002 0003 0004       Optional single-token projection path
+sconv.py              0002 0004 0019       Unchanged
+vision.py             0002                 Unchanged
+ops/__init__.py       0002                 Unchanged
+ops/activation.py     0002                 Unchanged
+ops/attention.py      0002                 Unchanged
+ops/attn_res.py       0002 0004 0018       Unchanged
+ops/cdna2.py          0003 0004 0016       Optional launch and packed loader tuning
+ops/dspark.py         0002                 Unchanged
+ops/linear.py         0002 0003            Optional single-token tuning
+ops/loop.py           0004                 Optional single-token tuning
+ops/moe.py            0002                 Unchanged
+ops/mxfp8.py          0002                 Unchanged
+ops/norm.py           0002                 Unchanged
+ops/sconv.py          0002                 Package-relative norm import
+ops/triton_bmm.py     0002                 Unchanged
+ops/vision.py         0002                 Unchanged
+
+The plugin uses cdna2.quant in place of the original quant_config.py.
+The source distribution records the original patch hashes in vendor/upstream.json.

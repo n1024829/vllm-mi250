@@ -7,82 +7,23 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 import zipfile
 from importlib import metadata
 from pathlib import Path
 
-from .io import read, save, sha
-from .models import ROOT
+from .io import digest, read, save, sha
+from .models import DATA, ROOT
 from .runtime import runtime, site_hash
 
-AMD = "vllm/models/inkling2/amd"
-
-
-def inputs(directory, offline):
-    lock = runtime()
-    directory.mkdir(parents=True, exist_ok=True)
-    project = lock["inkling_gitlab"].removesuffix(".git")
-    base = f"{project}/-/raw/{lock['backend_revision']}/{lock['inkling_tree']}/patches/series"
-    for name, expected in sorted(lock["backend_sources"].items()):
-        path = directory / name
-        if not path.exists() and not offline:
-            with urllib.request.urlopen(f"{base}/{name}", timeout=45) as response:
-                data = response.read(2 << 20)
-            path.write_bytes(data)
-        if not path.is_file() or sha(path) != expected:
-            raise ValueError(f"Missing or incorrect SHA-256 for {path}")
-        yield path.resolve()
-
-
-def adapt_attention(source):
-    # Replace only the two obsolete cache descriptors in the isolated backend.
-    # Keep the original Triton source and line structure everywhere else.
-    lines = source.splitlines(keepends=True)
-    edits = {}
-    owners = set()
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.ImportFrom) and node.module == "vllm.v1.kv_cache_interface":
-            edits[node.lineno] = (node.end_lineno, "from cdna2.cache import get_kv_cache_config\n")
-        if isinstance(node, ast.ClassDef):
-            for method in node.body:
-                if isinstance(method, ast.FunctionDef) and method.name == "get_kv_cache_spec":
-                    owners.add(node.name)
-                    edits[method.lineno] = (method.end_lineno, "    get_kv_cache_config = get_kv_cache_config\n")
-    if owners != {"Inkling2AttentionPassCache", "Inkling2Attention"} or len(edits) != 3:
-        raise ValueError("AMD attention changed. Review the cache adapter before updating the lock.")
-    for start, (end, replacement) in sorted(edits.items(), reverse=True):
-        lines[start - 1:end] = [replacement]
-    return "".join(lines)
-
-
-def adapt_dspark(source):
-    # Stock TritonAttentionImpl writes the same [B,H,N,2D] BF16 pages
-    # consumed by AMD block_decode_attention. It never computes the attention.
-    changes = {
-        "from ..speculator_config import Inkling2DSparkSpeculatorConfig":
-            "from cdna2.dspark_config import MiniDSparkConfig as Inkling2DSparkSpeculatorConfig",
-        "from vllm.v1.attention.backends.flash_attn import": "from vllm.v1.attention.backends.triton_attn import",
-        "FlashAttention": "TritonAttention",
-        # Avoid the CUDA-only out_dtype overload. Both terms accumulate in FP32.
-        "inputs.flatten(0, 1), weight.T, out_dtype=torch.float32": "inputs.flatten(0, 1).float(), weight.T.float()",
-        "context, inputs, weight.T, out_dtype=torch.float32": "context, inputs.float(), weight.T.float()",
-        "        assert vllm_config.speculative_config is not None":
-            "        if vllm_config.quant_config is not None:\n"
-            '            raise ValueError("Inkling DSpark requires unquantized BF16 weights")\n'
-            "        assert vllm_config.speculative_config is not None",
-    }
-    for old, new in changes.items():
-        if old not in source:
-            raise ValueError(f"Review AMD DSpark adapter: {old}")
-        source = source.replace(old, new)
-    return source
+VENDOR = ROOT / "vendor"
+BACKEND = VENDOR / "cdna2_inkling"
+NOTICES = ("LICENSE-2.0.txt", "NOTICE.txt")
 
 
 def tune_mini_experts(source):
     """Change only the grouped projection launch for TP1 Mini weight shapes."""
     old = "        num_warps=4,"
-    if source.count(old) != 1 or "_grouped_mm[" not in source:
+    if source.count(old) != 1 or source.count("_grouped_mm[") != 1:
         raise ValueError("Review the grouped Mini launch against the new source")
     return source.replace(old, "        num_warps=2 if weight.shape[0] == 128 and n == 2304 "
                           "and k in (1152, 2304) else 4,")
@@ -102,6 +43,8 @@ def projection_spec(value):
 
 def adapt_packed(source, spec, mini_decode_waves=None):
     """Specialise the weight reads. Keep the original aligner, MFMA and epilogue."""
+    if any(source.count(a) != 1 for a in ("        raw = tl.load(W + wrow", "        acc = tl.dot(a, tl.trans(w), acc)")):
+        raise ValueError("Review packed loader boundaries")
     first = source.index("        raw = tl.load(W + wrow")
     end = source.index("        acc = tl.dot(a, tl.trans(w), acc)", first)
     original = "".join("    " + line for line in source[first:end].splitlines(keepends=True))
@@ -164,7 +107,7 @@ def adapt_packed(source, spec, mini_decode_waves=None):
 def adapt_single(source, spec):
     anchor = "        routing = moe_align_block_size(\n"
     local = "        def project(a, name, repeat):\n"
-    if source.count(anchor) != 1 or source.count(local) != 1:
+    if source.count(anchor) != 1 or source.count(local) != 1 or source.index(anchor) > source.index(local):
         raise ValueError("Review the Mini router before installing the single-token projection")
     source = source.replace(anchor, """        single = (x.shape == (1, 2304) and gate.topk == 8 and gate.weight.shape[0] == 128
                   and exp.num_experts == 128 and exp.ep_rank == 0)
@@ -214,13 +157,44 @@ def adapt_linear(source, plan, loop):
         block_n, warps, split = {plan!r}.get((0, n, hidden), (block_n, warps, split))
 """
         new = "        num_warps=warps,"
-    if source.count(anchor) != 1 or old not in source[source.index(anchor):]:
+    if source.count(anchor) != 1 or source.count(old) != 1 or source.index(old) < source.index(anchor):
         raise ValueError("Review the pinned linear projection launch")
     before, after = source.split(anchor)
     return before + config + (anchor if loop else "") + after.replace(old, new, 1)
 
 
-def assemble(sources, destination, mini_expert_warps=4, mini_projection="grouped", mini_linear=None,
+def check_tree(root, profile):
+    """Read the complete, reviewed module set before applying any launch tuning."""
+    expected = read(DATA / "backend.lock.json")[profile]
+    sources = {}
+    for path in sorted(root.rglob("*.py")):
+        if path.is_symlink():
+            raise ValueError(f"Unexpected backend symlink: {path}")
+        sources[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
+    found = {name: digest(source) for name, source in sources.items()}
+    drift = sorted(k for k in expected.keys() | found.keys() if expected.get(k) != found.get(k))
+    if drift:
+        raise ValueError(f"Review {profile} backend source drift in {drift}")
+    return sources
+
+
+def check_router(model, moe):
+    selected = [n for n in ast.walk(ast.parse(model)) if isinstance(n, ast.If)
+                and ast.unparse(n.test) == "on_gfx90a()"
+                and any(isinstance(s, ast.Assign) and ast.unparse(s.targets[0]) == "self.mlp"
+                        and isinstance(s.value, ast.Call) and ast.unparse(s.value.func) == "Cdna2MoE" for s in n.body)]
+    methods = [m for c in ast.parse(moe).body if isinstance(c, ast.ClassDef) and c.name == "Cdna2MoE"
+               for m in c.body if isinstance(m, ast.FunctionDef) and m.name == "forward"]
+    if len(selected) != 1 or len(methods) != 1:
+        raise ValueError("Review active gfx90a router")
+    calls = {ast.unparse(n.func): n for n in ast.walk(methods[0]) if isinstance(n, ast.Call)}
+    if (not {"torch.argsort", "linear_k_groups", "moe_align_block_size"} <= calls.keys()
+            or not any(k.arg == "stable" and ast.unparse(k.value) == "True" for k in calls["torch.argsort"].keywords)
+            or any(c.endswith(".route") for c in calls)):
+        raise ValueError("Review stable gfx90a routing")
+
+
+def assemble(destination, mini_expert_warps=4, mini_projection="grouped", mini_linear=None,
              mini_decode_waves=None):
     if mini_expert_warps not in (2, 4):
         raise ValueError("Unsupported Mini launch")
@@ -232,69 +206,38 @@ def assemble(sources, destination, mini_expert_warps=4, mini_projection="grouped
     if (spec or mini_linear is not None) and mini_expert_warps != 2:
         raise ValueError("Experimental Mini projections require two expert warps")
     plan = linear_plan(mini_linear) if mini_linear is not None else None
-    with tempfile.TemporaryDirectory() as tmp:
-        # These files are distributed as diffs. Reconstruct only new AMD files
-        # in an empty scratch repository. Never operate on an upstream checkout.
-        subprocess.run(["git", "init", "-q"], cwd=tmp, check=True, timeout=15)
-        for path in sources:
-            subprocess.run(["git", "-c", "core.autocrlf=false", "apply", f"--include={AMD}/*", str(path)],
-                           cwd=tmp, check=True, timeout=30)
-        base = Path(tmp) / AMD
-        for file in sorted(base.rglob("*.py")):
-            if file == base / "quant_config.py":
-                continue
-            source = file.read_text(encoding="utf-8")
-            source = source.replace("from ..configs import ", "from vllm.models.inkling2.configs import ")
-            source = source.replace("from ..processing import ", "from vllm.models.inkling2.processing import ")
-            source = source.replace("from .quant_config import ", "from cdna2.quant import ")
-            source = source.replace("from vllm.models.inkling2.amd.ops.norm import ", "from .norm import ")
-            if file == base / "attention.py":
-                source = adapt_attention(source)
-            if file == base / "dspark.py":
-                source = adapt_dspark(source)
-            if mini_expert_warps == 2:
-                if file == base / "ops/cdna2.py":
-                    source = tune_mini_experts(source)
-                    if grouped:
-                        source = adapt_packed(source, spec, mini_decode_waves)
-                elif file == base / "__init__.py":
-                    source += "\nMINI_EXPERT_WARPS = 2\n"
-                    if spec:
-                        source += f"MINI_PROJECTION = {mini_projection!r}\n"
-                    if plan:
-                        source += f"MINI_LINEAR = {mini_linear!r}\n"
-                    if mini_decode_waves is not None:
-                        source += f"MINI_DECODE_WAVES = {mini_decode_waves}\n"
-                elif file == base / "moe.py" and spec and not grouped:
-                    source = adapt_single(source, spec)
-                if plan and file in (base / "ops/loop.py", base / "ops/linear.py"):
-                    loop = file == base / "ops/loop.py"
-                    selected = {k: v for k, v in plan.items() if bool(k[0]) == loop}
-                    if selected:
-                        source = adapt_linear(source, selected, loop)
-            if file == base / "model.py":
-                # vLLM now pads cumulative sequence buffers by default.
-                source = source.replace(
-                    "        from vllm.model_executor.models.qwen2_5_vl import (\n"
-                    "            _pad_cumulative_seqlens_buffer,\n        )\n\n", ""
-                ).replace('            padding_logics={"cu_seqlens": _pad_cumulative_seqlens_buffer},\n', "")
-            target = destination / file.relative_to(base)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            compile(source, str(target), "exec")
-            target.write_text(source, encoding="utf-8", newline="\n")
-        for required in ("loop.py", "model.py", "attention.py", "ops/cdna2.py", "dspark.py", "ops/dspark.py"):
-            if not (destination / required).is_file():
-                raise ValueError(f"Missing backend file {required}")
+    for name, source in check_tree(BACKEND, "stock").items():
+        if mini_expert_warps == 2:
+            if name == "ops/cdna2.py":
+                source = tune_mini_experts(source)
+                if grouped:
+                    source = adapt_packed(source, spec, mini_decode_waves)
+            elif name == "__init__.py":
+                source += "\nMINI_EXPERT_WARPS = 2\n"
+                if spec:
+                    source += f"MINI_PROJECTION = {mini_projection!r}\n"
+                if plan:
+                    source += f"MINI_LINEAR = {mini_linear!r}\n"
+                if mini_decode_waves is not None:
+                    source += f"MINI_DECODE_WAVES = {mini_decode_waves}\n"
+            elif name == "moe.py" and spec and not grouped:
+                source = adapt_single(source, spec)
+            if plan and name in ("ops/loop.py", "ops/linear.py"):
+                loop = name == "ops/loop.py"
+                selected = {k: v for k, v in plan.items() if bool(k[0]) == loop}
+                if selected:
+                    source = adapt_linear(source, selected, loop)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        compile(source, str(target), "exec")
+        target.write_text(source, encoding="utf-8", newline="\n")
 
 
 def inspect_site(site):
-    expected = {"__init__", "attention", "loop", "model", "moe", "sconv", "vision", "dspark"}
-    expected.update("ops/" + name for name in (
-        "__init__", "activation", "attention", "attn_res", "cdna2", "dspark", "linear", "loop", "moe",
-        "mxfp8", "norm", "sconv", "triton_bmm", "vision"))
+    expected = read(DATA / "backend.lock.json")["stock"]
     backend = site / "cdna2_inkling"
     actual = {p.relative_to(backend).as_posix() for p in backend.rglob("*") if p.is_file()}
-    if actual != {name + ".py" for name in expected}:
+    if actual != set(expected):
         raise ValueError("Unexpected AMD backend contents")
     for child in site.iterdir():
         if child.name not in ("cdna2", "cdna2_inkling") and not child.name.endswith(".dist-info"):
@@ -306,16 +249,18 @@ def inspect_site(site):
     return sorted(actual)
 
 
-def build(directory, source_dir, offline=False, mini_expert_warps=4, mini_projection="grouped", mini_linear=None,
+def build(directory, offline=False, mini_expert_warps=4, mini_projection="grouped", mini_linear=None,
           mini_decode_waves=None):
     directory.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         project = Path(tmp) / "project"
         project.mkdir()
         shutil.copy2(ROOT / "pyproject.toml", project)
+        for name in NOTICES:
+            shutil.copy2(VENDOR / name, project)
         shutil.copytree(ROOT / "cdna2", project / "cdna2",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        assemble(inputs(source_dir, offline), project / "cdna2_inkling", mini_expert_warps, mini_projection,
+        assemble(project / "cdna2_inkling", mini_expert_warps, mini_projection,
                  mini_linear, mini_decode_waves)
         if shutil.which("uv"):
             command = ["uv", "build", "--quiet", "--wheel", "--out-dir", tmp]
@@ -330,8 +275,19 @@ def build(directory, source_dir, offline=False, mini_expert_warps=4, mini_projec
         wheel, = Path(tmp).glob("*.whl")
         site = Path(tmp) / "site"
         with zipfile.ZipFile(wheel) as archive:
+            for name in NOTICES:
+                matches = [p for p in archive.namelist() if ".dist-info/" in p and p.endswith("/" + name)]
+                if len(matches) != 1 or archive.read(matches[0]) != (VENDOR / name).read_bytes():
+                    raise ValueError(f"Missing or changed backend notice: {name}")
             archive.extractall(site)
         backend_files = inspect_site(site)
+        backend = site / "cdna2_inkling"
+        check_router(*((backend / name).read_text(encoding="utf8") for name in ("model.py", "moe.py")))
+        if mini_expert_warps == 4:
+            check_tree(backend, "stock")
+        if (mini_decode_waves == 3 and mini_linear == read(ROOT / "scripts/mini-mi210-linear.json")
+                and mini_projection == "lut-32x128+lut-32x64"):
+            check_tree(backend, "measured")
         fingerprint = site_hash(site)
         # Never overwrite a plugin that may be in use by a running campaign.
         target = directory / "site"
@@ -354,15 +310,24 @@ def build(directory, source_dir, offline=False, mini_expert_warps=4, mini_projec
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("staging/plugin"))
-    parser.add_argument("--sources", type=Path, default=Path("staging/adapter-input"))
-    parser.add_argument("--offline", action="store_true", help="Use only cached sources and build tools")
+    parser.add_argument("--profile", choices=("stock", "graph-control", "measured"))
+    parser.add_argument("--offline", action="store_true", help="Use only locally available Python build tools")
     parser.add_argument("--mini-expert-warps", type=int, choices=(4, 2), default=4,
                         help="Build a separate experimental two-warp Mini backend with 2")
     parser.add_argument("--mini-projection", default="grouped", help="NVFP4+MXFP8 Mini projection kernels and tiles")
     parser.add_argument("--mini-linear-plan", type=Path, help="One-row BF16 plan as JSON launch tuples")
     parser.add_argument("--mini-decode-waves", type=int, choices=(3,), help="Single-token LUT waves per EU")
     args = parser.parse_args()
-    print(build(args.output.resolve(), args.sources.resolve(), args.offline, args.mini_expert_warps,
+    if args.profile:
+        if args.mini_linear_plan or args.mini_projection != "grouped" or args.mini_decode_waves or args.mini_expert_warps != 4:
+            parser.error("Use a named profile or explicit tuning")
+        if args.profile != "stock":
+            args.mini_expert_warps = 2
+        if args.profile == "measured":
+            args.mini_projection = "lut-32x128+lut-32x64"
+            args.mini_linear_plan = ROOT / "scripts/mini-mi210-linear.json"
+            args.mini_decode_waves = 3
+    print(build(args.output.resolve(), args.offline, args.mini_expert_warps,
                 args.mini_projection, read(args.mini_linear_plan) if args.mini_linear_plan else None,
                 args.mini_decode_waves))
 

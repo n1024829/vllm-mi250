@@ -1,0 +1,3 @@
+include scripts/mini-mi210-linear.json
+include vendor/LICENSE-2.0.txt vendor/NOTICE.txt vendor/upstream.json
+recursive-include vendor/cdna2_inkling *.py

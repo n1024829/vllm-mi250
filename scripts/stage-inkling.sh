@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run from a Linux staging machine. Stage source, hashed runtime wheels and the base image.
+# Optional legacy comparison only. Reuse a pinned checkout or take an explicit source.
 set -euo pipefail
-: "${1:?Usage: bash scripts/stage-inkling.sh /path/to/staging}"
+: "${1:?Usage: bash scripts/stage-inkling.sh /path/to/staging [legacy-repository]}"
 mkdir -p "$1/wheels" "$1/source"
 staging=$(realpath "$1")
 source "$(dirname "$0")/runtime.sh"
@@ -9,11 +9,11 @@ ref=$(lock_value inkling_revision)
 source_sha=$(lock_value source)
 base=$(lock_value legacy_base)
 mapfile -t wheels < <(lock_value legacy_wheels)
-if [[ ! -d "$staging/inkling/.git" ]]; then
-  git init "$staging/inkling"
-fi
 if [[ $(git -C "$staging/inkling" rev-parse HEAD 2>/dev/null || true) != "$ref" ]]; then
-  git -C "$staging/inkling" fetch --depth 1 "$(lock_value inkling_gitlab)" "$ref"
+  repo=${2:?Supply a local Git repository or explicit remote for the frozen legacy comparison}
+  if [[ -d "$repo" ]]; then repo=$(realpath "$repo"); fi
+  if [[ ! -d "$staging/inkling/.git" ]]; then git init "$staging/inkling"; fi
+  git -C "$staging/inkling" fetch --depth 1 -- "$repo" "$ref"
   git -C "$staging/inkling" checkout --detach "$ref"
 fi
 curl --fail --location --retry 1 --max-time 240 \

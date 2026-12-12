@@ -9,7 +9,7 @@ from .models import DATA, ROOT
 
 def runtime():
     lock = read(DATA / "runtime.lock.json")
-    if lock["schema_version"] != 2 or not re.fullmatch(r"\d+\.\d+\.\d+", lock["vllm"]):
+    if lock["schema_version"] != 3 or not re.fullmatch(r"\d+\.\d+\.\d+", lock["vllm"]):
         raise ValueError("Invalid runtime lock")
     for name in ("stock_image", "legacy_base"):
         if not re.fullmatch(r"docker.io/vllm/vllm@sha256:[0-9a-f]{64}", lock[name]):

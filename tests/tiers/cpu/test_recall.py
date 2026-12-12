@@ -1,8 +1,6 @@
-from pathlib import Path
-
 import pytest
 
-from cdna2 import recall, serve, stage
+from cdna2 import recall, serve
 from cdna2.io import rows
 
 
@@ -56,21 +54,3 @@ def test_context_probe_is_bounded_and_leaves_failure_intact(monkeypatch):
     assert result["diagnostic"] and result["verdict"] == "pass" and first["verdict"] == "failed"
     with pytest.raises(ValueError, match="remaining context"):
         recall.context_limit(first, 1966)
-
-
-def test_assembly_includes_vision_rounding_helper(tmp_path, monkeypatch):
-    def apply(command, cwd, **kwargs):
-        if "apply" in command:
-            root = Path(cwd) / stage.AMD
-            (root / "ops").mkdir(parents=True)
-            for name in ("loop.py", "model.py", "attention.py", "ops/cdna2.py",
-                         "ops/dspark.py", "dspark.py", "quant_config.py"):
-                (root / name).write_text("pass")
-
-    monkeypatch.setattr(stage.subprocess, "run", apply)
-    monkeypatch.setattr(stage, "adapt_attention", lambda text: text)
-    monkeypatch.setattr(stage, "adapt_dspark", lambda text: "adapted = True")
-    stage.assemble(["test.patch"], tmp_path)
-    assert (tmp_path / "ops/dspark.py").is_file()
-    assert (tmp_path / "dspark.py").read_text() == "adapted = True"
-    assert not (tmp_path / "quant_config.py").exists()
