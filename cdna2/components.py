@@ -1,6 +1,7 @@
 """GPU screening for canonical synthetic weight layouts."""
 import math
 import statistics
+from types import SimpleNamespace
 
 from .io import save, save_rows
 from .plugin import capability
@@ -73,6 +74,31 @@ def collective(torch, output):
     return {"verdict": "pass", "coverage": "two-rank BF16 all-reduce"}
 
 
+def dynamic_tap_check(torch, batch_rows, seed):
+    """Compare Mini's 96 per-token tap coefficients at its 2304-wide input."""
+    from cdna2_inkling.sconv import Inkling2ShortConv
+
+    def tensor(rows, seed):
+        generator = torch.Generator(device="cpu").manual_seed(seed)
+        return torch.randn(rows, 2304, generator=generator, device="cpu").bfloat16().cuda()
+
+    conv = SimpleNamespace(dynamic=True, weight_proj=tensor(96, seed))
+    prefix = tensor(65, seed + 1)
+    x = torch.cat([prefix, tensor(batch_rows - 65, seed + 2)])
+    solo = Inkling2ShortConv.dynamic_taps(conv, prefix)
+    batch = Inkling2ShortConv.dynamic_taps(conv, x)
+    if (solo.shape != (65, 96) or batch.shape != (batch_rows, 96)
+            or batch.dtype != torch.bfloat16 or solo.dtype != torch.bfloat16):
+        raise ValueError("Unexpected dynamic tap projection shape or dtype")
+    mismatches = (solo.view(torch.int16) != batch[:65].view(torch.int16)).sum().item()
+    finite = torch.isfinite(batch).all().item() and torch.isfinite(solo).all().item()
+    conv.dynamic = False
+    static_noop = Inkling2ShortConv.dynamic_taps(conv, x[:65]) is None
+    return {"stage": "attention_batch", "case": "dynamic_taps", "geometry": [65, batch_rows],
+            "mismatched_bf16_values": mismatches, "static_noop": static_noop, "finite": finite,
+            "verdict": "pass" if mismatches == 0 and static_noop and finite else "failed"}
+
+
 def attention_batch_checks(torch):
     """Run the two 0018 kernels at the actual 65-row and 130-row shapes on gfx90a."""
     from cdna2_inkling.ops.attn_res import attn_res
@@ -139,9 +165,10 @@ def plugin_smoke(torch, output):
                      "observed": observed, "tolerance": 0, "reference_id": "scalar-rne-v1",
                      "verdict": "pass" if observed == expected else "failed"})
     rows.extend(attention_batch_checks(torch))
+    rows.extend(dynamic_tap_check(torch, size, seed) for size, seed in ((512, 20261214), (130, 20261215)))
     save_rows(output / "accuracy.jsonl", rows)
     return {"verdict": "pass" if all(row["verdict"] == "pass" for row in rows) else "failed",
-            "coverage": "NVFP4/MXFP8 projections, activation rounding and 65/130-row attention"}
+            "coverage": "NVFP4/MXFP8 projections, activation rounding, attention and dynamic convolution taps"}
 
 
 def build_matrix(torch, n, k, fmt, row_group):

@@ -112,8 +112,8 @@ def forced_logprobs(value):
     return scores
 
 
-def greedy_batch(prompts):
-    result = call("/v1/completions", {"model": MODEL, "prompt": prompts, "max_tokens": GREEDY_TOKENS,
+def greedy_batch(prompts, *, max_tokens=GREEDY_TOKENS):
+    result = call("/v1/completions", {"model": MODEL, "prompt": prompts, "max_tokens": max_tokens,
                                       "temperature": 0, "seed": 7, "ignore_eos": True, "stream": False,
                                       "return_token_ids": True, "add_special_tokens": False, "logprobs": 1})
     choices = sorted(result["choices"], key=lambda choice: choice["index"])
@@ -122,7 +122,7 @@ def greedy_batch(prompts):
         ids = choice["token_ids"]
         scores = choice["logprobs"]["token_logprobs"]
         if (choice["index"] != index or choice["prompt_token_ids"] != prompt
-                or choice["finish_reason"] != "length" or len(ids) != GREEDY_TOKENS
+                or choice["finish_reason"] != "length" or len(ids) != max_tokens
                 or any(type(token) is not int or token < 0 for token in ids)
                 or len(scores) != len(ids) or any(type(s) not in (int, float) or not math.isfinite(s)
                                                    or s > 0 for s in scores)):

@@ -101,6 +101,20 @@ class TestMini(PrefixControls):
                                     geometries=[(65, 65), (65, 1025), (1025, 65)], repetitions=1):
             assert row["verdict"] == "pass", row
 
+    def test_chunked_prefill_single_vs_batch(self, server):
+        # Upstream ARM D prompt IDs and order. Compare the selected token
+        # and its score over HTTP on the cache-off plugin serving path.
+        sizes = (32, 510, 513, 630, 1023, 1024, 1025)
+        prompts = [[151 + i, 181 + i] * size + [200 + i] for i, size in enumerate(sizes)]
+        singles = [serve.greedy_batch([prompt], max_tokens=1)[0] for prompt in prompts]
+        batch = serve.greedy_batch(prompts, max_tokens=1)
+        rows = [isolation.compare_continuations(f"chunked-{len(prompt)}", solo, batched)
+                for prompt, solo, batched in zip(prompts, singles, batch, strict=True)]
+        save(server[0] / "chunked-prefill.json", rows)
+        assert all(row["verdict"] == "pass" for row in rows), [
+            (row["case"], row["position"], row["max_difference"]) for row in rows if row["verdict"] != "pass"
+        ]
+
     def test_checkpoint_tokenizer_payload_framing(self, checkpoint):
         from transformers import AutoTokenizer
         from vllm.renderers.inkling import _HfBackedTmlTokenizer

@@ -120,7 +120,8 @@ class PluginTests(unittest.TestCase):
         lock = runtime()
         self.assertEqual(lock["inkling_revision"], "db9e2b9628f90a33655f3102c94108b59c0348cc")
         self.assertTrue(lock["inkling_tag"].endswith(":v0.34.0-inkling.16"))
-        patch_name = "0018-inkling2-m-independent-attention.patch"
+        self.assertIn("0018-inkling2-m-independent-attention.patch", lock["backend_sources"])
+        patch_name = "0019-inkling2-m-independent-dynamic-taps.patch"
         self.assertIn(patch_name, lock["backend_sources"])
         self.assertNotEqual(lock["backend_revision"], lock["inkling_revision"])
         with tempfile.TemporaryDirectory() as tmp:

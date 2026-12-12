@@ -1,6 +1,6 @@
 # MI210 readiness and first run
 
-**CPU preparation is ready to reproduce. Linux image staging and MI210 execution are unverified. Production serving remains blocked.** No hardware was rented, no image or complete checkpoint was downloaded.
+**The Linux plugin is built for the first MI210 experiment. Deployment still needs target-host verification.** The local checks cover the wheel, pinned vLLM source and CPU campaign. The Docker image, complete Mini checkpoint and ROCm serving path still need verification on the rental. Production serving remains unqualified.
 
 ## What the preparation produced
 
@@ -93,12 +93,21 @@ Compare `wheel_sha256` and `site_hash` in both build manifests. Keep the wheel, 
 
 | Local build | Wheel SHA-256 |
 |---|---|
-| Ubuntu WSL, setuptools 78.1.1, `staging/inkling-0018-linux/` | `3fb6e9296f7475885e8738e54ab90d67a2ca5168051f1adb15f0a7bfdeabc48e` |
-| Windows, setuptools 84.2.1, `staging/inkling-0018-windows/` | `f788100df71277c6376afa8262d52dd92223c55833a872c8a3ef7851d6d42902` |
+| Ubuntu WSL, setuptools 78.1.1, `staging/inkling-0019-linux/` | `cfa3e3037ef349343648626acabab271dc80ae0979d94adbeb5acfd7406cb9d9` |
+| Windows, setuptools 84.2.1, `staging/inkling-0019-windows/` | `cde2c50f240155b9ed2beefa1283ad5b6bbf69b16ad916fe0305102f34df630d` |
 
-The two recorded hashes above predate the addition of 0010. Rebuild from the current lock for the Linux handoff. Set `plugin_directory` to the new absolute `site` path on the target host. Each build has its own `build.json` manifest.
+Copy the complete Linux build directory for the rental. Set `plugin_directory` to its absolute `site` path on that host. The manifest binds the site and wheel to the current runtime lock.
 
-The plugin reconstructs the base AMD files (0002), gfx90a code (0003), Mini loop (0004), target capture-ID validation (0010), FP32 division rounding (0016) and batch-independent attention (0018) from `backend_revision`. The legacy build and its diagnostics use the separate `inkling_revision` for `.16`. See the [runtime lock](cdna2/data/runtime.lock.json).
+For the prepared 0019 handoff, run the following from the extracted project on the rental, with the stock image and Mini snapshot already staged. Both commands must exit successfully before starting Mini. Supply the allocated ROCr index and the actual snapshot path.
+
+~~~sh
+ROCR_VISIBLE_DEVICES=0 bash scripts/smoke-stock.sh staging/inkling-0019-linux/site --gfx90a
+python3 -m cdna2 doctor --checkpoint /absolute/path/to/staged-mini --verify-sha
+~~~
+
+The plugin reconstructs the base AMD files (0002), gfx90a code (0003), Mini loop (0004), target capture-ID validation (0010), FP32 division rounding (0016), batch-independent attention (0018) and dynamic convolution taps (0019). The separate `.16` pin preserves the original comparison image. [Runtime lock](cdna2/data/runtime.lock.json)
+
+**Speculative decoding.** Upstream reports that DFlash2 served on `.11`. Before the embedding fix its acceptance was 0%. With the fix a single seven-token draft matched the greedy continuation. Sustained acceptance and matched decode speed on gfx90a are still unreported. The pinned stock 0.35.0 DFlash loader shares the target embedding table without the learned embedding norm used by that fix. Keep speculation off for the first rental. A later DFlash2 comparison needs the verified draft path, accepted and proposed token counts, verification steps, greedy parity, and matched spec-on/off decode and prefill timings. [Upstream serving status](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/docs/plan/TASKS.md) · [Probe and qualification gates](https://gitlab.com/mobotthebot/vllm-gfx90a-dockerfiles/-/blob/1977034556e71d16fbaa3d9d849c908f9ac7f185/vllm_0.34.0_inkling/tests/qualification/2026-12-03-r20-dflash2-probe.md)
 
 ### Linux staging gate
 

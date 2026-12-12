@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""M-independence gates for the inkling2 amd serving path (`0018`).
+"""M-independence gates for the inkling2 amd serving path (`0018` and `0019`).
 
 The R10 batch-isolation poison was convicted 2026-12-11: the same
 request's outputs depended on its batch neighbours because two compute
@@ -52,12 +52,14 @@ ARM D attributes them on hardware after `0018` lands.
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 import pytest
 import torch
 import cdna2_inkling
 
+from cdna2.components import dynamic_tap_check
 from cdna2_inkling.ops.attn_res import attn_res
 from vllm.platforms import current_platform
 
@@ -220,3 +222,17 @@ def test_attn_res_dispatch_has_no_size_switch():
         "attn_res still switches kernels on batch composition"
     )
     assert "_attn_res_row_kernel[grid]" in src
+
+
+@pytest.mark.parametrize("batch_rows,seed", [(512, 20261214), (130, 20261215)])
+def test_dynamic_taps_rows_m_independent(batch_rows, seed):
+    result = dynamic_tap_check(torch, batch_rows, seed)
+    assert result["verdict"] == "pass", result
+
+
+def test_dynamic_taps_routes_k_group():
+    from cdna2_inkling.sconv import Inkling2ShortConv
+
+    source = inspect.getsource(Inkling2ShortConv.dynamic_taps)
+    assert "return linear_k_groups(x.contiguous(), self.weight_proj, x.dtype)" in source
+    assert "nn.functional.linear" not in source and "self.weight_proj.shape" not in source
