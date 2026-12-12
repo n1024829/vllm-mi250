@@ -42,18 +42,16 @@ This module pins the contract where it is cheapest to break:
    k-group order IS the tree's canonical linear), a gross-breakage
    guard.
 
-Inputs are CPU-seeded; only the kernels need the GPU. The known
-same-class sites this gate does NOT cover are recorded with the
-census in the 2026-12-11 decomposition record: the lm_head/logits
-matmul over the batch's concatenated rows, the decode split-kv
-`num_splits` heuristic, and the fused-routing switch at 16 tokens -
-ARM D attributes them on hardware after `0018` lands.
+The output-head test uses the stock Mini FP32 output with BF16 inputs
+at the R26 geometries. Decode split-kv, fused routing and multi-chunk
+prefill still require separate attribution.
 """
 
 from __future__ import annotations
 
 import inspect
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -236,3 +234,23 @@ def test_dynamic_taps_routes_k_group():
     source = inspect.getsource(Inkling2ShortConv.dynamic_taps)
     assert "return linear_k_groups(x.contiguous(), self.weight_proj, x.dtype)" in source
     assert "nn.functional.linear" not in source and "self.weight_proj.shape" not in source
+
+
+@pytest.mark.parametrize("rows", [130, 512])
+def test_stock_mini_fp32_head_rows_m_independent(rows):
+    from vllm.model_executor.layers.logits_processor import LogitsProcessor
+    from vllm.model_executor.layers.vocab_parallel_embedding import UnquantizedEmbeddingMethod
+
+    # Upstream's 8192-column stand-in for the vocabulary shard. Invoke the
+    # installed head with the output dtype selected by the stock Inkling config.
+    processor = LogitsProcessor.__new__(LogitsProcessor)
+    processor.head_dtype = torch.float32
+    head = SimpleNamespace(weight=_seeded(8192, 2304, 6121), quant_method=UnquantizedEmbeddingMethod())
+    x = _seeded(rows, 2304, 6122)
+    solo = processor._apply_head(head, x[:65], None)
+    batch = processor._apply_head(head, x, None)
+    assert solo.shape == (65, 8192) and batch.shape == (rows, 8192)
+    assert solo.dtype == batch.dtype == torch.float32
+    assert torch.isfinite(solo).all() and torch.isfinite(batch).all()
+    mismatch = (solo.view(torch.int32) != batch[:65].view(torch.int32)).sum().item()
+    assert mismatch == 0, f"M=65 vs {rows}: {mismatch} logits differ, max delta {(solo - batch[:65]).abs().max().item()}"

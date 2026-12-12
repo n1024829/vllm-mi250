@@ -286,6 +286,7 @@ def test_tiny_looped_model_owns_every_pass_cache(
 
     def inspect(model):
         layers = model.model.layers
+        assert model.logits_processor.head_dtype == torch.float32
         kv = sum(1 + len(layer.attn.pass_caches) for layer in layers)
         conv = sum(len(layer.conv_states) for layer in layers)
         prefixes = [state.prefix for layer in layers for state in layer.conv_states]
