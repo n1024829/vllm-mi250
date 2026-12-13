@@ -63,7 +63,7 @@ The frozen image also ships upstream tests outside its T0–T3 gates. Run `bash 
 
 ### Mini parity and DSpark
 
-For the next MI210 run use the [short DSpark plan](prompts/mi210-diagnostics.md#short-dspark-plan). It adds five original controls and a separate thinking-budget sweep to the front of the qualified sequence. All original limits apply. The sweep cannot unlock speculation.
+Use the [23-job budget plan](prompts/mi210-diagnostics.md#budget-diagnostics-alongside-other-tests) to collect the thinking sweep early and continue independent device checks if a response fails. The [18-job short plan](prompts/mi210-diagnostics.md#short-dspark-plan) stops after a failed response gate. Both require the five unchanged controls. The nine diagnostic responses cannot unlock speculation.
 
 Use the [next MI210 prompt](prompts/mi210-next.md) and [offline build instructions](prompts/mi210-parity.md). Work from a clean export of the chosen commit. The following commands inspect the plan and exercise the controller on synthetic streams without a device or checkpoint. Set `PYTHONPATH` to the checkout root and use a new rehearsal directory.
 

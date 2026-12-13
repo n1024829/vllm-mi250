@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import control as c
+import diagnostics
 import gates as g
 import reasoning
 from exporter import pack, verify
@@ -230,6 +231,20 @@ for name, job in list(short.items())[3:]:
     status["reasoning"]["state"] = "failed"
     assert c.disposition(job, status, 0, 99000, 90) == "blocked"
 
+# The extended plan exports the same budget probe early, while independent
+# component and model checks remain eligible even if the originals fail.
+extended = diagnostics.profile(reasoning.BASE, short["reasoning"], True)
+assert extended["reasoning"]["argv"] == short["reasoning"]["argv"]
+decisions = {}
+for name, job in extended.items():
+    outcome = c.disposition(job, decisions, 0, 99000, 90)
+    if outcome == "ready":
+        outcome = "failed" if name == "reasoning" else "pass"
+    decisions[name] = dict(state=outcome)
+assert len(decisions) == 23 and decisions["reasoning"]["state"] == "failed"
+assert {n for n, v in decisions.items() if v["state"] == "blocked"} == set(c.DRAFT)
+assert sum(v["state"] == "pass" for v in decisions.values()) == 19
+
 
 def xml(name, cases):
     suite = ET.Element("testsuite", tests=str(len(cases)), skipped="0", errors="0", failures="0")
@@ -384,6 +399,7 @@ summary = dict(
     docker_cleanup="label and exact ownership mocked",
     failures_block_graph=16,
     short_reasoning_blocks_remaining=len(short) - 3,
+    extended_reasoning_blocks=sorted(c.DRAFT),
     transfer_cap_checked=True,
     stale_watchdog_aborted=True,
     registration_checked=True,

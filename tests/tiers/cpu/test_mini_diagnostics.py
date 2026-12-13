@@ -10,18 +10,28 @@ from inkling_helpers import mini_probe as probe
 from scripts.mi210 import diagnostics as diag
 
 
-def test_independent_diagnostics():
+@pytest.mark.parametrize("budgets", [False, True])
+def test_independent_diagnostics(budgets):
     root = Path(__file__).parents[3]
     original = runpy.run_path(str(root / "scripts/parity-handoff.py"))["plan"](root)
     base = {j["name"]: j for j in original}
     initial = deepcopy(base)
-    reason = dict(name="reasoning", argv=["probe", "--scores"], needs=["register"])
+    reason = dict(name="reasoning", argv=["probe", "--thinking-budgets" if budgets else "--scores"],
+                  needs=["register"])
     jobs = diag.profile(base, reason, True)
-    short = diag.profile(base, reason, False)
     assert base == initial and "--cutoffs" not in reason["argv"]
-    assert len(jobs) == 23 and len(short) == 11
-    assert "--cutoffs" in jobs["reasoning"]["argv"]
-    assert not set(short).intersection({"smoke", "eager", "graph"})
+    assert len(jobs) == 23 and jobs["reasoning"]["needs"] == ["gpu"]
+    if budgets:
+        assert jobs["reasoning"]["argv"] == ["probe", "--thinking-budgets"]
+        with pytest.raises(ValueError):
+            diag.profile(base, reason, False)
+        for flag in ("--cutoffs", "--scores", "--arm"):
+            with pytest.raises(ValueError):
+                diag.profile(base, dict(reason, argv=[*reason["argv"], flag]), True)
+    else:
+        assert jobs["reasoning"]["argv"] == ["probe", "--scores", "--cutoffs"]
+        short = diag.profile(base, reason, False)
+        assert len(short) == 11 and not set(short).intersection({"smoke", "eager", "graph"})
     assert jobs["smoke"]["needs"] == base["smoke"]["needs"] + ["reasoning"]
     assert all(jobs[k] == v for k, v in base.items() if k != "smoke")
 

@@ -19,7 +19,13 @@ def profile(base, reasoning, full):
     if type(full) is not bool:
         raise ValueError("Expected a boolean full setting")
     jobs = {k: base[k] for k in ("runtime_cpu", "register", "gpu")}
-    jobs["reasoning"] = dict(reasoning, needs=["gpu"], argv=[*reasoning["argv"], "--cutoffs"])
+    argv = list(reasoning["argv"])
+    if "--thinking-budgets" in argv:
+        if not full or any(flag in argv for flag in ("--cutoffs", "--scores", "--arm")):
+            raise ValueError("Use the short reasoning probe alone in the full budget plan")
+    else:
+        argv.append("--cutoffs")
+    jobs["reasoning"] = dict(reasoning, needs=["gpu"], argv=argv)
     jobs["witness"] = base["witness"]
     for name, arm in PROBES.items():
         jobs[name] = dict(name=name, profile=arm, seconds=600,
@@ -92,7 +98,11 @@ def install(r, jobs, paths, identities):
     from scripts.fusion_bench import match_probes, validate_probe
 
     c, g, probe = r.c, r.g, r.probe
-    r.install(list(probe.ARMS), True, False)
+    budgets = "--thinking-budgets" in jobs["reasoning"]["argv"]
+    if budgets:
+        r.install(**r.SHORT)
+    else:
+        r.install(list(probe.ARMS), True, False)
     check_original, environment = c.check, c.environment
     c.JOBS = jobs
     # Only digest and numerical fields. Never export raw responses or model inputs.
@@ -118,7 +128,7 @@ def install(r, jobs, paths, identities):
         return values
 
     def checked(name, base, newdirs, log):
-        if name == "reasoning":
+        if name == "reasoning" and not budgets:
             directory = base / probe.DIRECTORY
             receipt = read(directory / "receipt.json")
             expected = []
@@ -170,16 +180,20 @@ def main():
     root = Path(folder).resolve(strict=True)
     paths, identities = sites(root, r.g.S / "staging/mini-parity/site")
     if action == "plan":
-        full = {"component": False, "full": True}[sys.argv[3]]
+        full = {"component": False, "full": True, "budgets": True}[sys.argv[3]]
+        budgets = sys.argv[3] == "budgets"
     else:
         run = Path(sys.argv[3]).resolve(strict=True)
         cfg = r.c.protect(run)
         full = cfg["diagnostic_full"]
-    reason = r.profile(list(r.probe.ARMS), True, False)["reasoning"]
+        budgets = cfg.get("diagnostic_budgets", False)
+        r.g.need(type(budgets) is bool, "invalid diagnostic_budgets")
+    reason = (r.profile(**r.SHORT) if budgets else r.profile(list(r.probe.ARMS), True, False))["reasoning"]
     jobs = profile(r.BASE, reason, full)
     selection = dict(sites=identities, jobs=list(jobs.values()), plan_sha256=r.g.PLAN_SHA)
     if action == "plan":
         print(json.dumps(dict(execution_authorized=False, diagnostic_full=full,
+                              **({"diagnostic_budgets": True} if budgets else {}),
                               diagnostic_plan=digest(selection), **selection), indent=2))
         return
     r.g.need(cfg["diagnostic_plan"] == digest(selection), "diagnostic plan drift")

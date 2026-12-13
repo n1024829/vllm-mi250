@@ -34,6 +34,9 @@ SCRIPTS = (
     "dspark_interpret.py",
     "dspark-rehearse.py",
     # The bundled CPU tests import these experiments. No extra jobs enter plan().
+    "cpu_responses.py",
+    "cpu_dspark.py",
+    "dspark_skip.py",
     "dspark_cost.py",
     "dspark_device.py",
     "dspark_fake.py",

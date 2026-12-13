@@ -1,8 +1,26 @@
 # Mini diagnostics and same-session retesting on one MI210
 
-Use the [short DSpark plan](#short-dspark-plan) next. The broader 23-job plan below is available separately for expert experiments. Submit one GPU job at a time to preserve isolation. End the session when useful device work and immediate retests are complete, or when the shutdown window requires it.
+For a session that includes other GPU work, use [the budget diagnostics](#budget-diagnostics-alongside-other-tests). For a quick decision on DSpark alone, use the [short plan](#short-dspark-plan). Submit one GPU job at a time to preserve isolation. End the session when useful work and immediate retests are complete, or when the shutdown window requires it.
 
 The prior parity run removed the score errors on the 16-token check and passed isolation, named tool choice and the original low-effort recall case. Two different requests hit their limits in both modes. Screening case 5 with effort none produced the desired JSON without closing the frame at 256 tokens. Tool choice none used all 128 tokens without reaching visible text. Neither result qualifies.
+
+## Budget diagnostics alongside other tests
+
+The `budgets` plan runs 23 jobs. It replaces the older full plan's cutoff and marker-score probe with the [five original controls and nine thinking allowances](#short-dspark-plan). Runtime checks, registration and GPU smoke come first. Review the redacted `reasoning.zip` on CPU while the supervisor continues independent expert, projection, architecture, trace, chunk and model checks on the GPU. If the originals fail, the supervisor records that failure and blocks DSpark smoke, eager and graph. Other failures can block their own dependants. The final queue reports incomplete qualification even if every independent test passes.
+
+Use both verified archives and the [diagnostic supervisor](#prepare-the-build). From the clean extraction, generate the plan below instead of `full`. Compare it with the reviewed local copy. Bind **all three** fields `diagnostic_full`, `diagnostic_budgets` and `diagnostic_plan` in the fresh private limits before hashing. Keep the same authorisation, watchdog, transfer and shutdown requirements. Start no second queue.
+
+```bash
+PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 python3 scripts/mi210/diagnostics.py plan "$b/checked" budgets > "$b/budgets.json"
+```
+
+After verifying the exported ZIP and checksums, select the redacted `receipt.json` containing the five originals and `budgets`. With `receipt` set to that file, run the following locally from the same revision.
+
+```bash
+PYTHONPATH=.:tests PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.cpu_responses --reasoning "$receipt" --markdown
+```
+
+Start with 192 thinking tokens for JSON and 64 for no-tool. Check whether the unchanged prefix reaches END at generated offsets 194 and 66 respectively, then inspect reopening, content, calls and natural stopping. These are hypotheses from historical traces. A successful variant cannot repair a failed control. Stage any fix separately and retest on a fresh, verified build after the current queue ends. Keep the benchmark and its evidence immutable.
 
 ## Short DSpark plan
 
