@@ -267,7 +267,13 @@ def apply_mini_parity(backend):
 
 
 def build(directory, offline=False, mini_expert_warps=4, mini_projection="grouped", mini_linear=None,
-          mini_decode_waves=None, *, mini_parity=False):
+          mini_decode_waves=None, *, mini_parity=False, mini_fusion=None):
+    if mini_fusion is not None:
+        from . import fusion
+        if not mini_parity or mini_fusion not in fusion.VARIANTS:
+            raise ValueError("Mini fusion requires the mini-parity profile and one candidate")
+        if directory.exists() and any(directory.iterdir()):
+            raise ValueError("Stage experimental builds in a fresh directory")
     directory.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         project = Path(tmp) / "project"
@@ -281,6 +287,8 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
                  mini_linear, mini_decode_waves)
         if mini_parity:
             apply_mini_parity(project / "cdna2_inkling")
+        if mini_fusion:
+            expected = fusion.install(project / "cdna2_inkling", mini_fusion)
         if shutil.which("uv"):
             command = ["uv", "build", "--quiet", "--wheel", "--out-dir", tmp]
             if offline:
@@ -306,7 +314,10 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
             check_tree(backend, "stock")
         if (mini_decode_waves == 3 and mini_linear == read(ROOT / "scripts/mini-mi210-linear.json")
                 and mini_projection == "lut-32x128+lut-32x64"):
-            check_tree(backend, "mini-parity" if mini_parity else "measured")
+            if mini_fusion:
+                fusion.check_sources(site, expected)
+            else:
+                check_tree(backend, "mini-parity" if mini_parity else "measured")
         fingerprint = site_hash(site)
         # Never overwrite a plugin that may be in use by a running campaign.
         target = directory / "site"
@@ -319,6 +330,7 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
         save(directory / "build.json", {"runtime": runtime(), "site_hash": fingerprint,
                                         **({"diagnostic": "mini-parity",
                                             "patch_sha256": sha(DATA / "mini-parity.patch")} if mini_parity else {}),
+                                        **({"fusion": fusion.manifest(mini_fusion, expected)} if mini_fusion else {}),
                                         "backend_files": backend_files,
                                         "mini_expert_warps": mini_expert_warps,
                                         "mini_projection": mini_projection,
@@ -338,7 +350,12 @@ def main():
     parser.add_argument("--mini-projection", default="grouped", help="NVFP4+MXFP8 Mini projection kernels and tiles")
     parser.add_argument("--mini-linear-plan", type=Path, help="One-row BF16 plan as JSON launch tuples")
     parser.add_argument("--mini-decode-waves", type=int, choices=(3,), help="Single-token LUT waves per EU")
+    from .fusion import VARIANTS
+    parser.add_argument("--mini-fusion", choices=VARIANTS, action="append",
+                        help="One experimental mini-parity change (A, activation only, or B)")
     args = parser.parse_args()
+    if args.mini_fusion and (args.profile != "mini-parity" or len(args.mini_fusion) != 1):
+        parser.error("Use one --mini-fusion with --profile mini-parity")
     if args.profile:
         if args.mini_linear_plan or args.mini_projection != "grouped" or args.mini_decode_waves or args.mini_expert_warps != 4:
             parser.error("Use a named profile or explicit tuning")
@@ -352,7 +369,8 @@ def main():
             args.mini_decode_waves = 3
     print(build(args.output.resolve(), args.offline, args.mini_expert_warps,
                 args.mini_projection, read(args.mini_linear_plan) if args.mini_linear_plan else None,
-                args.mini_decode_waves, mini_parity=args.profile == "mini-parity"))
+                args.mini_decode_waves, mini_parity=args.profile == "mini-parity",
+                mini_fusion=args.mini_fusion[0] if args.mini_fusion else None))
 
 
 if __name__ == "__main__":

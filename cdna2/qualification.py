@@ -64,7 +64,7 @@ def performance(comparison, peaks):
             and all(not x["application_failures"] for x in comparison["runs"].values()))
 
 
-def review(bundle):
+def review(bundle, *, fusion_pair=None):
     missing = []
 
     def require(label, check):
@@ -166,7 +166,7 @@ def review(bundle):
         require(arm+" peak memory", peak)
     require("matched settings, starts, replay, parity, gain, CI, TTFT and memory", lambda:
             performance(bench.compare(Path(bundle["control"]["run"]), Path(bundle["candidate"]["run"]),
-                                      measured_profile=True), peaks))
+                                      measured_profile=fusion_pair is None, fusion_pair=fusion_pair), peaks))
     return dict(missing=missing, recommendation="retain defaults" if missing else "eligible for owner review")
 
 

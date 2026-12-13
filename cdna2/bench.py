@@ -206,7 +206,7 @@ def run(directory, checkpoint, mode, full, engine=None, *, serial_only=False):
                                          metrics=metrics, fresh_starts=2))
 
 
-def compare(baseline, candidate, *, measured_profile=False):
+def compare(baseline, candidate, *, measured_profile=False, fusion_pair=None):
     old, new = (read(p / "config.json") for p in (baseline, candidate))
     # The original diagnostic archives predate the optional launch size.
     old_warps, new_warps = (c.pop("mini_expert_warps", 4) for c in (old, new))
@@ -222,6 +222,13 @@ def compare(baseline, candidate, *, measured_profile=False):
     profile_change = (measured_profile and build_test and old_warps == 2
                       and paths == ["grouped", "lut-32x128+lut-32x64"] and waves == [None, 3]
                       and linear == [None, read(Path(__file__).resolve().parents[1] / "scripts/mini-mi210-linear.json")])
+    if fusion_pair is not None:
+        arm, identities = fusion_pair
+        if (measured_profile or arm not in ("A", "B") or hashes != identities or changes
+                or not build_test or old_warps != 2 or paths[0] != "lut-32x128+lut-32x64"
+                or waves[0] != 3 or linear[0] != read(Path(__file__).resolve().parents[1] / "scripts/mini-mi210-linear.json")):
+            raise ValueError("Expected verified Mini fusion pair with unchanged tuning")
+        changes["mini_fusion"] = ["control", arm]
     if measured_profile and not profile_change:
         raise ValueError("Expected A and E settings")
     if (dict(old, mode=new["mode"]) != new or old_warps not in (2, 4) or new_warps not in (2, 4)

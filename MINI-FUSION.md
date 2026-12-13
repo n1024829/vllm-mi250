@@ -1,0 +1,66 @@
+# Mini TP1 fusion experiment
+
+Use a separate checkout at the reviewed revision, cached build tools and fresh directories. Keep the publisher checkpoint, vendor tree, runtime and backend locks unchanged. These are diagnostic builds. No hardware work is authorised here.
+
+## Offline reproduction
+
+Run from the checkout root. The controller needs Python, pytest and jsonschema. Set `UV_OFFLINE=1` with a private copy of a populated uv cache. Use an exact local vLLM 0.35.0 source tree for `VLLM_SOURCE`. The separate `TORCH_CPU` interpreter needs CPU PyTorch and NumPy. The Linux `TRITON_CPU` environment needs Triton 3.9.0 and NumPy. Use absolute interpreter paths. This also works across Windows and WSL by sharing the same files and translating paths.
+
+```bash
+set -euo pipefail
+export PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 UV_OFFLINE=1
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=2 OMP_NUM_THREADS=2
+b=staging/mini-fusion
+r=runs/mini-fusion-cpu-repro
+mkdir -p runs
+mkdir "$r"
+export TRITON_CACHE_DIR="$PWD/$r/cache"
+for name in stock graph-control measured mini-parity; do
+    dest=$name
+    if [[ $name == mini-parity ]]; then dest=control; fi
+    python -m cdna2.stage --offline --profile "$name" --output "$b/$dest"
+done
+for name in A activation B; do
+    python -m cdna2.stage --offline --profile mini-parity --mini-fusion "$name" --output "$b/$name"
+done
+for name in stock graph-control measured control A activation B; do
+    python -m cdna2.compat "$VLLM_SOURCE" --site "$b/$name/site"
+done
+MINI_FUSION_BUILDS="$b" python -m pytest --tier cpu -q
+python scripts/fusion_cost.py "$ORIGINAL_RUNS" "$r/cost.json"
+"$TORCH_CPU" scripts/fusion_torch.py "$r/torch.json"
+TRITON_INTERPRET=1 "$TRITON_CPU" scripts/fusion_interpret.py "$b" "$r/interpreter.json" "$r/torch.json"
+"$TRITON_CPU" scripts/fusion_compile.py "$b" "$r/gfx90a"
+python scripts/fusion_dry.py "$b" "$r/rehearsal"
+```
+
+Repeat the builds in an empty `git archive HEAD` extraction with the same toolchain and compare build manifests, wheels and site hashes. Keep outputs and caches outside Git. Run the existing runtime CPU tier in the pinned offline image when available.
+
+A precomputes the two FP32 factors for every raw BF16 word with PyTorch on the worker device. One shared 512 KiB table avoids relying on matching transcendental libraries. The fused kernel multiplies in order, rounds to BF16 and uses the locked quantiser body. `activation` writes that BF16 intermediate and retains normal W2 quantisation. B uses four FP32 partial sums, pairing slots 0/4 through 3/7 in the observed reduction order. The original padding mask follows the cast. Unsupported requests use the original path. Select only one variant. Roll back by restarting on the verified control site with a separate cache.
+
+The interpreter emulates BF16 conversions and the signed one-hot dot. It checks the first 32 grouped W2 columns on 16 routed rows per format, with a full-width synthetic signed projection for the other tests. The compiler checks wave64 ELF and saves IR, assembly, metadata counts and hashes. Neither establishes device arithmetic, replay, speed or HBM use. Dry runs are synthetic and have no serving path.
+
+## Future authorised device session only
+
+Use the [existing protected-host preflight](REVIEW-RUNBOOK.md#host-preflight), offline pinned ROCm 10.1 image, one idle MI210, verified Mini weights and [calibrated independent scores](REVIEW-RUNBOOK.md#independent-reference). Complete ordinary Mini parity and investigate any open accuracy failures first. Preserve the other campaign and use a separate supervised session with fresh authorisation, deadline and shutdown protection. Never reuse its queue. The commands below run one local job at a time. Inspect each exit and the evidence before admitting the next job. Stop the affected comparison on failure, skip or missing proof.
+
+Set absolute paths for `FUSION_BUILDS` (the verified builds above), `FUSION_RESULTS`, `FUSION_CACHE`, `INKLING2_MINI_CHECKPOINT`, `CDNA2_REFERENCE_SCORES` and its `CDNA2_REFERENCE_SHA256` value. Make the cache and results roots private and fresh. Set `CDNA2_TEST_WHEELS` if the offline image needs test packages. Run once with `p=A` and independently with `p=B`, including new controls. The jobs invoke the existing test tiers, probe, profiler and serial benchmark. All runs use TP1 and ordinary Mini.
+
+```bash
+p=A
+python3 scripts/fusion_bench.py "$FUSION_BUILDS" "$p" verify
+bash scripts/fusion-hardware.sh "$p" control gates
+bash scripts/fusion-hardware.sh "$p" "$p" gates
+bash scripts/fusion-hardware.sh "$p" control profile
+bash scripts/fusion-hardware.sh "$p" "$p" profile
+python3 scripts/fusion_bench.py "$FUSION_BUILDS" "$p" prerequisites "$FUSION_RESULTS/$p" "$CDNA2_REFERENCE_SCORES"
+bash scripts/fusion-hardware.sh "$p" control start0
+bash scripts/fusion-hardware.sh "$p" "$p" start0
+bash scripts/fusion-hardware.sh "$p" "$p" start1
+bash scripts/fusion-hardware.sh "$p" control start1
+python3 scripts/fusion_bench.py "$FUSION_BUILDS" "$p" review "$FUSION_RESULTS/$p/review.private.json"
+```
+
+Use the [review bundle and attestations](REVIEW-RUNBOOK.md#profile-decision) for the last command. Add the selected device BDF as `bus`. Each arm's `run` points to its `timing` subdirectory. Bind both reviewed peak byte counts to the maximum for that BDF over both HBM logs. Verify the two engine starts per arm, held-out prompt, separate profiler traces, device identity and original log windows manually.
+
+Require exact intermediate bits, prompt and output IDs, full isolation and all existing application, independent accuracy and replay checks. Each start uses three warmups and five timed cache-off 1024/128 requests at concurrency one. The paired median gain must reach 5%, the lower 95% bootstrap bound must exceed 1 and TTFT and sampled peak HBM may regress by at most 5%. An eligible comparison still needs review. No command changes serving defaults.

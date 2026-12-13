@@ -30,6 +30,17 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         if dtype != "bfloat16" or vllm_config.cache_config.cache_dtype not in ("auto", dtype):
             raise ValueError("Expected BF16 model and KV cache")
         visits = inspect_pass_caches(self.model.layers, self.text_config)
+        from cdna2_inkling.ops import cdna2 as ops
+        fusion = getattr(ops, "MINI_FUSION", None)
+        if fusion:
+            enabled = (vllm_config.speculative_config is None
+                       and all(layer.mlp.experts.ep_size == 1 for layer in self.model.layers))
+            table = None
+            if enabled and fusion in ("A", "activation"):
+                table = ops.fusion.activation_table(self.model.layers[0].mlp.gate.weight.device)
+            for layer in self.model.layers:
+                layer.mlp._mini_fusion = enabled
+                layer.mlp._mini_table = table
         directory = os.environ.get("CDNA2_EVIDENCE_DIR")
         if directory:
             import torch
@@ -51,8 +62,11 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
                     from cdna2_inkling import attention
                     attention.plan_decode_attention = lambda *args, **kwargs: 0
                 install(self.model.layers, Path(directory))
+            from .runtime import site_hash
+            selection = {"mini_fusion": fusion, "site_sha256": site_hash(Path(ops.__file__).resolve().parents[2]),
+                         "fusion_enabled": bool(fusion and all(m.mlp._mini_fusion for m in self.model.layers))}
             save(Path(directory) / f"worker-{rank}.json",
-                 {"vllm": check_version(), "rank": rank, "nccl_p2p_disable": os.getenv("NCCL_P2P_DISABLE"),
+                 {**selection, "vllm": check_version(), "rank": rank, "nccl_p2p_disable": os.getenv("NCCL_P2P_DISABLE"),
                   "device_name": torch.cuda.get_device_name(), "rocr": os.getenv("ROCR_VISIBLE_DEVICES"), "model": type(self).__module__,
                   "experts": Cdna2MoE.__module__, "formats": formats,
                   "visits": visits, "activation": "/".join(dict.fromkeys(formats)), "kv": dtype,
