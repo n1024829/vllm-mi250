@@ -110,7 +110,7 @@
  
  
  def rel_attention(
-@@ -208,21 +254,34 @@
+@@ -208,21 +254,79 @@
      """
      assert lse.stride(1) == 1
      _check_sheared_bias(sheared_bias, q)
@@ -146,7 +146,10 @@
 +        parts, masses = _launch(
 +            q[:, h], key_cache[:, :, k], value_cache[:, :, k], sheared_bias[:, h],
 +            None, None, block_table, cache_seqlens, cu_seqlens_q, max_seqlen_q,
-+            softmax_scale, window, draft=False, num_splits=1,
++            softmax_scale, window, draft=False,
++            # Distribute existing logical tiles across more programs on
++            # long contexts. Do not change their order in the reduction.
++            num_splits=_MAX_SPLITS if tiles >= 1024 else 1,
 +        )
 +        # RAW uses the unused sink stride for the full-width output row.
 +        # Write through views so padding stays untouched without a copy.
@@ -157,10 +160,52 @@
 +            num_warps=1, enable_fp_fusion=False,
 +        )
 +        del parts, masses  # Release before allocating the next group's scratch.
++
++
++def _bounded_prefill(
++    q, key_cache, value_cache, bias, gate, sinks, result, block_table,
++    cache_seqlens, cu_seqlens_q, max_seqlen_q, softmax_scale, window, tiles,
++):
++    """Run large full-attention prefills within the existing partials limit."""
++    nt, heads, dim = q.shape
++    kv = key_cache.shape[2]
++    assert heads % kv == 0
++    per_row = _partial_bytes(tiles, 1, heads // kv, dim)
++    # rel_attention already partitions whole KV groups. When even a single
++    # group exceeds the limit, split a single conversation on query tiles.
++    # The relative bias is sheared in 128-query tiles. Moving a boundary
++    # inside one would change the bias column for an unaligned history.
++    count = nt
++    if per_row * nt > _PARTIAL_LIMIT:
++        if cu_seqlens_q.numel() != 2 or cache_seqlens.numel() != 1:
++            raise ValueError("Oversized Mini parity prefill requires one conversation")
++        count = _PARTIAL_LIMIT // per_row // 128 * 128
++        if not count:
++            raise ValueError("One Mini parity query tile exceeds the partials limit")
++
++    for start in range(0, nt, count):
++        end = min(nt, start + count)
++        rows = slice(start, end)
++        cu, lengths = cu_seqlens_q, cache_seqlens
++        if count < nt:
++            # Keep the original absolute position of every query. Earlier
++            # chunks must not attend to the keys of later chunks.
++            cu = cu_seqlens_q.clamp(start, end) - start
++            lengths = cache_seqlens - (cu_seqlens_q[1:] - end).clamp_min(0)
++        # Raw attention deliberately leaves graph padding untouched.
++        raw = q.new_zeros((end - start, heads, dim), dtype=torch.float32)
++        masses = q.new_full((heads, end - start), -float("inf"), dtype=torch.float32)
++        rel_attention(
++            q[rows], key_cache, value_cache, block_table=block_table,
++            cache_seqlens=lengths, cu_seqlens_q=cu,
++            max_seqlen_q=min(max_seqlen_q, end - start), softmax_scale=softmax_scale,
++            window=window, sheared_bias=bias[rows], out=raw, lse=masses,
++        )
++        gate_sink(raw, gate[rows], masses.t(), sinks[rows], result[rows])
  
  
  def gated_rel_attention(
-@@ -245,27 +304,19 @@
+@@ -245,27 +349,26 @@
      """Write the gated bf16 `(T, H * D)` attention output (`gate_sink` of
      `rel_attention`) to `result`. Tokens from `num_actual_tokens` on are
      zeroed."""
@@ -184,23 +229,54 @@
 -        sheared_bias=sheared_bias[: nt + 128],
 -        out=out[:nt],
 -        lse=lse[:, :nt],
--    )
--    out[nt:].zero_()
--    lse[:, nt:].zero_()
--    gate_sink(out, gate, lse.t(), sinks, result)
 +    result[nt:].zero_()
 +    if not nt:
++        return
++    tiles = _target_tiles(block_table.shape[1], key_cache.shape[1], window)
++    if _partial_bytes(tiles, nt, q.shape[1], q.shape[2]) > _PARTIAL_LIMIT:
++        _bounded_prefill(
++            q[:nt], key_cache, value_cache, sheared_bias, gate[:nt], sinks[:nt], result[:nt],
++            block_table, cache_seqlens, cu_seqlens_q, max_seqlen_q, softmax_scale, window, tiles,
++        )
 +        return
 +    parts, masses = _launch(
 +        q[:nt], key_cache, value_cache, sheared_bias, None, None,
 +        block_table, cache_seqlens, cu_seqlens_q, max_seqlen_q,
 +        softmax_scale, window, draft=False, num_splits=1,
-+    )
+     )
+-    out[nt:].zero_()
+-    lse[:, nt:].zero_()
+-    gate_sink(out, gate, lse.t(), sinks, result)
 +    _combine(parts, masses, gate[:nt], sinks[:nt], result[:nt], cu_seqlens_q, parts.shape[0] // nt, True)
  
  
  def plan_decode_attention(
-@@ -345,7 +396,8 @@
+@@ -329,6 +432,19 @@
+     assert out.shape == gate.shape and out.is_contiguous()
+     _check_sheared_bias(rel_logits, q)
+     extent = rel_logits.shape[2] - 256
++    window = extent - 1 if is_local else -1
++    tiles = _target_tiles(block_table.shape[1], key_cache.shape[1], window)
++    if _partial_bytes(tiles, num_tokens, q.shape[1], q.shape[2]) > _PARTIAL_LIMIT:
++        # Warm-up can submit many two-token requests through the decode
++        # entry point. Reuse the same bounded head groups as prefill.
++        _bounded_prefill(
++            q, key_cache, value_cache, rel_logits, gate, sinks, out,
++            block_table, cache_seqlens, cu_seqlens_q, max_query_len, softmax_scale, window, tiles,
++        )
++        # The live count can change between graph replays.
++        rows = torch.arange(num_tokens, device=q.device)
++        out.masked_fill_(rows[:, None] >= cu_seqlens_q[-1:], 0)
++        return
+     o_part, lse_part = _launch(
+         q,
+         key_cache,
+@@ -341,11 +457,12 @@
+         cu_seqlens_q,
+         max_query_len,
+         softmax_scale,
+-        extent - 1 if is_local else -1,
++        window,
          draft=False,
          num_splits=num_splits,
      )
@@ -210,7 +286,7 @@
  
  
  def block_decode_attention(
-@@ -429,7 +481,17 @@
+@@ -429,7 +546,17 @@
      block_q = max(1, block_m // block_h)
      num_reqs = cache_seqlens.shape[0]
      split = out is None or lse is None
@@ -229,7 +305,7 @@
          assert max_seqlen_q <= block_q and num_splits > 0
          out = q.new_empty((num_splits * num_tokens, *q.shape[1:]), dtype=torch.float32)
          lse = q.new_empty((num_heads, num_splits * num_tokens), dtype=torch.float32)
-@@ -501,16 +563,21 @@
+@@ -501,16 +628,21 @@
      D: tl.constexpr,
      GATED: tl.constexpr,
      BLOCK_S: tl.constexpr,
@@ -253,7 +329,7 @@
          return
      m_i = tl.full([1], float("-inf"), tl.float32)
      l_i = tl.zeros([1], tl.float32)
-@@ -537,6 +604,10 @@
+@@ -537,6 +669,10 @@
      # Requests without keys come out zero.
      has_keys = l_i > 0.0
      y = acc / tl.where(has_keys, l_i, 1.0)
@@ -264,7 +340,7 @@
      if GATED:
          gate = tl.load(Gate + row * stride_gate + head * D + offs_d).to(tl.float32)
          sink = tl.load(Sink + row * stride_sink + head).to(tl.float32)
-@@ -580,7 +651,7 @@
+@@ -580,7 +716,7 @@
          D=head_dim,
          GATED=gated,
          # Splits merged per iteration: few splits come with large batches.

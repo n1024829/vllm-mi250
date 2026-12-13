@@ -17,16 +17,19 @@ from cdna2.io import read, sha
 
 NAME = "reasoning"
 BASE = dict(c.JOBS)
+SHORT = dict(arms=[], scores=False, full=True, budgets=True)
 
 
-def profile(arms, scores, full):
-    g.need(type(scores) is type(full) is bool and isinstance(arms, list)
+def profile(arms, scores, full, budgets=False):
+    g.need(type(scores) is type(full) is type(budgets) is bool and isinstance(arms, list)
            and len(set(arms)) == len(arms) and set(arms) <= set(probe.ARMS), "invalid profile")
     command = ["bash", "scripts/rocm-python.sh", "tests/inkling_helpers/mini_probe.py"]
     for arm in arms:
         command.extend(["--arm", arm])
     if scores:
         command.append("--scores")
+    if budgets:
+        command.append("--thinking-budgets")
     jobs = {k: BASE[k] for k in ("runtime_cpu", "register")}
     jobs[NAME] = dict(name=NAME, needs=["register"], profile="mini-parity",
                       argv=command, seconds=1200)
@@ -37,8 +40,8 @@ def profile(arms, scores, full):
     return jobs
 
 
-def install(arms, scores, full):
-    jobs = profile(arms, scores, full)
+def install(arms, scores, full, budgets=False):
+    jobs = profile(arms, scores, full, budgets)
     c.JOBS = jobs
     # The base packer exports receipt.json but drops unknown fields. Extend
     # its allowlist only in this process. Unknown values remain hashed.
@@ -46,7 +49,7 @@ def install(arms, scores, full):
         reasoning arm original_match complete markers sampling temperature seed eos_id ignore_eos
         stop_token_ids stop min_tokens skip_special_tokens thinking_token_budget enable_thinking
         declaration continued difference prompt_difference low_difference structural index left right
-        marker gap subset_rank
+        marker gap subset_rank budgets boundary ended_at_budget longest_block reopened symbol original_sha256
     """.split())
     allowed = {*probe.CONTROLS, *probe.ARMS, *probe.MARKERS.values(), "original",
                "minimal", "payload", "exhausted", NAME}
@@ -64,6 +67,9 @@ def install(arms, scores, full):
         g.need(newdirs == {directory}, "wrong diagnostic server")
         g.worker(directory, "eager")
         data = read(directory / "receipt.json")
+        if budgets:
+            probe.verify_budgets(directory, data)
+        # Only the original five complete controls can admit the remaining jobs.
         result = probe.verify(data, arms, scores)
         for row in data["checks"]:
             file = row["case"].replace("/", "-") + "-" + row["arm"] + ".json"
@@ -103,7 +109,7 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["plan"]:
-        settings = json.loads(sys.argv[2])
+        settings = SHORT if sys.argv[2] == "short" else json.loads(sys.argv[2])
         plan = list(profile(**settings).values())
         print(json.dumps(dict(execution_authorized=False, reasoning=settings,
                               reasoning_plan=g.digest(plan), jobs=plan), indent=2))

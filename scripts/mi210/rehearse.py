@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import control as c
 import gates as g
+import reasoning
 from exporter import pack, verify
 
 from cdna2.io import read, save, sha
@@ -33,6 +34,28 @@ def refused(func):
 
 
 refused(lambda: c.protect(r))
+
+
+def test_cache_publication():
+    root = r / "accounting"
+    cache = root / "cache" / "triton"
+    cache.mkdir(parents=True)
+    evidence = root / "receipt.json"
+    evidence.write_bytes(b"{}")
+    kernel = cache / "kernel"
+    kernel.write_bytes(b"012345")
+    (cache / "link").symlink_to(kernel)
+    assert c.evidence_bytes(root) == 8
+    with patch.object(Path, "rglob", return_value=[cache / "renamed.tmp", root / ".partial-ab12", kernel, evidence]):
+        assert c.evidence_bytes(root) == 8
+    temporary = root / ".partial-still-present"
+    temporary.write_bytes(b"abcd")
+    assert c.evidence_bytes(root) == 12
+    with patch.object(Path, "rglob", return_value=[root / "missing.json"]):
+        refused(lambda: c.evidence_bytes(root))
+
+
+test_cache_publication()
 
 
 def test_shutdown_metadata():
@@ -197,6 +220,16 @@ for failed in list(c.JOBS)[:-1]:
     if failed in ("model-eager", "trace-eager-check"):
         assert mock["model-decode-graph"]["state"] == "pass"
 
+# The short queue does no further device work if either original reply fails.
+short = reasoning.profile(**reasoning.SHORT)
+assert list(short) == ["runtime_cpu", "register", "reasoning", *list(c.JOBS)[2:]]
+assert short["reasoning"]["argv"][-1] == "--thinking-budgets"
+for name, job in list(short.items())[3:]:
+    assert job == dict(c.JOBS[name], needs=c.JOBS[name]["needs"] + ["reasoning"])
+    status = {k: dict(state="pass") for k in job["needs"]}
+    status["reasoning"]["state"] = "failed"
+    assert c.disposition(job, status, 0, 99000, 90) == "blocked"
+
 
 def xml(name, cases):
     suite = ET.Element("testsuite", tests=str(len(cases)), skipped="0", errors="0", failures="0")
@@ -350,6 +383,7 @@ summary = dict(
     telemetry=len(c.rows(r / "telemetry.jsonl")),
     docker_cleanup="label and exact ownership mocked",
     failures_block_graph=16,
+    short_reasoning_blocks_remaining=len(short) - 3,
     transfer_cap_checked=True,
     stale_watchdog_aborted=True,
     registration_checked=True,

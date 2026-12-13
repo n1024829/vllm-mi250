@@ -4,11 +4,13 @@
 
 ## Mini and DSpark on 13 December
 
+The [same-workload repeat](prompts/mi210-diagnostics.md#short-graph-comparison) reproduced the historical 37.66 tokens/s at 37.61 tokens/s. The Mini parity candidate reached 35.54 tokens/s at the same settings and passed all 11 low-effort application prompts. The [cached 256K measurements](prompts/mi210-diagnostics.md#long-context) use a different workload.
+
 The original measured build E failed 12 of 370 architecture cases at live attention split boundaries. A temporary tile-order correction T passed all 370. In each of eager and decode-graph mode, T passed 10 of 14 model tests. Scores failed at positions 2 and 6 with absolute gaps of 0.16452 and 0.05476 against the strict 0.02 limit. The named tool finish reason, the no-tool response and low-effort recall also failed. The unchanged recall request had 1,710 input tokens and a 256-token output limit.
 
 On T, an isolated eager comparison matched 2,048 of 2,048 output IDs across ten measured pairs and six warmup pairs. Median decode rates were 4.179 tokens/s ordinary and 23.210 tokens/s with DSpark. The median paired ratio was 5.477× and median time to first token rose by 242 ms. DSpark accepted 1,085 of 1,470 proposals. This comparison used a slow eager control. It establishes no gain over the earlier 37.66 tokens/s graph result. The incomplete graph comparison remains failed. Two eager calls in the partial trace were later attributed to startup.
 
-The new `mini-parity` profile extends the experiment to teacher prefill and decode. It passed offline split and query-shape checks. It has no device results yet. The new verifier separates startup, recovery, warmups and measured proposals, and checks FULL target replay independently. See [the evidence requirements](TESTING.md#mini-parity-and-dspark). The local reports are `runs/wiline-mi210-20261212T2209Z-overnight/REPORT.md` and `runs/mi210-local-20261213-parity/REPORT.md`. Raw evidence stays outside Git.
+The [Mini parity device checks](prompts/mi210-diagnostics.md#device-results-on-13-december-2026) extend the correction to teacher prefill and decode. All 16 short winners agreed and the worst score gap fell to 0.00000775. Each mode passed 11 of 14 model tests. The same JSON request hit its output limit with caching off and on, and one tool-choice-none request exhausted its budget. These failures blocked the new DSpark comparisons. The verifier separates startup, recovery, warmups and measured proposals, and checks FULL target replay independently. See [the evidence requirements](TESTING.md#mini-parity-and-dspark). The earlier local reports are `runs/wiline-mi210-20261212T2209Z-overnight/REPORT.md` and `runs/mi210-local-20261213-parity/REPORT.md`. Raw evidence stays outside Git.
 
 ## December review
 

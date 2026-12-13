@@ -136,6 +136,50 @@ def test_all_raw_shapes(backend, launch):
     assert split == [("prefill", 1837, 24, [(24, 545985792)] * 2)]
 
 
+def test_bounded_prefill(backend, launch, monkeypatch):
+    op, _ = backend
+    _, events = launch
+    gated = []
+    monkeypatch.setattr(op, "gate_sink", lambda raw, *args: gated.append(len(raw)))
+    with torch.device("meta"):
+        n, h, kv, dim, blocks = 512, 24, 8, 128, 4108
+        q = torch.empty(n, h, dim, dtype=torch.bfloat16)
+        k, v = torch.empty(blocks + 1, 64, kv, dim * 2, dtype=q.dtype).split(dim, -1)
+        gate = q.flatten(1)
+        bias = torch.empty(n, h, 1280, dtype=q.dtype)
+
+        def run(requests):
+            op.gated_rel_attention(
+                q, k, v, bias, gate, gate[:, :h], torch.empty_like(gate),
+                block_table=torch.empty(requests, blocks, dtype=torch.int32),
+                cache_seqlens=torch.empty(requests, dtype=torch.int32),
+                cu_seqlens_q=torch.empty(requests + 1, dtype=torch.int32),
+                max_seqlen_q=n, num_actual_tokens=n, softmax_scale=dim**-.5, window=-1,
+            )
+
+        run(1)
+        assert gated == [128] * 4
+        assert events == [(3, 4 * blocks * 128 * 3 * 129)] * 32
+        assert max(size for _, size in events) <= 2**30
+        # vLLM also warms the decode path with sixteen two-token prompts.
+        events.clear()
+        gated.clear()
+        op.rel_decode_attention(
+            q[:32], k, v, bias[:32], gate[:32], gate[:32, :h], torch.empty_like(gate[:32]),
+            block_table=torch.empty(16, blocks, dtype=torch.int32),
+            cache_seqlens=torch.empty(16, dtype=torch.int32),
+            cu_seqlens_q=torch.empty(17, dtype=torch.int32),
+            max_query_len=2, num_actual_tokens=32, softmax_scale=dim**-.5, is_local=False,
+            num_splits=1,
+        )
+        assert gated == [32] and events == [(12, 4 * blocks * 32 * 12 * 129)] * 2
+        with pytest.raises(ValueError, match="one conversation"):
+            run(2)
+        monkeypatch.setattr(op, "_PARTIAL_LIMIT", 4 * blocks * 128 * 3 * 129 - 1)
+        with pytest.raises(ValueError, match="query tile"):
+            run(1)
+
+
 def test_guard_boundary(backend, launch):
     op, _ = backend
     raw, events = launch

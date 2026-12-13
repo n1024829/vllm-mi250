@@ -54,4 +54,19 @@ For a later MI210 comparison, use a Linux checkout with ROCm PyTorch, Triton and
 ROCR_VISIBLE_DEVICES=0 python -m cdna2.tiny_ergo_replay staging/tiny-ergo-66d2756 runs/tiny-ergo/verified runs/tiny-ergo/mi210.json --device gfx90a
 ~~~
 
-Replay checks routing, both packed projections, fused activation, shared projection and merge. It records per-stage maximum differences and exits unsuccessfully on any mismatch. Investigate the first difference before timing. The GPU path is untested. Full-width arithmetic, real activation distributions, production memory consumption, model quality, DSpark acceptance and vLLM serving require separate evidence. Keep the [existing full-shape and official checks](TESTING.md#grouped-expert-diagnostics).
+Replay checks routing, both packed projections, fused activation, shared projection and merge. It records per-stage maximum differences and exits unsuccessfully on any mismatch. Investigate the first difference before timing. Keep the [existing full-shape and official checks](TESTING.md#grouped-expert-diagnostics).
+
+## MI210 replay on 13 December 2026
+
+The seven device cases matched routing IDs, gains and fused activation. Two cases matched all checked stages. In the first short case the down projection differed by at most 4.66 × 10⁻¹⁰ and the shared projection by 7.63 × 10⁻⁶. Its final MLP matched. All three 514-token layer outputs had differences. The largest was 0.03125 in layer three.
+
+Run [the fixed-input check](scripts/mi210/ergo_drift.py) with the snapshot directory, reference directory and a fresh JSON path. Compare its report with the original replay using `validate(report, replay)`. The nine stages per case include the two shared projections, the second shared projection with CPU input, and four combinations of inputs to the merge. The higher-precision dot checks cover only coordinates where the two BF16 results differ.
+
+| Inputs to the device merge | Differing final values across seven cases |
+|---|---:|
+| Both device branches | 120 |
+| CPU routed branch | 118 |
+| CPU shared branch | 3 |
+| Both CPU branches | 1 |
+
+Replacing the shared branch removed all 116 differences in layer three. One difference remained in layer one with both branches fixed. Check the RMS reduction and gain accumulation there. The original exactness criterion remains unmet. The separate synthetic full-width screen passed 65 stage checks. Real-model accuracy and serving remain open.

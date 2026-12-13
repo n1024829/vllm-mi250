@@ -6,6 +6,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -154,6 +155,23 @@ def watch(run, deadline, sim):
                 cleanup(run.name)
 
 
+def evidence_bytes(run):
+    """Account for regular files while Triton and the supervisor publish atomically."""
+    used = 0
+    for path in run.rglob("*"):
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            # Both Triton and cdna2.io.atomic rename temporary files.
+            # Keep missing completed evidence and other I/O errors fatal.
+            if not path.is_relative_to(run / "cache") and not path.name.startswith(".partial-"):
+                raise
+            continue
+        if stat.S_ISREG(entry.st_mode):
+            used += entry.st_size
+    return used
+
+
 def protection(run, deadline, sim):
     w = read(run / "watchdog.json")
     need(
@@ -167,7 +185,7 @@ def protection(run, deadline, sim):
     if not sim:
         cfg = protect(run)
         need(cfg["work"] == deadline, "window changed")
-        used = sum(f.stat().st_size for f in run.rglob("*") if f.is_file() and not f.is_symlink())
+        used = evidence_bytes(run)
         need(used + 256 * 2**20 < cfg["evidence_cap"] and shutil.disk_usage(run).free > 21 * G, "storage")
         transfer_usage(run, cfg["transfer_cap"])
 
@@ -360,6 +378,8 @@ def queue(run, limit, mocks=None):
                     name
                     in (
                         "register",
+                        "reasoning",
+                        "tiles",
                         "architecture",
                         "trace-unsplit-check",
                         "chunked",

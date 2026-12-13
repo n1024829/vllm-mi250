@@ -41,7 +41,8 @@ def prompt_tokens(text):
     return ids
 
 
-def stream_request(tokens, length, case_id, *, progress=None, deadline=None):
+def stream_request(tokens, length, case_id, *, progress=None, deadline=None, timeout=150,
+                   report_cache=False):
     data = {"model": MODEL, "prompt": tokens, "max_tokens": length,
             "temperature": 0, "seed": 7, "ignore_eos": True, "stream": True, "add_special_tokens": False,
             "stream_options": {"include_usage": True}, "return_token_ids": True}
@@ -56,7 +57,7 @@ def stream_request(tokens, length, case_id, *, progress=None, deadline=None):
     token_events = 0
     first_event_tokens = 0
     event_times = []
-    with urllib.request.urlopen(request, timeout=150 if deadline is None else 15) as response:
+    with urllib.request.urlopen(request, timeout=timeout if deadline is None else min(15, timeout)) as response:
         for line in response:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("Stream deadline")
@@ -71,7 +72,7 @@ def stream_request(tokens, length, case_id, *, progress=None, deadline=None):
                 raise ValueError(str(chunk["error"]))
             for choice in chunk.get("choices", []):
                 ids = choice.get("token_ids") or []
-                if choice.get("index") != 0 or any(type(i) is not int or i < 0 for i in ids):
+                if finish or choice.get("index") != 0 or any(type(i) is not int or i < 0 for i in ids):
                     raise ValueError("Invalid streaming choice or token ID")
                 if choice.get("prompt_token_ids") is not None:
                     if choice["prompt_token_ids"] != tokens:
@@ -95,7 +96,13 @@ def stream_request(tokens, length, case_id, *, progress=None, deadline=None):
     trusted_count = (done and prompt_match and finish == "length" and usage
                      and usage.get("completion_tokens") == len(observed)
                      and usage.get("prompt_tokens") == len(tokens))
-    return {**({"event_times": event_times} if progress else {}), "prompt_id": case_id, "start": start, "end": end, "input_tokens": len(tokens),
+    cache = {}
+    if report_cache:
+        hits = ((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens")
+        if type(hits) is not int or not 0 <= hits < len(tokens):
+            raise ValueError("Missing or invalid prefix-cache accounting")
+        cache["cached_tokens"] = hits
+    return {**cache, **({"event_times": event_times} if progress else {}), "prompt_id": case_id, "start": start, "end": end, "input_tokens": len(tokens),
             "output_tokens": len(observed), "finish_reason": finish, "token_events": token_events,
             "first_event_tokens": first_event_tokens,
             "first": first, "last": last, "done": done, "output_token_ids": observed, "prompt_token_ids": tokens,
@@ -308,14 +315,53 @@ def graph_counts(log):
     return counts
 
 
-def serve_command(trial):
+MINI_256K = 262144 + 512 + 256
+MINI_CHAT_INPUT = 262144
+MINI_CHAT_OUTPUT = 8192
+MINI_CHAT_LEN = MINI_CHAT_INPUT + MINI_CHAT_OUTPUT
+MINI_CHAT_INTERVALS = (16384, 8192, 4096)
+MINI_1M = 1048576
+MINI_SCAN_LENGTHS = (8192 + 128, 16384 + 128)
+MINI_SCAN_BUDGETS = (512, 1024, 2048, 4096, 8192, 16384)
+
+
+def serve_command(trial, *, max_model_len=4096, retention=0):
+    """Keep long-context diagnostics separate from ordinary 4K trial configs."""
     spec = spec_args(trial)
+    if type(max_model_len) is not int or max_model_len not in (
+            4096, MINI_256K, MINI_CHAT_LEN, MINI_1M, *MINI_SCAN_LENGTHS):
+        raise ValueError("Unsupported Mini context length")
+    if type(retention) is not int or retention < 0 or retention % 64:
+        raise ValueError("Expected a nonnegative, block-aligned retention interval")
+    scan = max_model_len in MINI_SCAN_LENGTHS
+    chat = max_model_len == MINI_CHAT_LEN
+    expected_cache = not scan
+    budget = trial.get("chunk_budget", 512)
+    if max_model_len != 4096:
+        if (spec or trial.get("model", MINI) != MINI or trial.get("runtime") != "plugin"
+                or trial.get("tp") != 1 or trial.get("prefix_cache") is not expected_cache
+                or trial.get("mode") != "decode-graph" or trial.get("api_validation") is not True
+                or type(budget) is not int or budget not in MINI_SCAN_BUDGETS
+                or trial.get("kv_cache_dtype", "auto") not in ("auto", "bfloat16")):
+            raise ValueError("Expected the Mini TP1 BF16 diagnostic profile and a supported prefill budget")
+        if scan and (retention or budget > max_model_len or trial.get("max_seqs") != 1):
+            raise ValueError("Prefill scan requires one sequence, no retention and a fitting budget")
+        if max_model_len == MINI_256K and (budget <= 512 or trial.get("max_seqs") != 1):
+            raise ValueError("256K requires one sequence and an explicit tested prefill budget above 512")
+        if chat:
+            if (budget not in (1024, 2048, 4096, 8192) or retention not in MINI_CHAT_INTERVALS
+                    or type(trial.get("max_seqs")) is not int or trial["max_seqs"] != 1):
+                raise ValueError("Invalid Mini 256K chat scheduler or retention settings")
+        elif retention and (max_model_len - 512 - 256) % retention:
+            raise ValueError("History boundary falls between checkpoints")
+    elif retention:
+        raise ValueError("Periodic retention is restricted to the long-context diagnostic")
     command = ["vllm", "serve", str(trial.get("checkpoint", "/model")), "--served-model-name", MODEL,
                "--host", "127.0.0.1", "--port", "18080", "--tokenizer-mode", "inkling",
                "--reasoning-parser", "inkling", "--tool-call-parser", "inkling",
                "--tensor-parallel-size", str(trial.get("tp", 1)), "--distributed-executor-backend", "mp",
                "--dtype", "bfloat16",
-               "--enable-prefix-caching" if trial.get("prefix_cache") else "--no-enable-prefix-caching", "--max-model-len", "4096",
+               "--enable-prefix-caching" if trial.get("prefix_cache") else "--no-enable-prefix-caching", "--max-model-len", str(max_model_len),
                "--max-num-batched-tokens", str(trial.get("chunk_budget", 512)), "--max-num-seqs", str(trial.get("max_seqs", 16)),
                "--disable-custom-all-reduce", "--disable-extensible-kv-cache", "--limit-mm-per-prompt", '{"image":0}']
     if trial.get("mode", "eager") == "eager":
@@ -325,6 +371,8 @@ def serve_command(trial):
         # Each speculative request spans eight target positions.
         sizes = ({"decode_cudagraph_capture_request_sizes": [1, 2], "prefill_cudagraph_capture_token_sizes": []}
                  if spec else {"cudagraph_capture_sizes": [1, 2, *trial.get("concurrent_users", [])]})
+        if max_model_len != 4096 and trial.get("max_seqs") == 1:
+            sizes = {"cudagraph_capture_sizes": [1]}
         command.extend(["--cudagraph-metrics", "--compilation-config", json.dumps({
             "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", **sizes,
         })])
@@ -337,6 +385,14 @@ def serve_command(trial):
         command.extend(["--model-impl", "vllm"])
     if spec:
         command.extend(["--speculative-config", json.dumps(spec)])
+    if chat:
+        command.extend([
+            "--enable-chunked-prefill", "--enable-hybrid-kv-cache-manager", "--kv-cache-dtype", "bfloat16",
+            "--default-chat-template-kwargs", json.dumps({"reasoning_effort": "high"}),
+            "--override-generation-config", json.dumps({"max_new_tokens": MINI_CHAT_OUTPUT}),
+        ])
+    if retention:
+        command.extend(["--prefix-cache-retention-interval", str(retention)])
     return command
 
 
@@ -368,13 +424,13 @@ def worker_evidence(trial, output, formats, version):
 
 
 @contextmanager
-def serving(trial, output, *, profile=False, engine=0):
+def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, retention=0):
     """Own one isolated loopback server and verify the worker backend before requests."""
     with socket.socket() as port_check:
         port_check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         port_check.bind(("127.0.0.1", 18080))
     (output / "logs").mkdir(parents=True, exist_ok=True)
-    command = serve_command(trial)
+    command = serve_command(trial, max_model_len=max_model_len, retention=retention)
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
     for key in ("CDNA2_TRAFFIC", "CDNA2_SLOT_DIAGNOSTIC", "CDNA2_CHUNK_DIAGNOSTIC",
                 "CDNA2_LAYER_DIAGNOSTIC", "CDNA2_UNSPLIT_DIAGNOSTIC"):

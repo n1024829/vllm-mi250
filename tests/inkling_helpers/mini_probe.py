@@ -3,7 +3,9 @@ import argparse
 from copy import deepcopy
 import math
 from pathlib import Path
+import re
 import sys
+import time
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -23,6 +25,8 @@ HISTORY = dict(zip(CONTROLS, (
 ), strict=True))
 SCORES = [MODEL, THINK, TEXT, END, EOS]
 DIRECTORY = "mini-tp1-cache0-reasoning"
+# Preserve both original output limits. Vary only the per-block thinking allowance.
+THINKING = {"screening-5/none": (192, 224, 128, 64, 0), "tool/none": (64, 32, 16, 0)}
 
 
 def need(ok, reason):
@@ -69,7 +73,7 @@ def installed(body, tokenizer, ids):
     sp = req.to_sampling_params(body["max_tokens"], {"temperature": 1.0})
     sp.update_from_generation_config({"eos_token_id": EOS}, tokenizer.eos_token_id)
     need(sp.eos_token_id == EOS and sp.temperature == 0 and not sp.ignore_eos and not sp.stop and not sp.stop_token_ids
-         and not sp.skip_special_tokens and sp.thinking_token_budget is None
+         and not sp.skip_special_tokens and sp.thinking_token_budget == body.get("thinking_token_budget")
          and sp.min_tokens == 0 and sp.structured_outputs is None
          and sp.seed == body.get("seed") and tokenizer.eos_token_id == EOS, "sampling drift")
     kw = params.chat_template_kwargs
@@ -81,9 +85,24 @@ def installed(body, tokenizer, ids):
                 continued=kw.get("continue_final_message", False))
 
 
-def analyze(key, arm, body, raw, tokenizer):
+def completion(key, body, raw, tokenizer):
     from jsonschema.exceptions import ValidationError
     from inkling_helpers.inkling_api_contract import tool_choice
+    frame = summary(raw)
+    try:
+        tool_choice(raw, tokenizer, "named" if key == "tool/named" else "none")
+    except (AssertionError, ValueError, ValidationError):
+        return False
+    if not frame["eos"] or frame["malformed"] or frame["reasoning_agrees"] is not True:
+        return False
+    if key.startswith("screening-"):
+        with patch.object(serve, "call", return_value=raw):
+            row, = serve.application(only=int(key.split("/")[0][-1]), effort=body["reasoning_effort"])
+        return row["verdict"] == "pass"
+    return True
+
+
+def analyze(key, arm, body, raw, tokenizer):
     lock = LOCKS[key + "/" + arm]
     prompt = raw["prompt_token_ids"]
     choice, = raw["choices"]
@@ -99,17 +118,7 @@ def analyze(key, arm, body, raw, tokenizer):
         need(prompt[-2:] == [MODEL, TEXT], "continuation header")
         combined = dict(raw, choices=[dict(choice, token_ids=prompt[-2:] + ids)])
     frame = summary(combined)
-    complete = False
-    try:
-        tool_choice(combined, tokenizer, "named" if key == "tool/named" else "none")
-    except (AssertionError, ValueError, ValidationError):
-        pass
-    else:
-        complete = frame["eos"] and not frame["malformed"] and frame["reasoning_agrees"] is True
-    if key.startswith("screening-"):
-        with patch.object(serve, "call", return_value=raw):
-            row, = serve.application(only=int(key.split("/")[0][-1]), effort=body["reasoning_effort"])
-        complete = complete and row["verdict"] == "pass"
+    complete = completion(key, body, combined, tokenizer)
     return dict(case=key, arm=arm, request_sha256=digest(body), prompt_sha256=digest(prompt),
                 prompt_tokens=len(prompt), generated=len(ids), generated_sha256=digest(ids),
                 original_match=digest(ids) == HISTORY[key], complete=complete,
@@ -167,7 +176,113 @@ def verify(data, arms, scores):
     return dict(count=len(rows), diagnostic=True)
 
 
-def probe(out, arms, scores):
+def cutoff_request(prompt, ids):
+    """Recompute the last eight decisions, then observe at most 128 more.
+
+    This is a separate, raw completion. It cannot repair a chat response or
+    count towards the original verdict. Do not insert another role or BOS.
+    """
+    need(len(ids) >= 8 and EOS not in ids, "expected an unterminated prefix")
+    return dict(model=serve.MODEL, prompt=prompt + ids[:-8], temperature=0, seed=7,
+                max_tokens=136, add_special_tokens=False, return_token_ids=True,
+                skip_special_tokens=False)
+
+
+def cutoff_summary(key, prompt, ids, raw):
+    lock = LOCKS[key + "/original"]
+    need(digest(prompt) == lock["prompt"] and len(ids) == lock["budget"], "wrong cutoff")
+    body = cutoff_request(prompt, ids)
+    choice, = raw["choices"]
+    replay = choice["token_ids"]
+    need(choice["prompt_token_ids"] == body["prompt"]
+         and raw["usage"]["prompt_tokens"] == len(body["prompt"])
+         and 0 < len(replay) == raw["usage"]["completion_tokens"] <= body["max_tokens"]
+         and EOS not in replay[:-1]
+         and (choice["finish_reason"] == "stop" if replay[-1] == EOS else
+              choice["finish_reason"] == "length" and len(replay) == body["max_tokens"]),
+         "invalid cutoff replay")
+    match = ids[-8:] == replay[:8]
+    return dict(case=key, diagnostic=True, request_sha256=digest(body),
+                original_sha256=digest(ids), generated_sha256=digest(replay),
+                token_match=match, difference=difference(ids[-8:], replay[:8]),
+                generated=len(replay), raw_finish=choice["finish_reason"],
+                # Report markers relative to the original boundary only when
+                # that boundary was reproduced. Never export payload IDs.
+                markers=[[i, MARKERS[t]] for i, t in enumerate(replay[8:]) if t in MARKERS]
+                if match else None)
+
+
+def budget_requests():
+    bodies = fixtures()
+    for key, caps in THINKING.items():
+        for cap in caps:
+            yield key, dict(bodies[key], thinking_token_budget=cap)
+
+
+def budget_row(key, body, raw, original):
+    """Measure the intervention and any reopening without decoding a reasoning span."""
+    lock = LOCKS[key + "/original"]
+    cap = body["thinking_token_budget"]
+    need(type(cap) is int and cap in THINKING[key]
+         and digest({k: v for k, v in body.items() if k != "thinking_token_budget"}) == lock["request"],
+         "changed budget request")
+    prompt = raw["prompt_token_ids"]
+    choice, = raw["choices"]
+    ids, usage = choice["token_ids"], raw["usage"]
+    need(digest(prompt) == lock["prompt"] and len(prompt) == usage["prompt_tokens"] == lock["count"]
+         and 0 < len(ids) == usage["completion_tokens"] <= lock["budget"]
+         and (choice["finish_reason"] != "length" or len(ids) == lock["budget"]),
+         "changed prompt or inconsistent budget accounting")
+    # vLLM 0.35 forces END after the most recent THINK marker. The model can
+    # subsequently open a new block. Total reasoning may therefore exceed cap.
+    spans = []
+    in_block = False
+    for token in ids:
+        if token == THINK:
+            spans.append(0)
+            in_block = True
+        elif token in (END, EOS):
+            in_block = False
+        elif in_block:
+            spans[-1] += 1
+    frame = summary(raw)
+    # Locate the first point where the original would exceed this allowance.
+    boundary = None
+    for i, token in enumerate(original):
+        if token == THINK and i + 1 + cap < len(original):
+            if not any(t in (END, EOS) for t in original[i+1:i+2+cap]):
+                boundary = i + 1 + cap
+                break
+    text = choice["message"].get("content") or ""
+    return dict(case=key, diagnostic=True, thinking_token_budget=cap,
+                request_sha256=digest(body), prompt_sha256=digest(prompt), prompt_tokens=len(prompt),
+                max_tokens=lock["budget"], original_sha256=digest(original),
+                boundary=boundary, token_match=ids == original if boundary is None else
+                ids[:boundary] == original[:boundary],
+                ended_at_budget=None if boundary is None else ids[boundary:boundary+1] == [END],
+                longest_block=max(spans, default=0), reopened=len(spans) > 1,
+                symbol=bool(re.search(r"\bHe\b", text)) if key == "tool/none" else None, **frame)
+
+
+def verify_budgets(directory, data):
+    """Rebuild all measurements from private evidence. Never substitute for verify()."""
+    root = directory / "private"
+    for row, (key, body) in zip(data["budgets"], budget_requests(), strict=True):
+        prefix = key.replace("/", "-")
+        cap = body["thinking_token_budget"]
+        original = read(root / f"{prefix}-original.json")
+        raw = read(root / f"{prefix}-budget-{cap}.json")
+        need(original["prompt_token_ids"] == raw["prompt_token_ids"], "different input for budget test")
+        expected = budget_row(key, body, raw, original["choices"][0]["token_ids"])
+        need(all(row[k] == v for k, v in expected.items())
+             and math.isfinite(row["elapsed"]) and row["elapsed"] > 0, "budget evidence changed")
+        if row["complete"]:
+            need(row["raw_finish"] == "stop" and row["eos"] and not row["malformed"]
+                 and row["visible_chars"] > 0 and row["reasoning_agrees"] is True
+                 and row["raw_calls"] == row["parsed_calls"] == 0, "invalid budget completion")
+
+
+def probe(out, arms, scores, cutoffs=False, budgets=False):
     from inkling_helpers.inkling_api_preflight import _tokenizer
     bodies = fixtures()
     trial = dict(runtime="plugin", checkpoint="/model", shape=model_shape(models()[MINI]),
@@ -200,9 +315,7 @@ def probe(out, arms, scores):
             results["checks"].append(row)
             save(path, results)
 
-        for key in ANSWERS:
-            send(key, "original")
-        if scores:
+        def replay_scores():
             for key in ANSWERS:
                 body = dict(bodies[key], logprobs=True, logprob_token_ids=SCORES, return_tokens_as_token_ids=True)
                 raw = serve.call("/v1/chat/completions", body, timeout=300)
@@ -212,6 +325,11 @@ def probe(out, arms, scores):
                 results["scores"].append(dict(case=key, request_sha256=digest(body),
                     generated_sha256=digest(x["token_ids"]), markers=marker_scores(x)))
                 save(path, results)
+
+        for key in ANSWERS:
+            send(key, "original")
+        if scores and not cutoffs:
+            replay_scores()
         for arm in arms:
             for key in ANSWERS:
                 send(key, arm)
@@ -220,6 +338,34 @@ def probe(out, arms, scores):
         results["checks"].sort(key=lambda r: r["arm"] != "original")
         results["low_difference"] = difference(tokens[ANSWERS[0]][1], tokens[CONTROLS[2]][1])
         save(path, results)
+        if budgets:
+            results["budgets"] = []
+            for key, body in budget_requests():
+                cap = body["thinking_token_budget"]
+                start = time.monotonic()
+                raw = serve.call("/v1/chat/completions", body, timeout=300)
+                elapsed = time.monotonic() - start
+                save(out / "private" / (key.replace("/", "-") + f"-budget-{cap}.json"), raw)
+                row = budget_row(key, body, raw, tokens[key][1])
+                installed(body, tokenizer, raw["prompt_token_ids"])
+                row.update(elapsed=elapsed, complete=completion(key, body, raw, tokenizer))
+                results["budgets"].append(row)
+                save(path, results)
+            verify_budgets(out, results)
+        # Persist the original controls before trying optional API features.
+        if cutoffs:
+            results["cutoffs"] = []
+            for row in results["checks"][:len(ANSWERS)]:
+                if row["raw_finish"] != "length" or row["eos"]:
+                    continue
+                key = row["case"]
+                prompt, ids = tokens[key]
+                raw = serve.call("/v1/completions", cutoff_request(prompt, ids), timeout=300)
+                save(out / "private" / (key.replace("/", "-") + "-cutoff.json"), raw)
+                results["cutoffs"].append(cutoff_summary(key, prompt, ids, raw))
+                save(path, results)
+            if scores:
+                replay_scores()
     # Returning zero indicates measurement completed. Supervisor judges eligibility.
     return results
 
@@ -228,7 +374,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm", choices=ARMS, action="append", default=[])
     parser.add_argument("--scores", action="store_true")
+    parser.add_argument("--cutoffs", action="store_true")
+    parser.add_argument("--thinking-budgets", action="store_true")
     args = parser.parse_args()
     target = Path("/results") / DIRECTORY
     target.mkdir()
-    probe(target, args.arm, args.scores)
+    probe(target, args.arm, args.scores, args.cutoffs, args.thinking_budgets)

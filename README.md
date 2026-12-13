@@ -2,7 +2,7 @@
 
 This project runs [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on AMD CDNA 2 (`gfx90a`) using **stock vLLM 0.35.0 on ROCm 10.1**. An experimental plugin provides AMD model and quantisation support without rebuilding vLLM.
 
-**Mini runs on one MI210, but production accuracy remains unverified.** Earlier builds generated matching tokens while assigning different scores to the same sequence during decode and prefill. The next run checks whether the `mini-parity` attention changes fix that discrepancy. MI250 hardware validation is pending.
+**Mini runs on one MI210, but production accuracy remains unverified.** The parity build passed the short score and isolation checks. Two responses exceeded the original output limits. [Follow-up tests](prompts/mi210-diagnostics.md#device-results-on-13-december-2026) reproduced both cutoffs and confirmed how much more space the model used. MI250 hardware validation is pending.
 
 Ordinary decoding is the default. [DSpark](TESTING.md#mini-parity-and-dspark) is an optional speculative decoder that proposes seven tokens at a time for Mini to verify.
 
@@ -37,34 +37,42 @@ The rates below are median decode tokens per second for one request at a time. E
 | Experiment | What happened | What remains open |
 |---|---|---|
 | [12 December 2026 · ordinary graph decode](READINESS.md#optimised-two-warp-decode-on-one-mi210) | The optimised build reached **37.66 tokens/s** against a paired 21.68 tokens/s control. All timed and warmup output IDs matched. | Both builds passed 8 of 11 detailed tests. Matching IDs alone did not establish numerical accuracy. |
+| [13 December 2026 · matched short graph runs](prompts/mi210-diagnostics.md#short-graph-comparison) | The same 1,024/128 test reached **37.61 tokens/s** on measured and **35.54** on Mini parity. All 2,048 generated IDs matched E on each build. | Parity passed 11/11 low-effort prompts, measured 10/11. Three original model checks still fail on parity. |
 | [13 December 2026 · temporary attention correction](READINESS.md#mini-and-dspark-on-13-december) | All 370 architecture cases passed. Eager and graph modes each passed 10 of 14 model tests. | Score gaps at positions 2 and 6 reached 0.16452 and 0.05476. Recall, no-tool output and named-tool validation also failed. |
 | [13 December 2026 · DSpark with the temporary correction](READINESS.md#mini-and-dspark-on-13-december) | Eager DSpark reached **23.210 tokens/s** against 4.179 tokens/s for ordinary eager decoding. All 2,048 output IDs matched. | Median time to first token increased by 242 ms. The graph comparison was incomplete. |
-
-The [current candidate](prompts/mi210-parity.md) passed offline numerical and batch-isolation checks. It splits oversized raw attention calls across whole KV-head groups while keeping the 1 GiB limit on temporary storage per launch. The [tool validator](tests/inkling_helpers/inkling_api_contract.py) now checks the native vLLM finish reason for each choice. Both changes still need live verification. Recall and no-tool truncation remain unresolved.
+| [13 December 2026 · Mini parity](prompts/mi210-diagnostics.md) | All 16 winners agreed in eager, graph and unsplit checks. The worst score gap was 0.00000775. Recall and named tool choice passed. | Each model mode passed 11 of 14 tests. Screening case 5 with effort none truncated with caching both off and on. The no-tool request also truncated. DSpark remained blocked. |
+| [13 December 2026 · response diagnostics](prompts/mi210-diagnostics.md#device-results-on-13-december-2026) | With caps of 320 and 192, the same prompts finished at 258 and 173 tokens. All four mode and cache combinations preserved both prefixes. | Direct text continuation fit the initial budgets but missed one recall answer in all four combinations. The original results stand. |
+| [13 December 2026 · fresh requests](prompts/mi210-diagnostics.md#held-out-requests) | All 12 requests finished with larger budgets. Direct questions yielded 18/18 exact symbol responses across three budgets, with zero tool calls. | Requests to call a disabled function included the symbol in only one of six replies at each budget. Score answer content and tool policy separately. |
+| [13 December 2026 · 256K history](prompts/mi210-diagnostics.md#long-context) | On the measured BF16 build, setting `--prefix-cache-retention-interval 16384` changed the same follow-up from 0 to 262,144 cached tokens. Total latency fell from 454.82 to 5.65 s with identical output IDs. | One synthetic shared history. Check actual chat boundaries, retained memory and accuracy before deployment. |
+| [13 December 2026 · cached decode](prompts/mi210-diagnostics.md#long-context) | With 262,144 cached tokens, 512 new inputs and 256 generated tokens, the measured build reached **27.88 tokens/s** and Mini parity reached **20.39 tokens/s**. | Both retrieved all four codes. Generated IDs differed between builds. The 1M run was cancelled before the first stream completed. |
 
 <a name="phase-b--on-the-rented-mi210-server"></a>
 
 ## Next MI210 session
 
-Follow the [session runbook](prompts/mi210-next.md) and [detailed checks](prompts/mi210-parity.md#decisions). The plan uses **one 64 GiB MI210, TP1, BF16 KV cache, a 4,096-token context and offline containers**. Before starting a rental, obtain fresh authorisation, record the actual UTC deadline and verify independent graceful provider shutdown.
+The [initial scheduler scan](prompts/mi210-diagnostics.md#prefill-scan-results) favours testing **4,096** next. At 8K input it reduced time to first token from 5.698 to 4.964 seconds. The 8,192 setting took 4.942 seconds. Repeat the top settings in reverse order on short prompts before a longer confirmation. The 256K diagnostic requires an explicit budget above 512.
 
-1. **Verify the environment.** Check the image, Mini weights, both plugin sites and all archive checksums. Use the [supervisor](scripts/mi210/control.py) to run jobs in dependency order. A missing 54-tensor MTP draft checkpoint blocks only the DSpark jobs.
+Use the [short DSpark plan](prompts/mi210-diagnostics.md#short-dspark-plan) on **one 64 GiB MI210, TP1, BF16 KV cache, a 4,096-token context and offline containers**. The first chat job checks the original 256-token JSON and 128-token no-tool limits and measures shorter thinking on the same prompts. Either original cutoff blocks all subsequent jobs. Before starting a rental, obtain fresh authorisation, record the actual UTC deadline and verify shutdown arrangements.
+
+1. **Verify the environment.** Check the image, Mini weights, plugin sites and all archive checksums. Use the [reasoning supervisor](scripts/mi210/reasoning.py) to run jobs in dependency order. A missing 54-tensor MTP draft checkpoint blocks only the DSpark jobs.
 2. **Check ordinary Mini.** Run registration, attention and GPU tests, then compare eager, graph and unsplit traces. Require greedy, streamed and teacher-forced token IDs to agree at all 16 positions, score gaps below 0.02 and isolation gaps below 0.10. Check both cache settings, all 11 low-effort prompts and all four tool choices. Keep the original recall and no-tool budgets.
 3. **Benchmark DSpark only if ordinary Mini passes.** Run smoke, eager and graph comparisons with `--method dspark`, seven proposals and prefix caching off. Require matching outputs, positive acceptance and separate evidence of live draft and target graph replay.
 4. **Preserve failures and verify shutdown.** Continue independent diagnostics where useful. Verify redacted exports locally and confirm the provider reports the machine stopped. Keep raw traces, credentials and weights private.
 
 Production qualification also requires [independent calibrated scores](REVIEW-RUNBOOK.md#independent-reference).
 
+The separate [256K chat profile](TESTING.md#optional-mini-chat-profile) defaults to high effort and reserves 8,192 generation tokens. It stays outside the short queue.
+
 ## Scope and evidence
 
 | Workload | Status |
 |---|---|
 | [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) | Active MI210 workload. The looped model uses NVFP4 and MXFP8 experts. [DSpark](TESTING.md#mini-parity-and-dspark) uses a separate draft checkpoint. [DFlash2](TESTING.md#mini-dflash2) is parked. |
-| [Inkling 2 Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) | Separate [256K context study](SMALL-256K.md) with CPU references, cache simulations and a proposed two-replica MI250 layout. Hardware validation is pending. |
-| [Amazon Ergo](https://huggingface.co/Amazon-FMR/Ergo) | [MXFP4 component checks](READINESS.md#small-and-ergo-before-rental) and a [tiny CPU reference](TINY-ERGO.md). Serving is disabled. |
+| [Inkling 2 Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) | [Synthetic attention and expert checks](prompts/mi210-diagnostics.md#device-results-on-13-december-2026) passed on one MI210. The [two-replica MI250 layout](SMALL-256K.md) still needs hardware validation. |
+| [Amazon Ergo](https://huggingface.co/Amazon-FMR/Ergo) | The full-width synthetic expert screen passed. The [Tiny Ergo device replay](TINY-ERGO.md) diverged from the CPU reference. Serving is disabled. |
 | [Mistral Large 4](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4) | Metadata watchlist only. |
 
-Small, Ergo, multi-GPU and long-context experiments are outside the current MI210 plan. See the [review results](REVIEW.md) and [review runbook](REVIEW-RUNBOOK.md) for earlier experiments and reproduction steps.
+Keep component and long-context results separate from the 4K Mini gates. See the [review results](REVIEW.md) and [review runbook](REVIEW-RUNBOOK.md) for earlier experiments and reproduction steps.
 
 ## Runtime and patch policy
 

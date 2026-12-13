@@ -63,6 +63,8 @@ The frozen image also ships upstream tests outside its T0–T3 gates. Run `bash 
 
 ### Mini parity and DSpark
 
+For the next MI210 run use the [short DSpark plan](prompts/mi210-diagnostics.md#short-dspark-plan). It adds five original controls and a separate thinking-budget sweep to the front of the qualified sequence. All original limits apply. The sweep cannot unlock speculation.
+
 Use the [next MI210 prompt](prompts/mi210-next.md) and [offline build instructions](prompts/mi210-parity.md). Work from a clean export of the chosen commit. The following commands inspect the plan and exercise the controller on synthetic streams without a device or checkpoint. Set `PYTHONPATH` to the checkout root and use a new rehearsal directory.
 
 ~~~sh
@@ -395,7 +397,7 @@ Apply the full request matrix to Mini. Run the kernel rows for both expert forma
 | Primary | 1,024 input, 128 generated, concurrency 1, TP1 | Warm to stable replay, minimum 3 warm-ups and 5 timed runs per configuration |
 | Curve | Same lengths at concurrency 2, 4 and 16 within capacity | Screen with 3 trials per point, confirm interesting points with 5 or more |
 | Context | 128, 1,024 and 3,840 input, 128 generated, concurrency 1 and 4 | Fit within effective 4,096 context including special tokens. Count after templating |
-| [Mini KV precision](#mini-kv-precision) (planned) | BF16 and INT8 storage at 4K, then cached conversations at 256K and 1M | Require 256K for production. Check MI210 memory separately for each 1M run |
+| [Mini KV precision](#mini-kv-precision) | BF16 diagnostics and planned INT8 storage at 4K, then cached conversations at 256K and 1M | Require 256K for production. Check MI210 memory separately for each 1M run |
 | Kernels | Actual layer dimensions and shard sizes, token rows 1, 2, 4, 8, 16, 32, 128, 512 | Warm JIT separately, synchronise device events and repeat until stable |
 | Confirmation | Matched baseline and best candidate, separate held-out prompts, same GPU | Aim for 10 or more paired trials across at least two fresh starts, interleaved AB/BA blocks |
 
@@ -406,9 +408,19 @@ Use a local streaming client and a monotonic clock. Fix seed, prompt token IDs, 
 - Measure peak and steady per-device HBM, packed weight bytes, temporary expansion, KV allocation and capacity, CPU RAM and utilisation. Use trace evidence or engine instrumentation for prefill time. TTFT includes other costs.
 - Collect a short separate ROCm trace after warm-up. Attribute decode time to projections, routed experts, quantisation, routing/combine, attention, collectives and idle gaps. Report overlapping work explicitly. If tracing is unavailable use device events and label attribution partial.
 
+### Optional Mini chat profile
+
+Inspect the separate command offline with `python -m cdna2.mini_chat plan`. For a separately authorised server inside the staged ROCm environment with the verified plugin and local checkpoint, use `python -m cdna2.mini_chat serve --checkpoint /model`. It listens on loopback at port 18080 as `mini-campaign`. The short MI210 queue never starts this profile.
+
+The 270,336-token window fits 262,144 rendered input tokens and up to 8,192 generated tokens, including thinking and closing markers. Count tools, system messages and chat formatting in the input. vLLM enforces a combined window and a generation cap. A longer prompt leaves less room for output. Chat requests default to high effort. Set `reasoning_effort` per conversation if needed. Changing effort during a conversation can invalidate the cached prefix.
+
+This experimental profile uses TP1, BF16 KV, one sequence, chunked prefill, a 16,384-token retention interval and ordinary graph decode. The 2,048-token scheduler budget is provisional. Use `--max-num-batched-tokens` after the [short scan](prompts/mi210-diagnostics.md#prefill-budget-scan). The historical 262,912-token diagnostic remains separate. Neither that result nor an offline command check establishes performance or capacity for the new profile.
+
 ### Mini KV precision
 
-**Planned for ordinary Inkling 2 Mini, TP1, one conversation at a time.** Keep the existing 4K tests and their thresholds. A production profile must handle at least 262,144 tokens of history plus the new turn. Report 1M support separately.
+**Ordinary Inkling 2 Mini, TP1, one conversation at a time.** Keep the existing 4K tests and their thresholds. A production profile must handle at least 262,144 tokens of history plus the new turn. Use short and isolated tests for iteration, then confirm meaningful changes at 256K. Defer further 1M runs until prefill or cache optimisations warrant a new limit check. Report 1M support separately. The [BF16 checks](prompts/mi210-diagnostics.md#inkling-follow-ups) use a separate context limit and measure prefix reuse at the actual branch point. INT8 remains planned.
+
+Start with the [scheduler budget scan](prompts/mi210-diagnostics.md#prefill-budget-scan) on 1K and 8K prompts. Compare 512, 1,024, 2,048, 4,096 and 8,192 at fixed context capacity. Treat 2,048 as a candidate pending the results. For 256K use one sequence and explicitly pass a tested `--max-num-batched-tokens` greater than 512. This changes prefill scheduling only. The new user turn remains 512 tokens.
 
 | Configuration | Full-attention keys and values | Attention arithmetic |
 |---|---|---|
