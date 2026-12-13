@@ -61,17 +61,27 @@ def verify_smoke(path, report):
             require(check == read(out / "draft-verification.json"), "Smoke draft dispatch")
 
 
-def admission(base, build, lock):
+def verify_reasoning(base, detail):
+    """Recheck the original controls and the evidence for the selected queue."""
     from inkling_helpers import mini_probe
 
+    receipt_path = base / mini_probe.DIRECTORY / "receipt.json"
+    receipt = read(receipt_path)
+    if "budgets" in receipt:
+        require(receipt["scores"] == [] and "cutoffs" not in receipt, "Mixed reasoning plans")
+        details = mini_probe.verify(receipt, [], False)
+        mini_probe.verify_budgets(receipt_path.parent, receipt)
+    else:
+        details = mini_probe.verify(receipt, list(mini_probe.ARMS), True)
+    require(detail == dict(details, calls_sha256=sha(receipt_path)), "Reasoning evidence changed")
+    return digest(receipt)
+
+
+def admission(base, build, lock):
     state = read(base / "status.json")
     for job in PREREQUISITES:
         require(state[job]["state"] == "pass" and state[job]["code"] == 0, f"Blocked by {job}")
-    receipt_path = base / mini_probe.DIRECTORY / "receipt.json"
-    receipt = read(receipt_path)
-    details = mini_probe.verify(receipt, list(mini_probe.ARMS), True)
-    require(state["reasoning"]["detail"] == dict(details, calls_sha256=sha(receipt_path)),
-            "Reasoning evidence changed")
+    reasoning = verify_reasoning(base, state["reasoning"]["detail"])
     require(state["eager"]["report"] == sha(base / "eager/result.json"), "Eager receipt changed")
     reports = {}
     for name in ("smoke", "eager", "graph"):
@@ -92,7 +102,7 @@ def admission(base, build, lock):
             spec_bench.verify_complete(path, report, cfg, "decode-graph" if graph else "eager",
                                        base / "eager" if graph else None)
         reports[name] = sha(path / "result.json")
-    return dict(status=digest(state), reasoning=digest(receipt), **reports)
+    return dict(status=digest(state), reasoning=reasoning, **reports)
 
 
 def parse(response, start):

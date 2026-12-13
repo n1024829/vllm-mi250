@@ -34,7 +34,13 @@ def test_handoff_selects_only_mini_and_dspark(tmp_path):
         "scripts/mi210/reasoning.py", "tests/inkling_helpers/mini_probe.py",
         "tests/inkling_helpers/mini_cases.py", "tests/inkling_helpers/mini_locks.json",
         "scripts/fusion_dry.py", "scripts/fusion_bench.py", "scripts/fusion-hardware.sh",
+        "scripts/dspark_cost.py", "scripts/dspark_device.py", "scripts/dspark_fake.py",
+        "scripts/dspark_pair.py", "scripts/dspark_summary.py", "scripts/dspark_workloads.py",
+        "configs/dspark-hypothetical.json", "configs/dspark-workloads.json",
+        "scripts/prefill_bench.py", "scripts/prefill_stage.py", "scripts/prefill-hardware.sh",
+        "tests/inkling_helpers/prefill_device.py",
     } <= payload
+    assert all((root / name).is_file() for name in payload)
     tests = {name for name in payload if name.startswith("tests/")}
     for job in jobs:
         for arg in job["argv"]:

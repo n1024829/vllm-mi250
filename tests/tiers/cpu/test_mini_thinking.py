@@ -5,9 +5,10 @@ import json
 import pytest
 
 from cdna2 import mini_chat, serve
-from cdna2.io import digest, save
+from cdna2.io import digest, save, sha
 from cdna2.mini_frames import END, EOS, MODEL, TEXT, THINK
 from inkling_helpers import mini_probe as probe
+from scripts import dspark_device
 
 
 def test_separate_chat_profile():
@@ -96,7 +97,7 @@ def test_reopened_thinking_and_changed_prefix(monkeypatch):
     assert not probe.budget_row(key, body, unchanged, original)["ended_at_budget"]
 
 
-def test_shorter_answers_do_not_release_dspark():
+def original_checks():
     rows = []
     for key in probe.CONTROLS:
         lock = probe.LOCKS[key + "/original"]
@@ -113,7 +114,11 @@ def test_shorter_answers_do_not_release_dspark():
                          prompt_tokens=lock["count"], generated=10, raw_finish="stop", eos=True,
                          malformed=False, markers=[[8, "end"], [9, "eos"]], visible_chars=3,
                          state="ended", reasoning_agrees=True, raw_calls=count, parsed_calls=count))
-    data = dict(diagnostic=True, checks=rows, budgets=[dict(complete=True)] * 9)
+    return rows
+
+
+def test_shorter_answers_do_not_release_dspark():
+    data = dict(diagnostic=True, checks=original_checks(), budgets=[dict(complete=True)] * 9)
     assert probe.verify(data, [], False)["count"] == 5
     for i in (0, 1):
         bad = deepcopy(data)
@@ -124,3 +129,34 @@ def test_shorter_answers_do_not_release_dspark():
         bad["checks"][i]["sampling"]["thinking_token_budget"] = 64
         with pytest.raises(ValueError, match="settings"):
             probe.verify(bad, [], False)
+
+
+def test_dspark_rechecks_short_queue(tmp_path, monkeypatch):
+    folder = tmp_path / probe.DIRECTORY
+    receipt = folder / "receipt.json"
+    budgets = []
+    ids = [MODEL, THINK, 7, 7, END, MODEL, TEXT, 33, END, EOS]
+    for key, body in probe.budget_requests():
+        lock = probe.LOCKS[key + "/original"]
+        prompt = [13] * lock["count"]
+        monkeypatch.setitem(lock, "prompt", digest(prompt))
+        raw = response(prompt, ids, 2)
+        prefix = folder / "private" / key.replace("/", "-")
+        save(str(prefix) + "-original.json", raw)
+        save(str(prefix) + f"-budget-{body['thinking_token_budget']}.json", raw)
+        budgets.append(dict(probe.budget_row(key, body, raw, ids), elapsed=1., complete=False))
+    data = dict(diagnostic=True, checks=original_checks(), scores=[], budgets=budgets)
+    save(receipt, data)
+    detail = dict(count=5, diagnostic=True, calls_sha256=sha(receipt))
+    assert dspark_device.verify_reasoning(tmp_path, detail) == digest(data)
+    with pytest.raises(ValueError, match="evidence changed"):
+        dspark_device.verify_reasoning(tmp_path, dict(detail, calls_sha256="stale"))
+    for change in (dict(budgets=budgets[:-1]), dict(scores=[{}]), dict(checks=data["checks"][:-1])):
+        save(receipt, dict(data, **change))
+        with pytest.raises(ValueError):
+            dspark_device.verify_reasoning(tmp_path, dict(detail, calls_sha256=sha(receipt)))
+    # A missing budget series cannot turn a five-control run into a full diagnostic.
+    del data["budgets"]
+    save(receipt, data)
+    with pytest.raises(ValueError, match="missing or reordered"):
+        dspark_device.verify_reasoning(tmp_path, dict(detail, calls_sha256=sha(receipt)))
