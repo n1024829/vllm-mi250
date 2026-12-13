@@ -1,0 +1,14 @@
+[
+  {"name":"lake","category":"prose","prompt":"Describe a quiet lake at dawn in one sentence.","max_tokens":64},
+  {"name":"square","category":"code","prompt":"Write a Python function that squares a number.","max_tokens":96},
+  {"name":"product","category":"maths","prompt":"What is 17 times 6?","max_tokens":64},
+  {"name":"race","category":"reasoning","prompt":"I pass the runner in second place. What place am I in?","effort":"low","max_tokens":256},
+  {"name":"temperature","category":"tool","prompt":"Call weather for the current temperature.","tool":"weather","max_tokens":128},
+  {"name":"edit","category":"prose","prompt":"Rewrite more politely: Send me the file.","max_tokens":48},
+  {"name":"sql","category":"code","prompt":"SQL query to count rows in table orders?","max_tokens":80},
+  {"name":"discount","category":"maths","prompt":"A £40 shirt is 25% off. Find the price.","max_tokens":96},
+  {"name":"boxes","category":"reasoning","prompt":"All red boxes are heavy. Box A is light. Can it be red? Explain.","effort":"low","max_tokens":256},
+  {"name":"time","category":"tool","prompt":"Use clock to check the local time.","tool":"clock","max_tokens":128},
+  {"name":"followup","category":"prose","history":["Suggest a herb for pasta.","Try fresh basil."],"prompt":"Give me three ways to use it.","max_tokens":192,"held_out":true},
+  {"name":"lookup","category":"tool","prompt":"Check stock using inventory.","tool":"inventory","max_tokens":160,"held_out":true}
+]

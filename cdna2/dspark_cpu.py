@@ -9,7 +9,7 @@ from safetensors import safe_open
 
 from . import dspark, hf_reference
 from .dflash_cpu import CPUProjection, accepted_prefix
-from .io import save
+from .io import save, sha
 from .models import MINI, models, checkpoint_check
 from .numerics import visits
 
@@ -128,28 +128,38 @@ def reference(c, w, embed, head, taps, anchor):
     return draft, stages
 
 
-def decode(target_fn, propose, prompt, steps):
+def decode(target_fn, propose, prompt, steps, eos=None):
     context = list(prompt)
     taps, greedy = target_fn(context)
     anchor, records = greedy[-1], []
     for _ in range(steps):
+        if anchor == eos:
+            break
         draft, comparison = propose(taps, anchor)
         batch = context + [anchor] + draft
         states, scores = target_fn(batch)
         start = len(context)
         expected = scores[start:]
         n = accepted_prefix(draft, expected[:-1])
+        terminal = eos in draft[:n]
+        if terminal:
+            n = draft.index(eos) + 1
         records.append(
             dict(
                 prefix=start,
                 anchor=anchor,
                 draft=draft,
                 accepted=n,
-                bonus=n == len(draft),
-                next_anchor=expected[n],
+                bonus=n == len(draft) and not terminal,
+                next_anchor=None if terminal else expected[n],
+                rejection=None if terminal or n == len(draft) else
+                    dict(position=n, expected=expected[n], observed=draft[n]),
                 comparison=comparison,
             )
         )
+        if terminal:
+            context, anchor = batch[: start + n], eos
+            break
         context, taps = batch[: start + 1 + n], states[: start + 1 + n].clone()
         anchor = expected[n]
         print(records[-1], flush=True)
@@ -171,12 +181,13 @@ def decode(target_fn, propose, prompt, steps):
         first_divergence=mismatch,
         parity=mismatch is None,
         accepted=sum(t["accepted"] for t in records),
-        proposed=7 * steps,
+        proposed=7 * len(records),
+        finish="eos" if anchor == eos else "step_limit",
     )
 
 
 @torch.inference_mode()
-def run(checkpoint, mtp, site, output, steps, case):
+def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None):
     import transformers
     from tokenizers import Tokenizer
     from .dspark_emulate import CpuDraft
@@ -188,6 +199,14 @@ def run(checkpoint, mtp, site, output, steps, case):
         raise ValueError(f"Mini verification failed: {errors}")
     hf_reference.check_rounding(torch, "cpu")
     tokenizer = Tokenizer.from_file(str(checkpoint / "tokenizer.json"))
+    if manifest:
+        from scripts.dspark_workloads import inputs
+        cases = inputs(tokenizer, PROMPTS, checkpoint, manifest, upstream, case)
+        if sha(site / "cdna2_inkling/dspark.py") != sha(Path(__file__).parents[1] / "vendor/cdna2_inkling/dspark.py"):
+            raise ValueError("Staged DSpark differs from checkout")
+    else:
+        cases = {k: dict(input_ids=tokenizer.encode(PROMPTS[k], add_special_tokens=False).ids)
+                 for k in ([case] if case else PROMPTS)}
     (name,) = [p["name"] for p in models()[MINI]["files"] if p["name"].startswith("model-")]
     with safe_open(str(checkpoint / name), framework="pt", device="cpu") as weights:
         target, _, source = hf_reference.load(torch, checkpoint, weights, "cpu", cpu_projection=CPUProjection())
@@ -213,13 +232,28 @@ def run(checkpoint, mtp, site, output, steps, case):
 
     output.mkdir(parents=True)
     failed = []
-    for key in [case] if case else PROMPTS:
-        ids = tokenizer.encode(PROMPTS[key], add_special_tokens=False).ids
-        result = decode(lambda ids: features(target, ids), propose, ids, steps)
+    for key, info in cases.items():
+        ids = info["input_ids"]
+        print(key, len(ids), flush=True)
+        if manifest and len(ids) + 1 + 8 * steps > 128:
+            save(output / f"{key}.json", dict(**info, status="too_long", diagnostic=True))
+            continue
+        try:
+            result = decode(lambda ids: features(target, ids), propose, ids, steps, info.get("eos"))
+        except Exception as exc:
+            if not manifest:
+                raise
+            save(output / f"{key}.json", dict(**info, status="error", error=repr(exc), diagnostic=True))
+            failed.append(key)
+            continue
         replay = (
             f'python -m cdna2.dspark_cpu --checkpoint "{checkpoint}" --mtp "{mtp}" --site "{site}" '
             f'--case {key} --steps {steps} --output "{output}-{key}-replay"'
         )
+        if manifest:
+            replay += f' --manifest "{manifest}"'
+            if upstream:
+                replay += f' --upstream "{upstream}"'
         save(
             output / f"{key}.json",
             dict(
@@ -228,7 +262,8 @@ def run(checkpoint, mtp, site, output, steps, case):
                 transformers=transformers.__version__,
                 target_source=source,
                 draft=lock,
-                input_ids=ids,
+                **info,
+                status="complete",
                 replay=replay,
                 decode=result,
             ),
@@ -244,6 +279,8 @@ if __name__ == "__main__":
     for key in ("checkpoint", "mtp", "site", "output"):
         p.add_argument("--" + key, type=Path, required=True)
     p.add_argument("--steps", type=int, default=2)
-    p.add_argument("--case", choices=PROMPTS)
+    p.add_argument("--case")
+    p.add_argument("--manifest", type=Path)
+    p.add_argument("--upstream", type=Path)
     torch.set_num_threads(4)
     run(**vars(p.parse_args()))

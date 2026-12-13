@@ -1,0 +1,346 @@
+"""Reconstruct diagnostic pairs from private evidence. No device entry point here."""
+
+import math
+import statistics
+import uuid
+from collections import Counter
+from pathlib import Path
+
+from cdna2 import draft_evidence, serve, spec_bench, telemetry
+from cdna2.io import append, digest, read, rows, save, sha
+from cdna2.mini_frames import CALL, END, EOS, HELIUM_NAME, MODEL, summary
+from cdna2.models import MINI, model_shape, models
+from cdna2.runtime import runtime
+
+ORDER = (("none", 0), ("dspark", 0), ("dspark", 1), ("none", 1))
+MODES = ("eager", "decode-graph")
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def cohorts(plan):
+    cases = sorted(plan["cases"])
+    mode, n = plan["mode"], plan["concurrency"]
+    require(mode in MODES and n in (1, 2, 4, 16), "Unsupported mode or concurrency")
+    require(mode == "eager" or n in (1, 2), "DSpark graph capture covers one and two requests only")
+    require(len(cases) >= 3 and type(plan["repeats"]) is int and plan["repeats"] > 0, "Empty plan")
+    require(len({digest(item["input_ids"]) for item in plan["cases"].values()}) == len(cases),
+            "Duplicate workload inputs")
+    warmups = [[name] for name in (k for k in cases if not plan["cases"][k]["held_out"])][:3]
+    require(len(warmups) == 3, "Need three non-held-out warmups")
+    groups = [[cases[(start+i) % len(cases)] for i in range(n)] for start in range(0, len(cases), n)]
+    return warmups + groups * plan["repeats"]
+
+
+def trial(plan, arm):
+    target = models()[MINI]
+    return dict(runtime="plugin", tp=1, prefix_cache=False, checkpoint=plan["checkpoint"],
+                kv_cache_dtype="bfloat16", mode=plan["mode"], image=runtime()["stock_image"],
+                model=MINI, revision=target["revision"], shape=model_shape(target),
+                temperature=0, method=arm, build_sha256=plan["build"], traffic=plan["concurrency"] > 1,
+                **(dict(mtp=plan["mtp"], num_speculative_tokens=7) if arm == "dspark" else {}))
+
+
+def delta(before, after, size, spec):
+    # Preserve spec_bench's positive-acceptance gate. Handle only the separately
+    # admissible case where every acceptance counter exists and is exactly flat.
+    if not spec or after["accepted"] != before["accepted"]:
+        return spec_bench.delta(before, after, size, spec)
+    d = spec_bench.delta(before, after, size, False)
+    require(0 < d["steps"] <= d["proposed"] <= 7*d["steps"] and 0 < d["verified"] <= d["proposed"]
+            and all(d[f"pos{i}"] == 0 for i in range(7)), "Missing or inconsistent zero acceptance")
+    return d
+
+
+def frame(item, ids, finish):
+    """Strict native no-argument tool wrapper. Keep cap exits distinct from native completion."""
+    require(finish in ("stop", "length") and item["eos"] == EOS and EOS not in ids[:-1], "Stop policy")
+    if finish == "stop":
+        require(ids[-2:] == [END, EOS], "Incomplete native stop")
+    else:
+        require(len(ids) == item["max_tokens"] and ids[-1] != EOS, "Unexpected length stop")
+    normalized = list(ids)
+    if CALL in ids:
+        require(item["tool"] and ids.count(CALL) == 1, "Undeclared or repeated tool")
+        i = ids.index(CALL)
+        name = item["tool_ids"]
+        require(i > len(name) and ids[i-len(name)-1:i] == [MODEL, *name], "Tool header")
+        payload = [*item["payload_ids"], END]
+        observed = ids[i+1:i+1+len(payload)]
+        require(observed == payload or (finish == "length" and observed == payload[:len(observed)]),
+                "Tool payload")
+        # Reuse the fixed-name frame checker only after verifying the actual name.
+        normalized[i-len(name):i] = HELIUM_NAME
+    detail = summary(dict(choices=[dict(message={}, token_ids=normalized, finish_reason=finish)]))
+    require(not detail["malformed"] and (finish != "stop" or detail["state"] == "ended"), "Native frame")
+    return dict(finish=finish, calls=detail["raw_calls"], state=detail["state"],
+                reasoning=detail["reasoning_count"])
+
+
+def stream(item, row):
+    ids = row["output_token_ids"]
+    require(row["prompt_token_ids"] == item["input_ids"] and row["done"] is True
+            and row["prompt_tokens"] == len(item["input_ids"]) and row["completion_tokens"] == len(ids)
+            and 1 < len(ids) <= item["max_tokens"] and all(type(i) is int and 0 <= i < 200058 for i in ids)
+            and row["first_event_tokens"] == 1 and 2 <= row["events"] <= len(ids)
+            and 0 <= row["start"] < row["first"] < row["last"] <= row["end"] < math.inf,
+            "Incomplete or changed stream")
+    return frame(item, ids, row["finish"])
+
+
+def overlap(batch, schedule, width):
+    n = len(batch)
+    if n == 1:
+        return
+    require(max(r["first"] for r in batch) < min(r["last"] for r in batch), "No client decode overlap")
+    new = {}
+    together = False
+    for step in schedule:
+        require(not step["preempted"] and not step["evictions"], "Preemption or eviction")
+        for rid, key in step["new"].items():
+            require(rid not in new, "Restart")
+            new[rid] = key
+        if len(step["tokens"]) == n and set(step["tokens"]) == new.keys():
+            together |= all(size == width and step["starts"][rid] > 0 for rid, size in step["tokens"].items())
+    require(together and Counter(new.values()) == Counter(digest(r["prompt_token_ids"]) for r in batch),
+            "Missing scheduler overlap or different prompts")
+
+
+def phases(groups):
+    return [f"warmup-{3-i}" if i < 3 else f"measured-{i-3}" for i in range(len(groups))]
+
+
+def marker(start, phase):
+    return dict(start_id=start, phase=phase, observe_requested_steps=True)
+
+
+def mark(out, start, phase):
+    save(out / "draft-phase.json", marker(start, phase))
+
+
+def kind_of(call, mode):
+    """Only the separate diagnostic records K. Never infer K from a missing callback."""
+    require(call.get("observe_requested_steps") is True and type(call.get("requested_steps")) is int,
+            "Missing scheduled proposal count")
+    if call["requested_steps"] == 7:
+        return draft_evidence.classify(call, mode, 8)
+    require(call["requested_steps"] == 0 and call["execution"] is None, "Unexpected draft path")
+    n = call["num_reqs"]
+    require(n > 0 and len(call["scheduled"]) == len(call["is_prefilling"]) == n
+            and min(call["scheduled"]) > 0 and sum(call["scheduled"]) == call["width"] <= call["padded"]
+            and any(call["is_prefilling"]) == call["has_prefill"], "Invalid context-only geometry")
+    if all(call["is_prefilling"]) and call["draft_tokens"] == 0 and not call["decode_graph_eligible"]:
+        return "context"
+    require(not call["has_prefill"] and call["scheduled"] == [8]*n and call["draft_tokens"] == 7*n
+            and call["decode_graph_eligible"], "Unresolved mixed context-only call")
+    return "terminal"
+
+
+def check_calls(out, start, plan, groups, counters, capped):
+    mode = plan["mode"]
+    names = phases(groups)
+    calls = rows(out / "draft-calls.jsonl")
+    require(read(out / "draft-phase.json") == marker(start, names[-1]), "Missing final phase")
+    seen, counts, sizes = [], Counter(), Counter()
+    terminal, lifetime = Counter(), set()
+    for seq, call in enumerate(calls):
+        require(call["start_id"] == start and call["seq"] == seq and call["query_width"] == 8
+                and call["speculator"] == "MiniDSparkSpeculator", "Stale worker or reordered call")
+        kind = kind_of(call, mode)
+        phase = call["phase"]
+        if not seen or phase != seen[-1]:
+            seen.append(phase)
+        if call["width"] == 8 and call["num_reqs"] == 1 and call["execution"]:
+            lifetime.add(call["execution"])
+        if phase in names:
+            require(not terminal[phase], "Unexpected proposal after final verification")
+            if kind == "terminal":
+                terminal[phase] = call["num_reqs"]
+        if kind in ("serial", "batched"):
+            counts[phase] += call["num_reqs"]
+            sizes[phase] = max(sizes[phase], call["num_reqs"])
+    expected = ["recovery", *names]
+    require(seen in (expected, ["startup", *expected]) and counts["recovery"], "Missing live phases")
+    for name, group, c, limits in zip(names, groups, counters, capped, strict=True):
+        require(terminal[name] <= limits and sizes[name] == len(group)
+                and counts[name] >= max(1, c["steps"]-terminal[name]), "Missing live verification")
+    require(read(out / "draft-execution.json") == dict(speculator="MiniDSparkSpeculator",
+            width=8, modes=sorted(lifetime)), "Wrong lifetime modes")
+
+
+def inspect_engine(root, plan, arm, index, start, groups):
+    out = root / f"{arm}-{index}"
+    config = trial(plan, arm)
+    dispatch = read(out / "dispatch.json")
+    worker = read(out / "worker-0.json")
+    require(read(out / "trial.json") == config and read(out / "server-command.json") == serve.serve_command(config)
+            and dispatch["workers"] == [worker] and dispatch["start_id"] == start
+            and dispatch["engine"] == index and dispatch["mode_requested"] == plan["mode"]
+            and dispatch["method"] == worker["method"] == arm and not dispatch["prefix_cache"]
+            and worker["kv"] == "bfloat16" and worker["rank"] == 0 and worker["rocr"] == "0"
+            and worker["site_sha256"] == plan["build"] and "MI210" in worker["device_name"]
+            and worker["vllm"] == plan["vllm"] and worker["loop_passes"] == 3
+            and worker["visits"] == [1]*6+[3]*12+[1]*6, "Wrong build or dispatch")
+    spec_bench.verify_dispatch(out, arm)
+    recovery = spec_bench.checked_recovery(out)
+    devices = telemetry.summarize(rows(out / "hbm.jsonl"))
+    require(len(devices) == 1, "Missing or ambiguous HBM evidence")
+    hbm, = devices
+    peak = hbm["sampled_peak_bytes"]
+    require(peak > 0, "Missing HBM")
+    spec = arm == "dspark"
+    width = 8 if spec else 1
+    counters, outputs, values, capped = [], [], [], []
+    by_case = {}
+    schedule = rows(out / "schedule.jsonl")
+    evidence = rows(out / "batches.jsonl")
+    require(len(evidence) == len(groups), "Incomplete engine")
+    previous = 0
+    for name, group, entry in zip(phases(groups), groups, evidence, strict=True):
+        batch = entry["streams"]
+        require(entry["phase"] == name and group == entry["cases"] and len(batch) == len(group), "Wrong order")
+        frames = [stream(plan["cases"][k], row) for k, row in zip(group, batch, strict=True)]
+        capped.append(sum(row["completion_tokens"] == plan["cases"][key]["max_tokens"]
+                          for key, row in zip(group, batch, strict=True)))
+        outputs.append([(r["output_token_ids"], r["finish"]) for r in batch])
+        for key, answer in zip(group, outputs[-1], strict=True):
+            require(by_case.setdefault(key, answer) == answer, "Unstable greedy repeat")
+        first, last = entry["schedule"]
+        require(previous <= first <= last <= len(schedule), "Bad scheduler bounds")
+        previous = last
+        overlap(batch, schedule[first:last], width)
+        snapshots = [spec_bench.metrics((out / f"{name}-{part}.prom").read_text(encoding="utf8"), spec)
+                     for part in ("before", "after")]
+        c = delta(*snapshots, len(batch), spec)
+        counters.append(c)
+        if spec:
+            # One anchor per request, then at most one correction or bonus
+            # per verification. EOS and output caps may truncate the last step.
+            emitted = sum(r["completion_tokens"] - 1 for r in batch)
+            require(c["steps"] + c["accepted"] >= emitted, "Insufficient verification counters")
+        if name.startswith("measured"):
+            wall = max(r["end"] for r in batch) - min(r["start"] for r in batch)
+            lengths = [r["completion_tokens"] for r in batch]
+            metrics = dict(ttft_s=statistics.median(r["first"]-r["start"] for r in batch),
+                           decode_tps=statistics.median((r["completion_tokens"]-1)/(r["last"]-r["first"])
+                                                        for r in batch),
+                           total_s=statistics.median(r["end"]-r["start"] for r in batch),
+                           peak_hbm_bytes=peak, throughput_tps=sum(lengths)/wall)
+            values.append((group, lengths, frames, metrics, c))
+    if spec:
+        check_calls(out, start, plan, groups, counters, capped)
+    if plan["mode"] == "decode-graph":
+        log = (out / "logs/server.log").read_bytes()
+        offset = read(out / "offset.json")
+        require(0 <= offset < len(log), "Missing measured graph window")
+        counts = serve.graph_counts(log[offset:].decode(errors="replace"))
+        minimum = (sum(c["steps"] for c in counters[3:]) if spec else
+                   sum(n-1 for _, lengths, *_ in values for n in lengths))
+        n = plan["concurrency"]
+        require(counts.get(str(n*width), 0) > 0 and
+                sum(i*counts.get(str(i*width), 0) for i in range(1, n+1)) >= minimum,
+                "Insufficient measured FULL replay")
+    return (recovery, outputs), values
+
+
+def inventory(root):
+    return {p.relative_to(root).as_posix(): sha(p) for p in root.rglob("*")
+            if p.is_file() and p != root / "result.json"}
+
+
+def reconstruct(root, plan, eager=None):
+    require(plan["source"] in ("synthetic", "device"), "Unknown evidence origin")
+    if plan["source"] == "device":
+        require(plan["vllm"].split("+")[0] == runtime()["vllm"] and plan["controls"]["graph"]
+                and plan["cases_sha256"] == digest(plan["cases"]) and plan["build"] != "synthetic",
+                "Missing original controls or changed workloads")
+    groups = cohorts(plan)
+    order = rows(root / "order.jsonl")
+    require([(s["arm"], s["index"]) for s in order] == list(ORDER)
+            and len({s["start"] for s in order if s["start"]}) == 4, "Incomplete or reused engines")
+    reference = None
+    values = {}
+    for s in order:
+        arm, index = s["arm"], s["index"]
+        observed, values[arm, index] = inspect_engine(root, plan, arm, index, s["start"], groups)
+        if reference is None:
+            reference = observed
+        require(observed == reference, f"ID, finish or recovery mismatch at {arm}-{index}")
+    if plan["mode"] == "decode-graph":
+        require(eager is not None and eager["reference"] == digest(reference), "Changed eager outputs")
+    pairs = []
+    for i in (0, 1):
+        for a, b in zip(values["none", i], values["dspark", i], strict=True):
+            group, lengths, frames, _, _ = a
+            counts = b[4]
+            pairs.append(dict(workload="+".join(group), mode=plan["mode"], engine=i,
+                              concurrency=len(group), lengths=lengths, frames=frames,
+                              held_out=[plan["cases"][k]["held_out"] for k in group],
+                              inputs=[len(plan["cases"][k]["input_ids"]) for k in group],
+                              generated=lengths[0] if len(group) == 1 else None,
+                              none=a[3], dspark=b[3], accepted_per_step=counts["accepted"]/counts["steps"],
+                              counters=counts))
+    return dict(source=plan["source"], diagnostic=True, reference=digest(reference), evidence=inventory(root),
+                pairs=pairs, eager_sha256=digest(eager) if eager else None)
+
+
+def preceding(root, plan):
+    if plan["mode"] == "eager":
+        return None
+    eager = root.parent / "eager"
+    require(read(eager / "plan.json") == dict(plan, mode="eager"), "Mismatched eager plan")
+    return verify(eager)
+
+
+def verify(root):
+    root = Path(root)
+    plan = read(root / "plan.json")
+    result = reconstruct(root, plan, preceding(root, plan))
+    require(result == read(root / "result.json"), "Evidence changed")
+    return result
+
+
+def run(root, plan, driver):
+    groups = cohorts(plan)
+    require(root.name == plan["mode"] and driver.source == plan["source"], "Wrong output or driver")
+    eager = preceding(root, plan)
+    root.mkdir(parents=True)
+    save(root / "plan.json", plan)
+    for arm, index in ORDER:
+        start = uuid.uuid4().hex
+        append(root / "order.jsonl", dict(arm=arm, index=index, start=start))
+        out = root / f"{arm}-{index}"
+        out.mkdir()
+        cfg = trial(plan, arm)
+        save(out / "trial.json", cfg)
+        spec = arm == "dspark"
+        if spec:
+            mark(out, start, "startup")
+        with driver.engine(cfg, out, index) as dispatch:
+            save(out / "dispatch.json", dict(dispatch, start_id=start))
+            spec_bench.verify_dispatch(out, arm)
+            if spec:
+                mark(out, start, "recovery")
+            driver.recovery(out)
+            log = out / "logs/server.log"
+            for phase, group in zip(phases(groups), groups, strict=True):
+                if phase == "measured-0" and plan["mode"] == "decode-graph":
+                    driver.drain()
+                    save(out / "offset.json", log.stat().st_size)
+                if spec:
+                    mark(out, start, phase)
+                before = driver.snapshot(out, phase+"-before", spec)
+                first = len(rows(out / "schedule.jsonl"))
+                streams = driver.batch([plan["cases"][key] for key in group])
+                last = len(rows(out / "schedule.jsonl"))
+                append(out / "batches.jsonl", dict(phase=phase, cases=group, streams=streams, schedule=[first, last]))
+                after = driver.snapshot(out, phase+"-after", spec)
+                delta(before, after, len(group), spec)
+            if plan["mode"] == "decode-graph":
+                driver.drain()
+    report = reconstruct(root, plan, eager)
+    save(root / "result.json", report)
+    return verify(root)
