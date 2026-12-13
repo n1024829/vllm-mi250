@@ -30,6 +30,11 @@ def test_handoff_selects_only_mini_and_dspark(tmp_path):
         assert args[args.index("--method") + 1] == "dspark"
     assert "--eager-results" in selected["graph"]["argv"]
     payload = {p.relative_to(root).as_posix() for p in handoff["inventory"](root)}
+    assert {
+        "scripts/mi210/reasoning.py", "tests/inkling_helpers/mini_probe.py",
+        "tests/inkling_helpers/mini_cases.py", "tests/inkling_helpers/mini_locks.json",
+        "scripts/fusion_dry.py", "scripts/fusion_bench.py", "scripts/fusion-hardware.sh",
+    } <= payload
     tests = {name for name in payload if name.startswith("tests/")}
     for job in jobs:
         for arg in job["argv"]:

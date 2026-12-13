@@ -8,6 +8,10 @@ CONTRACT = "vllm-0.35.0-native"
 # Pinned Mini tokenizer. Positions in summaries are zero-based generated offsets.
 MODEL, TEXT, EOS, THINK, END, CALL = 200001, 200004, 200006, 200008, 200010, 200049
 
+# The single declared fixture name, encoded without special tokens by Mini.
+# Check the full header, never skip arbitrary text between a role and a call.
+HELIUM_NAME = (832, 62, 41042, 354, 62, 4215)
+
 
 def expected_finish(mode, calls):
     if mode not in ("named", "required", "auto", "none") or calls not in (0, 1):
@@ -26,13 +30,19 @@ def summary(payload):
     reasoning = 0
     malformed = False
     first_text = first_end = None
+    name_end = 0
     for offset, token in enumerate(ids):
+        if offset < name_end:
+            continue
         if token == EOS:
             malformed |= state != "between" or offset != len(ids) - 1
             state = "ended"
         elif token == MODEL:
             malformed |= state != "between"
             state = "role"
+            start = offset + 1
+            if tuple(ids[start : start + len(HELIUM_NAME) + 1]) == (*HELIUM_NAME, CALL):
+                name_end = start + len(HELIUM_NAME)
         elif token in (THINK, TEXT, CALL):
             malformed |= state != "role"
             state = {THINK: "thinking", TEXT: "text", CALL: "call"}[token]
@@ -43,6 +53,9 @@ def summary(payload):
                 first_end = offset
             malformed |= state not in ("thinking", "text", "call")
             state = "between"
+        elif token >= 199998 or token < 0:
+            # Reserved special token in a payload or an unsupported frame.
+            malformed = True
         elif state == "thinking":
             reasoning += 1
         elif state not in ("text", "call"):
