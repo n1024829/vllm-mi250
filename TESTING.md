@@ -2,6 +2,12 @@
 
 This is the implementation contract for [Phase A](README.md). The primary measure is warm Inkling 2 Mini single-request decode tokens/s on one MI210 at fixed input and output lengths, subject to correctness and available memory. Report concurrent throughput separately. All numerical thresholds below are proposed starting values. Version and freeze the rules before candidate runs.
 
+## Review diagnostics
+
+Use [the runbook](REVIEW-RUNBOOK.md) for separate short and chunk probes, recall controls, tool-choice cases, capacity and mixed traffic, TP2 transport, named A/E settings and the evidence review. The [review results](REVIEW.md) distinguish CPU, simulation and historical device observations. Keep all existing score and timing thresholds. Raw successful HTTP runs remain provisional. A reviewer must authenticate independent scores, held-out and scheduling evidence before the read-only profile decision.
+
+The standard four-user spot check and campaign early stops are unchanged. The opt-in `cdna2.bench curve` takes three or five trials at 1, 2, 4 and 16 users with separate first-use and context controls. `cdna2.bench mixed` waits for streaming progress and checks scheduler overlap. Treat partial throughput and per-stream success as diagnostics. Only complete overlapping cohorts count for concurrency.
+
 ## Run the pytest tiers
 
 Install the controller tests with `python -m pip install ".[test]"`. Run one row at a time. The default `python -m pytest` selects CPU tests before importing ROCm libraries. A selected runtime or hardware tier that skips a case exits unsuccessfully.
@@ -54,6 +60,23 @@ bash scripts/test-inkling-control.sh staging small runs/control-small
 The frozen image also ships upstream tests outside its T0–T3 gates. Run `bash scripts/test-inkling-control.sh staging extended runs/control-extended` for the fused all-reduce, DSpark, vision, image processing and nonloop model suites. Their platform selectors and the JUnit report identify which cases executed on the chosen hardware.
 
 ## Mini DSpark
+
+### Mini parity and DSpark
+
+Use the [next MI210 prompt](prompts/mi210-next.md) and [offline build instructions](prompts/mi210-parity.md). Work from a clean export of the chosen commit. The following commands inspect the plan and exercise the controller on synthetic streams without a device or checkpoint. Set `PYTHONPATH` to the checkout root and use a new rehearsal directory.
+
+~~~sh
+export PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1
+python scripts/parity-handoff.py plan
+python scripts/dspark-rehearse.py --method dspark runs/mini-dspark-rehearsal
+python -m pytest --tier cpu tests/tiers/cpu/test_mini_parity.py
+~~~
+
+The handoff selects explicit test files. It includes ten attention witnesses, then the remaining Mini architecture checks including twelve planner transitions. The separate grouped-expert file exercises only Small and Ergo and is excluded. Keep DFlash2 and unrelated checkpoint mounts out of this queue.
+
+Validate the ordinary and speculative streams at both engine orders. Check `draft-calls.jsonl` against the phase and start ID, `draft-verification.json` against the measured steps, and `graphs.json` against FULL counts in the original server log. The lifetime summary in `draft-execution.json` may include startup. An eager fallback during live graph decode invalidates the comparison. Both twelve-second log drains are outside request timing. Retain failures and reject speedups from smoke, incomplete pairs or changed eager evidence.
+
+### General draft setup
 
 Use the [locked inputs and build hashes](READINESS.md#dspark-artifacts). Normal serving needs no draft or PyTorch reference environment. The `dspark` profile requires an absolute `mtp` directory. A legacy `draft` path selects Inco DFlash2 only. The comparison CLI retains its DFlash2 default for existing scripts. Always pass `--method` in new experiments. The launch profiles reject other models, TP sizes, non-greedy sampling, prefix caching and untested graph modes.
 
@@ -110,7 +133,7 @@ $env:PYTHONPATH = "$PWD"
 
 ### First DSpark run on one MI210
 
-**Hardware phase pending.** Use the following only after separate authorisation, with an independent stop time and export reserve, an isolated 64 GiB MI210, the [pinned image, three directories and complete build](READINESS.md#dspark-artifacts) already local, and working Docker. Set `CDNA2_TEST_WHEELS` if the image needs offline pytest dependencies. The wrapper mounts the target, Mini draft and Inco draft read-only at `/model`, `/mtp` and `/draft`. No image pull or container network is required.
+**Historical three-method procedure.** The [current session](#mini-parity-and-dspark) excludes DFlash2. Use the following only after separate authorisation, with an independent stop time and export reserve, an isolated 64 GiB MI210, the [pinned image, three directories and complete build](READINESS.md#dspark-artifacts) already local, and working Docker. Set `CDNA2_TEST_WHEELS` if the image needs offline pytest dependencies. The wrapper mounts the target, Mini draft and Inco draft read-only at `/model`, `/mtp` and `/draft`. No image pull or container network is required.
 
 ~~~sh
 export ROCR_VISIBLE_DEVICES=0
@@ -204,9 +227,19 @@ The recall diagnostic replays screening-6 using the original low reasoning setti
 
 The paired diagnostic starts two engines per mode, checking greedy output before and after a different first request. With `--full-matrix` each engine tests all 16 geometries three times. A divergence stops the run and saves a replay witness. It then warms up three times and times five serial 1,024-token prompts with 128 generated tokens each. The second engine uses held-out text. Both modes use the same inputs and the original application prompts. Check the observed FULL counts and output agreement before interpreting the paired ratio.
 
-After the first engine's serial timings, `cdna2.bench run` sends **one batch of four concurrent requests and one of eight**. Each user has a distinct 1,024-token prompt and generates 128 tokens. The first four prompts are the same in both batches. The checks reuse the warm server without additional starts, retries or dedicated batch warmups. The first engine requests decode graphs for 1, 2, 4 and 8 sequences. The second requests only 1 and 2. Prefill stays eager. Use `--serial-only` on both starts of both builds to reproduce the earlier schedule.
+After the first engine's serial timings, `cdna2.bench run` sends **one batch of four concurrent requests**. Each user has a distinct 1,024-token prompt and generates 128 tokens. The check reuses the warm server without retries or a dedicated batch warmup, so the result may include first-use overhead. In decode-graph mode, the first engine requests graphs for 1, 2 and 4 sequences. The second requests only 1 and 2. Prefill stays eager. Use `--serial-only` on both starts of both builds to skip the check.
 
-Read the `concurrency` rows in `result.json` or `cdna2.bench compare`. For each load check, `user_decode_tps` gives individual streaming rates in prompt order, `decode_tps` their median and `ttft_ms` median first-token latency. `aggregate_tps` divides all generated tokens by `elapsed_s` from first submission to last completion, including prompt processing. Inspect `engine-0/concurrent.jsonl` for raw streams. Missing, incomplete or non-overlapping streams suppress the batch timing. Graph logs are periodic, so a zero `full_graph_steps` means replay was unverified in that window. Each batch is a single observation and may include first-use overhead. Only serial streams enter the paired speedup and confidence interval.
+In `result.json` or `cdna2.bench compare`, read the row with `concurrency` set to 4. The three per-user lists follow prompt order, so the same index always refers to the same user.
+
+| Field | What it measures |
+|---|---|
+| `user_ttft_ms` | Milliseconds from each request's submission to its first token |
+| `user_decode_tps` | Tokens per second for the 127 tokens after each user's first token |
+| `user_total_s` | Seconds from each request's submission to stream completion |
+| `decode_overlap_s` | Seconds from the latest first token to the earliest last token, when all four decode intervals overlap |
+| `aggregate_tps` | All 512 generated tokens divided by `elapsed_s`, from first submission to last completion including prompt processing |
+
+Compare individual waits and rates with the medians `ttft_ms` and `decode_tps` to spot a slow user. Inspect `engine-0/concurrent.jsonl` for raw streams. Missing, incomplete, duplicate or non-overlapping streams suppress batch timings. Graph logs are periodic, so zero `full_graph_steps` means replay was unverified in that window. Treat the batch as one observation. Only serial streams enter the paired speedup and confidence interval.
 
 These timings are diagnostic. The separate campaign still enforces all application and independent score checks before a production recommendation. The diagnostic leaves application failures visible and does not feed the qualification table.
 
@@ -360,8 +393,9 @@ Apply the full request matrix to Mini. Run the kernel rows for both expert forma
 |---|---|---|
 | Smoke | 128 input tokens, 32 generated, concurrency 1 | One untimed sanity request |
 | Primary | 1,024 input, 128 generated, concurrency 1, TP1 | Warm to stable replay, minimum 3 warm-ups and 5 timed runs per configuration |
-| Curve | Same lengths at concurrency 2, 4, 8, 16 within capacity | Screen with 3 trials per point, confirm interesting points with 5 or more |
+| Curve | Same lengths at concurrency 2, 4 and 16 within capacity | Screen with 3 trials per point, confirm interesting points with 5 or more |
 | Context | 128, 1,024 and 3,840 input, 128 generated, concurrency 1 and 4 | Fit within effective 4,096 context including special tokens. Count after templating |
+| [Mini KV precision](#mini-kv-precision) (planned) | BF16 and INT8 storage at 4K, then cached conversations at 256K and 1M | Require 256K for production. Check MI210 memory separately for each 1M run |
 | Kernels | Actual layer dimensions and shard sizes, token rows 1, 2, 4, 8, 16, 32, 128, 512 | Warm JIT separately, synchronise device events and repeat until stable |
 | Confirmation | Matched baseline and best candidate, separate held-out prompts, same GPU | Aim for 10 or more paired trials across at least two fresh starts, interleaved AB/BA blocks |
 
@@ -371,6 +405,29 @@ Use a local streaming client and a monotonic clock. Fix seed, prompt token IDs, 
 - **Aggregate throughput** is all completed output tokens divided by elapsed wall time for a defined cohort. Include errors, timeouts and success fraction. Distinguish TP2 from two independent TP1 servers. Report per-device and total results.
 - Measure peak and steady per-device HBM, packed weight bytes, temporary expansion, KV allocation and capacity, CPU RAM and utilisation. Use trace evidence or engine instrumentation for prefill time. TTFT includes other costs.
 - Collect a short separate ROCm trace after warm-up. Attribute decode time to projections, routed experts, quantisation, routing/combine, attention, collectives and idle gaps. Report overlapping work explicitly. If tracing is unavailable use device events and label attribution partial.
+
+### Mini KV precision
+
+**Planned for ordinary Inkling 2 Mini, TP1, one conversation at a time.** Keep the existing 4K tests and their thresholds. A production profile must handle at least 262,144 tokens of history plus the new turn. Report 1M support separately.
+
+| Configuration | Full-attention keys and values | Attention arithmetic |
+|---|---|---|
+| BF16 reference and fallback | BF16 throughout | BF16 matrix inputs, FP32 softmax and accumulation |
+| INT8 candidate | Store signed INT8 with separate K and V scales per token and KV head. Convert each tile to BF16 inside the attention kernel | Same as the reference |
+
+Vary KV storage only for the eight full-attention visits. Keep the 40 sliding-window caches and convolution state in BF16. Preserve all three loop passes and checkpoint precision. Defer native INT8 matrix multiplies. Disable speculation for both configurations.
+
+| Test | History to reuse | New input | Generated | Total tokens | Purpose |
+|---|---:|---:|---:|---:|---|
+| 4K window | 0 | 1,024 | 128 | 1,152 | Existing primary timing with prefix caching off, alongside the 4K correctness suite |
+| 256K cached | 262,144 | 512 | 256 | 262,912 | Required production workload |
+| 1M limit | 1,047,808 | 512 | 256 | 1,048,576 | Exercise the [model limit](cdna2/data/models.lock.json) including output, subject to the [MI210 memory check](REVIEW-RUNBOOK.md#mini-kv-capacity) |
+
+Count all tokens after templating. For each long case, enable prefix caching, start cold and build a conversation up to the specified history. Replay the same recorded turns on both configurations. Time follow-ups with distinct 512-token suffixes branching from that history. Verify prompt IDs and require the expected history in `usage.prompt_tokens_details.cached_tokens`. Report cold prefill and cache misses separately from warm hits.
+
+Run untimed retrieval checks with known answers near the beginning, middle and end of the history. Compare warm and cold answers, fixed-target log probabilities and greedy continuations against BF16. Record the first divergence and apply the existing [accuracy ladder](#test-levels). Retain independent checks and the original recall case. Use fixed output lengths only for timing.
+
+Report decode tokens/s, time to first token, peak HBM and usable cache capacity per configuration and length. Compare cached turns separately from the uncached baseline. Follow the repetition and pairing rules above. Consider INT8 only if accuracy holds and it delivers a measured speed or capacity benefit. Record a capacity improvement separately from a speedup. Keep BF16 as the fallback.
 
 ## 4. Result store and analysis
 

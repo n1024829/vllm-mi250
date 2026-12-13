@@ -36,4 +36,4 @@ cdna2 = "cdna2.plugin:register"
 include = ["cdna2*"]
 
 [tool.setuptools.package-data]
-cdna2 = ["data/*.json"]
+cdna2 = ["data/*.json", "data/*.patch"]

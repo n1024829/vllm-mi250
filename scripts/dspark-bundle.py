@@ -44,7 +44,7 @@ def bundle(build, output):
             path = Path("tests/tiers") / tier / name
             files[path.as_posix()] = path
     for path in Path("cdna2").rglob("*"):
-        if path.suffix in (".py", ".json"):
+        if path.suffix in (".py", ".json", ".patch"):
             if sha(path) != sha(site / path):
                 raise ValueError(f"Controller differs from verified site: {path}")
             files[path.as_posix()] = path
@@ -57,7 +57,7 @@ def bundle(build, output):
         if (
             path.is_symlink()
             or path.stat().st_size > 2 << 20
-            or path.suffix not in (".json", ".py", ".sh", ".md", ".toml", ".txt", ".whl", "")
+            or path.suffix not in (".json", ".py", ".patch", ".sh", ".md", ".toml", ".txt", ".whl", "")
         ):
             raise ValueError(f"Unexpected file: {path}")
         data[name] = path.read_bytes()

@@ -1,6 +1,18 @@
 # MI210 readiness and first run
 
-**Earlier MI210 measurements cover ordinary Mini decoding only.** Production serving remains unqualified. The DSpark build has reached the CPU and offline compiler boundary. Its first installed-runtime and hardware tests are [listed in order](TESTING.md#first-dspark-run-on-one-mi210).
+**Production serving remains unqualified.** Start with the [new MI210 prompt](prompts/mi210-next.md) and [Mini parity procedure](prompts/mi210-parity.md). The scope is one MI210, ordinary Mini and DSpark.
+
+## Mini and DSpark on 13 December
+
+The original measured build E failed 12 of 370 architecture cases at live attention split boundaries. A temporary tile-order correction T passed all 370. In each of eager and decode-graph mode, T passed 10 of 14 model tests. Scores failed at positions 2 and 6 with absolute gaps of 0.16452 and 0.05476 against the strict 0.02 limit. The named tool finish reason, the no-tool response and low-effort recall also failed. The unchanged recall request had 1,710 input tokens and a 256-token output limit.
+
+On T, an isolated eager comparison matched 2,048 of 2,048 output IDs across ten measured pairs and six warmup pairs. Median decode rates were 4.179 tokens/s ordinary and 23.210 tokens/s with DSpark. The median paired ratio was 5.477× and median time to first token rose by 242 ms. DSpark accepted 1,085 of 1,470 proposals. This comparison used a slow eager control. It establishes no gain over the earlier 37.66 tokens/s graph result. The incomplete graph comparison remains failed. Two eager calls in the partial trace were later attributed to startup.
+
+The new `mini-parity` profile extends the experiment to teacher prefill and decode. It passed offline split and query-shape checks. It has no device results yet. The new verifier separates startup, recovery, warmups and measured proposals, and checks FULL target replay independently. See [the evidence requirements](TESTING.md#mini-parity-and-dspark). The local reports are `runs/wiline-mi210-20261212T2209Z-overnight/REPORT.md` and `runs/mi210-local-20261213-parity/REPORT.md`. Raw evidence stays outside Git.
+
+## December review
+
+The [review checklist](REVIEW.md) records 212 passing CPU tests on Windows and Ubuntu WSL, 33 draft CPU tests, six matching builds in three pairs, 80 import checks and offline compilation. The [runbook](REVIEW-RUNBOOK.md) covers the remaining device and calibration steps. The [open work index](TASKS.md) supersedes earlier readiness counts. Historical hashes and measurements below refer to the builds tested then. Use a fresh site with the current controller.
 
 ## DSpark offline results
 
@@ -266,7 +278,7 @@ python3 -m cdna2 verify-export /absolute/export/mi210-first-session/latest.zip
 
 Use [the independent reference template](configs/oracle.example.json) with a verified publisher-compatible implementation outside the candidate. The supplied fixed token sequences contain **no scores**. Review its source hash, tokenizer, loop count and activation quantisation before setting `independent=true`. The validator checks declared provenance and consistency. It cannot establish independence from a string or a hash alone. A plain BF16 reconstruction is insufficient.
 
-Write one JSONL row per target position in case order. For an independent greedy check, include `greedy_token_ids` in each case of the origin file. Use the same prompt, temperature zero and EOS convention. The candidate fails on the first mismatching continuation token or length. Each logit row carries `id`, one-based `position`, the exact preceding token IDs in `prefix` and 200,058 finite unpadded `logits` in vocabulary order. Build and validate offline.
+Write one JSONL row per target position in case order. Include `greedy_token_ids` in every case, preserve both historical token arrays and add a separate held-out sequence. Follow the [calibration and digest requirements](REVIEW-RUNBOOK.md#independent-reference) before building. Use the same prompt, temperature zero and EOS convention. The candidate fails on the first mismatching continuation token or length. Each logit row carries `id`, one-based `position`, the exact preceding token IDs in `prefix` and 200,058 finite unpadded `logits` in vocabulary order. Build and validate offline.
 
 ~~~sh
 python3 -m cdna2.oracle oracle.private.json --logits raw.private.jsonl --output runs/reference.json
@@ -277,4 +289,4 @@ Set `reference_scores` to the absolute reviewed file and `reference_sha256` to t
 
 ## Promotion conditions
 
-Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. The three grouped expert trials each budget 300 seconds plus cleanup, adding at most 16 minutes 30 seconds to the normal work queue. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The profile trial records separate warm prefill and decode captures, verifies the scheduled token counts and ranks exact kernel symbols by summed GPU duration. It reports throughput from separate untraced requests. Older rocprof CSV captures retain their process-lifetime attribution.
+Use a new `scope=full` plan after eager success. It adds graph and cache-on experiments, mixed and boundary lengths, optional tracing, the wider kernel sweep and optional TP2 after a two-rank RCCL check. [TESTING.md](TESTING.md) defines the scoring and pairing criteria. The three grouped expert trials each budget 300 seconds plus cleanup, adding at most 16 minutes 30 seconds to the normal work queue. Use the [separate evidence review](REVIEW-RUNBOOK.md#profile-decision) for the measured profile. The present runs remain provisional until actual scheduling, independent accuracy, replay by shape, measured memory and interleaved held-out confirmation are verified. The profile trial records separate warm prefill and decode captures, verifies the scheduled token counts and ranks exact kernel symbols by summed GPU duration. It reports throughput from separate untraced requests. Older rocprof CSV captures retain their process-lifetime attribution.

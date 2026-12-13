@@ -113,6 +113,8 @@ def check_source(upstream, site, *, drift=False):
                     errors.append(f"Review CLI option {flag}")
     if (upstream / "vllm/models/inkling2/amd").is_dir():
         print("Review upstream AMD Inkling support. Retire plugin components after matching gfx90a tests.")
+    if 'TODO: constrain required and named tool choices to tool calls.' not in source("vllm.parser.inkling"):
+        print("WARNING: Review Inkling adjust_request and rerun the live tool-choice matrix.")
     if "ErgoForCausalLM" in source("vllm.model_executor.models.registry"):
         print("Ergo is registered upstream. Check its platform dispatch and expert formats before reuse.")
     if errors:

@@ -31,14 +31,40 @@ def workload(input_tokens, output_tokens, repeats):
     return dict(input_tokens=input_tokens, output_tokens=output_tokens, repeats=repeats)
 
 
-def collect(directory, input_tokens, output_tokens, repeats):
+def phase_counters(text):
+    counters = defaultdict(float)
+    for line in text.splitlines():
+        match = re.fullmatch(r"vllm:(request_(?:queue|prefill|decode|inference)_time|time_to_first_token)"
+                             r"_seconds_(sum|count)(?:\{.*\})?\s+(\S+)", line)
+        if match:
+            counters[match[1]+"_"+match[2]] += float(match[3])
+    return dict(counters)
+
+
+def collect(directory, input_tokens, output_tokens, repeats, *, phases=False):
     settings = workload(input_tokens, output_tokens, repeats)
     save(directory / "workload.json", settings)
     seed = serve.prompt_tokens(" At the station, the engineer recorded the following measurements.")
     tokens = (seed * math.ceil(input_tokens / len(seed)))[:input_tokens]
 
+    def snapshot():
+        import urllib.request
+        with urllib.request.urlopen(serve.ADDRESS+"/metrics", timeout=10) as response:
+            return phase_counters(response.read().decode())
+
     def request(length, case):
+        before = snapshot() if phases and not case.startswith("trace") else None
         row = serve.stream_request(tokens, length, case)
+        if before is not None:
+            after = snapshot()
+            elapsed = {}
+            for name in ("request_queue_time","request_prefill_time","request_decode_time",
+                         "request_inference_time","time_to_first_token"):
+                delta = after.get(name+"_sum",0) - before.get(name+"_sum",0)
+                if after.get(name+"_count",0) - before.get(name+"_count",0) == 1 and delta >= 0:
+                    elapsed[name] = delta
+            append(directory/"latency.jsonl",dict(case=case,seconds=elapsed,client_ttft=row["ttft_s"],
+                   before=before,after=after))
         append(directory / "profile-requests.jsonl", row)
         if row["status"] != "pass":
             raise ValueError(f"Invalid {case} response: {row['error']}")
@@ -75,6 +101,7 @@ def trace_summary(path, phase, expected_tokens):
     intervals = []
     empty_steps = 0
     launches = []
+    scheduled = []
     for event in events:
         if event.get("ph") != "X":
             continue
@@ -94,6 +121,8 @@ def trace_summary(path, phase, expected_tokens):
             if (active, other, extra) != (1, 0, 0) or tokens <= 0:
                 raise ValueError(f"Unexpected {phase} scheduler step: {name}")
             total_tokens += tokens
+            if "ts" in event and "dur" in event:
+                scheduled.append((event["ts"], event["ts"] + event["dur"], tokens))
         if event.get("cat") == "kernel":
             duration = event["dur"]  # Kineto Chrome trace durations are in microseconds.
             if not name or not math.isfinite(duration) or duration < 0:
@@ -109,6 +138,12 @@ def trace_summary(path, phase, expected_tokens):
         raise ValueError(f"No timed GPU kernels in {path.name}. Check ROCm PyTorch profiler support.")
     summary = {"empty_steps": empty_steps, "scheduled_tokens": total_tokens,
                "graph_launches": len(launches), "kernel_ms_per_token": elapsed / 1000 / total_tokens}
+    summary["scheduled_replays"] = sum(any(a <= ts < b for a,b,_ in scheduled)
+                                          for ts in launches if ts is not None)
+    summary["scheduled_steps"] = [
+        dict(tokens=n, launches=sum(ts is not None and a <= ts < b for ts in launches))
+        for a, b, n in sorted(scheduled)
+    ]
     if len(intervals) == sum(calls.values()):
         intervals.sort()
         start = right = intervals[0][0]
@@ -181,12 +216,27 @@ def render(result):
     return "\n".join(lines)
 
 
+def one_token_tail(phases, counts, inputs, outputs, repeats):
+    """Classify the pinned worker's one-token extension without changing the strict gate."""
+    if inputs <= 512 or inputs % 512 != 1:
+        return False
+    a, b = phases["prefill"], phases["decode"]
+    tail = [dict(tokens=512, launches=0)] * (inputs // 512) + [dict(tokens=1, launches=1)]
+    # Warmup, all timed requests and both trace requests have a prefill.
+    expected = (repeats + 2) * (outputs - 1) + repeats + 3
+    return (a["scheduled_steps"] == tail and a["graph_launches"] == a["scheduled_replays"] == 1
+            and b["scheduled_steps"] == [dict(tokens=1, launches=1)] * (outputs - 1)
+            and b["graph_launches"] == b["scheduled_replays"] == outputs - 1
+            and counts == {"1": expected})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
     run = subs.add_parser("run", help="Start a dedicated server, warm up, measure and trace")
     run.add_argument("--checkpoint", type=Path, required=True)
     run.add_argument("--output", type=Path, required=True, help="New or empty evidence directory")
+    run.add_argument("--phase-counters", action="store_true")
     run.add_argument("--input-tokens", type=int, default=512)
     run.add_argument("--output-tokens", type=int, default=32)
     run.add_argument("--requests", type=int, default=3)
@@ -212,7 +262,7 @@ def main():
     with serve.serving(trial, args.output, profile=True) as dispatch:
         log = args.output / "logs/server.log"
         offset = log.stat().st_size
-        result = collect(args.output, args.input_tokens, args.output_tokens, args.requests)
+        result = collect(args.output, args.input_tokens, args.output_tokens, args.requests, phases=args.phase_counters)
         if args.mode == "decode-graph":
             # Runtime metrics are periodic. Wait outside all measured requests.
             expected = (args.requests + 2) * (args.output_tokens - 1)
@@ -223,8 +273,11 @@ def main():
                 time.sleep(1)
             phases = result["phases"]
             verified = (counts.get("1", 0) >= expected and not phases["prefill"]["graph_launches"]
-                        and phases["decode"]["graph_launches"] == args.output_tokens - 1)
-            dispatch.update(full_graph_counts=counts, graph_replay_verified=verified)
+                        and phases["decode"]["graph_launches"] == phases["decode"]["scheduled_replays"]
+                        == args.output_tokens - 1)
+            dispatch.update(full_graph_counts=counts, graph_replay_verified=verified,
+                            one_token_prefill_tail=one_token_tail(
+                                phases, counts, args.input_tokens, args.output_tokens, args.requests))
             save(args.output / "dispatch.json", dispatch)
             if not verified:
                 raise ValueError("Inspect FULL statistics and graph launch trace")

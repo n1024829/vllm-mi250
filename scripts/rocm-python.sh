@@ -21,6 +21,16 @@ else
     args+=(--device /dev/kfd --device /dev/dri -e "ROCR_VISIBLE_DEVICES=${ROCR_VISIBLE_DEVICES:-0}"
            -e VLLM_PLUGINS=cdna2 -e CDNA2_INKLING=1 -e VLLM_ROCM_USE_AITER=0)
 fi
+if [[ -n ${CDNA2_TP2_P2P_DISABLE+x} ]]; then
+    [[ " $* " == *" --tp 2 "* || " $* " == *" --tp=2 "* || " $* " == *" -m cdna2.topology --smoke "* ]] ||
+        { echo 'Transport override requires --tp 2 or the two-rank smoke' >&2; exit 2; }
+    [[ $CDNA2_TP2_P2P_DISABLE =~ ^[01]$ && ${ROCR_VISIBLE_DEVICES:-0} =~ ^[0-9]+,[0-9]+$ ]] ||
+        { echo 'Require two ROCr indices and CDNA2_TP2_P2P_DISABLE=0 or 1' >&2; exit 2; }
+    [[ ${NCCL_P2P_DISABLE-$CDNA2_TP2_P2P_DISABLE} == "$CDNA2_TP2_P2P_DISABLE" ]] ||
+        { echo 'Conflicting transport settings' >&2; exit 2; }
+    args+=(-e "NCCL_P2P_DISABLE=$CDNA2_TP2_P2P_DISABLE")
+fi
+if [[ ${ROCR_VISIBLE_DEVICES:-0} == *,* ]]; then args+=(-e NCCL_DEBUG=INFO); fi
 if [[ -n ${INKLING2_MINI_CHECKPOINT:-} ]]; then
     model=$(realpath -e "$INKLING2_MINI_CHECKPOINT")
     args+=(--mount "type=bind,src=$model,dst=/model,readonly" -e INKLING2_MINI_CHECKPOINT=/model)
@@ -39,6 +49,12 @@ if [[ -n ${CDNA2_KERNEL_CACHE:-} ]]; then
     args+=(--mount "type=bind,src=$cache,dst=/kernel-cache"
            -e TRITON_CACHE_DIR=/kernel-cache/triton -e VLLM_CACHE_ROOT=/kernel-cache/vllm
            -e TORCHINDUCTOR_CACHE_DIR=/kernel-cache/inductor)
+fi
+if [[ -n ${CDNA2_REFERENCE_SCORES:-} ]]; then
+    scores=$(realpath -e "$CDNA2_REFERENCE_SCORES")
+    [[ -f $scores && ${CDNA2_REFERENCE_SHA256:-} =~ ^[a-f0-9]{64}$ ]] || exit 2
+    args+=(--mount "type=bind,src=$scores,dst=/reference.json,readonly"
+           -e CDNA2_REFERENCE_SCORES=/reference.json -e "CDNA2_REFERENCE_SHA256=$CDNA2_REFERENCE_SHA256")
 fi
 if [[ -n ${CDNA2_DIAGNOSTIC_SCORES:-} ]]; then
     scores=$(realpath -e "$CDNA2_DIAGNOSTIC_SCORES")

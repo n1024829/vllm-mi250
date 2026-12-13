@@ -6,7 +6,7 @@ from .io import canonical
 
 PUBLIC = {"schema_version", "campaign", "scope", "gpu_ids", "stop_utc", "reserve_seconds", "max_retries",
           "storage_cap_bytes", "transfer_cap_bytes", "sample_cap_bytes", "sample_mode", "enable_tp2", "provider_auto_stop",
-          "profile", "plugin_hash", "sample_verified", "reference_sha256", "inkling_image_id"}
+          "profile", "nccl_p2p_disable", "plugin_hash", "sample_verified", "reference_sha256", "inkling_image_id"}
 ROOT_FILES = {"manifest.json", "queue.jsonl", "events.jsonl", "environment.json", "changes.patch",
               "runtime.lock.json", "queue-complete.json", "finished.json", "heartbeat.json", "watchdog.json",
               "run.log", "watchdog.log", "official-prefix-checks.json", "sample-blocked.json", "checkpoint-blocked.json"}

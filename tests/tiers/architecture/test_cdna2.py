@@ -386,8 +386,7 @@ def _dequant_weight(weight, scale, nv):
     return weight.float() * (scale.float() - 127).exp2().repeat_interleave(32, -1)
 
 
-@pytest.mark.parametrize("nv", [True, False])
-def test_cdna2_moe_layer_matches_fp64_reference(dist_init, nv):
+def make_cdna2_moe(nv):
     """Complete routing, both packed GEMMs, SiTU, top-k combine and output dtype."""
     from cdna2_inkling.moe import Cdna2MoE
 
@@ -433,6 +432,12 @@ def test_cdna2_moe_layer_matches_fp64_reference(dist_init, nv):
                 raise AssertionError(name)
             param.weight_loader(param, value)
 
+    return moe, config
+
+
+@pytest.mark.parametrize("nv", [True, False])
+def test_cdna2_moe_layer_matches_fp64_reference(dist_init, nv):
+    moe, config = make_cdna2_moe(nv)
     x = torch.randn(5, config.hidden_size, device="cuda").bfloat16()
     actual = moe(x)
     gate = moe.gate

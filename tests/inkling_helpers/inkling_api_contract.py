@@ -190,3 +190,30 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def tool_choice(payload, tokenizer, mode, *, strict=False):
+    """Validate one generated response. Even a perfect frame cannot prove enforcement."""
+    require(mode in ("named", "required", "auto", "none"), mode)
+    choice, message = _choice(payload)
+    ids = choice.get("token_ids")
+    require(ids and tokenizer.eos_token_id not in ids[:-1], "empty response or text after EOS")
+    tokens = tokenizer.convert_ids_to_tokens(ids)
+    calls = message.get("tool_calls") or []
+    count = tokens.count("<|content_invoke_tool_json|>")
+    require(count == len(calls) and count <= 1, "raw/parsed count mismatch")
+    require("<|content_invoke_tool_text|>" not in tokens, "unexpected text tool frame")
+    _no_control_markers(message)
+    if count:
+        require(mode != "none" and choice["finish_reason"] == "tool_calls", choice)
+        raw = validate_tool_raw(ids, tokenizer, tokenizer.eos_token_id)["raw_tool_wrapper"]
+        _validate_tool_calls(calls, TOOL_SCHEMA)
+        parsed = calls[0]["function"]
+        require(parsed["name"] == raw["name"] and json.loads(parsed["arguments"]) == raw["args"], parsed)
+        if strict:
+            require(tokens.count("<|message_model|>") == 1 and not message.get("content"), "surrounding prose")
+    else:
+        require(mode in ("auto", "none") and choice["finish_reason"] == "stop", choice)
+        require((message.get("content") or "").strip(), "missing visible control response")
+    return dict(choice=mode, count=count, name=calls[0]["function"]["name"] if count else None,
+                finish=choice["finish_reason"], constrained_decoding_verified=False)

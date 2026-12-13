@@ -1,0 +1,38 @@
+{
+  "files": {
+    "LICENSE.md": {
+      "bytes": 6416,
+      "sha256": "8d5d4e7df1df6709a71c014875ea1b773ca4f896ac485f1c82ea2a26f7354fb9"
+    },
+    "chat_template.jinja": {
+      "bytes": 5978,
+      "sha256": "e97f1384e4a5379843a16a329a5eb049e1ee51d4018525bd96685cfe389e871a"
+    },
+    "config.json": {
+      "bytes": 1056,
+      "sha256": "56eeb4aaa561566481e244e6d78935856ac0398c0e83702fd029cd2990243c45"
+    },
+    "generation_config.json": {
+      "bytes": 152,
+      "sha256": "b769a629ffad9bd136f50c70322ab3fa97c965d7d24712db7abc784e56db6356"
+    },
+    "model.safetensors": {
+      "bytes": 217344464,
+      "sha256": "633100ec3130026aa16be966cbc39981c9a9f6c5f7142caa1dd86f33fb8a3ab3"
+    },
+    "tokenizer.json": {
+      "bytes": 33604895,
+      "sha256": "c93b11a3d64e1cd925d2264178fce1741f31bf44d20ee1f2259ea2bdd01f8282"
+    },
+    "tokenizer.model": {
+      "bytes": 4584257,
+      "sha256": "8146667a1240dd1078cb744fed064230b0d86fdfeda5321d749cb9109a9e5431"
+    },
+    "tokenizer_config.json": {
+      "bytes": 1089,
+      "sha256": "de4a4da1aa15630d853359abaae977b0dc5c1566b97b0925eacdc03942e2b627"
+    }
+  },
+  "model": "tiny-random/ergo-mxfp4",
+  "revision": "66d2756330d93370a971e0f26370904409d3d61d"
+}

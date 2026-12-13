@@ -58,6 +58,8 @@ def environment():
         result[name] = shutil.which(name)
     for key, argv in (("git_head", ["git", "rev-parse", "HEAD"]),
                       ("git_status", ["git", "status", "--short"]),
+                      ("driver", ["amd-smi", "version", "--json"]),
+                      ("fabric", ["amd-smi", "static", "--json"]),
                       ("topology", ["amd-smi", "topology", "--json"])):
         try:
             done = subprocess.run(argv, cwd=ROOT, text=True, stdout=subprocess.PIPE,
@@ -176,6 +178,14 @@ def docker_args(trial, config, path, name, label):
             "-e", "ROCR_VISIBLE_DEVICES=" + ",".join(map(str, trial["gpu_ids"])),
             "-e", "HF_HUB_OFFLINE=1", "-e", "VLLM_NO_USAGE_STATS=1", "-e", "VLLM_USE_RUST_FRONTEND=0",
             "--mount", f"type=bind,src={path.resolve()},dst=/trial"]
+    if trial["kind"] == "collective" or trial.get("tp") == 2:
+        from .plan import transport
+        value = transport(config)
+        if value != transport(trial) or (value is not None and os.getenv("NCCL_P2P_DISABLE") not in (None, str(value))):
+            raise ValueError("Conflicting NCCL_P2P_DISABLE settings")
+        if value is not None:
+            args += ["-e", f"NCCL_P2P_DISABLE={value}"]
+        args += ["-e", "NCCL_DEBUG=INFO"]
     if trial["runtime"] == "plugin":
         site = plugin_site(config)
         if site_hash(site) != config.get("plugin_hash") or code_hash(site) != code_hash():
@@ -275,8 +285,10 @@ def available(trial, config, simulated, run):
     if not simulated and trial.get("tp") == 2:
         comms = next((t for t in rows(run / "queue.jsonl") if t["kind"] == "collective"), None)
         result = completed(run, comms) if comms else None
-        if not result or result[1]["verdict"] != "pass":
-            return "blocked", "Two-rank RCCL smoke did not pass"
+        if (not result or result[1]["verdict"] != "pass"
+                or comms.get("nccl_p2p_disable") != trial.get("nccl_p2p_disable")
+                or comms.get("gpu_ids") != trial.get("gpu_ids")):
+            return "blocked", "Two-rank RCCL smoke did not pass on matching devices and transport"
     if not simulated and trial["runtime"] == "plugin" and trial["kind"] != "plugin":
         jobs = rows(run / "queue.jsonl")
         probe = completed(run, next(t for t in jobs if t["kind"] == "plugin"))

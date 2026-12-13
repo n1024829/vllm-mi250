@@ -32,6 +32,7 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         visits = inspect_pass_caches(self.model.layers, self.text_config)
         directory = os.environ.get("CDNA2_EVIDENCE_DIR")
         if directory:
+            import torch
             rank = get_tensor_model_parallel_rank()
             spec = vllm_config.speculative_config
             selected = "none" if spec is None else (spec.custom_method or spec.method)
@@ -39,6 +40,9 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
                 selected = "dflash2"
             if os.environ.get("CDNA2_SLOT_DIAGNOSTIC") == "1":
                 install_slot_probe(self.model.layers, Path(directory) / f"rank-{rank}" / "slots.jsonl")
+            if os.environ.get("CDNA2_CHUNK_DIAGNOSTIC") == "1":
+                from .chunk_probe import install as install_chunks
+                install_chunks(self.model, Path(directory))
             if os.environ.get("CDNA2_LAYER_DIAGNOSTIC") == "1":
                 from .layer_probe import install
                 if os.environ.get("CDNA2_UNSPLIT_DIAGNOSTIC") == "1":
@@ -48,7 +52,8 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
                     attention.plan_decode_attention = lambda *args, **kwargs: 0
                 install(self.model.layers, Path(directory))
             save(Path(directory) / f"worker-{rank}.json",
-                 {"vllm": check_version(), "rank": rank, "model": type(self).__module__,
+                 {"vllm": check_version(), "rank": rank, "nccl_p2p_disable": os.getenv("NCCL_P2P_DISABLE"),
+                  "device_name": torch.cuda.get_device_name(), "rocr": os.getenv("ROCR_VISIBLE_DEVICES"), "model": type(self).__module__,
                   "experts": Cdna2MoE.__module__, "formats": formats,
                   "visits": visits, "activation": "/".join(dict.fromkeys(formats)), "kv": dtype,
                   "loop_passes": self.text_config.num_loop_passes, "method": selected})
@@ -58,7 +63,17 @@ def install_slot_probe(layers, path):
     """Opt-in eager diagnostic. Synchronizing metadata reads are excluded from timed runs."""
     from vllm.forward_context import get_forward_context
     path.parent.mkdir(exist_ok=True)
+    from vllm.v1.worker.gpu.model_runner import GPUModelRunner
     steps = {}
+    req_ids = []
+    original = GPUModelRunner.prepare_inputs
+
+    def prepare(*args, **kwargs):
+        batch = original(*args, **kwargs)
+        req_ids[:] = batch.req_ids
+        return batch
+
+    GPUModelRunner.prepare_inputs = prepare
 
     def observe(module, args, kwargs):
         metadata = get_forward_context().attn_metadata
@@ -73,7 +88,7 @@ def install_slot_probe(layers, path):
         steps[owner.prefix] = step + 1
         attn_md, conv_md = metadata[owner.prefix], metadata[conv.prefix]
         positions = args[0] if args else kwargs["positions"]
-        append(path, {"layer": owner.prefix, "pass": p, "step": step,
+        append(path, {"requests": req_ids, "layer": owner.prefix, "pass": p, "step": step,
                       "positions": positions.tolist(), "query_start_loc": attn_md.query_start_loc.tolist(),
                       "seq_lens": attn_md.seq_lens.tolist(), "slots": attn_md.slot_mapping.tolist(),
                       "conv_slots": conv_md.slot_mapping.tolist(), "seq_idx": conv_md.seq_idx.tolist(),

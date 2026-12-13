@@ -165,7 +165,10 @@ def adapt_linear(source, plan, loop):
 
 def check_tree(root, profile):
     """Read the complete, reviewed module set before applying any launch tuning."""
-    expected = read(DATA / "backend.lock.json")[profile]
+    locks = read(DATA / "backend.lock.json")
+    expected = locks[profile]
+    if profile == "mini-parity":
+        expected = {**locks["measured"], **expected}
     sources = {}
     for path in sorted(root.rglob("*.py")):
         if path.is_symlink():
@@ -249,8 +252,22 @@ def inspect_site(site):
     return sorted(actual)
 
 
+def apply_mini_parity(backend):
+    """Patch only a newly assembled measured backend. Keep the vendor tree immutable."""
+    check_tree(backend, "measured")
+    patch = DATA / "mini-parity.patch"
+    # Ignore the enclosing checkout, including when staging under its worktree.
+    subprocess.run(["git", "apply", "--no-index", "--whitespace=error",
+                    "--include=ops/attention.py", str(patch.resolve())],
+                   cwd=backend, check=True, timeout=30,
+                   env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(backend.resolve().parent)))
+    check_tree(backend, "mini-parity")
+    target = backend / "ops/attention.py"
+    compile(target.read_text(encoding="utf-8"), str(target), "exec")
+
+
 def build(directory, offline=False, mini_expert_warps=4, mini_projection="grouped", mini_linear=None,
-          mini_decode_waves=None):
+          mini_decode_waves=None, *, mini_parity=False):
     directory.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         project = Path(tmp) / "project"
@@ -262,6 +279,8 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         assemble(project / "cdna2_inkling", mini_expert_warps, mini_projection,
                  mini_linear, mini_decode_waves)
+        if mini_parity:
+            apply_mini_parity(project / "cdna2_inkling")
         if shutil.which("uv"):
             command = ["uv", "build", "--quiet", "--wheel", "--out-dir", tmp]
             if offline:
@@ -287,7 +306,7 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
             check_tree(backend, "stock")
         if (mini_decode_waves == 3 and mini_linear == read(ROOT / "scripts/mini-mi210-linear.json")
                 and mini_projection == "lut-32x128+lut-32x64"):
-            check_tree(backend, "measured")
+            check_tree(backend, "mini-parity" if mini_parity else "measured")
         fingerprint = site_hash(site)
         # Never overwrite a plugin that may be in use by a running campaign.
         target = directory / "site"
@@ -298,6 +317,8 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
             site.rename(target)
         shutil.copy2(wheel, directory / wheel.name)
         save(directory / "build.json", {"runtime": runtime(), "site_hash": fingerprint,
+                                        **({"diagnostic": "mini-parity",
+                                            "patch_sha256": sha(DATA / "mini-parity.patch")} if mini_parity else {}),
                                         "backend_files": backend_files,
                                         "mini_expert_warps": mini_expert_warps,
                                         "mini_projection": mini_projection,
@@ -310,7 +331,7 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("staging/plugin"))
-    parser.add_argument("--profile", choices=("stock", "graph-control", "measured"))
+    parser.add_argument("--profile", choices=("stock", "graph-control", "measured", "mini-parity"))
     parser.add_argument("--offline", action="store_true", help="Use only locally available Python build tools")
     parser.add_argument("--mini-expert-warps", type=int, choices=(4, 2), default=4,
                         help="Build a separate experimental two-warp Mini backend with 2")
@@ -323,13 +344,15 @@ def main():
             parser.error("Use a named profile or explicit tuning")
         if args.profile != "stock":
             args.mini_expert_warps = 2
-        if args.profile == "measured":
+        if args.profile in ("measured", "mini-parity"):
+            if args.profile == "mini-parity" and args.output.resolve() == (ROOT / "staging/plugin").resolve():
+                parser.error("Stage the parity diagnostic in a separate --output directory")
             args.mini_projection = "lut-32x128+lut-32x64"
             args.mini_linear_plan = ROOT / "scripts/mini-mi210-linear.json"
             args.mini_decode_waves = 3
     print(build(args.output.resolve(), args.offline, args.mini_expert_warps,
                 args.mini_projection, read(args.mini_linear_plan) if args.mini_linear_plan else None,
-                args.mini_decode_waves))
+                args.mini_decode_waves, mini_parity=args.profile == "mini-parity"))
 
 
 if __name__ == "__main__":

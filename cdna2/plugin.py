@@ -34,6 +34,9 @@ def register():
 @cache
 def _register():
     check_version()
+    if os.getenv("CDNA2_TRAFFIC") == "1":
+        from .traffic import instrument
+        instrument()
     from vllm import ModelRegistry
     from vllm.platforms import current_platform
     if not current_platform.is_rocm():

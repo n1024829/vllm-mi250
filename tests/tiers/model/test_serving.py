@@ -101,6 +101,16 @@ class TestMini(PrefixControls):
             (r["case"], r["stage"], r.get("max_difference"), r.get("position")) for r in results
             if r["verdict"] != "pass"]
 
+    if os.environ.get("CDNA2_REFERENCE_SCORES"):
+        def test_reviewed_scores(self, server):
+            from cdna2.oracle import reviewed
+            path = Path(os.environ["CDNA2_REFERENCE_SCORES"])
+            assert sha(path) == os.environ["CDNA2_REFERENCE_SHA256"]
+            reviewed(read(path))
+            checks = serve.compare_oracle(path, models()[MINI]["revision"])
+            save(server[0] / "reference.json", dict(scores_sha256=sha(path), checks=checks))
+            assert all(r["verdict"] == "pass" for r in checks)
+
     def test_chat_tool_and_json(self, server, checkpoint):
         from inkling_helpers.inkling_api_contract import validate_chat
         from inkling_helpers.inkling_api_preflight import prepare, validate_live_json, validate_live_tool
@@ -118,8 +128,25 @@ class TestMini(PrefixControls):
         validate_live_tool(str(checkpoint), out / "tool.json")
         validate_live_json(str(checkpoint), out / "json.json", preflight)
 
+    @pytest.mark.parametrize("mode", ["required", "named", "auto", "none"])
+    def test_tool_choice(self, mode, server, checkpoint):
+        from inkling_helpers.inkling_api_contract import tool_choice
+        from inkling_helpers.inkling_api_preflight import _tokenizer
+        payload = read(Path(__file__).with_name("api_requests.json"))["tool"]
+        selected = {"type": "function", "function": {"name": "get_helium_symbol"}} if mode == "named" else mode
+        payload.update(model=serve.MODEL, tool_choice=selected)
+        result = serve.call("/v1/chat/completions", payload, timeout=300)
+        save(server[0] / f"choice-{mode}.json", result)
+        tokenizer = _tokenizer(str(checkpoint))
+        evidence = tool_choice(result, tokenizer, mode)
+        save(server[0] / f"choice-{mode}-check.json", evidence)
+
     def test_decode_matches_teacher_prefill_and_stream(self, server):
         result = serve.decode_consistency(server[0], list(range(2, 130)))
+        from cdna2.bench import build_identity
+        dispatch = read(server[0]/"dispatch.json")
+        save(server[0]/"short.json", dict(result, diagnostic=False, unsplit=False,
+             mode=dispatch["mode_requested"], device=dispatch["device_name"], **build_identity()))
         failures = [row for row in result["checks"] if not row["passed"]]
         assert result["stream_match"] and not failures, (result["stream_match"], failures)
 
@@ -135,8 +162,8 @@ class TestMini(PrefixControls):
     def test_chunked_prefill_single_vs_batch(self, server):
         # Upstream ARM D prompt IDs and order. Compare the selected token
         # and its score over HTTP on the cache-off plugin serving path.
-        sizes = (32, 510, 513, 630, 1023, 1024, 1025)
-        prompts = [[151 + i, 181 + i] * size + [200 + i] for i, size in enumerate(sizes)]
+        from cdna2.chunk_probe import prompts as chunk_prompts
+        prompts = chunk_prompts()
         singles = [serve.greedy_batch([prompt], max_tokens=1)[0] for prompt in prompts]
         batch = serve.greedy_batch(prompts, max_tokens=1)
         rows = [isolation.compare_continuations(f"chunked-{len(prompt)}", solo, batched)
@@ -157,9 +184,10 @@ class TestMini(PrefixControls):
 
     def test_application_prompts(self, server, pytestconfig):
         out, info = server
-        failures = []
+        failures, suite = [], []
         for group in ("screening", "confirmation"):
             for row in serve.application(group):
+                suite.append(row)
                 append(out / "effort-low.jsonl", row)
                 if row["verdict"] != "pass":
                     failures.append(row["case"])
@@ -168,6 +196,7 @@ class TestMini(PrefixControls):
                     retry = recall.context_limit(row, info["model_config"]["max_model_len"])
                     append(out / "accuracy.jsonl", retry)
         assert not failures, failures
+        assert recall.check_suite(suite)
 
 
 class TestMiniPrefixCache(PrefixControls):

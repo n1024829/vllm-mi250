@@ -3,11 +3,92 @@
 import os
 from pathlib import Path
 
-from .io import save
+from .io import canonical, read, rows, save, sha
+
+
+def mark(directory, start_id, phase):
+    """Atomic controller-to-worker marker. No worker clocks or GPU reads."""
+    save(directory / "draft-phase.json", dict(start_id=start_id, phase=phase))
+
+
+def classify(call, mode, width):
+    """Keep pure prefill separate, including a prompt chunk exactly width tokens long."""
+    n, sizes, prefill = call["num_reqs"], call["scheduled"], call["is_prefilling"]
+    drafts = call["draft_tokens"]
+    if not (
+        n > 0
+        and len(sizes) == len(prefill) == n
+        and min(sizes) > 0
+        and sum(sizes) == call["width"] <= call["padded"]
+        and any(prefill) == call["has_prefill"]
+        and 0 <= drafts <= n * (width - 1)
+        and call["execution"] in ("eager", "decode-graph")
+    ):
+        raise ValueError("Invalid DSpark proposal geometry or missing execution")
+    if call["phase"] == "startup":
+        return "startup"
+    if all(prefill) and drafts == 0:
+        return "prefill"
+    if call["execution"] != mode:
+        raise ValueError(f"Unexpected DSpark execution in {call['phase']} at call {call['seq']}")
+    if any(prefill):
+        return "mixed"
+    if sizes != [width] * n or drafts != (width - 1) * n or not call["decode_graph_eligible"]:
+        raise ValueError("Incomplete DSpark verification block")
+    return "serial" if n == 1 else "batched"
+
+
+def verify_calls(directory, start_id, mode, blocks, warmups, steps, width):
+    """Reconstruct successful serving calls, never counting a pre-ready warmup."""
+    phases = ["recovery"] + [f"warmup-{i}" for i in range(warmups, 0, -1)]
+    phases += [f"measured-{i}" for i in range(blocks)]
+    if read(directory / "draft-phase.json") != dict(start_id=start_id, phase=phases[-1]):
+        raise ValueError("Stale or incomplete DSpark phase marker")
+    path = directory / "draft-calls.jsonl"
+    expected = "MiniDSparkSpeculator"
+    counts, lifetime = {}, set()
+    for seq, call in enumerate(rows(path)):
+        phase = call["phase"]
+        if (
+            call["start_id"] != start_id
+            or call["seq"] != seq
+            or call["speculator"] != expected
+            or call["query_width"] != width
+            or (phase in counts and phase != next(reversed(counts)))
+        ):
+            raise ValueError("Invalid DSpark worker, sequence or phase")
+        group = counts.setdefault(phase, {})
+        kind = classify(call, mode, width)
+        key = kind + "/" + call["execution"]
+        group[key] = group.get(key, 0) + 1
+        if call["width"] == width and call["num_reqs"] == 1:
+            lifetime.add(call["execution"])
+    if list(counts) not in (phases, ["startup", *phases]):
+        raise ValueError("Missing or reordered DSpark phases")
+    serial = [counts[p].get("serial/" + mode, 0) for p in phases]
+    measured = sum(serial[-blocks:])
+    # Asynchronous lookahead may run one extra proposal per request. The
+    # engine counters count completed verification, not every proposal.
+    if not min(serial) or measured < max(blocks, steps):
+        raise ValueError("Missing DSpark verification calls")
+    if read(directory / "draft-execution.json") != dict(
+        speculator=expected, modes=sorted(lifetime), width=width
+    ):
+        raise ValueError("Inconsistent DSpark lifetime execution")
+    return dict(
+        start_id=start_id,
+        mode=mode,
+        by_phase=counts,
+        steps=steps,
+        measured_serial=measured,
+        calls_sha256=sha(path),
+        lifetime_modes=sorted(lifetime),
+    )
 
 
 class DraftExecution:
     _observed = None
+    _call_seq = 0
 
     def _prepare_graph_replay(self, *args, **kwargs):
         result = super()._prepare_graph_replay(*args, **kwargs)
@@ -23,14 +104,34 @@ class DraftExecution:
         # During FULL replay the Python _generate_draft callback only ran at
         # capture. _prepare_graph_replay precedes run_fullgraph in stock 0.35.
         self._execution = None
-        result = super().propose(*args, **kwargs)
         directory = os.environ.get("CDNA2_EVIDENCE_DIR")
-        if (
-            self._execution
-            and directory
-            and not kwargs.get("dummy_run", False)
-            and not kwargs.get("is_profile", False)
-        ):
+        active = directory and not kwargs.get("dummy_run", False) and not kwargs.get("is_profile", False)
+        phase = Path(directory) / "draft-phase.json" if active else None
+        marker = read(phase) if phase and (self._call_seq or phase.is_file()) else None
+        result = super().propose(*args, **kwargs)
+        if marker is not None:
+            batch = args[0] if args else kwargs["input_batch"]
+            # Only host scalars from InputBatch. Log after successful propose,
+            # which includes the stock run_fullgraph call on the replay path.
+            record = dict(
+                **marker,
+                seq=self._call_seq,
+                execution=self._execution,
+                speculator=type(self).__name__,
+                query_width=int(self.num_query_per_req),
+                num_reqs=int(batch.num_reqs),
+                width=int(batch.num_tokens),
+                padded=int(batch.num_tokens_after_padding),
+                draft_tokens=int(batch.num_draft_tokens),
+                scheduled=[int(v) for v in batch.num_scheduled_tokens],
+                is_prefilling=[bool(v) for v in batch.is_prefilling_np],
+                has_prefill=bool(batch.has_prefill),
+                decode_graph_eligible=bool(batch.decode_graph_eligible),
+            )
+            with (phase.parent / "draft-calls.jsonl").open("a", encoding="utf-8") as log:
+                log.write(canonical(record) + "\n")
+            self._call_seq += 1
+        if self._execution and active:
             batch = args[0] if args else kwargs["input_batch"]
             # Prefill can run eagerly. Only record serial verification blocks.
             if batch.num_reqs == 1 and batch.num_tokens == self.num_query_per_req:

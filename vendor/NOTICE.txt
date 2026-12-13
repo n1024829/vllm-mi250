@@ -25,7 +25,7 @@ sconv.py              0002 0004 0019       Unchanged
 vision.py             0002                 Unchanged
 ops/__init__.py       0002                 Unchanged
 ops/activation.py     0002                 Unchanged
-ops/attention.py      0002                 Unchanged
+ops/attention.py      0002                 Optional Mini target tile-order diagnostic
 ops/attn_res.py       0002 0004 0018       Unchanged
 ops/cdna2.py          0003 0004 0016       Optional launch and packed loader tuning
 ops/dspark.py         0002                 Unchanged

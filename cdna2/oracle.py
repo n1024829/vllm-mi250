@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from functools import cache
 
-from .io import read, save, sha
+from .io import digest, read, save, sha
 from .models import MINI, models
 
 
@@ -18,13 +18,15 @@ def recipe():
             "activation": "nvfp4-fouroversix-mae+mxfp8-nearest"}
 
 
-def validate_origin(data):
+def validate_origin(data, *, allow_diagnostic=False):
     if data.get("schema_version") != 1 or any(data.get(k) != v for k, v in recipe().items()):
         raise ValueError("Reference revision, tokenizer, passes or activation recipe mismatch")
     name = data.get("implementation")
-    if (not isinstance(name, str) or not name.strip() or data.get("independent") is not True
-            or re.search(r"vllm|cdna2|candidate|simulation|mock", name, re.I)
-            or not re.fullmatch("[0-9a-f]{64}", data.get("source_sha256", ""))):
+    diagnostic = allow_diagnostic and data.get("diagnostic") is True
+    if (not isinstance(name, str) or not name.strip() or (not diagnostic and data.get("independent") is not True)
+            or re.search(r"vllm|cdna2|candidate|simulation|mock|synthetic", name, re.I)
+            or not isinstance(data.get("source_sha256"), str)
+            or not re.fullmatch("[0-9a-f]{64}", data["source_sha256"])):
         raise ValueError("Identify the independent source and its SHA-256")
 
 
@@ -53,7 +55,7 @@ def score_logits(values, target):
 
 
 def validate(data, *, allow_diagnostic=False):
-    validate_origin(data)
+    validate_origin(data, allow_diagnostic=allow_diagnostic)
     if data.get("diagnostic") and not allow_diagnostic:
         raise ValueError("Diagnostic scores cannot qualify a serving configuration")
     seen = set()
@@ -101,7 +103,9 @@ def build(origin, logits):
             for position, token in enumerate(ids[1:], 1):
                 row = json.loads(stream.readline())
                 if (row["id"] != item["id"] or row["position"] != position
-                        or row["prefix"] != ids[:position] or len(row["logits"]) != vocab):
+                        or type(row["position"]) is not int or row["prefix"] != ids[:position]
+                        or any(type(i) is not int for i in row["prefix"])
+                        or not isinstance(row["logits"], list) or len(row["logits"]) != vocab):
                     raise ValueError("Wrong sequence, position or vocabulary in reference logits")
                 score, top = score_logits(row["logits"], token)
                 scores.append(score)
@@ -113,6 +117,37 @@ def build(origin, logits):
     return validate(dict(origin, cases=cases, logits_sha256=sha(logits)))
 
 
+def greedy_hash(cases):
+    return digest([{key: c[key] for key in ("id", "token_ids", "greedy_token_ids")} for c in cases])
+
+
+def reviewed(data):
+    """Structural gate. A reviewer must still authenticate the external source and fixtures."""
+    validate(data)
+    review = data.get("review", {})
+    if (not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
+                for v in (data.get("logits_sha256"), review.get("calibration_sha256"),
+                          review.get("producer_sha256"), review.get("greedy_sha256")))
+            or review["producer_sha256"] != data["source_sha256"]
+            or not isinstance(review.get("reviewer"), str) or not review["reviewer"].strip()
+            or review.get("head") != "fp32" or review.get("eos") != 200006
+            or review.get("vocab") != vocab_size()
+            or review.get("calibrated") is not True):
+        raise ValueError("Missing independent calibration, head, EOS or origin review")
+    sequences = set()
+    for case in data["cases"]:
+        seq = tuple(case["token_ids"])
+        greedy = case.get("greedy_token_ids")
+        if not greedy or 200006 in greedy[:-1] or seq in sequences:
+            raise ValueError("Missing greedy IDs, duplicate sequence or continuation beyond EOS")
+        sequences.add(seq)
+    if greedy_hash(data["cases"]) != review["greedy_sha256"]:
+        raise ValueError("Greedy evidence hash changed")
+    if not {(149917, 151666, 150080, 260), (302, 149910, 149876, 158897)} < sequences:
+        raise ValueError("Require both historical inputs and a disjoint held-out sequence")
+    return data
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("metadata", type=Path)
@@ -121,12 +156,12 @@ def main():
     args = cli.parse_args()
     data = read(args.metadata)
     if args.logits and args.output:
-        save(args.output, build(data, args.logits))
+        save(args.output, reviewed(build(data, args.logits)))
         print(sha(args.output))
     elif args.logits or args.output:
         cli.error("Supply both --logits and --output to build a reference")
     else:
-        validate(data)
+        reviewed(data)
         print(sha(args.metadata))
 
 

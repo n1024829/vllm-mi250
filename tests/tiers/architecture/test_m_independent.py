@@ -254,3 +254,64 @@ def test_stock_mini_fp32_head_rows_m_independent(rows):
     assert torch.isfinite(solo).all() and torch.isfinite(batch).all()
     mismatch = (solo.view(torch.int32) != batch[:65].view(torch.int32)).sum().item()
     assert mismatch == 0, f"M=65 vs {rows}: {mismatch} logits differ, max delta {(solo - batch[:65]).abs().max().item()}"
+
+
+@pytest.mark.parametrize("nv", [True, False])
+@pytest.mark.parametrize("ties", [True, False])
+@pytest.mark.parametrize("sharded", [True, False])
+@torch.inference_mode()
+def test_live_cdna2_router(dist_init, monkeypatch, nv, ties, sharded):
+    from cdna2_inkling import moe as backend
+    from test_cdna2 import make_cdna2_moe
+
+    model, cfg = make_cdna2_moe(nv)
+    assert type(model).forward is backend.Cdna2MoE.forward
+    if ties:
+        model.gate.weight.zero_()
+        model.gate.bias.zero_()
+    if sharded:
+        model.expert_map[1::2] = -1
+    linear, align = backend.linear_k_groups, backend.moe_align_block_size
+    observed = {}
+
+    def capture(x, weight):
+        value = linear(x, weight)
+        observed["logits"] = value.clone()
+        return value
+
+    def routes(ids, tile, *args, **kwargs):
+        assert tile == 16
+        observed["ids"] = ids.long().clone()
+        return align(ids, tile, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "linear_k_groups", capture)
+    monkeypatch.setattr(backend, "moe_align_block_size", routes)
+    target = torch.randn(cfg.hidden_size, device="cuda").bfloat16()
+    baseline = None
+    for count in (1, 15, 16, 17, 65):
+        for slot in sorted({0, count-1}):
+            observed.clear()
+            x = torch.randn(count, cfg.hidden_size, device="cuda").bfloat16()
+            x[::3] = 0
+            x[slot] = target
+            # Read the real local gamma after it was consumed, before the frame disappears.
+            import sys
+            previous = sys.getprofile()
+            def capture_gamma(frame, event, arg):
+                if event == "return" and frame.f_code is backend.Cdna2MoE.forward.__code__:
+                    observed["gamma"] = frame.f_locals["gamma"].clone()
+            try:
+                sys.setprofile(capture_gamma)
+                value = model(x)[slot]
+            finally:
+                sys.setprofile(previous)
+            logits, ids = observed["logits"][slot], observed["ids"][slot]
+            assert torch.equal(ids, torch.argsort(logits.sigmoid()+model.gate.bias,
+                               descending=True, stable=True)[:model.gate.topk])
+            weights = torch.nn.functional.logsigmoid(logits[ids]).softmax(-1) * model.gate.route_scale
+            assert torch.equal(observed["gamma"][slot], weights)
+            current = (logits, ids, observed["gamma"][slot], value)
+            if baseline is None:
+                baseline = current
+            for old, new in zip(baseline, current):
+                assert torch.equal(old.view(torch.uint8), new.view(torch.uint8)), (count, slot)

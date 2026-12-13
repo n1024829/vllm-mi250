@@ -4,6 +4,7 @@ import argparse
 import ast
 import hashlib
 import os
+import struct
 from pathlib import Path
 
 import triton
@@ -18,12 +19,16 @@ from cdna2.runtime import runtime, verified_site
 from cdna2.stage import BACKEND, check_tree
 
 
-def sources(tree, site):
+def sources(tree, site, *, parity=False):
     check_release(tree)
     fingerprint = verified_site(site)
     amd = site / "cdna2_inkling"
     paths = [amd / "ops" / f"{module}.py" for module in ("dspark", "norm", "attention")]
     baseline = check_tree(BACKEND, "stock")
+    if parity:
+        # Only the named, locked target patch may differ in this diagnostic.
+        candidate = check_tree(amd, "mini-parity")
+        baseline["ops/attention.py"] = candidate["ops/attention.py"]
     for file in [*paths, amd / "dspark.py"]:
         if file.read_text(encoding="utf-8") != baseline[file.relative_to(amd).as_posix()]:
             raise ValueError(f"Staged source differs from vendored AMD input: {file}")
@@ -53,12 +58,32 @@ def sources(tree, site):
     )
 
 
+def executable_hash(blob):
+    """Hash only ELF64 executable sections, independent of debug paths and line numbers."""
+    if blob[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("Expected little-endian ELF64")
+    table = struct.unpack_from("<Q", blob, 40)[0]
+    size, count = struct.unpack_from("<HH", blob, 58)
+    sections = []
+    for i in range(count):
+        _, kind, flags, _, start, n = struct.unpack_from("<IIQQQQ", blob, table + i * size)
+        if kind == 1 and flags & 4 and n:
+            if start + n > len(blob):
+                raise ValueError("Truncated executable section")
+            sections.append(hashlib.sha256(blob[start:start+n]).hexdigest())
+    if not sections:
+        raise ValueError("Missing executable program bits")
+    return sections
+
+
 def compile_all(env):
     results = []
 
     def emit(name, args, warps=4, stages=None, fusion=True, **constants):
         fn = env[name]
         names = fn.arg_names
+        if name == "_split_combine_kernel" and "RAW" in names:
+            constants["RAW"] = False
         dynamic = [key for key in names if key not in constants]
         if len(dynamic) != len(args) or not constants.keys() <= set(names):
             raise ValueError(f"Check signature {name}: {names}")
@@ -78,6 +103,7 @@ def compile_all(env):
                 options=opts,
                 constants=constants,
                 bytes=len(blob),
+                executable_sha256=executable_hash(blob),
                 sha256=hashlib.sha256(blob).hexdigest(),
             )
         )
@@ -175,10 +201,11 @@ def main():
     p.add_argument("source", type=Path)
     p.add_argument("--site", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--parity", action="store_true", help="Require the locked Mini parity backend")
     args = p.parse_args()
     if args.output.exists():
         p.error("Choose a fresh output")
-    env, report = sources(args.source, args.site)
+    env, report = sources(args.source, args.site, parity=args.parity)
     if os.environ.get("TRITON_INTERPRET") == "1":
         from dspark_interpret import interpret
 

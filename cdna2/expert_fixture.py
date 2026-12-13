@@ -105,7 +105,7 @@ def _relu2(values):
     return [bf16(max(0., x) ** 2) for x in values]
 
 
-def reference(model, fmt, *, count=2, pattern="spread", width=64):
+def reference(model, fmt, *, count=2, pattern="spread", width=64, detailed=False):
     """Decode packed narrow matrices or evaluate full-width sparse rows analytically."""
     item = models()[model]
     cfg = item["config"].get("text_config", item["config"])
@@ -118,7 +118,7 @@ def reference(model, fmt, *, count=2, pattern="spread", width=64):
     data = inputs(count, hidden)
     stages = {k: [] for k in ("up", "activation", "down", "combine")}
     if ergo:
-        stages.update(norm=[], shared=[])
+        stages.update(norm=[], shared=[], weighted=[], routed=[])
     matrices = {}
     for idx in routes["bank"] if width is not None else ():
         matrices[idx] = []
@@ -141,15 +141,20 @@ def reference(model, fmt, *, count=2, pattern="spread", width=64):
             if ergo:
                 result = _norm(result, 1 + idx % 4 / 8, cfg["rms_norm_eps"])
                 stages["norm"].extend(result)
+            if ergo:
+                stages["weighted"].extend(f32(v * weight) for v in result)
             for dst, v in zip(combined, result, strict=True):
                 dst.append(v * weight if ergo else v)
         merged = [bf16(math.fsum(col)) for col in combined]
         if ergo:
+            stages["routed"].extend(merged)
             # Identity and negative identity BF16 matrices exercise a distinct shared branch.
             shared = _norm([-v for v in _relu2(x)], .75, cfg["rms_norm_eps"])
             stages["shared"].extend(shared)
             merged = [bf16(x + y) for x, y in zip(merged, shared, strict=True)]
         stages["combine"].extend(merged)
+    if ergo and not detailed:
+        del stages["weighted"], stages["routed"]
     return stages
 
 

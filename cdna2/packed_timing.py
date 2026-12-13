@@ -71,6 +71,8 @@ def case(torch, tensors, layer, projection, count, seed, schedule=False):
                     "kpack-2": (*tile, 1, {"kpack": 2})}
         for waves in (2, 3, 4):
             variants[f"waves-{waves}"] = (*tile, 1, {"waves_per_eu": waves})
+        if nv and count == 1:
+            variants["waves-3-nv16"] = (2, 16, 128, 1, {"waves_per_eu": 3})
     graphs, failures = {}, {}
     inner = 16 if count == 1 else 4 if count <= 16 else 1
     for name, params in variants.items():
@@ -120,6 +122,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--schedule", action="store_true")
     args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
     if checkpoint_check(args.checkpoint, hash_weights=True) or any(args.output.iterdir()):
         parser.error("Expected pinned Mini checkpoint and empty directory")
     from safetensors import safe_open

@@ -51,7 +51,8 @@ def grouped_matvec(X, Packed, Scale, Routes, Y, K: tl.constexpr, N: tl.constexpr
     row = tl.program_id(0)
     token = tl.program_id(1)
     slot = tl.program_id(2)
-    expert = tl.load(Routes + token * ACTIVE + slot)
+    # A complete Ergo projection bank occupies 4 GiB. Widen before multiplying.
+    expert = tl.load(Routes + token * ACTIVE + slot).to(tl.int64)
     row_bytes: tl.constexpr = K if FMT == "mxfp8" else tl.cdiv(K, 2)
     expert_scales: tl.constexpr = tl.cdiv(N, ROW_GROUP) * tl.cdiv(K, GROUP)
     source = token * ACTIVE + slot if SLOTTED else token

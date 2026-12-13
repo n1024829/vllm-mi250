@@ -5,6 +5,7 @@ import socket
 from pathlib import Path
 
 from .io import digest, read, sha
+from .layouts import ERGO, ergo
 from .models import DATA, MINI, ROOT, model_shape, models
 from .runtime import plugin_site, runtime, verified_site
 
@@ -19,7 +20,17 @@ def utc(value):
         raise ValueError("stop_utc must specify an absolute UTC time") from None
 
 
+def transport(config):
+    value = config.get("nccl_p2p_disable")
+    if value is not None and (type(value) is not int or value not in (0, 1)):
+        raise ValueError("nccl_p2p_disable must be unset, 0 or 1")
+    if "NCCL_P2P_DISABLE" in config:
+        raise ValueError("Use only nccl_p2p_disable in campaign configuration")
+    return value
+
+
 def checked_config(config, simulated=False):
+    transport(config)
     if config.get("schema_version") != 1 or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", str(config.get("campaign", ""))):
         raise ValueError("Invalid schema version or campaign name")
@@ -70,8 +81,8 @@ def checked_config(config, simulated=False):
         except (ValueError, OSError, KeyError, TypeError):
             config["plugin_hash"] = None  # The plugin gate will block only dependent jobs.
         if config.get("reference_scores"):
-            from .oracle import validate
-            validate(read(config["reference_scores"]))
+            from .oracle import reviewed
+            reviewed(read(config["reference_scores"]))
             fingerprint = sha(config["reference_scores"])
             if config.get("reference_sha256") != fingerprint:
                 raise ValueError("Set reference_sha256 to the reviewed independent score file hash")
@@ -81,6 +92,7 @@ def checked_config(config, simulated=False):
 
 def code_hash(root=ROOT):
     files = list((root / "cdna2").rglob("*.py")) + list((root / "cdna2/data").glob("*.json"))
+    files.extend((root / "cdna2/data").glob("*.patch"))
     return digest({path.relative_to(root).as_posix(): sha(path) for path in files})
 
 
@@ -119,6 +131,8 @@ def make_queue(config, simulated=False, rehearsal=False, host_key=None):
         # physical weight row. Use the stored layout for the shared kernels.
         profiles = [(MINI, "nvfp4", 1), (MINI, "mxfp8", 1)]
         for source in read(DATA / "headers.lock.json")["sources"]:
+            if source["model"] == ERGO:
+                ergo(known[ERGO]["config"], source)
             tensors = {item["tensor"]: item["shape"] for item in source["tensors"]}
             groups = {shape[-2] // tensors[name + "_scale"][-2] for name, shape in tensors.items()
                       if name + "_scale" in tensors and len(shape) == 3}
@@ -191,6 +205,8 @@ def make_queue(config, simulated=False, rehearsal=False, host_key=None):
                 gate("t3", 2700, tp=2)
     identity = {"code": code_hash(), "host": host_key, "config": config}
     for trial in jobs:
+        if trial["kind"] == "collective" or trial.get("tp") == 2:
+            trial["nccl_p2p_disable"] = transport(config)
         if "config" in known[trial["model"]]:
             trial["shape"] = model_shape(known[trial["model"]])
         trial["id"] = digest({"runtime": identity, "trial": trial})[:20]

@@ -2,14 +2,14 @@
 
 Run **stock vLLM 0.35.0 on ROCm 10.1** with an experimental plugin for AMD CDNA 2 (`gfx90a`). The plugin adds Inkling 2 model and quantisation support without rebuilding vLLM. The first hardware target is isolated, single-request generation with Inkling 2 Mini on one MI210.
 
-[Setup and verification](READINESS.md) · [Runtime lock](cdna2/data/runtime.lock.json) · [Patch policy](#runtime-and-patch-policy) · [Test protocol](TESTING.md) · [Compatibility checks](https://github.com/n1024829/vllm-mi250/actions/workflows/compatibility.yml)
+[Open work](TASKS.md) · [Review results](REVIEW.md) · [Runbook](REVIEW-RUNBOOK.md) · [Setup and verification](READINESS.md) · [Runtime lock](cdna2/data/runtime.lock.json) · [Patch policy](#runtime-and-patch-policy) · [Test protocol](TESTING.md) · [Compatibility checks](https://github.com/n1024829/vllm-mi250/actions/workflows/compatibility.yml)
 
 > [!IMPORTANT]
 > **Inkling 2 Mini reached 37.66 decode tokens/s on one MI210** with the [opt-in expert and BF16 settings](TESTING.md#compare-mini-packed-weight-loading-on-a-single-mi210). The two-warp control reproduced 21.68 tokens/s. All measured output IDs matched. The original long-context recall and numerical checks still fail, so [these results](READINESS.md#single-request-mini-results) remain diagnostic. Production use and MI250 remain unqualified.
 
 **Ordinary decoding remains the default.** [DSpark for Mini](TESTING.md#mini-dspark) is the primary opt-in experiment. Select `dspark` with the separately staged Mini MTP, `dflash2` with the [Inco draft](TESTING.md#mini-dflash2), or `none` with the target alone. Both drafts use seven proposals, greedy decoding, TP1 and BF16 KV with prefix caching off. All MI210 results above used conventional decoding.
 
-The [DSpark evidence](READINESS.md#dspark-offline-results) covers real Mini weights on CPU, synthetic Small components and Amazon Ergo metadata. Only Mini has a launch profile. The pinned image and hardware checks are pending. Run `bash scripts/dspark-mi210.sh --dry-run` to print the [ordered handoff](TESTING.md#first-dspark-run-on-one-mi210) without accessing a device.
+**[Next MI210 session](prompts/mi210-next.md)** · [Mini attention and DSpark procedure](prompts/mi210-parity.md) · [13 December results](READINESS.md#mini-and-dspark-on-13-december). An earlier experimental build matched all 2,048 eager token IDs. Graph performance remains unverified. The new `mini-parity` build needs device testing. Its 17-job plan covers ordinary Mini and DSpark only.
 
 ## Quick start
 
@@ -35,13 +35,15 @@ Run the [pytest tiers](TESTING.md#run-the-pytest-tiers) to progress from CPU che
 
 | Check | Result |
 |---|---|
-| CPU tests | 179 controller tests passed on both Windows and Ubuntu WSL. The optional PyTorch draft tier passed 31 tests on Windows |
+| CPU tests | See the [dated review](REVIEW.md) for offline coverage and the [current procedure](TESTING.md#mini-parity-and-dspark) for the scoped Mini checks |
 | Plugin packaging | Offline builds from the checkout and source archive matched for stock, graph-control and measured. See the [backend hashes](cdna2/data/backend.lock.json) and [source history](vendor/upstream.json) |
-| vLLM 0.35.0 | Checked the locked fingerprint for 3,745 source files, 77 imported names, plugin hooks and serving options. The new CLI profiles still need the installed runtime |
+| vLLM 0.35.0 | Checked the locked fingerprint for 3,745 source files, 80 imported names, plugin hooks and serving options. The new CLI profiles still need the installed runtime |
 | Checkpoint metadata | Verified the precision layouts for Mini and native Small |
 | GPU execution | MI210, 11–12 December 2026. All 91 overnight component checks and 8 plugin checks passed. In the follow-up, each mode passed 581 isolation checks across two fresh engines and 10 of 11 application prompts. See [measurements](READINESS.md#single-request-mini-results) and [reproduction steps](TESTING.md#diagnose-mini-recall-and-compare-decode-modes) |
 
 The [Small and Ergo checks](READINESS.md#small-and-ergo-before-rental) cover 174 real projection rows and 12 full-width synthetic CPU cases. Use `python -m cdna2.expert_fixture` for the CPU matrix and `python -m cdna2.expert_plan residency` for an offload estimate. These commands use no network or GPU.
+
+The separate [Tiny Ergo CPU reference](TINY-ERGO.md) checks a pinned four-layer random MXFP4 checkpoint against eager Transformers, including mixed batches and sliding-window eviction. It saves layer outputs for a later MI210 expert comparison.
 
 ## Scope and evidence
 
@@ -71,7 +73,7 @@ The [0.35.0 model registry](https://github.com/vllm-project/vllm/blob/v0.35.0/vl
 | Original model, parsers, registration and checkpoint plumbing | Use the stock release plus public model and quantisation registration hooks. No backport of the original model patch | Remove the custom registration after native gfx90a Mini and Small pass equivalent checks |
 | ROCm, CDNA 2, looped Mini and attention | [Staging](cdna2/stage.py) checks the [vendored backend](vendor/cdna2_inkling) against the [source hashes](cdna2/data/backend.lock.json) before tuning a private copy. The [source map](vendor/NOTICE.txt) records upstream origins and local changes. | Compare native support against the same mixed-format, loop and isolation fixtures before switching |
 | Interface differences | The isolated backend imports stock configs and processing, uses [the cache adapter](cdna2/cache.py), drops an obsolete encoder padding callback and reads [the publisher sidecar](cdna2/quant.py) | Review these boundaries on upgrades. Document a minimal upstream patch only if a required hook is missing |
-| VMM and RCCL workarounds | Disable extensible KV by CLI for this campaign. No global driver or P2P patch. Validate TP2 on the actual interconnect | Recheck the driver before enabling extensible KV |
+| VMM and RCCL workarounds | Disable extensible KV by CLI for this campaign. Use the [per-run TP2 fallback](REVIEW-RUNBOOK.md#two-dies-and-mi250) only after testing the default on the actual interconnect | Recheck the driver before enabling extensible KV |
 | Original patched image | Optional frozen regression control only. Setting `inkling_image_id` in `scope=full` appends its own gates and timings. Legacy results stay separate | Keep for reproducibility while investigating discrepancies |
 
 **Upgrade procedure.** Change the release, ROCm version and image digest together in the lock. Build a fresh plugin directory. Run the [compatibility workflow](.github/workflows/compatibility.yml) or its [local equivalent](READINESS.md). The weekly job checks the latest release for API changes without promoting it. Before promotion, reproduce plugin dispatch, signed projection checks and real Mini isolation on gfx90a. Review newly available upstream AMD implementations first. Do not carry forward a workaround that passes the same tests without it.
@@ -102,6 +104,7 @@ Complete these in dependency order. Build infrastructure and independent referen
 | P0 | Check each candidate upstream release with the same plugin and fixtures | Record compatibility and retire redundant workarounds after a passing comparison |
 | P0 | Mini eager versus verified graph replay, with identical cache and prompt settings | First establish whether graph replay is correct and actually captured |
 | P0 | Replay single and mixed requests in fresh engines. Capture per-request positions, slots, sequence boundaries and repeated-step buffer state | On failure, isolate the first diverging stage before changing kernels |
+| P1 | [Mini KV storage](TESTING.md#mini-kv-precision) with BF16 as the reference and INT8 converted to BF16 inside attention | Preserve the 4K baseline and require cached 256K turns for production. Compare accuracy, decode speed, cached first-token latency and memory. Run 1M where MI210 VRAM permits |
 | P1 | A one-token BF16 projection variant that avoids unnecessary split-K partial writes, with the original path for larger inputs | Run when the trace shows non-expert projections dominate |
 | P1 | Mini and Small NVFP4/MXFP8 expert microbenchmarks at real routed shapes. Prepare a small-token grouped Triton variant and original fallback | Always run Small component checks. Tune only if profiling supports it. Preserve each release’s activation rules |
 | P1 | Ergo MXFP4 routed and shared-expert fixtures using its [published configuration](https://huggingface.co/Amazon-FMR/Ergo/blob/main/config.json) | Check scale layout, routing, normalisation and combine before timing. Report transferability by operation |

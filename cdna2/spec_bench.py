@@ -12,7 +12,7 @@ import uuid
 import urllib.request
 from pathlib import Path
 
-from . import bench, dspark, isolation, serve, telemetry
+from . import bench, draft_evidence, dspark, isolation, serve, telemetry
 from .dflash import CAP, CAPTURE, TOKENS, VOCAB, verify_draft
 from .io import append, read, rows, save, sha
 from .models import MINI, checkpoint_check, model_shape, models
@@ -78,6 +78,8 @@ def delta(before, after, count, speculative):
             and d["verified"] > 0
         ):
             raise ValueError("Missing or inconsistent draft counters")
+        if {k for k in d if k.startswith("pos")} != {f"pos{i}" for i in range(TOKENS)}:
+            raise ValueError("Unexpected acceptance positions")
         positions = [d.get(f"pos{i}", -1) for i in range(TOKENS)]
         if (
             not d["accepted"]
@@ -93,6 +95,8 @@ def delta(before, after, count, speculative):
 def compare(control, candidate):
     if not control or len(control) != len(candidate):
         raise ValueError("Unpaired Mini requests")
+    if len({(r["engine"], r["block"]) for r in control}) != len(control):
+        raise ValueError("Duplicate paired block")
     ratios, mismatches = [], []
     for a, b in zip(control, candidate, strict=True):
         if not all(bench.complete(row) and bench.valid_stream(row) for row in (a, b)) or any(
@@ -181,10 +185,20 @@ def verify_dispatch(directory, method):
         raise ValueError(f"Unexpected {method} dispatch")
 
 
+def drain_graph_stats():
+    # The server prints aggregated graph statistics every 10s. Keep both
+    # drains outside the request timings and Prometheus delta.
+    time.sleep(12)
+
+
 def measure(trial, directory, index, blocks, smoke):
     directory.mkdir()
     method = trial["method"]
     speculative = method != "none"
+    graph = trial["mode"] == "decode-graph"
+    start_id = uuid.uuid4().hex
+    if method == "dspark":
+        draft_evidence.mark(directory, start_id, "startup")
     save(directory / "trial.json", trial)
     log = directory / "logs/server.log"
     with memory(directory), serve.serving(trial, directory, engine=index) as dispatch:
@@ -197,14 +211,21 @@ def measure(trial, directory, index, blocks, smoke):
         ):
             raise ValueError("Missing worker identity or method mismatch")
         verify_dispatch(directory, method)
-        dispatch.update(start_id=uuid.uuid4().hex, build_sha256=trial["build_sha256"])
+        dispatch.update(start_id=start_id, build_sha256=trial["build_sha256"])
         save(directory / "dispatch.json", dispatch)
+        if method == "dspark":
+            draft_evidence.mark(directory, start_id, "recovery")
         recovery = probes(directory)
         tokens = bench.prompt(bench.PROMPTS[index])
         for block in range(0 if smoke else -3, blocks):
             if block == 0:
+                if graph:
+                    drain_graph_stats()
                 offset = log.stat().st_size
                 before = scrape(directory, "before", speculative)
+            if method == "dspark":
+                phase = f"warmup-{-block}" if block < 0 else f"measured-{block}"
+                draft_evidence.mark(directory, start_id, phase)
             row = serve.stream_request(tokens, 128, f"{index}-{block}")
             row.update(engine=index, block=block, concurrency=1)
             append(directory / ("warmups.jsonl" if block < 0 else "requests.jsonl"), row)
@@ -213,18 +234,30 @@ def measure(trial, directory, index, blocks, smoke):
         after = scrape(directory, "after", speculative)
         changes = delta(before, after, blocks, speculative)
         save(directory / "counters.json", changes)
-        if speculative:
+        if graph:
+            drain_graph_stats()
+        if speculative and method != "dspark":
             execution = read(directory / "draft-execution.json")
             if execution != dict(
                 speculator=read(directory / "draft.json")["speculator"], modes=[trial["mode"]], width=TOKENS + 1
             ):
                 raise ValueError("Missing draft execution or unexpected eager fallback")
-    if trial["mode"] == "decode-graph":
+    if graph:
         counts = serve.graph_counts(log.read_bytes()[offset:].decode(errors="replace"))
         width = TOKENS + 1 if speculative else 1
-        save(directory / "graphs.json", dict(full_counts=counts, target_width=width))
-        if counts.get(str(width), 0) < (blocks if speculative else blocks * 127):
+        minimum = max(blocks, changes["steps"]) if speculative else blocks * 127
+        save(directory / "graphs.json", dict(full_counts=counts, target_width=width,
+                                             log_offset=offset, minimum=minimum))
+        if counts.get(str(width), 0) < minimum:
             raise ValueError("Missing FULL target replay evidence")
+    if method == "dspark":
+        verification = draft_evidence.verify_calls(
+            directory, start_id, trial["mode"], blocks, 0 if smoke else 3, changes["steps"], TOKENS + 1
+        )
+        save(directory / "draft-verification.json", verification)
+    if graph:
+        dispatch.update(full_graph_counts=counts, graph_replay_verified=True)
+        save(directory / "dispatch.json", dispatch)
     hbm = telemetry.summarize(rows(directory / "hbm.jsonl"))
     if len(hbm) != 1 or hbm[0]["samples"] < 1 or hbm[0]["sampled_peak_bytes"] <= 0:
         raise ValueError("Expected sampled peak HBM from one visible MI210")
@@ -244,10 +277,37 @@ def evidence(directory):
     }
 
 
+def checked_recovery(path):
+    record = read(path / "isolation.json")
+    checks = record["checks"]
+    if len(checks) != 5:
+        raise ValueError("Incomplete isolation evidence")
+    a, b = (item["expected"] for item in checks[:2])
+    suffix = record["suffix"]
+    if (len(a["prompt_token_ids"]) != 65 or len(b["prompt_token_ids"]) != 1025
+            or suffix["prompt_token_ids"] != a["prompt_token_ids"] + a["token_ids"][:7]
+            or suffix["token_ids"] != a["token_ids"][7:]):
+        raise ValueError("Suffix or prompt mismatch")
+    if len(suffix["logprobs"]) != 9 or not all(math.isfinite(v) for v in suffix["logprobs"]):
+        raise ValueError("Incomplete recovery suffix")
+    for check, label, target in zip(checks, ("A-AB", "B-AB", "A-BA", "B-BA", "recovery"),
+                                    (a, b, a, b, a), strict=True):
+        if (len(target["token_ids"]) != 16 or check["verdict"] != "pass"
+                or not all(math.isfinite(v) for v in target["logprobs"] + check["observed"]["logprobs"])
+                or check != isolation.compare_continuations(label, target, check["observed"])):
+            raise ValueError("Recovery failed")
+    return [(row["prompt_token_ids"], row["token_ids"]) for row in (a, b, suffix)]
+
+
 def require_eager(directory, plan):
     report = read(directory / "result.json")
+    verify_complete(directory, report, plan, "eager")
+
+
+def verify_complete(directory, report, plan, mode, eager=None):
+    """Rebuild receipts from files before admitting graph runs or reporting a ratio."""
     if (
-        report.get("mode") != "eager"
+        report.get("mode") != mode or plan["smoke"] or plan["warmups"] != 3
         or report.get("gates_passed") is not True
         or report.get("greedy_parity") is not True
         or report.get("first_divergences") != []
@@ -255,7 +315,7 @@ def require_eager(directory, plan):
         or not report.get("evidence")
         or report["evidence"] != evidence(directory)
     ):
-        raise ValueError("Missing, changed or incompatible eager evidence")
+        raise ValueError(f"Missing, changed or incompatible {mode} evidence")
     starts = set()
     for method in plan["methods"]:
         for index in range(2):
@@ -265,6 +325,7 @@ def require_eager(directory, plan):
                 (path / name).is_file()
                 for name in (
                     "trial.json",
+                    "server-command.json",
                     "isolation.json",
                     "dispatch.json",
                     "counters.json",
@@ -275,39 +336,80 @@ def require_eager(directory, plan):
                     "after.prom",
                 )
             ):
-                raise ValueError("Incomplete eager evidence")
+                raise ValueError(f"Incomplete {mode} evidence")
             dispatch = read(path / "dispatch.json")
+            trial = read(path / "trial.json")
             if (
-                dispatch["build_sha256"] != plan["build"]
+                trial["method"] != method or trial["mode"] != mode or trial["prefix_cache"]
+                or trial["build_sha256"] != plan["build"] or trial["revision"] != plan["revision"]
+                or trial["image"] != plan["image"] or trial["tp"] != 1 or trial["model"] != MINI
+                or trial["runtime"] != "plugin" or dispatch["engine"] != index
+                or read(path / "server-command.json") != serve.serve_command(trial)
+                or dispatch["build_sha256"] != plan["build"]
+                or len(dispatch["workers"]) != 1 or dispatch["workers"][0]["method"] != method
                 or dispatch["method"] != method
-                or dispatch["mode_requested"] != "eager"
+                or dispatch["mode_requested"] != mode
                 or dispatch["prefix_cache"]
                 or dispatch["start_id"] in starts
                 or not dispatch["start_id"]
             ):
-                raise ValueError("Eager start identity mismatch")
+                raise ValueError(f"{mode} start identity mismatch")
             starts.add(dispatch["start_id"])
             spec = method != "none"
             snapshots = [
                 metrics((path / f"{name}.prom").read_text(encoding="utf-8"), spec)
                 for name in ("before", "after")
             ]
-            if delta(*snapshots, plan["blocks"], spec) != read(path / "counters.json"):
+            counters = delta(*snapshots, plan["blocks"], spec)
+            if counters != read(path / "counters.json"):
                 raise ValueError("Missing measured acceptance")
-            if spec and read(path / "draft-execution.json")["modes"] != ["eager"]:
-                raise ValueError("No verified eager draft")
-            checks = read(path / "isolation.json")
-            if (
-                len(checks["checks"]) != 5
-                or any(x["verdict"] != "pass" for x in checks["checks"])
-                or checks["suffix"]["token_ids"] != checks["checks"][0]["expected"]["token_ids"][7:]
-            ):
-                raise ValueError("Eager recovery failed")
+            start = report[method]["starts"][index]
+            hbm = telemetry.summarize(rows(path / "hbm.jsonl"))
+            if (len(hbm) != 1 or hbm[0]["samples"] <= 0 or hbm[0]["sampled_peak_bytes"] <= 0
+                    or start["peak_hbm_bytes"] != hbm[0]["sampled_peak_bytes"]
+                    or start["start_id"] != dispatch["start_id"] or start["counters"] != counters):
+                raise ValueError("Inconsistent engine, timing or memory evidence")
+            if mode == "decode-graph":
+                if eager is None:
+                    raise ValueError("Graph verification requires the matched eager run")
+                receipt = read(path / "graphs.json")
+                log = (path / "logs/server.log").read_bytes()
+                offset = receipt["log_offset"]
+                counts = serve.graph_counts(log[offset:].decode(errors="replace"))
+                width = TOKENS + 1 if spec else 1
+                minimum = max(plan["blocks"], counters["steps"]) if spec else plan["blocks"] * 127
+                if (not 0 <= offset < len(log) or counts.get(str(width), 0) < minimum
+                        or receipt != dict(log_offset=offset, full_counts=counts, target_width=width, minimum=minimum)
+                        or not dispatch["graph_replay_verified"] or dispatch["full_graph_counts"] != counts):
+                    raise ValueError("Invalid FULL target log or graph receipt")
+            if method == "dspark":
+                verification = draft_evidence.verify_calls(
+                    path, dispatch["start_id"], mode, plan["blocks"], 3, counters["steps"], TOKENS + 1
+                )
+                if read(path / "draft-verification.json") != verification:
+                    raise ValueError("DSpark verification changed")
+            elif spec and read(path / "draft-execution.json")["modes"] != [mode]:
+                raise ValueError(f"No verified {mode} draft")
+            recovery = checked_recovery(path)
+            if (start["recovery"] != [tokens for prompt, tokens in recovery]
+                    or recovery != checked_recovery(directory / f"none-{index}")):
+                raise ValueError(f"{mode} recovery failed")
+            if eager and checked_recovery(path) != checked_recovery(eager / path.name):
+                raise ValueError("Graph recovery differs from eager")
+            warmups = rows(path / "warmups.jsonl")
+            if len(warmups) != 3:
+                raise ValueError("Incomplete warmup evidence")
+            prompt_ids = warmups[0]["prompt_token_ids"]
             for name, count in (("warmups", 3), ("requests", plan["blocks"])):
                 data = rows(path / f"{name}.jsonl")
                 control = rows(directory / f"none-{index}" / f"{name}.jsonl")
-                if len(data) != count or not compare(control, data)["greedy_parity"]:
-                    raise ValueError("Eager greedy replay failed")
+                start = -3 if name == "warmups" else 0
+                if ([(r["engine"], r["block"]) for r in data] != [(index, start + i) for i in range(count)]
+                        or len(prompt_ids) != 1024 or any(r["prompt_token_ids"] != prompt_ids for r in data)
+                        or not compare(control, data)["greedy_parity"]):
+                    raise ValueError(f"{mode} greedy replay failed")
+                if eager and not compare(rows(eager / path.name / f"{name}.jsonl"), data)["greedy_parity"]:
+                    raise ValueError("Graph stream differs from eager")
 
 
 def run(
@@ -359,7 +461,8 @@ def run(
         prompts=list(bench.PROMPTS),
     )
     if mode == "decode-graph":
-        require_eager(eager or directory.parent / "eager", plan)
+        eager = eager or directory.parent / "eager"
+        require_eager(eager, plan)
     directory.mkdir(parents=True, exist_ok=False)
     command = [
         "python",
@@ -444,6 +547,10 @@ def run(
         evidence=evidence(directory),
     )
     if not failures and not smoke:
+        if method == "dspark":
+            if eager:
+                require_eager(eager, plan)
+            verify_complete(directory, report, plan, mode, eager)
         for arm, ratio in ratios.items():
             report[arm]["paired_decode_speedup"] = ratio
     if len(arms) == 2:

@@ -71,6 +71,12 @@ def _case(torch, trial, output, count, pattern, narrow):
     cfg = cfg.get("text_config", cfg)
     top = shape["topk"]
     routes = routing(trial["model"], count, pattern)
+    if ergo and narrow:
+        ties = torch.zeros((1, 256), device="cuda")
+        ties[:, 124:134] = 1.
+        actual = torch.argsort(ties.sigmoid(), dim=-1, descending=True, stable=True)[:, :8]
+        if actual.tolist() != [list(range(124,132))]:
+            raise ValueError("Ergo tie or boundary routing changed")
     case = f"{pattern}-m{count}-h{hidden}"
     bank = routes["bank"]
     logits = torch.tensor(routes["logits"], device="cuda", dtype=torch.float32)
@@ -101,7 +107,7 @@ def _case(torch, trial, output, count, pattern, narrow):
     mapping[bank] = torch.arange(len(bank), device="cuda", dtype=torch.int32)
     local = mapping[ids].contiguous()
     check("expert_map", [i for row in routes["local"] for i in row], local)
-    expected = reference(trial["model"], fmt, count=count, pattern=pattern, width=64 if narrow else None)
+    expected = reference(trial["model"], fmt, count=count, pattern=pattern, width=64 if narrow else None, detailed=True)
     x = torch.tensor(inputs(count, hidden), device="cuda", dtype=torch.bfloat16)
     up_weights = _weights(torch, bank, mid if ergo else 2 * mid, hidden, fmt)
     down_weights = _weights(torch, bank, hidden, mid, fmt)
@@ -161,6 +167,9 @@ def _case(torch, trial, output, count, pattern, narrow):
             return result
 
         check("norm", expected["norm"], norm(down, scales[local.long().flatten()]))
+        weighted = norm(down, scales[local.long().flatten()]).view(count, top, hidden).float() * gamma.unsqueeze(-1)
+        check("weighted", expected["weighted"], weighted)
+        check("routed", expected["routed"], weighted.sum(1, dtype=torch.float32).bfloat16())
         check("shared", expected["shared"], norm(shared, shared_scale))
         check("unfused_combine", expected["combine"], unfused_merge())
         check("fused_combine", expected["combine"], fused_merge())

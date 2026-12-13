@@ -23,6 +23,9 @@
     "sconv.py": "e82ed52d414682ca0f23299d520b1bba7c5bcff097610d66194f3f3ce28cc9ef",
     "vision.py": "67be0fbaf57ce66beb1681662c8b184337417c06d21f5c05cfb702c7c0d011bd"
   },
+  "mini-parity": {
+    "ops/attention.py": "8ceb5aa766c6cd51957e249b1500358ebb02e0b9057acadee34e0f3df3624a42"
+  },
   "stock": {
     "__init__.py": "751d7cfe3d453702acb2a59719126b7344d3e55278ed9bedadfe3b75f734c637",
     "attention.py": "59087ec0e9b3f300f9d065e34a80faa5517796562f470063b5b6b11c8b7c82a5",

@@ -1,4 +1,6 @@
 *.sh text eol=lf
 *.py text eol=lf
 *.json text eol=lf
+# Unified diffs contain a single space for empty context lines.
+*.patch text eol=lf whitespace=-blank-at-eol
 vendor/*.txt text eol=lf

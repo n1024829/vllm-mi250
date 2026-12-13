@@ -30,6 +30,21 @@ def request_groups(data):
     return groups
 
 
+def cohort_valid(batch, size):
+    from .bench import valid_stream
+    try:
+        return (len(batch) == size and size > 0
+                and len({r["prompt_id"] for r in batch}) == size
+                and len({tuple(r["prompt_token_ids"]) for r in batch}) == size
+                and all(r["status"] == "pass" and r["done"] and r["finish_reason"] == "length"
+                        and r["output_tokens"] == len(r["output_token_ids"]) == 128
+                        and r["input_tokens"] == len(r["prompt_token_ids"])
+                        and r["first_event_tokens"] == 1 and valid_stream(r) for r in batch)
+                and max(r["first"] for r in batch) < min(r["last"] for r in batch))
+    except (TypeError, KeyError, ValueError):
+        return False
+
+
 def request_metrics(data):
     output = []
     for (length, concurrency), group in sorted(request_groups(data).items()):
@@ -37,16 +52,23 @@ def request_metrics(data):
         cohorts = {}
         for row in group:
             cohorts.setdefault((row.get("engine", 0), row["block"]), []).append(row)
-        throughput = []
+        throughput, partial = [], []
         for block in cohorts.values():
             duration = max(r["end"] for r in block) - min(r["start"] for r in block)
-            if duration > 0 and len(block) == concurrency and any(r["status"] == "pass" for r in block):
-                throughput.append(sum(r["output_tokens"] for r in block if r["status"] == "pass") / duration)
+            if duration > 0 and math.isfinite(duration) and any(r["status"] == "pass" for r in block):
+                valid = cohort_valid(block, concurrency) if concurrency > 1 else len(block) == 1
+                dest = throughput if valid else partial
+                dest.append(sum(r["output_tokens"] or 0 for r in block if r["status"] == "pass") / duration)
         output.append({"input_tokens": length, "concurrency": concurrency, "requests": len(group),
                        "successes": len(successes), "success_fraction": len(successes) / len(group),
                        "ttft_ms": median([r["ttft_s"] * 1000 for r in successes if r["ttft_s"] is not None]),
                        "decode_tps": median([1 / r["tpot_s"] for r in successes if r["tpot_s"] and r["tpot_s"] > 0]),
-                       "aggregate_tps": median(throughput)})
+                       "failed_requests": len(group)-len(successes), "complete_cohorts": len(throughput),
+                       "incomplete_cohorts": len(cohorts)-len(throughput),
+                       "cohort_success_fraction": len(throughput) / len(cohorts),
+                       "cohort_status": "complete" if len(throughput) == len(cohorts) else "incomplete",
+                       "partial_tps": median(partial), "complete_only_tps": median(throughput),
+                       "aggregate_tps": median(throughput) if len(throughput) == len(cohorts) else None})
     return output
 
 
@@ -138,7 +160,7 @@ def compare(entry, baseline, simulated):
     current, old = entry["trial"], baseline["trial"]
     result = {"candidate": current["candidate"], "baseline": old["candidate"],
               "model": current["model"], "eligible": False, "runtime": current.get("runtime")}
-    for key in ("runtime", "image", "version", "prefix_cache", "screen", "shape", "pair", "model", "revision", "format", "gpu_ids", "scope", "fixture_kind", "tp",
+    for key in ("runtime", "nccl_p2p_disable", "device_family", "image", "version", "prefix_cache", "screen", "shape", "pair", "model", "revision", "format", "gpu_ids", "scope", "fixture_kind", "tp",
                 "concurrency", "input_tokens", "output_tokens"):
         if current.get(key) != old.get(key):
             result["reason"] = f"unmatched {key}"
@@ -158,6 +180,8 @@ def compare(entry, baseline, simulated):
         result["reason"] = "correctness or execution failure"
     elif any(any(r.get("verdict") != "pass" for r in item.get("accuracy", [])) for item in (entry, baseline)):
         result["reason"] = "correctness or execution failure"
+    elif not simulated:
+        result["reason"] = "separate Q0-Q5 evidence review required"
     elif any(item["verdict"] != "pass" for item in (entry, baseline)):
         result["reason"] = "qualification evidence incomplete"
     elif not all(item["independent_reference"] and item["fresh_starts"] >= 2
@@ -190,6 +214,7 @@ def analyse(run):
     resources, traces = [], []
     baselines = {}
     simulated = manifest["simulated"]
+    devices = set()
     items = rows(run / "queue.jsonl")
     for trial in items:
         outcome = completed(run, trial)
@@ -226,6 +251,10 @@ def analyse(run):
             if dispatch.is_file():
                 details = read(dispatch)
                 entry["dispatch"] = details
+                if trial["kind"] == "device":
+                    devices.update(d["name"] for d in details.get("devices", []) if d.get("name"))
+                if trial["kind"] == "mini":
+                    devices.update(e["device_name"] for e in details.get("engines", []) if e.get("device_name"))
                 if entry["peak_bytes"] is None:
                     entry["peak_bytes"] = details.get("peak_bytes")
             if any(row["verdict"] == "failed" for row in entry["accuracy"]):
@@ -242,6 +271,9 @@ def analyse(run):
             else:
                 comparisons.append({"candidate": name, "model": trial["model"], "eligible": False,
                                     "reason": "no matched baseline"})
+    if len(devices) > 1:
+        raise ValueError("Refusing to pool different accelerator products")
+    device = "simulation" if simulated else next(iter(devices), "unverified gfx90a")
     eligible = sorted((item for item in comparisons if item["eligible"]),
                       key=lambda item: item["ratio"], reverse=True)
     failures = [{"trial": item["trial"]["id"], "model": item["trial"]["model"], "verdict": item["verdict"],
@@ -258,7 +290,7 @@ def analyse(run):
         trial = item["trial"]
         primary = next((cell for cell in item["metrics"] if cell["input_tokens"] == 1024
                         and cell["concurrency"] == 1), {})
-        rows_for_table.append({"model": trial["model"], "revision": trial["revision"], "scope": trial["scope"],
+        rows_for_table.append({"device": device, "nccl_p2p_disable": trial.get("nccl_p2p_disable"), "model": trial["model"], "revision": trial["revision"], "scope": trial["scope"],
                                "runtime": trial.get("runtime", "unknown"), "version": trial.get("version"),
                                "tp": trial.get("tp"),
                                "format": trial["format"], "source": trial["fixture_kind"],
@@ -279,7 +311,7 @@ def analyse(run):
               f"{eligible[0]['candidate']} ({eligible[0]['ratio']:.2f}× median decode speed)."
               if eligible else "No candidate qualified.")
     tagline = "CPU-only simulation. All GPU measurements below are invented.\n\n" if simulated else ""
-    prose = ["# MI210 campaign results", "", tagline + winner, "",
+    prose = [f"# CDNA 2 campaign results on {device}", "", tagline + winner, "",
              "| Model | Runtime | Scope | Run | TP | Verdict | Decode tokens/s | TTFT ms | Evidence |",
              "|---|---|---|---|---:|---|---:|---:|---|"]
     for row in rows_for_table:
@@ -304,7 +336,7 @@ def analyse(run):
                              if (run / p).exists()), None):
         prose.extend(["", f"Staging issue recorded in [{samples_path.name}](../{samples_path.name})."])
     atomic(report / "summary.md", "\n".join(prose) + "\n")
-    curves = [{"model": item["trial"]["model"], "runtime": item["trial"].get("runtime"),
+    curves = [{"device": device, "model": item["trial"]["model"], "runtime": item["trial"].get("runtime"),
                "run": item["trial"].get("candidate"),
                "verdict": item["verdict"], **cell} for item in entries for cell in item["metrics"]]
     drift = [{"run": item["trial"].get("candidate", item["trial"]["kind"]),
@@ -318,12 +350,12 @@ def analyse(run):
     samples = read(samples_path) if samples_path.exists() else []
     csv_file(report / "requests.csv", curves, ("model", "run", "input_tokens", "concurrency", "decode_tps"))
     csv_file(report / "accuracy.csv", drift, ("run", "stage", "case", "verdict"))
-    dashboard = "<!doctype html><html lang='en'><meta charset='utf-8'><title>MI210 campaign</title>"
+    dashboard = "<!doctype html><html lang='en'><meta charset='utf-8'><title>CDNA 2 campaign</title>"
     dashboard += """<style>body{font:15px system-ui;color:#182533;margin:2rem;line-height:1.45}
 table{width:100%;border-collapse:collapse;margin-bottom:2rem}th,td{text-align:left;padding:.45rem;border-bottom:1px solid #cbd5e1}
 th{background:#eaf1f4;cursor:pointer}tr:nth-child(even){background:#f6f8fa}article{overflow:auto}
 meter{width:8rem;vertical-align:middle}</style><article>"""
-    dashboard += "<h1>MI210 campaign</h1><p>" + html.escape(tagline + winner) + "</p>"
+    dashboard += "<h1>CDNA 2 campaign on " + html.escape(device) + "</h1><p>" + html.escape(tagline + winner) + "</p>"
     for heading, data in (("Compatibility", rows_for_table), ("Matched comparisons", comparisons),
                           ("Throughput and latency by context", curves), ("Accuracy checks", drift),
                           ("Sampled device memory and CPU load", resources), ("Trace attribution", traces),

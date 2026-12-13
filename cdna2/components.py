@@ -51,26 +51,47 @@ def test_device(torch, devices, trial, output):
     return {"verdict": "pass", "coverage": "BF16 and device copy smoke"}
 
 
-def _allreduce(rank, rendezvous):
+def _allreduce(rank, rendezvous, output):
+    import os
     from datetime import timedelta
     import torch
     import torch.distributed as dist
 
     torch.cuda.set_device(rank)
+    import time
+    from .io import read
+    path = output / f"worker-{rank}.json"
+    visible = os.environ["ROCR_VISIBLE_DEVICES"].split(",")
+    if len(set(visible)) != 2 or len(visible) != 2:
+        raise ValueError("Expected two distinct ROCr indices")
+    save(path, dict(rank=rank, rocr=int(visible[rank]), nccl_p2p_disable=os.getenv("NCCL_P2P_DISABLE"),
+         hip=torch.version.hip, rccl=torch.cuda.nccl.version(), device=torch.cuda.get_device_name(rank)))
     dist.init_process_group("nccl", init_method=rendezvous, rank=rank, world_size=2,
                             timeout=timedelta(seconds=40))
     try:
         value = torch.full((1024,), rank + 1., dtype=torch.bfloat16, device=f"cuda:{rank}")
+        torch.cuda.synchronize()
+        start = time.monotonic()
         dist.all_reduce(value)
+        torch.cuda.synchronize()
+        elapsed = time.monotonic() - start
         if not torch.all(value == 3).item():
             raise RuntimeError("Incorrect two-rank RCCL reduction")
+        save(path, dict(read(path), verdict="pass", cold_allreduce_seconds=elapsed))
     finally:
         dist.destroy_process_group()
 
 
 def collective(torch, output):
-    torch.multiprocessing.spawn(_allreduce, args=((output / "rendezvous").resolve().as_uri(),), nprocs=2)
-    save(output / "dispatch.json", {"ranks": 2, "backend": "RCCL via torch.distributed nccl", "elements": 1024})
+    torch.multiprocessing.spawn(_allreduce, args=((output / "rendezvous").resolve().as_uri(), output), nprocs=2)
+    import os
+    from .io import read
+    workers = [read(output/f"worker-{i}.json") for i in range(2)]
+    if any(r["rank"] != i or r["verdict"] != "pass" or r["nccl_p2p_disable"] != os.getenv("NCCL_P2P_DISABLE")
+           for i,r in enumerate(workers)):
+        raise ValueError("Mismatched collective evidence")
+    save(output / "dispatch.json", {"ranks": 2, "backend": "RCCL via torch.distributed nccl",
+                                    "elements": 1024, "workers": workers})
     return {"verdict": "pass", "coverage": "two-rank BF16 all-reduce"}
 
 

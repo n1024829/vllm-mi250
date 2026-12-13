@@ -12,7 +12,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .io import append, read, rows, save, save_rows
+from .io import append, digest, read, rows, save, save_rows
 from .isolation import GEOMETRIES, GREEDY_TOKENS, greedy_checks, inputs, matrix, seeds
 from .numerics import visits
 from .oracle import validate
@@ -22,6 +22,7 @@ from .speculation import method, spec_args
 
 ADDRESS = "http://127.0.0.1:18080"
 MODEL = "mini-campaign"
+CURVE_CONCURRENCY = (1, 2, 4, 16)
 
 
 def call(path, data=None, timeout=120):
@@ -40,7 +41,7 @@ def prompt_tokens(text):
     return ids
 
 
-def stream_request(tokens, length, case_id):
+def stream_request(tokens, length, case_id, *, progress=None, deadline=None):
     data = {"model": MODEL, "prompt": tokens, "max_tokens": length,
             "temperature": 0, "seed": 7, "ignore_eos": True, "stream": True, "add_special_tokens": False,
             "stream_options": {"include_usage": True}, "return_token_ids": True}
@@ -54,8 +55,11 @@ def stream_request(tokens, length, case_id):
     prompt_match = False
     token_events = 0
     first_event_tokens = 0
-    with urllib.request.urlopen(request, timeout=150) as response:
+    event_times = []
+    with urllib.request.urlopen(request, timeout=150 if deadline is None else 15) as response:
         for line in response:
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("Stream deadline")
             if not line.startswith(b"data:"):
                 continue
             payload = line[5:].strip()
@@ -82,13 +86,16 @@ def stream_request(tokens, length, case_id):
                     last = time.perf_counter()
                     first = last if first is None else first
                     observed.extend(ids)
+                    if progress is not None:
+                        event_times.append(last)
+                        progress(len(observed))
             if chunk.get("usage"):
                 usage = chunk["usage"]
     end = time.perf_counter()
     trusted_count = (done and prompt_match and finish == "length" and usage
                      and usage.get("completion_tokens") == len(observed)
                      and usage.get("prompt_tokens") == len(tokens))
-    return {"prompt_id": case_id, "start": start, "end": end, "input_tokens": len(tokens),
+    return {**({"event_times": event_times} if progress else {}), "prompt_id": case_id, "start": start, "end": end, "input_tokens": len(tokens),
             "output_tokens": len(observed), "finish_reason": finish, "token_events": token_events,
             "first_event_tokens": first_event_tokens,
             "first": first, "last": last, "done": done, "output_token_ids": observed, "prompt_token_ids": tokens,
@@ -200,7 +207,7 @@ def compare_oracle(path, revision, *, diagnostic=False):
         out.append({"stage": "independent_teacher_forcing", "case": case["id"],
                     "reference_id": data["implementation"], "source_sha256": data["source_sha256"],
                     "target_tokens": len(actual), "token_ids": ids, "top": top, "expected_top": case["top"],
-                    "greedy_changes": changes, "first_divergence": changes[0] if changes else None,
+                    "top_margins": [r[0][1] - r[1][1] for r in case["top"]], "greedy_changes": changes, "first_divergence": changes[0] if changes else None,
                     "expected": refs, "observed": actual, "mean_nll_delta": nll_delta, "nll": nll,
                     "perplexity": math.exp(nll) if nll < 700 else None, "max_difference": max_diff,
                     "verdict": "pass" if ok else "failed"})
@@ -217,7 +224,7 @@ def compare_oracle(path, revision, *, diagnostic=False):
             if first is None and len(expected) != len(actual_ids):
                 first = min(len(expected), len(actual_ids)) + 1
             out.append({"stage": "independent_greedy", "case": case["id"], "position": first,
-                        "reference_id": data["implementation"], "expected": expected, "observed": actual_ids,
+                        "reference_id": data["implementation"], "token_ids": ids, "expected": expected, "observed": actual_ids,
                         "verdict": "pass" if first is None else "failed"})
     if diagnostic:
         for row in out:
@@ -233,7 +240,7 @@ def application(group="screening", *, only=None, max_tokens=256, effort="low"):
         messages = case.get("messages") or [{"role": "user", "content": case["prompt"].replace(
             "{context}", "blue pebble " * case.get("context_repetitions", 0))}]
         question = {"model": MODEL, "messages": messages, "temperature": 0, "seed": 7,
-                    "reasoning_effort": effort, "max_tokens": max_tokens}
+                    "reasoning_effort": effort, "max_tokens": max_tokens, "return_token_ids": True}
         result = call("/v1/chat/completions", question, timeout=max(180, max_tokens // 2))
         choice, = result["choices"]
         message = choice["message"]
@@ -252,7 +259,14 @@ def application(group="screening", *, only=None, max_tokens=256, effort="low"):
         usage = result.get("usage") or {}
         details = usage.get("completion_tokens_details") or {}
         reasoning = message.get("reasoning") or message.get("reasoning_content")
-        records.append({"stage": "application", "case": f"{group}-{index}", "observed": text,
+        ids = result.get("prompt_token_ids")
+        generated = choice.get("token_ids")
+        records.append({"prompt_sha256": digest(ids) if ids else None,
+                        "request_sha256": digest(question), "stop_policy": "model-eos",
+                        "stop_reason": choice.get("stop_reason"),
+                        "last_token": generated[-1] if generated else None,
+                        "generated_sha256": digest(generated) if generated else None,
+                        "tool_calls": bool(message.get("tool_calls")), "stage": "application", "case": f"{group}-{index}", "observed": text,
                         "max_tokens": max_tokens, "reasoning_effort": effort,
                         "prompt_tokens": usage.get("prompt_tokens"),
                         "completion_tokens": usage.get("completion_tokens"),
@@ -298,7 +312,7 @@ def serve_command(trial):
                "--tensor-parallel-size", str(trial.get("tp", 1)), "--distributed-executor-backend", "mp",
                "--dtype", "bfloat16",
                "--enable-prefix-caching" if trial.get("prefix_cache") else "--no-enable-prefix-caching", "--max-model-len", "4096",
-               "--max-num-batched-tokens", "512", "--max-num-seqs", str(trial.get("max_seqs", 16)),
+               "--max-num-batched-tokens", str(trial.get("chunk_budget", 512)), "--max-num-seqs", str(trial.get("max_seqs", 16)),
                "--disable-custom-all-reduce", "--disable-extensible-kv-cache", "--limit-mm-per-prompt", '{"image":0}']
     if trial.get("mode", "eager") == "eager":
         command.append("--enforce-eager")
@@ -311,7 +325,8 @@ def serve_command(trial):
             "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", **sizes,
         })])
     else:
-        command.extend(["--cudagraph-metrics", "--compilation-config", '{"cudagraph_capture_sizes":[1,2,4,8,16]}'])
+        command.extend(["--cudagraph-metrics", "--compilation-config",
+                        json.dumps({"cudagraph_capture_sizes": CURVE_CONCURRENCY})])
     if trial.get("api_validation"):
         command.extend(["--enable-auto-tool-choice", "--enable-prompt-tokens-details"])
     if trial["runtime"] == "plugin":
@@ -325,6 +340,10 @@ def worker_evidence(trial, output, formats, version):
     workers = []
     for rank in range(trial["tp"]):
         record = read(output / f"worker-{rank}.json")
+        if trial["tp"] == 2 and "nccl_p2p_disable" in trial:
+            expected = trial["nccl_p2p_disable"]
+            if record.get("nccl_p2p_disable") != (str(expected) if expected is not None else None):
+                raise ValueError("Wrong worker transport")
         if record.get("method", "none") != method(trial):
             raise ValueError("Unexpected speculative method on Mini worker")
         if (record["vllm"] != version or record["rank"] != rank
@@ -353,6 +372,9 @@ def serving(trial, output, *, profile=False, engine=0):
     (output / "logs").mkdir(parents=True, exist_ok=True)
     command = serve_command(trial)
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
+    for key in ("CDNA2_TRAFFIC", "CDNA2_SLOT_DIAGNOSTIC", "CDNA2_CHUNK_DIAGNOSTIC",
+                "CDNA2_LAYER_DIAGNOSTIC", "CDNA2_UNSPLIT_DIAGNOSTIC"):
+        env.pop(key, None)
     if trial.get("api_validation"):
         env["VLLM_SERVER_DEV_MODE"] = "1"
     if trial["runtime"] == "plugin":
@@ -360,6 +382,13 @@ def serving(trial, output, *, profile=False, engine=0):
                    VLLM_PLUGINS="cdna2", VLLM_ROCM_USE_AITER="0")
     if trial.get("slot_diagnostic"):
         env["CDNA2_SLOT_DIAGNOSTIC"] = "1"
+    if trial.get("traffic"):
+        env["CDNA2_TRAFFIC"] = "1"
+    if trial.get("chunk_diagnostic"):
+        env["CDNA2_CHUNK_DIAGNOSTIC"] = "1"
+        env.pop("VLLM_BATCH_INVARIANT", None)
+        if trial["invariant"]:
+            env["VLLM_BATCH_INVARIANT"] = trial["invariant"]
     if trial.get("layer_diagnostic"):
         env["CDNA2_LAYER_DIAGNOSTIC"] = "1"
         env["CDNA2_UNSPLIT_DIAGNOSTIC"] = str(int(trial.get("unsplit", False)))
@@ -393,7 +422,10 @@ def serving(trial, output, *, profile=False, engine=0):
                 layers = models()[MINI]["config"]["text_config"]["num_hidden_layers"]
                 formats = expert_formats(read(Path(trial.get("checkpoint", "/model")) / "hf_quant_config.json"), layers)
                 workers = worker_evidence(trial, output, formats, check_version())
-            dispatch = {"mode_requested": trial.get("mode", "eager"), "workers": workers, "method": method(trial),
+            names = {r.get("device_name") for r in workers}
+            if len(names) > 1:
+                raise ValueError("Mixed device families")
+            dispatch = {"device_name": next(iter(names), None), "mode_requested": trial.get("mode", "eager"), "workers": workers, "method": method(trial),
                         "engine": engine, "prefix_cache": trial.get("prefix_cache", False),
                         "server_pid": process.pid, "graph_replay_verified": False}
             save(output / "dispatch.json", dispatch)
@@ -460,7 +492,7 @@ def run_engine(trial, output, profile, engine, first_request=None):
                 return {"verdict": "failed", "error": f"Invalid {label}"}
         cells = [(trial["input_tokens"], trial["concurrency"], trial["blocks"])]
         if not trial.get("screen") and not trial.get("prefix_cache") and engine == 0:
-            cells += [(1024, n, 3) for n in (2, 4, 8, 16)]
+            cells += [(1024, n, 3) for n in CURVE_CONCURRENCY if n > 1]
             cells += [(n, c, 3) for n in (128, 3840) for c in (1, 4)]
         logpath = output / "logs/server.log"
         for length, concurrency, repeats in cells:
@@ -471,6 +503,8 @@ def run_engine(trial, output, profile, engine, first_request=None):
                     for slot in range(concurrency):
                         case = f"{length}-{block}-{slot}"
                         tokens = (long * length)[:length]
+                        if concurrency > 1:
+                            tokens[0] = 151 + slot
                         start = time.perf_counter()
                         batch.append((pool.submit(stream_request, tokens, trial["output_tokens"], case),
                                       case, start))

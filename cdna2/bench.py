@@ -17,15 +17,11 @@ from .runtime import runtime, site_hash
 
 PROMPTS = (" Benchmark prompt using integers, names, and repeated words.",
            " Held-out measurements for a forest station on the hill.")
-CONCURRENCY = (4, 8)
+CONCURRENCY = (4,)
 LOAD_PROMPTS = (PROMPTS[0],
                 " The morning train stops at the harbour before crossing the river.",
                 " Add the numbers 14, 38, 52 and 76, then double the result.",
-                " Write a Python function to sort a list of dates in reverse order.",
-                " A baker measures flour and water for three loaves of bread.",
-                " Which planets can be seen in the sky shortly after sunset?",
-                " Describe the colours and shapes in a stained glass window.",
-                " Translate the following sentence into French and Spanish.")
+                " Write a Python function to sort a list of dates in reverse order.")
 
 
 def complete(row, concurrency=1):
@@ -93,12 +89,17 @@ def concurrent_metrics(out, levels):
             counts = dispatch.get("concurrent_graph_counts", {}).get(str(size), {})
             result["full_graph_steps"] = counts.get(str(size), 0)
         if (len(batch) != size or not all(complete(r, size) and valid_stream(r) for r in batch)
+                or len({r["prompt_id"] for r in batch}) != size
                 or len({tuple(r["prompt_token_ids"]) for r in batch}) != size):
             result["error"] = "Missing, invalid or duplicate streams"
-        elif max(r["first"] for r in batch) >= min(r["last"] for r in batch):
+        elif (overlap := min(r["last"] for r in batch) - max(r["first"] for r in batch)) <= 0:
             result["error"] = "Decode intervals did not all overlap"
         else:
-            result.update(request_metrics(batch)[0], user_decode_tps=[1 / r["tpot_s"] for r in batch],
+            result.update(request_metrics(batch)[0],
+                          user_decode_tps=[1 / r["tpot_s"] for r in batch],
+                          user_ttft_ms=[1000 * r["ttft_s"] for r in batch],
+                          user_total_s=[r["end"] - r["start"] for r in batch],
+                          decode_overlap_s=overlap,
                           elapsed_s=max(r["end"] for r in batch) - min(r["start"] for r in batch))
         results.append(result)
     return results
@@ -205,7 +206,7 @@ def run(directory, checkpoint, mode, full, engine=None, *, serial_only=False):
                                          metrics=metrics, fresh_starts=2))
 
 
-def compare(baseline, candidate):
+def compare(baseline, candidate, *, measured_profile=False):
     old, new = (read(p / "config.json") for p in (baseline, candidate))
     # The original diagnostic archives predate the optional launch size.
     old_warps, new_warps = (c.pop("mini_expert_warps", 4) for c in (old, new))
@@ -218,8 +219,13 @@ def compare(baseline, candidate):
     changes = {k: [a, b] for k, a, b in (("mode", *modes), ("mini_expert_warps", old_warps, new_warps),
                                          ("mini_projection", *paths), ("mini_linear", *linear),
                                          ("mini_decode_waves", *waves)) if a != b}
+    profile_change = (measured_profile and build_test and old_warps == 2
+                      and paths == ["grouped", "lut-32x128+lut-32x64"] and waves == [None, 3]
+                      and linear == [None, read(Path(__file__).resolve().parents[1] / "scripts/mini-mi210-linear.json")])
+    if measured_profile and not profile_change:
+        raise ValueError("Expected A and E settings")
     if (dict(old, mode=new["mode"]) != new or old_warps not in (2, 4) or new_warps not in (2, 4)
-            or len(changes) != 1 or not (build_test or (modes == ("eager", "decode-graph") and old_warps == new_warps)
+            or (len(changes) != 1 and not profile_change) or not (build_test or (modes == ("eager", "decode-graph") and old_warps == new_warps)
                     or (modes == ("decode-graph", "decode-graph") and (old_warps, new_warps) == (4, 2)))):
         raise ValueError("Expected matched runs changing only mode, launch size or one Mini projection setting")
     if build_test and (hashes[0] == hashes[1] or
@@ -228,10 +234,15 @@ def compare(baseline, candidate):
     measurements = []
     warmups = []
     result = {"verdict": "diagnostic", "runs": {}, "change": changes}
+    devices = set()
     for j, (path, warps) in enumerate(((baseline, old_warps), (candidate, new_warps))):
         summary = read(path / "result.json")
         engines = [path / f"engine-{i}" for i in range(2)]
         dispatch = [read(p / "dispatch.json") for p in engines]
+        devices.update(d.get("device_name") for d in dispatch)
+        if len(devices) != 1 or (measured_profile and not all(devices)):
+            raise ValueError("Mismatched or missing device identity")
+        result["device"] = next(iter(devices))
         mode = read(path / "config.json")["mode"]
         if (summary["fresh_starts"] != 2 or len({d.get("start_id") or d["server_pid"] for d in dispatch}) != 2
                 or any(d["engine"] != i or d["mode_requested"] != mode for i, d in enumerate(dispatch))):
@@ -295,12 +306,21 @@ def main():
     launch.add_argument("--checkpoint", type=Path, required=True)
     launch.add_argument("--output", type=Path, required=True)
     launch.add_argument("--full-matrix", action="store_true")
-    launch.add_argument("--serial-only", action="store_true", help="Skip the four- and eight-user spot checks")
+    launch.add_argument("--serial-only", action="store_true", help="Skip the four-user spot check")
     launch.add_argument("--engine", type=int, choices=(0, 1), help="Run only one start for AB/BA scheduling")
+    for name in ("curve", "mixed"):
+        experiment = commands.add_parser(name)
+        experiment.add_argument("--checkpoint", type=Path, required=True)
+        experiment.add_argument("--output", type=Path, required=True)
+        experiment.add_argument("--tp", type=int, choices=(1, 2), default=1)
+        experiment.add_argument("--trials", type=int, choices=(3, 5), default=3)
     analysis = commands.add_parser("compare")
     analysis.add_argument("baseline", type=Path)
     analysis.add_argument("candidate", type=Path)
     args = parser.parse_args()
+    if args.action in ("curve", "mixed"):
+        from .traffic import experiment
+        return experiment(args)
     if args.action == "run":
         run(args.output, args.checkpoint, args.mode, args.full_matrix, args.engine, serial_only=args.serial_only)
     else:

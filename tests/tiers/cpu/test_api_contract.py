@@ -242,3 +242,53 @@ def test_api_contract_tool_raw_frame_rejects_malformed_frames():
         validate_tool_raw([1, 2, 1, 3, 4, 1, 5, 6, 4, 0], tokenizer, 0)
     with pytest.raises(Exception):
         validate_tool_raw([1, 5, 6, 8, 4, 0], tokenizer, 0)
+
+
+@pytest.mark.parametrize("mode", ["auto", "none", "required", "named"])
+def test_choice_contract(mode):
+    validate = inkling_api_contract.tool_choice
+    tok = _RawTokenizer()
+    result = _response({"tool_calls": [_tool_call()]}, "tool_calls")
+    choice = result["choices"][0]
+    choice["token_ids"] = [1,7,4,1,5,6,4,0]
+    if mode == "none":
+        with pytest.raises(AssertionError):
+            validate(result, tok, mode)
+    else:
+        assert not validate(result, tok, mode)["constrained_decoding_verified"]
+        with pytest.raises(AssertionError):
+            validate(result, tok, mode, strict=True)
+        choice["token_ids"] = [1,5,6,4,0]
+        assert validate(result, tok, mode, strict=True)["count"] == 1
+    plain = _response({"content":"He"})
+    plain["choices"][0]["token_ids"] = [1,7,4,0]
+    if mode in ("named", "required"):
+        with pytest.raises(AssertionError):
+            validate(plain, tok, mode)
+    else:
+        assert validate(plain, tok, mode)["count"] == 0
+
+
+@pytest.mark.parametrize("fault", ["wrong", "multiple", "malformed", "schema", "eos", "finish", "raw"])
+def test_choice_failures(fault):
+    from jsonschema.exceptions import ValidationError
+    call = _tool_call()
+    result = _response({"tool_calls":[call]}, "tool_calls")
+    choice = result["choices"][0]
+    choice["token_ids"] = [1,5,6,4,0]
+    if fault == "wrong":
+        call["function"]["name"] = "other"
+    if fault == "multiple":
+        choice["message"]["tool_calls"].append(call)
+    if fault == "malformed":
+        call["function"]["arguments"] = "{"
+    if fault == "schema":
+        call["function"]["arguments"] = '{"bad":1}'
+    if fault == "eos":
+        choice["token_ids"].append(7)
+    if fault == "finish":
+        choice["finish_reason"] = "stop"
+    if fault == "raw":
+        choice["token_ids"][2] = 7
+    with pytest.raises((AssertionError, ValueError, ValidationError)):
+        inkling_api_contract.tool_choice(result, _RawTokenizer(), "named")

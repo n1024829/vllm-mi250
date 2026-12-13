@@ -185,14 +185,14 @@ def main():
     for label, ids in [("short-a", [149917, 151666, 150080, 260]), ("short-b", [302, 149910, 149876, 158897])]:
         scores = logits(ids)
         first = int(scores[-1].argmax())
-        second = int(logits(ids + [first])[-1].argmax())
+        greedy = [first] if first == 200006 else [first, int(logits(ids + [first])[-1].argmax())]
         pairs = [oracle.score_logits(row.tolist(), target)
                  for row, target in zip(scores[:-1], ids[1:], strict=True)]
         cases.append(dict(id=label, token_ids=ids, target_logprobs=[p[0] for p in pairs],
-                          top=[p[1] for p in pairs], greedy_token_ids=[first, second]))
+                          top=[p[1] for p in pairs], greedy_token_ids=greedy))
         print(label, "scored", flush=True)
     data = dict(oracle.recipe(), schema_version=1, implementation="Transformers Mini with PyTorch packed experts",
-                independent=True, diagnostic=True, source_sha256=digest(origin), provenance=origin, cases=cases)
+                independent=False, diagnostic=True, source_sha256=digest(origin), provenance=origin, cases=cases)
     save(args.output, oracle.validate(data, allow_diagnostic=True))
 
 
