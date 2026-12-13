@@ -76,6 +76,8 @@ python -m pytest --tier cpu tests/tiers/cpu/test_mini_parity.py
 
 The handoff selects explicit test files. It includes ten attention witnesses, then the remaining Mini architecture checks including twelve planner transitions. The separate grouped-expert file exercises only Small and Ergo and is excluded. Keep DFlash2 and unrelated checkpoint mounts out of this queue.
 
+The archive includes the [DSpark workload](DSPARK-DESKTOP.md) and [paired prefill](MINI-PREFILL.md) helpers required by the bundled CPU tests. Packaging them adds no jobs. From the verified extraction, use `python scripts/mi210/reasoning.py plan short` to inspect the 18-job queue. The 17-job base plan has no reasoning check. Keep the [23-job diagnostics](prompts/mi210-diagnostics.md#prepare-the-build) separate.
+
 Validate the ordinary and speculative streams at both engine orders. Check `draft-calls.jsonl` against the phase and start ID, `draft-verification.json` against the measured steps, and `graphs.json` against FULL counts in the original server log. The lifetime summary in `draft-execution.json` may include startup. An eager fallback during live graph decode invalidates the comparison. Both twelve-second log drains are outside request timing. Retain failures and reject speedups from smoke, incomplete pairs or changed eager evidence.
 
 ### General draft setup
@@ -161,7 +163,7 @@ bash scripts/rocm-python.sh -m cdna2.spec_bench --method all --mode decode-graph
 
 The smoke pair runs recovery probes and one 1,024-input / 128-output request per method. The full comparison starts fresh engines in order `none, dspark, dflash2` for one prompt and in reverse order for another. Each start has three warmups and five timed serial requests. Require identical greedy IDs, including warmups and recovery, matching worker and weight bindings, successful draft calls, positive acceptance and isolated continuations in both slot orders. The graph phase rechecks the eager plan, evidence hashes, counters and streams. Check FULL target replay separately from draft graph execution.
 
-Inspect each mode's `result.json`, paired request logs, `isolation.json`, Prometheus snapshots, `draft.json`, `draft-execution.json`, `graphs.json` where applicable, and one-second HBM samples. Report acceptance per proposal position, median decode tokens/s, first-token and total latency, and sampled peak HBM. On divergence keep `first-failure.json` with its replay command. Missing evidence, eager fallback or a failed gate invalidates the comparison. Treat any passing speed ratios as diagnostic while the existing recall and score failures remain open.
+Inspect each mode's `result.json`, paired request logs, `isolation.json`, Prometheus snapshots, `draft.json`, `draft-execution.json`, `graphs.json` where applicable, and one-second HBM samples. Report acceptance per proposal position, median decode tokens/s, first-token and total latency, and sampled peak HBM. On divergence keep `first-failure.json` with its replay command. Missing evidence, eager fallback or a failed gate invalidates the comparison. Treat any passing speed ratios as diagnostic until the original response checks and independent calibration pass.
 
 ## Mini DFlash2
 

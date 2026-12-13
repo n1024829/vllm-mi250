@@ -2,7 +2,7 @@
 
 **Run the 512-token paired expert screen first.** The CPU checks support spending a small amount of GPU time. Throughput, device accuracy, replay, occupancy and decode latency remain unmeasured for this experiment. The first target is **3,000 fresh input tokens/s**, then **5,000**, for one user at 1K–4K. Keep the chunk budget at 512.
 
-Branch `codex/mini-prefill-desktop` starts from `1fc11749a5593546d0b686093435f7bb2957ee6b`. The experiment has its own [wheel builder](scripts/prefill_stage.py). It reconstructs the changes to two files from an independently verified `mini-parity` control, updates the wheel RECORD and checks the entire installed site. No existing profile, vendor file, runtime, checkpoint, model threshold or serving default changed. Roll back by selecting the control site with its own cache and restarting. The active checkout has additional uncommitted changes, including a newer parity patch. Repeat both builds and the gates if adopting a newer base.
+Branch `codex/mini-prefill-desktop` starts from `1fc11749a5593546d0b686093435f7bb2957ee6b`. The experiment has its own [wheel builder](scripts/prefill_stage.py). It reconstructs the changes to two files from an independently verified `mini-parity` control, updates the wheel RECORD and checks the entire installed site. No existing profile, vendor file, runtime, checkpoint, model threshold or serving default changed. Roll back by selecting the control site with its own cache and restarting. The merged checkout includes [bounded parity prefill](prompts/mi210-diagnostics.md#bounded-prefill). Rebuild both arms from the same revision and repeat the gates. The compiler and interpreter observations below describe the original desktop study.
 
 ## Historical evidence
 

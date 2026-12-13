@@ -50,13 +50,13 @@ The rates below are median decode tokens per second for one request at a time. E
 
 ## Next MI210 session
 
-The [initial scheduler scan](prompts/mi210-diagnostics.md#prefill-scan-results) favours testing **4,096** next. At 8K input it reduced time to first token from 5.698 to 4.964 seconds. The 8,192 setting took 4.942 seconds. Repeat the top settings in reverse order on short prompts before a longer confirmation. The 256K diagnostic requires an explicit budget above 512.
+Start with the [five original response checks](TASKS.md#next-steps-after-the-13-december-2026-merge). The 18-job short plan checks ordinary Mini before DSpark. Keep the [scheduler repeat](prompts/mi210-diagnostics.md#prefill-scan-results), [paired prefill](MINI-PREFILL.md) and [expert fusion](MINI-FUSION.md) experiments separate.
 
 Use the [short DSpark plan](prompts/mi210-diagnostics.md#short-dspark-plan) on **one 64 GiB MI210, TP1, BF16 KV cache, a 4,096-token context and offline containers**. The first chat job checks the original 256-token JSON and 128-token no-tool limits and measures shorter thinking on the same prompts. Either original cutoff blocks all subsequent jobs. Before starting a rental, obtain fresh authorisation, record the actual UTC deadline and verify shutdown arrangements.
 
 1. **Verify the environment.** Check the image, Mini weights, plugin sites and all archive checksums. Use the [reasoning supervisor](scripts/mi210/reasoning.py) to run jobs in dependency order. A missing 54-tensor MTP draft checkpoint blocks only the DSpark jobs.
 2. **Check ordinary Mini.** Run registration, attention and GPU tests, then compare eager, graph and unsplit traces. Require greedy, streamed and teacher-forced token IDs to agree at all 16 positions, score gaps below 0.02 and isolation gaps below 0.10. Check both cache settings, all 11 low-effort prompts and all four tool choices. Keep the original recall and no-tool budgets.
-3. **Benchmark DSpark only if ordinary Mini passes.** Run smoke, eager and graph comparisons with `--method dspark`, seven proposals and prefix caching off. Require matching outputs, positive acceptance and separate evidence of live draft and target graph replay.
+3. **Benchmark DSpark only if ordinary Mini passes.** Run smoke, eager and graph comparisons with `--method dspark`, seven proposals and prefix caching off. Require matching outputs, positive acceptance and separate evidence of live draft and target graph replay. The [desktop study](DSPARK-DESKTOP.md) measured CPU acceptance during reasoning. Use the [follow-up workload plan](prompts/dspark-handoff.md) only after the fixed comparison passes.
 4. **Preserve failures and verify shutdown.** Continue independent diagnostics where useful. Verify redacted exports locally and confirm the provider reports the machine stopped. Keep raw traces, credentials and weights private.
 
 Production qualification also requires [independent calibrated scores](REVIEW-RUNBOOK.md#independent-reference).
