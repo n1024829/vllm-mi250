@@ -1,12 +1,14 @@
 """Read-only Mini fusion benchmark gate and synthetic rehearsal. Never starts a server."""
 import argparse
 import json
+import math
+import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from cdna2 import bench, fusion, profile, qualification, serve
-from cdna2.io import read, rows, sha
-from cdna2.models import MINI, models
+from cdna2.io import read, rows, save, sha
+from cdna2.models import MINI, ROOT, models
 from cdna2.runtime import runtime
 
 ARMS = ("A", "B")
@@ -24,6 +26,7 @@ def worker(directory, variant, identity, mode="decode-graph", cache=False, trace
     d = read(directory / "dispatch.json")
     w, = d["workers"]
     require(w == read(directory / "worker-0.json") and w["rank"] == 0 and w["rocr"] == "0"
+            and w["activation"] == "nvfp4/mxfp8"
             and w["method"] == d["method"] == "none" and w["vllm"].split("+")[0] == runtime()["vllm"]
             and "MI210" in w["device_name"] == d["device_name"]
             and w["model"] == "cdna2.mini" and w["experts"] == "cdna2_inkling.moe"
@@ -36,11 +39,14 @@ def worker(directory, variant, identity, mode="decode-graph", cache=False, trace
     expected = serve.serve_command(dict(runtime="plugin", mode=mode, prefix_cache=cache,
                                         api_validation=directory.name.startswith("mini-tp1-cache")))
     if traced:
-        require(command[-2] == "--profiler-config", "missing separate profile")
+        require(command[-2] == "--profiler-config" and json.loads(command[-1]) == dict(
+            profiler="torch", torch_profiler_dir="/results/profile/traces", ignore_frontend=True,
+            torch_profiler_with_stack=False, torch_profiler_dump_cuda_time_total=False,
+            torch_profiler_use_gzip=False), "missing or changed separate profile")
         command = command[:-2]
     require(command == expected, "changed serving flags or profiler in timing run")
     if mode == "decode-graph":
-        require(d["graph_replay_verified"] is True and d["full_graph_counts"]["1"] > 0, "missing FULL replay")
+        require(d["graph_replay_verified"] is True and d["full_graph_counts"]["1"] >= 2, "missing FULL replay")
     return d
 
 
@@ -62,11 +68,52 @@ def validate_trace(data, variant):
 def validate_probe(probe, variant, identity):
     require(probe["build_sha256"] == identity and probe["arm"] == variant and "MI210" in probe["device"]
             and probe["vllm"].split("+")[0] == runtime()["vllm"], "wrong intermediate build")
-    expected = [dict(format=fmt, tokens=t, eager=True, replay=True, isolation=True,
-                     exact=sorted(["pairs", "activation", "operand", "down", "sum"] +
-                                  (["maximum"] if fmt == "nvfp4" else [])))
-                for fmt in ("nvfp4", "mxfp8") for t in TOKENS]
-    require(probe["cases"] == expected, "incomplete live intermediate or isolation checks")
+    expected = [(fmt, t) for fmt in ("nvfp4", "mxfp8") for t in TOKENS]
+    for case, (fmt, t) in zip(probe["cases"], expected, strict=True):
+        stages = ["pairs", "activation", "operand", "down", "sum"] + (["maximum"] if fmt == "nvfp4" else [])
+        require(case["format"] == fmt and case["tokens"] == t and case["seed"] == 7128
+                and all(case[k] is True for k in ("eager", "replay", "isolation"))
+                and case["exact"] == sorted(stages), f"{fmt} T={t} incomplete intermediate checks")
+        for mode in ("eager_sha256", "replay_sha256"):
+            values = case[mode]
+            require(set(values) == set(stages + ["x", "gamma", "ids"])
+                    and all(re.fullmatch("[0-9a-f]{64}", v) for v in values.values()),
+                    f"{fmt} T={t} invalid {mode}")
+        for key in ("x", "ids", "gamma", "pairs"):
+            require(case["eager_sha256"][key] != case["replay_sha256"][key], f"{fmt} T={t} stale replay {key}")
+    return probe
+
+
+def match_probes(control, candidate):
+    require(control["device"] == candidate["device"] and control["vllm"] == candidate["vllm"],
+            "probe runtime changed")
+    for a, b in zip(control["cases"], candidate["cases"], strict=True):
+        for mode in ("eager_sha256", "replay_sha256"):
+            for key, value in a[mode].items():
+                require(b[mode][key] == value,
+                        f"{a['format']} T={a['tokens']} seed={a['seed']} {mode} {key} differs across sites")
+
+
+def binding(arm, identities, reference, root=ROOT):
+    """Invalidate both arms when the independent Mini campaign changes the gates."""
+    files = ["pyproject.toml", "scripts/fusion_bench.py", "scripts/fusion-hardware.sh",
+             "scripts/rocm-python.sh", "scripts/smoke-stock.sh", "scripts/mini-mi210-linear.json",
+             "tests/conftest.py"]
+    for directory in ("tests/inkling_helpers", "tests/tiers/model", "tests/tiers/runtime_cpu",
+                      "tests/tiers/gpu", "tests/tiers/architecture"):
+        files.extend(p.relative_to(root).as_posix() for p in (root / directory).rglob("*")
+                     if p.suffix in (".py", ".json", ".jsonl"))
+    return dict(pair=arm, sites=dict(zip(("control", arm), identities, strict=True)),
+                reference_sha256=sha(reference), sources={f: sha(root / f) for f in sorted(files)})
+
+
+def check_binding(path, expected):
+    saved = read(path)
+    for key in ("pair", "sites", "reference_sha256"):
+        require(saved[key] == expected[key], "stale comparison " + key)
+    old, new = saved["sources"], expected["sources"]
+    changes = sorted(f for f in set(old) | set(new) if old.get(f) != new.get(f))
+    require(not changes, f"changed Mini prerequisites {changes}, rerun both arms")
 
 
 TIER_FILES = {
@@ -115,7 +162,10 @@ def model_cases():
 def prerequisites(root, arm, identity, reference):
     for tier in TIER_FILES:
         junit(root / f"{tier}.xml", tier)
-    validate_probe(read(root / "probe/probe.json"), arm, identity)
+    require((root / "gates-completed").is_file() and not (root / "SYNTHETIC").exists(),
+            "missing live gate completion")
+    probe = validate_probe(read(root / "probe/probe.json"), arm, identity)
+    require(not probe.get("synthetic"), "synthetic probe")
     reviewed = qualification.oracle.reviewed(read(reference))
     for mode in MODES:
         folder = root / mode
@@ -129,21 +179,24 @@ def prerequisites(root, arm, identity, reference):
                         and short["device"] == d["device_name"] and scores["scores_sha256"] == sha(reference)
                         and qualification.scores(reviewed, scores["checks"]), "short or calibrated scores")
     p = root / "profile"
-    worker(p, arm, identity, traced=True)
+    d = worker(p, arm, identity, traced=True)
+    require(d["full_graph_counts"]["1"] >= 7*127, "missing profile replay counts")
     require(read(p / "config.json")["build_sha256"] == identity, "wrong profile build")
     validate_trace(profile.analyse(p), arm)
+    return probe
 
 
 def peaks(root, bus):
     values = []
     for i in range(2):
         samples = rows(root / f"hbm-{i}.jsonl")
-        require(len(samples) >= 2 and all(a["t"] < b["t"] for a, b in zip(samples, samples[1:])),
-                "incomplete HBM samples")
+        require(len(samples) >= 2 and all(math.isfinite(s["t"]) and math.isfinite(s["clock"]) for s in samples)
+                and all(0 < b["clock"] - a["clock"] <= 3 and a["t"] < b["t"]
+                        for a, b in zip(samples, samples[1:])), "incomplete HBM samples")
         for sample in samples:
             device, = [d for d in sample["hbm_devices"] if d["bus"] == bus]
             value = device["used_bytes"]
-            require(type(value) is int and value > 0, "invalid peak HBM")
+            require(type(value) is int and 0 < value <= device["total_bytes"], "invalid peak HBM")
             values.append(value)
     return max(values)
 
@@ -165,20 +218,27 @@ def comparison(paths, arm, identities, bus):
             windows[name, i] = (sample[0]["t"], sample[-1]["t"])
             engine = directory / f"engine-{i}"
             streams = rows(engine / "warmups.jsonl") + rows(engine / "requests.jsonl")
-            require(len(streams) == 8 and all(r["output_token_ids"] == streams[0]["output_token_ids"]
-                                              for r in streams), "changed greedy results within start")
+            require(len(streams) == 8 and sample[0]["clock"] <= streams[0]["start"]
+                    and streams[-1]["end"] <= sample[-1]["clock"]
+                    and all(a["end"] <= b["start"] for a, b in zip(streams, streams[1:])),
+                    "HBM coverage or serial request order")
+            require(all(r["output_token_ids"] == streams[0]["output_token_ids"] for r in streams),
+                    "changed greedy results within start")
         memory.append(peaks(directory.parent, bus))
     ordered = [windows[name, i] for i, names in enumerate((("control", arm), (arm, "control"))) for name in names]
     require(all(a[1] < b[0] for a, b in zip(ordered, ordered[1:])), "missing or overlapping AB/BA order")
     result = bench.compare(*paths, fusion_pair=(arm, identities))
-    require(qualification.performance(result, memory), "outputs, gain, confidence, TTFT or HBM")
+    diagnostics = {k: result[k] for k in ("ratio", "ci_low", "ttft_ratio", "token_mismatches",
+                                         "identical_outputs", "identical_warmups")}
+    require(qualification.performance(result, memory),
+            f"benchmark rejected {diagnostics}, peak HBM bytes {memory}")
     result.update(peak_hbm_bytes=memory, qualified=False)
     return result
 
 
 def review(builds, arm, bundle):
     require(arm in ARMS and not bundle.get("synthetic"), "expected live isolated comparison")
-    paths, identities = [], []
+    paths, identities, probes = [], [], []
     for label, variant in (("control", "control"), ("candidate", arm)):
         entry = bundle[label]
         site = builds / variant / "site"
@@ -186,10 +246,13 @@ def review(builds, arm, bundle):
         identity = fusion.verify(site, variant, builds / "control/site")
         path = Path(entry["run"])
         require(not (path.parent / "SYNTHETIC").exists(), "dry run cannot qualify")
-        prerequisites(path.parent, variant, identity, Path(bundle["reference_scores"]))
+        probes.append(prerequisites(path.parent, variant, identity, Path(bundle["reference_scores"])))
         require(read(entry["review"])["peak_hbm_bytes"] == peaks(path.parent, bundle["bus"]), "wrong reviewed peak")
         paths.append(path)
         identities.append(identity)
+    require(paths[0].parent.parent.resolve() == paths[1].parent.parent.resolve(), "different comparison roots")
+    check_binding(paths[0].parent.parent / "binding.json", binding(arm, identities, bundle["reference_scores"]))
+    match_probes(*probes)
     result = comparison(paths, arm, identities, bundle["bus"])
     audit = qualification.review(bundle, fusion_pair=(arm, identities))
     require(not audit["missing"], audit["missing"])
@@ -202,17 +265,25 @@ if __name__ == "__main__":
     cli.add_argument("arm", choices=ARMS)
     commands = cli.add_subparsers(dest="action", required=True)
     commands.add_parser("verify")
-    check = commands.add_parser("prerequisites")
-    check.add_argument("root", type=Path)
-    check.add_argument("reference", type=Path)
+    for action in ("bind", "check", "prerequisites"):
+        check = commands.add_parser(action)
+        check.add_argument("root", type=Path)
+        check.add_argument("reference", type=Path)
     final = commands.add_parser("review")
     final.add_argument("bundle", type=Path)
     args = cli.parse_args()
     if args.action == "review":
         print(json.dumps(review(args.builds, args.arm, read(args.bundle)), indent=2))
     else:
-        for name in ("control", args.arm):
-            identity = fusion.verify(args.builds / name / "site", name, args.builds / "control/site")
-            if args.action == "prerequisites":
-                prerequisites(args.root / name, name, identity, args.reference)
-            print(name, identity, args.action, "passed")
+        names = ("control", args.arm)
+        ids = [fusion.verify(args.builds / name / "site", name, args.builds / "control/site") for name in names]
+        if args.action != "verify":
+            path = args.root / "binding.json"
+            expected = binding(args.arm, ids, args.reference)
+            if args.action == "bind":
+                args.root.mkdir(parents=True, exist_ok=False)
+                save(path, expected)
+            check_binding(path, expected)
+        if args.action == "prerequisites":
+            match_probes(*(prerequisites(args.root / n, n, i, args.reference) for n, i in zip(names, ids)))
+        print(args.action, "passed", dict(zip(names, ids)))

@@ -29,6 +29,8 @@ done
 MINI_FUSION_BUILDS="$b" python -m pytest --tier cpu -q
 python scripts/fusion_cost.py "$ORIGINAL_RUNS" "$r/cost.json"
 "$TORCH_CPU" scripts/fusion_torch.py "$r/torch.json"
+"$TORCH_CPU" scripts/fusion_stress.py "$r/torch.json" "$r/stress.json"
+TRITON_INTERPRET=1 "$TRITON_CPU" scripts/fusion_stress.py "$r/torch.json" "$r/stress.json" --interpret "$b" "$r/stress-interpreter.json"
 TRITON_INTERPRET=1 "$TRITON_CPU" scripts/fusion_interpret.py "$b" "$r/interpreter.json" "$r/torch.json"
 "$TRITON_CPU" scripts/fusion_compile.py "$b" "$r/gfx90a"
 python scripts/fusion_dry.py "$b" "$r/rehearsal"
@@ -40,6 +42,12 @@ A precomputes the two FP32 factors for every raw BF16 word with PyTorch on the w
 
 The interpreter emulates BF16 conversions and the signed one-hot dot. It checks the first 32 grouped W2 columns on 16 routed rows per format, with a full-width synthetic signed projection for the other tests. The compiler checks wave64 ELF and saves IR, assembly, metadata counts and hashes. Neither establishes device arithmetic, replay, speed or HBM use. Dry runs are synthetic and have no serving path.
 
+The stress run uses 2,048 seeds, with eight expert slots per seed for the CPU oracles. The interpreter checks one rotating A slot and a full eight-slot B reduction per seed. It also reconstructs all 131,072 FP32 factor words with a 98 KiB experimental table. Only the offline compiler and interpreter see this layout. It raises register and instruction counts at four warps. Keep the original table for the first hardware comparison. The region counts in `stress.json` describe synthetic address coverage, with no cache or throughput model.
+
+## After a Mini fix
+
+Use a new reviewed base and bring over the isolated fusion changes. Rebuild both sides and repeat the offline checks. Inspect any new Mini tests or response contracts and extend the required case inventory where appropriate. Keep the existing accuracy gates. The `bind` command below creates a fresh comparison directory, recording verified site identities, reviewed score hash and gate sources. Every job and the final review recheck this record. Any change requires a clean comparison. Do not reuse earlier campaign evidence.
+
 ## Future authorised device session only
 
 Use the [existing protected-host preflight](REVIEW-RUNBOOK.md#host-preflight), offline pinned ROCm 10.1 image, one idle MI210, verified Mini weights and [calibrated independent scores](REVIEW-RUNBOOK.md#independent-reference). Complete ordinary Mini parity and investigate any open accuracy failures first. Preserve the other campaign and use a separate supervised session with fresh authorisation, deadline and shutdown protection. Never reuse its queue. The commands below run one local job at a time. Inspect each exit and the evidence before admitting the next job. Stop the affected comparison on failure, skip or missing proof.
@@ -48,7 +56,7 @@ Set absolute paths for `FUSION_BUILDS` (the verified builds above), `FUSION_RESU
 
 ```bash
 p=A
-python3 scripts/fusion_bench.py "$FUSION_BUILDS" "$p" verify
+python3 scripts/fusion_bench.py "$FUSION_BUILDS" "$p" bind "$FUSION_RESULTS/$p" "$CDNA2_REFERENCE_SCORES"
 bash scripts/fusion-hardware.sh "$p" control gates
 bash scripts/fusion-hardware.sh "$p" "$p" gates
 bash scripts/fusion-hardware.sh "$p" control profile
@@ -62,5 +70,7 @@ python3 scripts/fusion_bench.py "$FUSION_BUILDS" "$p" review "$FUSION_RESULTS/$p
 ```
 
 Use the [review bundle and attestations](REVIEW-RUNBOOK.md#profile-decision) for the last command. Add the selected device BDF as `bus`. Each arm's `run` points to its `timing` subdirectory. Bind both reviewed peak byte counts to the maximum for that BDF over both HBM logs. Verify the two engine starts per arm, held-out prompt, separate profiler traces, device identity and original log windows manually.
+
+The live probe compares eager and replay digests across builds, including inputs, IDs, gamma, W13, activation, operands, NV maxima, W2 and sum. The sampler must cover all requests on the same host monotonic clock with gaps at most three seconds at a one-second cadence.
 
 Require exact intermediate bits, prompt and output IDs, full isolation and all existing application, independent accuracy and replay checks. Each start uses three warmups and five timed cache-off 1024/128 requests at concurrency one. The paired median gain must reach 5%, the lower 95% bootstrap bound must exceed 1 and TTFT and sampled peak HBM may regress by at most 5%. An eligible comparison still needs review. No command changes serving defaults.

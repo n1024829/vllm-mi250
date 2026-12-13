@@ -17,7 +17,7 @@ dest=$root/$arm
 export CDNA2_PLUGIN_SITE="$FUSION_BUILDS/$arm/site"
 export CDNA2_KERNEL_CACHE="$FUSION_CACHE/$pair/$arm"
 audit=(python3 scripts/fusion_bench.py "$FUSION_BUILDS" "$pair")
-"${audit[@]}" verify
+"${audit[@]}" check "$root" "$CDNA2_REFERENCE_SCORES"
 rocm() { bash scripts/rocm-python.sh "$@"; }
 
 suite() {
@@ -58,7 +58,7 @@ start0|start1)
     python3 -u -c 'import time,json
 from cdna2.telemetry import snapshot
 while True:
-    print(json.dumps(dict(t=time.time(),**snapshot())))
+    print(json.dumps(dict(t=time.time(),clock=time.perf_counter(),**snapshot())))
     time.sleep(1)' > "$file" &
     sampler=$!
     trap 'kill "$sampler" 2>/dev/null || true' EXIT

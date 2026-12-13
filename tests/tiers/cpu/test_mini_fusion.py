@@ -239,6 +239,35 @@ def test_no_launch_rehearsal(tmp_path, arm, monkeypatch):
     monkeypatch.setattr(serve, "serving", lambda *a, **kw: pytest.fail("live serving in CPU rehearsal"))
     report = rehearse(tmp_path / arm, arm, ["1"*64, "2"*64])
     assert report["synthetic"] and not report["qualified"]
-    assert len(report["rejected"]) >= 14
+    assert len(report["rejected"]) >= 32
+    assert "operand differs across sites" in report["rejected"]["changed operand"]
+    assert "stale replay" in report["rejected"]["stale graph"]
+    assert "HBM coverage" in report["rejected"]["HBM cut short"]
     assert report["simulated_result"]["pairs"] == 10
     assert report["simulated_result"]["identical_warmups"] == 6
+
+
+def test_changed_gate_invalidates_both_sites(tmp_path, monkeypatch):
+    from cdna2.io import save
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    from fusion_bench import binding, check_binding
+
+    reference, path = tmp_path / "scores", tmp_path / "binding.json"
+    reference.write_bytes(b"synthetic")
+    identities = ["1"*64, "2"*64]
+    expected = binding("A", identities, reference)
+    save(path, expected)
+    check_binding(path, expected)
+    with pytest.raises(ValueError, match="pair"):
+        check_binding(path, binding("B", identities, reference))
+    with pytest.raises(ValueError, match="sites"):
+        check_binding(path, binding("A", identities[::-1], reference))
+    reference.write_bytes(b"replacement")
+    with pytest.raises(ValueError, match="reference"):
+        check_binding(path, binding("A", identities, reference))
+    for key in ("tests/tiers/model/api_requests.json", "tests/tiers/model/test_serving.py",
+                "scripts/fusion-hardware.sh", "scripts/fusion_bench.py"):
+        other = read(path)
+        other["sources"][key] = "0"*64
+        with pytest.raises(ValueError, match=key):
+            check_binding(path, other)

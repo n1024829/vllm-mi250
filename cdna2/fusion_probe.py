@@ -1,5 +1,6 @@
 """Future device-only Mini expert parity gate. Never imported by CPU dry runs."""
 import argparse
+import hashlib
 from pathlib import Path
 
 from .io import save
@@ -26,6 +27,12 @@ def check(torch, ops, weights, layer, arm, output):
     cases = []
     seed = 7128
     torch.manual_seed(seed)
+
+    def digest(values):
+        # Compare actual tensors across independently launched sites. In
+        # particular, W13 and the routing inputs are shared within one run.
+        return {key: hashlib.sha256(value.contiguous().view(torch.uint8).cpu().numpy()).hexdigest()
+                for key, value in values.items()}
 
     def equal(stage, expected, actual):
         if expected.dtype != actual.dtype or expected.shape != actual.shape:
@@ -99,17 +106,21 @@ def check(torch, ops, weights, layer, arm, output):
             for stage, value in actual.items():
                 equal(stage, expected[stage], value)
                 equal("solo_" + stage, solo[stage], value[:len(solo[stage])])
+            eager = digest(dict(x=x, ids=ids, gamma=gamma, **actual))
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=stream):
                 captured = run(x, ids, gamma)[1]
             # Change the inputs to reject stale capture buffers.
             x.neg_()
+            ids.copy_(ids.roll(1, 1))
+            gamma.copy_(gamma.roll(1, 1))
             replay_reference = run(x, ids, gamma)[0]
             graph.replay()
             for stage, value in captured.items():
                 equal("replay_" + stage, replay_reference[stage], value)
             cases.append(dict(format=fmt, tokens=t, eager=True, replay=True, isolation=True,
-                              exact=sorted(expected)))
+                              exact=sorted(expected), seed=seed, eager_sha256=eager,
+                              replay_sha256=digest(dict(x=x, ids=ids, gamma=gamma, **captured))))
     stream.synchronize()
     return cases
 

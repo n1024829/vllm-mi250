@@ -12,12 +12,18 @@ from cdna2.models import ROOT
 import fusion_reference as ref
 
 
-def main(path):
+def architecture():
     source = ROOT / "tests/tiers/architecture/test_cdna2.py"
     tree = ast.parse(source.read_text(encoding="utf8"))
     tree.body = [n for n in tree.body if getattr(n, "name", "") in ("activation_reference", "round_nv")]
     ns = {"torch": torch}
     exec(compile(tree, str(source), "exec"), ns)
+    return ns["activation_reference"], source
+
+
+def main(path):
+    quantizer, source = architecture()
+    ns = {"torch": torch}
     torch.set_num_threads(2)
     # Exhaust all possible BF16 inputs before generating a single fixture.
     grid = torch.arange(65536).to(torch.uint16).view(torch.bfloat16).float()
@@ -66,7 +72,7 @@ def main(path):
                          numpy=[float(x) for x in (1 / (1 + np.exp(-a)), 4*np.tanh(a/4),
                                                    25*np.tanh(b*np.float32(1/25)))])
         for nv in (True, False):
-            quant, maximum = ns["activation_reference"](act[finite], nv)
+            quant, maximum = quantizer(act[finite], nv)
             quant = quant.to(torch.float16 if nv else torch.bfloat16).view(torch.uint16).numpy()
             expected, maxima = ref.quantize(ref.unpack(actual[finite.numpy()]), nv)
             qdiff = diff(quant, expected)

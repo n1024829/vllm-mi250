@@ -4,10 +4,10 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from cdna2 import fusion, serve
-from cdna2.io import read, rows, save, save_rows
+from cdna2.io import digest, read, rows, save, save_rows
 from cdna2.models import MINI, ROOT, models
 from cdna2.runtime import runtime
-from fusion_bench import (ARMS, KERNELS, TOKENS, comparison, junit, model_cases, require,
+from fusion_bench import (ARMS, KERNELS, TOKENS, comparison, junit, match_probes, model_cases, require,
                           validate_probe, validate_trace)
 
 
@@ -17,12 +17,17 @@ def synthesize(folder, arm, identity):
     worker = dict(synthetic=True, rank=0, rocr="0", method="none", vllm=runtime()["vllm"],
                   device_name=device, model="cdna2.mini", experts="cdna2_inkling.moe",
                   formats=["nvfp4"]*20 + ["mxfp8"]*4, loop_passes=3, visits=[1]*6 + [3]*12 + [1]*6,
-                  kv="bfloat16", site_sha256=identity, mini_fusion=arm if arm != "control" else None,
+                  kv="bfloat16", activation="nvfp4/mxfp8", site_sha256=identity, mini_fusion=arm if arm != "control" else None,
                   fusion_enabled=arm != "control")
     cases = [dict(format=f, tokens=t, eager=True, replay=True, isolation=True,
                   exact=sorted(["pairs", "activation", "operand", "down", "sum"] +
                                (["maximum"] if f == "nvfp4" else [])))
              for f in ("nvfp4", "mxfp8") for t in TOKENS]
+    for case in cases:
+        case["seed"] = 7128
+        for mode in ("eager_sha256", "replay_sha256"):
+            case[mode] = {key: digest([case["format"], case["tokens"], mode, key])
+                          for key in case["exact"] + ["x", "ids", "gamma"]}
     save(folder / "probe.json", dict(synthetic=True, cases=cases, arm=arm, build_sha256=identity,
                                      vllm=runtime()["vllm"], device=device))
     profile = dict(synthetic=True, input_tokens=1024, output_tokens=128, repeats=5, phases={})
@@ -48,8 +53,11 @@ def synthesize(folder, arm, identity):
          mini_linear=read(ROOT / "scripts/mini-mi210-linear.json"), mini_decode_waves=3))
     save(out / "result.json", dict(synthetic=True, fresh_starts=2, failed_application_cases=[]))
     for i in range(2):
-        save_rows(folder / f"hbm-{i}.jsonl", [dict(synthetic=True, t=10*((0, 3) if arm == "control" else (1, 2))[i]+j, hbm_devices=[
-            dict(bus="fake", used_bytes=50_000_000_000 + j)]) for j in range(3)])
+        origin = 100*((0, 3) if arm == "control" else (1, 2))[i]
+        save_rows(folder / f"hbm-{i}.jsonl", [
+            dict(synthetic=True, t=origin+j, clock=origin+j, hbm_devices=[
+                dict(bus="fake", used_bytes=50_000_000_000 + j, total_bytes=64*1024**3)])
+            for j in range(66)])
         path = out / f"engine-{i}"
         save(path / "worker-0.json", worker)
         save(path / "server-command.json", serve.serve_command(dict(runtime="plugin", mode="decode-graph")))
@@ -61,11 +69,12 @@ def synthesize(folder, arm, identity):
             for b in blocks:
                 ttft = .64 + .001*b
                 rate = 32.0 + i + (0 if arm == "control" else 2.5 + .05*b)
-                last = ttft + 127/rate
+                start = origin + (b+3)*8 + 1
+                last = start + ttft + 127/rate
                 records.append(dict(synthetic=True, engine=i, block=b, prompt_id=f"1024-{b}-0",
                     input_tokens=1024, output_tokens=128, concurrency=1, prompt_token_ids=[i+1]*1024,
                     output_token_ids=[i+5]*128, status="pass", done=True, finish_reason="length",
-                    first_event_tokens=1, token_events=128, error=None, start=0, first=ttft, last=last,
+                    first_event_tokens=1, token_events=128, error=None, start=start, first=start+ttft, last=last,
                     end=last+.001, ttft_s=ttft, tpot_s=1/rate))
             save_rows(path / f"{name}.jsonl", records)
 
@@ -77,11 +86,13 @@ def rehearse(folder, arm, identities):
         synthesize(folder / name, name, identity)
 
     def assess():
+        probes = []
         for name, identity in zip(("control", arm), identities, strict=True):
             root = folder / name
-            validate_probe(read(root / "probe.json"), name, identity)
+            probes.append(validate_probe(read(root / "probe.json"), name, identity))
             junit(root / "model.xml")
             validate_trace(read(root / "profile.json"), name)
+        match_probes(*probes)
         return comparison([control / "timing", candidate / "timing"], arm, identities, "fake")
 
     result = assess()
@@ -100,7 +111,28 @@ def rehearse(folder, arm, identities):
             r["last"] = r["first"] + 127 * .05
             r["end"] = r["last"] + .001
 
+    def marginal(rows):
+        for r in rows:
+            r["tpot_s"] = 1/32.5
+            r["last"] = r["first"] + 127 * r["tpot_s"]
+            r["end"] = r["last"] + .001
+
     for label, file, mutate in (
+        ("wrong activation", engine+"dispatch.json", lambda d: d["workers"][0].update(activation="fp16")),
+        ("missing W13 digest", "probe.json", lambda d: d["cases"][0]["eager_sha256"].pop("pairs")),
+        ("changed W13", "probe.json", lambda d: d["cases"][1]["eager_sha256"].update(pairs="1"*64)),
+        ("changed operand", "probe.json", lambda d: d["cases"][-1]["replay_sha256"].update(operand="2"*64)),
+        ("changed maximum", "probe.json", lambda d: d["cases"][4]["replay_sha256"].update(maximum="3"*64)),
+        ("stale graph", "probe.json", lambda d: d["cases"][0].update(replay_sha256=d["cases"][0]["eager_sha256"])),
+        ("changed seed", "probe.json", lambda d: d["cases"][0].update(seed=1)),
+        ("timed profile", engine+"server-command.json", lambda d: d.extend(["--profiler-config", "{}"])),
+        ("missing prefill", "profile.json", lambda d: d["phases"]["prefill"]["scheduled_steps"].pop()),
+        ("replay deficit", engine+"dispatch.json", lambda d: d.update(full_graph_counts={"1":634})),
+        ("insufficient gain", engine+"requests.jsonl", marginal),
+        ("HBM gap", "hbm-1.jsonl", lambda d: d.__delitem__(slice(12, 17))),
+        ("HBM cut short", "hbm-1.jsonl", lambda d: d.__delitem__(slice(45, None))),
+        ("wrong device", "hbm-1.jsonl", lambda d: d[0]["hbm_devices"][0].update(bus="other")),
+        ("overlapping requests", engine+"requests.jsonl", lambda d: d[2].update(start=d[1]["start"])),
         ("missing worker", engine+"dispatch.json", lambda d: d.pop("workers")),
         ("wrong build", "timing/config.json", lambda d: d.update(build_sha256="0"*64)),
         ("fallback", "profile.json", lambda d: d["phases"]["decode"]["kernels"].pop()),
