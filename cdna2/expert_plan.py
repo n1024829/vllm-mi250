@@ -77,6 +77,9 @@ def residency(*, gpus=1, hbm_gib=64, reserve_gib=8, bandwidth_gbs=24, hit_rate=0
                    host_fits_offload_floor=None if host_gib is None else host_gib * (1 << 30) >= floor,
                    routed_capacity_fraction=min(1, room / row["all_routed_bytes"]),
                    transfer_bytes_per_token=moved, transfer_ms_per_token=moved / (bandwidth_gbs * 1e6))
+    if gpus == 8:
+        from .layouts import SMALL, estimate
+        result[SMALL]["tp8"] = estimate()
     return {"assumptions": {"devices": gpus, "hbm_gib_each": hbm_gib, "reserved_gib_each": reserve_gib,
             "host_gib": host_gib, "aggregate_GB_s": bandwidth_gbs, "assumed_hit_rate": hit_rate,
             "scope": "estimated balanced storage and transfer-only cost for one decode token"}, "models": result}

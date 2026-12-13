@@ -58,17 +58,24 @@ def check_rounding(torch, device):
             raise ValueError(f"Scalar activation check failed for {fmt}")
 
 
-def load(torch, directory, weights, device, *, cpu_projection=None):
-    from transformers.models.inkling2_loop import modeling_inkling2_loop as hf
+def load(torch, directory, weights, device, *, cpu_projection=None, tiny_small=False):
+    if tiny_small:
+        from transformers.models.inkling2 import modeling_inkling2 as hf
+        prefix = "Inkling2"
+        layers, nv_layers = 12, 6
+    else:
+        from transformers.models.inkling2_loop import modeling_inkling2_loop as hf
+        prefix = "Inkling2Loop"
+        layers, nv_layers = 24, 20
 
     class Packed(torch.nn.Module):
         def __init__(self, config):
             super().__init__()
-            self.act = hf.Inkling2LoopSoftcappedSwiGLU(config)
+            self.act = getattr(hf, prefix + "SoftcappedSwiGLU")(config)
             self.visits = 0
 
         def bind(self, index):
-            self.nv = index < 20
+            self.nv = index < nv_layers
             prefix = f"model.llm.layers.{index}.mlp.experts."
             self.tensors = {}
             for k in weights.keys():
@@ -113,12 +120,12 @@ def load(torch, directory, weights, device, *, cpu_projection=None):
             return out.view(*top_k_index.shape, -1).float().sum(1).to(hidden_states.dtype)
 
     state = {k: weights.get_tensor(k) for k in weights.keys() if ".mlp.experts." not in k}
-    config = hf.Inkling2LoopConfig.from_pretrained(directory, local_files_only=True)
+    config = getattr(hf, prefix + "Config").from_pretrained(directory, local_files_only=True)
     if hasattr(config, "quantization_config"):
         del config.quantization_config
     # Isolate the class substitution in this reference process. Do not modify
     # installed files or import any serving backend.
-    base = hf.Inkling2LoopPreTrainedModel
+    base = getattr(hf, prefix + "PreTrainedModel")
     init_weights = base._init_weights
 
     def init_non_experts(self, module):
@@ -126,16 +133,16 @@ def load(torch, directory, weights, device, *, cpu_projection=None):
         if not isinstance(module, Packed):
             return init_weights(self, module)
 
-    with patch.object(hf, "Inkling2LoopExperts", Packed), patch.object(base, "_init_weights", init_non_experts):
-        model, info = hf.Inkling2LoopForConditionalGeneration.from_pretrained(
+    with patch.object(hf, prefix + "Experts", Packed), patch.object(base, "_init_weights", init_non_experts):
+        model, info = getattr(hf, prefix + "ForConditionalGeneration").from_pretrained(
             None, config=config, state_dict=state, dtype=torch.bfloat16, attn_implementation="eager",
             local_files_only=True, output_loading_info=True)
     for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs"):
         if info.get(key):
             raise ValueError(f"Reference load {key}: {list(info[key])[:6]}")
     banks = [layer.mlp.experts for layer in model.model.language_model.layers]
-    if len(banks) != 24:
-        raise ValueError("Expected 24 Mini layers")
+    if len(banks) != layers:
+        raise ValueError(f"Expected {layers} {prefix} layers")
     for index, bank in enumerate(banks):
         bank.bind(index)
     return model.eval().to(device), banks, sha(hf.__file__)

@@ -298,4 +298,15 @@ Report aggregate four-stream elapsed throughput, per-user latency, replay, obser
 
 P20 requires the [architecture gate](#host-preflight) including `test_expert_paths.py`. For a focused repeat on one approved gfx90a device run `bash scripts/rocm-python.sh -m pytest --tier architecture tests/tiers/architecture/test_expert_paths.py -s -v`. Use the [bounded samples](READINESS.md#small-and-ergo-before-rental) and existing campaign only with staged prefixes. Keep official sample, synthetic and full-shape evidence separate. No Ergo serving command is supported.
 
-P19 is deferred. Keep the Small checkpoint and TP8 work outside the Mini session.
+P19 is separate from the one/two-die queue. Only with an authorised existing eight-die snapshot, recorded source and adequate measured memory, run the following. Review the preflight before loading. Confirm every visible die, topology, driver, RCCL and per-rank identity. Keep isolated per-bus telemetry during load as well as worker allocator peaks.
+
+~~~sh
+export INKLING2_CHECKPOINT=/models/Inkling-2-Small
+python3 -m cdna2.layouts --snapshot "$INKLING2_CHECKPOINT"
+export ROCR_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
+export CDNA2_PLUGIN_SITE="$PWD/staging/verify-stock-1/site" CDNA2_RESULTS="$BASE/small"
+unset CDNA2_TP2_P2P_DISABLE NCCL_P2P_DISABLE
+run_rocm -m pytest --tier small_model --tp 8 -s -v
+~~~
+
+Verify `small-preflight.json` and `small-live.json`. Require all eight maps, 48 actual expert layers, TP8 sum 36, matching single and mixed IDs and absolute score gaps below 0.10. An allocator high water mark since the most recent reset may miss a transient load copy. Retain externally measured load peaks. Report only observed headroom and tested cases.

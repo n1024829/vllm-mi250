@@ -43,6 +43,8 @@ Run the [pytest tiers](TESTING.md#run-the-pytest-tiers) to progress from CPU che
 
 The [Small and Ergo checks](READINESS.md#small-and-ergo-before-rental) cover 174 real projection rows and 12 full-width synthetic CPU cases. Use `python -m cdna2.expert_fixture` for the CPU matrix and `python -m cdna2.expert_plan residency` for an offload estimate. These commands use no network or GPU.
 
+The [Small 256K runbook](SMALL-256K.md) covers the tiny non-looped checkpoint, CPU cache simulations and a two-replica experiment for four to eight users on eight physical MI250s. Hardware validation is pending.
+
 The separate [Tiny Ergo CPU reference](TINY-ERGO.md) checks a pinned four-layer random MXFP4 checkpoint against eager Transformers, including mixed batches and sliding-window eviction. It saves layer outputs for a later MI210 expert comparison.
 
 ## Scope and evidence

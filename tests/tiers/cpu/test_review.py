@@ -1,6 +1,7 @@
 """Offline counterexamples and controls for the December review."""
 import copy
 import json
+import struct
 
 import pytest
 
@@ -202,6 +203,31 @@ def test_pairing():
             topology.pair(data,bad)
     with pytest.raises(ValueError):
         topology.pair(dict(data,fabric="unknown"))
+
+
+def test_small_metadata_and_memory(tmp_path):
+    estimate = layouts.estimate()
+    assert estimate["weight_bytes"]==393480084520 and estimate["publisher_aggregate_minimum"]==500000000000
+    assert estimate["worst"] == list(range(8)) and not estimate["measured"]
+    for rank in range(8):
+        ids = list(range(rank*48,(rank+1)*48))
+        assert list(layouts.ownership(rank,8,ids).values()) == list(range(48))
+        for bad in (ids[:-1],ids[:-1]+[ids[0]],ids+[384]):
+            with pytest.raises(ValueError):
+                layouts.ownership(rank,8,bad)
+    with pytest.raises(ValueError):
+        layouts.ownership(0,4,range(48))
+    blob = json.dumps({"w":dict(dtype="U8",shape=[3],data_offsets=[0,3])}).encode()
+    path = tmp_path/"shard"
+    path.write_bytes(struct.pack("<Q",len(blob))+blob+b"abc")
+    assert layouts.check_shard(path,{"w"})
+    with pytest.raises(ValueError):
+        layouts.check_shard(path,{"other"})
+    path.write_bytes(path.read_bytes()[:-1])
+    with pytest.raises(ValueError):
+        layouts.check_shard(path,{"w"})
+    with pytest.raises(ValueError):
+        layouts.unique([("w",1),("w",2)])
 
 
 def test_ergo_format_and_components():
