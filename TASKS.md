@@ -2,6 +2,8 @@
 
 ## Next steps after the 13 December 2026 merge
 
+[Open the seven parallel CPU prompts](prompts/parallel-cpu/README.md). Start A–D first for the next MI210 session. E–G can run independently. Use H to check the finished branches together.
+
 **Resolve the two truncated Mini responses first.** On one MI210 the [parity build](prompts/mi210-diagnostics.md#short-graph-comparison) reached 35.54 decode tokens/s against 37.61 on the measured build. It passed all 11 low-effort prompts and the short score and isolation checks. Each model suite still passed only 11/14. One JSON case failed with both cache settings, and a no-tool case failed once.
 
 1. **Prepare offline.** Build both sites from the same commit, verify the [handoff](prompts/mi210-parity.md#prepare-offline) and review the 18-job [short plan](prompts/mi210-diagnostics.md#short-dspark-plan). Pursue [independent score calibration](REVIEW-RUNBOOK.md#independent-reference) in parallel. Keep the measured profile as a timing control.
