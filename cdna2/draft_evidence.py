@@ -130,6 +130,10 @@ class DraftExecution:
                 has_prefill=bool(batch.has_prefill),
                 decode_graph_eligible=bool(batch.decode_graph_eligible),
             )
+            if marker.get("observe_requested_steps"):
+                # The separate diagnostic needs to distinguish a successful
+                # context-only call (K=0) from a missing execution callback.
+                record["requested_steps"] = kwargs.get("num_speculative_tokens")
             with (phase.parent / "draft-calls.jsonl").open("a", encoding="utf-8") as log:
                 log.write(canonical(record) + "\n")
             self._call_seq += 1
