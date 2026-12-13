@@ -9,6 +9,7 @@ TIER_ROOT = Path(__file__).parent / "tiers"
 
 
 def pytest_addoption(parser):
+    parser.addoption("--mini-collection", help="Save selected node IDs for the MI210 JUnit audit")
     parser.addoption("--tier", choices=TIERS, default="cpu",
                      help="Run one tier (default: cpu)")
     parser.addoption("--checkpoint", default=os.environ.get("INKLING2_MINI_CHECKPOINT"),
@@ -34,6 +35,15 @@ def pytest_configure(config):
                           VLLM_ROCM_USE_AITER="0")
         if tier not in ("runtime_cpu", "draft_cpu"):
             os.environ.update(CDNA2_INKLING="1", VLLM_PLUGINS="cdna2")
+
+
+def pytest_collection_finish(session):
+    path = session.config.getoption("--mini-collection")
+    if path:
+        from cdna2.io import save
+        if Path(path).exists():
+            raise pytest.UsageError("Use a fresh Mini inventory")
+        save(path, [item.nodeid for item in session.items])
 
 
 def pytest_sessionfinish(session, exitstatus):

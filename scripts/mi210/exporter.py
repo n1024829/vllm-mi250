@@ -1,0 +1,204 @@
+"""Bounded, allowlisted public summaries for a retained private results directory."""
+
+import hashlib
+import json
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+from gates import PLAN, S, need
+
+from cdna2.io import read, sha
+
+FILES = set(
+    """heartbeat.json watchdog.json status.json telemetry.jsonl receipt.json dispatch.json worker-0.json
+short.json first.json teacher-isolation.jsonl greedy-isolation.jsonl recall-frames.json
+choice-auto-frames.json choice-none-frames.json choice-required-frames.json choice-named-frames.json chunked.json chunked-prefill.json parity.json split-differences.json
+split5-differences.json effort-none.jsonl effort-low.jsonl components.jsonl counters.json graphs.json
+result.json requests.jsonl warmups.jsonl hbm.jsonl draft.json draft-execution.json draft-verification.json
+draft-calls.jsonl isolation.json choice-required-check.json choice-auto-check.json choice-named-check.json
+choice-none-check.json choice-auto.json choice-none.json choice-required.json choice-named.json""".split()
+)
+XML = {j["name"] + ".xml" for j in PLAN["jobs"] if "pytest" in j["argv"]}
+JOBS = {j["name"] for j in PLAN["jobs"]}
+# Positive field selection. Unknown keys can themselves be private or contain prompts.
+FIELDS = (
+    set(
+        """time job free hbm_devices total_bytes used_bytes busy_percent temperature_millicelsius host_ram_available_bytes
+host_load cpu_ticks idle_ticks state deadline requires code detail start timeout end count scores worst_isolation
+position score_failures mode method prefix_cache engine rank workers graph_replay_verified full_graph_counts
+build_sha256 build diagnostic unsplit stream_match max_difference checks case stage layer loop_pass differing
+coordinate max_abs difference tolerance passed verdict geometry repetition slot first partial log2_lse
+partial_changes exact_live_partials fixed_input_match fixed_input_changes convolution_history cache_misses
+positions history replay_misses substitution_residuals raw_finish contract choice finish generated generated_sha256
+first_text first_thinking_end thinking_blocks visible_chars reasoning_count reasoning_agrees raw_calls parsed_calls
+repeated_8grams max_8gram_count eos malformed stop_policy reasoning_effort reasoning_tokens prompt_tokens
+completion_tokens max_tokens request_sha256 prompt_sha256 length token_match score_difference alignment
+prefill_count decode_count prefill_sum decode_sum steps proposed accepted verified full_counts minimum target_width
+gates_passed greedy_parity paired_decode_speedup median_decode_tps median_ttft_s median_total_s starts
+mean_prefill_s mean_decode_s peak_hbm_bytes counters acceptance accepted_per_step acceptance_by_position
+warmups blocks smoke input_tokens output_tokens tpot_s ttft_s first_event_tokens token_events block concurrency
+status done modes phase by_phase lifetime_modes measured_serial calls_sha256 execution scheduled is_prefilling
+has_prefill decode_graph_eligible seq num_reqs width query_width draft_tokens padded matched
+visible calls paired_ratio scores deviation elapsed
+receipt_failure graph_replay_verified failures skipped errors tests vllm""".split()
+    )
+    | JOBS
+    | {"none", "dspark", "decode", "teacher"}
+)
+
+
+def field(key):
+    return key in FIELDS or re.fullmatch(
+        r"\d{1,3}|pos[0-6]|(?:warmup|measured)-\d+|[05]-(?:decode|teacher)-[256]|(?:decode|teacher)_\d+|(?:serial|startup|batched|prefill|mixed)/(?:eager|decode-graph)",
+        key,
+    )
+
+
+def hashed(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def encode(data):
+    return (json.dumps(data, sort_keys=True, allow_nan=False) + "\n").encode()
+
+
+def scrub(v):
+    if isinstance(v, dict):
+        result = {}
+        for key, x in v.items():
+            if field(key):
+                result[key] = scrub(x)
+        return result
+    if isinstance(v, list):
+        return [scrub(x) for x in v]
+    if isinstance(v, str):
+        if re.fullmatch(
+            r"[a-f0-9]{64}|vllm-0\.35\.0-native|(?:thinking|text|call|ended|role|between|pass|failed|blocked|refused|skipped|finished|timeout|eager|decode-graph|dspark|none|named|required|auto|startup|recovery|low|stop|tool_calls|length|serial|prefill|mixed|bfloat16|nvfp4|mxfp8|armed|fired|attention|attention_conv|gated_output|conv_x|runtime_cpu|gpu|architecture|register|witness|chunked|smoke|graph)|(?:screening|confirmation|measured|warmup|chunked|history)-?[_0-9]+|(?:trace|model)-(?:eager|unsplit|decode-graph|graph)(?:-check)?",
+            v,
+        ):
+            return v
+        return "sha256-" + hashed(encode(v))
+    return v
+
+
+def summarize(f):
+    if f.name in XML:
+        return encode(
+            [
+                dict(
+                    case_sha256=hashed(encode([t.get("classname"), t.get("name")])),
+                    outcome=next((c.tag for c in t if c.tag in ("failure", "error", "skipped")), "pass"),
+                    digest=hashed(ET.tostring(t)),
+                )
+                for t in ET.parse(f).iter("testcase")
+            ]
+        )
+    if f.suffix == ".jsonl":
+        return b"".join(encode(scrub(json.loads(b))) for b in f.open("rb") if b.strip())
+    if f.name.startswith("choice-") and not f.name.endswith(("-check.json", "-frames.json")):
+        (a,) = read(f)["choices"]
+        message = a["message"]
+        return encode(
+            scrub(
+                dict(
+                    finish=a.get("finish_reason"),
+                    generated=len(a.get("token_ids") or []),
+                    calls=len(message.get("tool_calls") or []),
+                    visible=len(message.get("content") or ""),
+                )
+            )
+        )
+    return encode(scrub(read(f)))
+
+
+def pack(src, dest):
+    need(not dest.with_suffix(".zip.sha256").exists(), "existing sidecar")
+    files = {"plan.json": (S / "plan.json").read_bytes()}
+    skipped = []
+    raw = {}
+    directories = {}
+    size = 0
+    for p in sorted(src.rglob("*")):
+        if (
+            not p.is_file()
+            or p.is_symlink()
+            or not p.resolve().is_relative_to(src.resolve())
+            or p.name not in FILES | XML
+        ):
+            continue
+        parts = p.relative_to(src).parts[:-1]
+        if any(t in ("logs", "traces", "cache", "private") for t in parts):
+            continue
+        # Omit machine paths, start IDs and random directory suffixes.
+        route = [
+            t
+            if t in JOBS or re.fullmatch("(?:none|dspark)-[01]", t)
+            else directories.setdefault(t, f"server-{len(directories)}")
+            for t in parts
+        ]
+        n = "/".join([*route, p.name])
+        need(n not in raw, "duplicate report")
+        if p.stat().st_size > 32 * 2**20:
+            skipped.append(n)
+            continue
+        raw[n] = sha(p)
+        try:
+            payload = summarize(p)
+            size += len(payload)
+            if size >= 128 * 2**20:
+                raise OverflowError("redacted size")
+            files[n + (".summary.json" if p.suffix == ".xml" else "")] = payload
+        except (ValueError, ET.ParseError, KeyError, TypeError):
+            skipped.append(n)
+    files["index.json"] = encode(dict(raw=raw, malformed_or_large=skipped))
+    need(sum(map(len, files.values())) < 128 * 2**20, "redacted export limit")
+    files["SHA256SUMS.json"] = encode({k: hashed(v) for k, v in files.items()})
+    with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED) as z:
+        for name, b in files.items():
+            z.writestr(name, b)
+    with dest.with_suffix(".zip.sha256").open("x") as sidecar:
+        sidecar.write(sha(dest) + "  " + dest.name + "\n")
+    return verify(dest)
+
+
+def verify(dest):
+    need(dest.with_suffix(".zip.sha256").read_text().split() == [sha(dest), dest.name], "outer checksum")
+    with zipfile.ZipFile(dest) as z:
+        names = z.namelist()
+        need(
+            len(set(names)) == len(names) and sum(a.file_size for a in z.infolist()) <= 160 * 2**20,
+            "limits",
+        )
+        need(z.read("plan.json") == (S / "plan.json").read_bytes(), "changed plan")
+        index = json.loads(z.read("SHA256SUMS.json"))
+        need(
+            {"index.json", "plan.json"} <= set(index) and set(index) | {"SHA256SUMS.json"} == set(names),
+            "inventory",
+        )
+        for n, d in index.items():
+            allowed = FILES | {x + ".summary.json" for x in XML} | {"plan.json", "index.json"}
+            need(
+                n.split("/")[-1] in allowed
+                and all(
+                    t in JOBS or re.fullmatch("(?:server-[0-9]+|(?:dspark|none)-[01])", t)
+                    for t in n.split("/")[:-1]
+                ),
+                "unexpected report",
+            )
+            need(
+                not n.startswith("/")
+                and ".." not in n.split("/")
+                and ":" not in n
+                and "\\" not in n
+                and d == hashed(z.read(n)),
+                "member",
+            )
+    return dict(members=len(index), sha256=sha(dest), bytes=dest.stat().st_size)
+
+
+if __name__ == "__main__":
+    import sys
+
+    print(verify(Path(sys.argv[1])))

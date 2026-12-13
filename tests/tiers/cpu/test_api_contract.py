@@ -201,6 +201,8 @@ class _RawTokenizer:
             6: '{"name":"get_helium_symbol","args":{}}',
             7: "junk",
             8: "<|endoftext|>",
+            9: "<|content_text|>",
+            10: "He",
         }
 
     def convert_ids_to_tokens(self, token_ids):
@@ -248,9 +250,9 @@ def test_api_contract_tool_raw_frame_rejects_malformed_frames():
 def test_choice_contract(mode):
     validate = inkling_api_contract.tool_choice
     tok = _RawTokenizer()
-    result = _response({"tool_calls": [_tool_call()]}, "tool_calls")
+    result = _response({"tool_calls": [_tool_call()], "content": "junk"}, "stop" if mode == "named" else "tool_calls")
     choice = result["choices"][0]
-    choice["token_ids"] = [1,7,4,1,5,6,4,0]
+    choice["token_ids"] = [1,9,7,4,1,5,6,4,0]
     if mode == "none":
         with pytest.raises(AssertionError):
             validate(result, tok, mode)
@@ -259,9 +261,10 @@ def test_choice_contract(mode):
         with pytest.raises(AssertionError):
             validate(result, tok, mode, strict=True)
         choice["token_ids"] = [1,5,6,4,0]
+        choice["message"].pop("content")
         assert validate(result, tok, mode, strict=True)["count"] == 1
     plain = _response({"content":"He"})
-    plain["choices"][0]["token_ids"] = [1,7,4,0]
+    plain["choices"][0]["token_ids"] = [1,9,10,4,0]
     if mode in ("named", "required"):
         with pytest.raises(AssertionError):
             validate(plain, tok, mode)
@@ -273,7 +276,7 @@ def test_choice_contract(mode):
 def test_choice_failures(fault):
     from jsonschema.exceptions import ValidationError
     call = _tool_call()
-    result = _response({"tool_calls":[call]}, "tool_calls")
+    result = _response({"tool_calls":[call]}, "stop")
     choice = result["choices"][0]
     choice["token_ids"] = [1,5,6,4,0]
     if fault == "wrong":
@@ -287,8 +290,38 @@ def test_choice_failures(fault):
     if fault == "eos":
         choice["token_ids"].append(7)
     if fault == "finish":
-        choice["finish_reason"] = "stop"
+        choice["finish_reason"] = "tool_calls"
     if fault == "raw":
         choice["token_ids"][2] = 7
     with pytest.raises((AssertionError, ValueError, ValidationError)):
         inkling_api_contract.tool_choice(result, _RawTokenizer(), "named")
+
+
+@pytest.mark.parametrize("mode", ["named", "required", "auto", "none"])
+@pytest.mark.parametrize("fault", ["valid", "length", "inverted", "missing-eos", "leak", "missing-end", "duplicate"])
+def test_native_completion(mode, fault):
+    call = mode != "none"
+    finish = "stop" if mode in ("named", "none") else "tool_calls"
+    msg = {"tool_calls": [_tool_call()]} if call else {"content": "He"}
+    data = _response(msg, finish)
+    choice = data["choices"][0]
+    ids = choice["token_ids"] = [1, 2, 3, 4, 1, *([5, 6] if call else [9, 10]), 4, 0]
+    if fault == "valid":
+        row = inkling_api_contract.tool_choice(data, _RawTokenizer(), mode)
+        assert row["contract"] == "vllm-0.35.0-native" and row["raw_finish"] == finish
+        return
+    if fault == "length":
+        choice["finish_reason"] = "length"
+    elif fault == "inverted":
+        choice["finish_reason"] = "stop" if finish == "tool_calls" else "tool_calls"
+    elif fault == "missing-eos":
+        ids.pop()
+    elif fault == "leak":
+        msg["content"] = "plan"
+    elif fault == "missing-end":
+        ids.pop(-2)
+    else:
+        ids[-1:-1] = [1, 5, 6, 4]
+        msg.setdefault("tool_calls", []).append(_tool_call())
+    with pytest.raises(AssertionError):
+        inkling_api_contract.tool_choice(data, _RawTokenizer(), mode)

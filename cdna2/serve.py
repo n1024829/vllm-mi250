@@ -232,7 +232,7 @@ def compare_oracle(path, revision, *, diagnostic=False):
     return out
 
 
-def application(group="screening", *, only=None, max_tokens=256, effort="low"):
+def application(group="screening", *, only=None, max_tokens=256, effort="low", diagnostics=None):
     records = []
     for index, case in enumerate(read(DATA / "prompts.json")[group]):
         if only is not None and index != only:
@@ -261,6 +261,10 @@ def application(group="screening", *, only=None, max_tokens=256, effort="low"):
         reasoning = message.get("reasoning") or message.get("reasoning_content")
         ids = result.get("prompt_token_ids")
         generated = choice.get("token_ids")
+        if diagnostics is not None and group == "screening" and index == 6 and effort == "low":
+            from .mini_frames import summary
+            save(diagnostics / "recall-private.json", result)
+            save(diagnostics / "recall-frames.json", summary(result))
         records.append({"prompt_sha256": digest(ids) if ids else None,
                         "request_sha256": digest(question), "stop_policy": "model-eos",
                         "stop_reason": choice.get("stop_reason"),

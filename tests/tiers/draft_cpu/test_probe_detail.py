@@ -111,3 +111,34 @@ def test_replay_uses_only_visible_history():
     op = SimpleNamespace(gated_rel_attention=capture, rel_decode_attention=capture)
     differences = replay(op, torch, inputs, 5, "decode", "cpu")
     assert differences == dict(teacher_1=0, teacher_144=0, decode_1=0, decode_13=1, decode_17=0)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_layer5_history_at_fixed_positions(tmp_path, broken):
+    from cdna2.parity_check import convolution_history
+
+    def save(name, data):
+        torch.save(data, tmp_path / f"5-0-{name}.pt")
+
+    x = torch.zeros(15, 8, dtype=torch.bfloat16)
+    x[3, 5] = .5
+    values = {"decode": x, "teacher": torch.zeros_like(x)}
+    save("conv_x", values)
+    save("taps", {k: torch.ones(15, 32) for k in values})
+    y = {k: v.float() for k, v in values.items()}
+    for lag in range(4):
+        history = {k: v.roll(lag, 0) for k, v in values.items()}
+        for k in values:
+            y[k] += history[k].float()
+        if broken and lag == 1:
+            history["decode"][4, 5] = 0
+        save(f"history_{lag}", history)
+    save("rounded", {k: (v * (5**-.5)).bfloat16() for k, v in y.items()})
+    report = convolution_history(torch, tmp_path)
+    assert report["cache_misses"]["decode"] == [0, int(broken), 0, 0]
+    a, b, c = report["positions"].values()
+    assert a["history"] == [0] * 4 and b["history"] == [1, 0, 0, 0]
+    assert c["replay_misses"] == [int(broken), 0]
+    if not broken:
+        assert c["history"] == [0, 1, 0, 0]
+        assert c["substitution_residuals"] == [1, 0, 1, 1]

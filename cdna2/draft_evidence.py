@@ -27,7 +27,9 @@ def classify(call, mode, width):
         raise ValueError("Invalid DSpark proposal geometry or missing execution")
     if call["phase"] == "startup":
         return "startup"
-    if all(prefill) and drafts == 0:
+    # A one-token prefix extension may run as decode in the pinned planner.
+    # Never hide an eligible fallback under the pure-prefill exception.
+    if all(prefill) and drafts == 0 and not call["decode_graph_eligible"]:
         return "prefill"
     if call["execution"] != mode:
         raise ValueError(f"Unexpected DSpark execution in {call['phase']} at call {call['seq']}")

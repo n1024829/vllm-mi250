@@ -316,8 +316,22 @@ def verify_complete(directory, report, plan, mode, eager=None):
         or report["evidence"] != evidence(directory)
     ):
         raise ValueError(f"Missing, changed or incompatible {mode} evidence")
+    paired = plan["methods"] == ["none", "dspark"]
+    if paired:
+        if (plan["prompts"] != list(bench.PROMPTS) or plan["input_tokens"] != 1024
+                or plan["output_tokens"] != 128 or set(plan["locks"]) != {"dspark"}
+                or {p.name for p in directory.iterdir() if p.is_dir()} != {
+                    f"{m}-{i}" for m in plan["methods"] for i in range(2)}):
+            raise ValueError("Unexpected DSpark workload")
+        if mode == "decode-graph":
+            if eager is None or report.get("eager_sha256") != sha(eager / "result.json"):
+                raise ValueError("Eager report changed")
+            require_eager(eager, plan)
     starts = set()
+    prompts = set()
+    streams = {}
     for method in plan["methods"]:
+        streams[method] = []
         for index in range(2):
             path = directory / f"{method}-{index}"
             verify_dispatch(path, method)
@@ -339,6 +353,11 @@ def verify_complete(directory, report, plan, mode, eager=None):
                 raise ValueError(f"Incomplete {mode} evidence")
             dispatch = read(path / "dispatch.json")
             trial = read(path / "trial.json")
+            if paired:
+                worker = read(path / "worker-0.json")
+                if (dispatch["workers"] != [worker] or worker.get("rank") != 0 or worker.get("rocr") != "0"
+                        or len(list(path.glob("worker-*.json"))) != 1):
+                    raise ValueError("Missing or changed TP1 worker")
             if (
                 trial["method"] != method or trial["mode"] != mode or trial["prefix_cache"]
                 or trial["build_sha256"] != plan["build"] or trial["revision"] != plan["revision"]
@@ -400,8 +419,11 @@ def verify_complete(directory, report, plan, mode, eager=None):
             if len(warmups) != 3:
                 raise ValueError("Incomplete warmup evidence")
             prompt_ids = warmups[0]["prompt_token_ids"]
+            prompts.add(tuple(prompt_ids))
             for name, count in (("warmups", 3), ("requests", plan["blocks"])):
                 data = rows(path / f"{name}.jsonl")
+                if name == "requests":
+                    streams[method].extend(data)
                 control = rows(directory / f"none-{index}" / f"{name}.jsonl")
                 start = -3 if name == "warmups" else 0
                 if ([(r["engine"], r["block"]) for r in data] != [(index, start + i) for i in range(count)]
@@ -410,6 +432,20 @@ def verify_complete(directory, report, plan, mode, eager=None):
                     raise ValueError(f"{mode} greedy replay failed")
                 if eager and not compare(rows(eager / path.name / f"{name}.jsonl"), data)["greedy_parity"]:
                     raise ValueError("Graph stream differs from eager")
+        if paired:
+            cohort = report[method]["starts"]
+            totals = {k: sum(s["counters"][k] for s in cohort) for k in cohort[0]["counters"]}
+            if len(cohort) != 2 or report[method]["counters"] != totals:
+                raise ValueError("Changed DSpark aggregate counters")
+    if paired:
+        candidate = report["dspark"]
+        c = candidate["counters"]
+        ratio = compare(streams["none"], streams["dspark"])["paired_decode_speedup"]
+        if (len(prompts) != 2 or candidate["acceptance_by_position"] !=
+                [c[f"pos{i}"] / c["steps"] for i in range(7)] or
+                candidate["acceptance"] != c["accepted"] / c["proposed"] or
+                report["paired_decode_speedup"] != ratio or candidate["paired_decode_speedup"] != ratio):
+            raise ValueError("Invalid prompt pair, acceptance or paired ratio")
 
 
 def run(
@@ -463,6 +499,7 @@ def run(
     if mode == "decode-graph":
         eager = eager or directory.parent / "eager"
         require_eager(eager, plan)
+        eager_sha256 = sha(eager / "result.json")
     directory.mkdir(parents=True, exist_ok=False)
     command = [
         "python",
@@ -492,6 +529,8 @@ def run(
         paired_decode_speedup=None,
         replay=shlex.join(command),
     )
+    if eager:
+        report["eager_sha256"] = eager_sha256
     save(directory / "result.json", report)
     data = {arm: [] for arm in arms}
     starts = {arm: [] for arm in arms}
@@ -547,10 +586,6 @@ def run(
         evidence=evidence(directory),
     )
     if not failures and not smoke:
-        if method == "dspark":
-            if eager:
-                require_eager(eager, plan)
-            verify_complete(directory, report, plan, mode, eager)
         for arm, ratio in ratios.items():
             report[arm]["paired_decode_speedup"] = ratio
     if len(arms) == 2:
@@ -560,6 +595,9 @@ def run(
             accepted_per_step=candidate["accepted_per_step"],
             paired_decode_speedup=candidate.get("paired_decode_speedup"),
         )
+    if method == "dspark" and not failures and not smoke:
+        # The on-disk report remains failed with no ratio until all checks succeed.
+        verify_complete(directory, report, plan, mode, eager)
     save(directory / "result.json", report)
     if failures:
         save(directory / "first-failure.json", dict(failures[0], replay=report["replay"]))

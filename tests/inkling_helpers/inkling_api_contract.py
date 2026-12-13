@@ -7,10 +7,12 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import re
 import unicodedata
 
 from jsonschema import Draft202012Validator
 from cdna2.serve import MODEL
+from cdna2.mini_frames import CONTRACT, expected_finish
 
 
 def require(condition: bool, message: object) -> None:
@@ -113,6 +115,7 @@ def validate_tool(path: str, schema: dict | None = None) -> dict:
 def validate_tool_raw(token_ids: list[int], tokenizer, eos_token_id: int) -> dict:
     """Allow surrounding Inkling prose frames and require one complete model tool call."""
     require(token_ids, "tool response did not return token IDs")
+    require(token_ids[-1] == eos_token_id, "missing terminal EOS")
     require(eos_token_id not in token_ids[:-1], "tool response continued past EOS")
     tokens = tokenizer.convert_ids_to_tokens(token_ids)
     role = "<|message_model|>"
@@ -150,7 +153,11 @@ def validate_tool_raw(token_ids: list[int], tokenizer, eos_token_id: int) -> dic
     payload = tokenizer.decode(
         token_ids[start + 1 : end], skip_special_tokens=False
     )
-    wrapper = json.loads(payload)
+    def unique(items):
+        require(len(items) == len(dict(items)), "duplicate tool JSON key")
+        return dict(items)
+
+    wrapper = json.loads(payload, object_pairs_hook=unique)
     require(isinstance(wrapper, dict), wrapper)
     require(wrapper.get("name") == "get_helium_symbol" and isinstance(wrapper.get("args"), dict), wrapper)
     _validate_tool_calls(
@@ -192,20 +199,51 @@ if __name__ == "__main__":
     main()
 
 
+def _visible_frames(ids, tokens, tokenizer):
+    """Only complete text blocks can account for parsed visible output."""
+    index, visible = 0, []
+    while index < len(ids) - 1:
+        require(tokens[index] == "<|message_model|>", "missing model role")
+        start = index + 1
+        require(start < len(ids) - 1, "missing content")
+        try:
+            end = tokens.index("<|end_message|>", start)
+        except ValueError as exc:
+            raise AssertionError("unfinished message") from exc
+        kind = tokens[start]
+        if kind not in ("<|content_thinking|>", "<|content_text|>", "<|content_invoke_tool_json|>"):
+            # The raw API also permits an explicit name before the JSON opener.
+            require("<|content_invoke_tool_json|>" in tokens[start:end], "unknown frame")
+            opener = tokens.index("<|content_invoke_tool_json|>", start)
+            require(tokenizer.decode(ids[start:opener], skip_special_tokens=False).strip() == "get_helium_symbol",
+                    "wrong frame name")
+            start = opener
+        require(not any(t in CONTROL_MARKERS for t in tokens[start+1:end]), "nested control marker")
+        if kind == "<|content_text|>":
+            visible.append(tokenizer.decode(ids[start+1:end], skip_special_tokens=False))
+        index = end + 1
+    return "".join(visible).strip()
+
+
 def tool_choice(payload, tokenizer, mode, *, strict=False):
     """Validate one generated response. Even a perfect frame cannot prove enforcement."""
     require(mode in ("named", "required", "auto", "none"), mode)
     choice, message = _choice(payload)
     ids = choice.get("token_ids")
-    require(ids and tokenizer.eos_token_id not in ids[:-1], "empty response or text after EOS")
+    require(ids and ids[-1] == tokenizer.eos_token_id and tokenizer.eos_token_id not in ids[:-1],
+            "missing or premature EOS")
     tokens = tokenizer.convert_ids_to_tokens(ids)
     calls = message.get("tool_calls") or []
     count = tokens.count("<|content_invoke_tool_json|>")
     require(count == len(calls) and count <= 1, "raw/parsed count mismatch")
     require("<|content_invoke_tool_text|>" not in tokens, "unexpected text tool frame")
     _no_control_markers(message)
+    visible = (message.get("content") or "").strip()
+    require(visible == _visible_frames(ids, tokens, tokenizer), "raw and parsed visible output differ")
+    require(not re.search(r"</?think>|<\|(?:analysis|reasoning)\|>", visible, re.I), "reasoning leakage")
+    require(not (mode == "none" and count) and (count or mode in ("auto", "none")), "wrong call count")
+    require(choice["finish_reason"] == expected_finish(mode, count), "wrong native finish reason")
     if count:
-        require(mode != "none" and choice["finish_reason"] == "tool_calls", choice)
         raw = validate_tool_raw(ids, tokenizer, tokenizer.eos_token_id)["raw_tool_wrapper"]
         _validate_tool_calls(calls, TOOL_SCHEMA)
         parsed = calls[0]["function"]
@@ -213,7 +251,7 @@ def tool_choice(payload, tokenizer, mode, *, strict=False):
         if strict:
             require(tokens.count("<|message_model|>") == 1 and not message.get("content"), "surrounding prose")
     else:
-        require(mode in ("auto", "none") and choice["finish_reason"] == "stop", choice)
         require((message.get("content") or "").strip(), "missing visible control response")
     return dict(choice=mode, count=count, name=calls[0]["function"]["name"] if count else None,
-                finish=choice["finish_reason"], constrained_decoding_verified=False)
+                finish=choice["finish_reason"], raw_finish=choice["finish_reason"], contract=CONTRACT,
+                constrained_decoding_verified=False)

@@ -36,6 +36,10 @@ GREEDY_TOKENS = 16
 def compare_continuations(case, expected, observed):
     if expected["prompt_token_ids"] != observed["prompt_token_ids"]:
         raise ValueError("Greedy comparison target changed")
+    if not expected["token_ids"] or any(
+        not math.isfinite(lp) for row in (expected, observed) for lp in row["logprobs"]
+    ):
+        raise ValueError("Missing or non-finite greedy evidence")
     position = None
     max_difference = 0.
     for i, (a, b, lp_a, lp_b) in enumerate(zip(

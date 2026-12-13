@@ -79,6 +79,46 @@ def replay(op, torch, tensors, position, side, device):
     return changed
 
 
+def convolution_history(torch, path):
+    """Rebuild layer 5's static BF16 history and isolate each lag on fixed inputs."""
+    def load(stage):
+        return torch.load(path / f"5-0-{stage}.pt", map_location="cpu", weights_only=True)
+
+    def changes(a, b):
+        if a.shape != b.shape or a.dtype != b.dtype or not torch.isfinite(a).all() or not torch.isfinite(b).all():
+            raise ValueError("Invalid convolution comparison")
+        return int((a.contiguous().view(torch.int16) != b.contiguous().view(torch.int16)).sum())
+
+    sides = ("decode", "teacher")
+    x, taps, rounded = (load(name) for name in ("conv_x", "taps", "rounded"))
+    width = x["decode"].shape[1]
+    weights = taps["decode"][0].reshape(width, -1)
+    count = weights.shape[1]
+    if count != 4 or not all(torch.equal(weights.flatten().expand(15, -1), taps[s]) for s in sides):
+        raise ValueError("Missing or changed Mini static taps")
+    history = [load(f"history_{lag}") for lag in range(count)]
+    misses = {s: [changes(h[s][lag:], x[s][:15-lag].bfloat16()) for lag, h in enumerate(history)] for s in sides}
+
+    def replay(side, j, substitute=None):
+        acc = torch.zeros(width, dtype=torch.float32)
+        for i in range(count):
+            lag = count - 1 - i
+            source = "teacher" if lag == substitute else side
+            acc = torch.addcmul(acc, history[lag][source][j].float(), weights[:, i])
+        return ((acc + x[side][j].bfloat16().float()) * ((count + 1) ** -.5)).bfloat16()
+
+    positions = {}
+    for position in (2, 5, 6):
+        j = position - 2
+        positions[str(position)] = dict(
+            history=[changes(h["decode"][j], h["teacher"][j]) for h in history],
+            replay_misses=[changes(replay(s, j), rounded[s][j]) for s in sides],
+            substitution_residuals=[changes(replay("decode", j, lag), rounded["teacher"][j])
+                                    for lag in range(count)],
+        )
+    return dict(cache_misses=misses, positions=positions)
+
+
 def main():
     import torch
     from cdna2_inkling.ops import attention as op
@@ -115,6 +155,10 @@ def main():
             for position in (2, 5, 6):
                 key = f"{layer}-{side}-{position}"
                 fixed[key] = replay(op, torch, tensors, position, side, "cuda")
+    history = convolution_history(torch, path)
+    history_ok = not any(any(v) for v in history["cache_misses"].values()) and not any(
+        any(r["replay_misses"]) for r in history["positions"].values()
+    )
     matched = not any(any(row.values()) for row in fixed.values())
     exact = not any(any(values) for row in partials.values() for values in row.values())
     report = dict(
@@ -126,7 +170,8 @@ def main():
         fixed_input_match=matched,
         partial_changes=partials,
         exact_live_partials=exact,
-        passed=not bad and matched and exact,
+        convolution_history=history,
+        passed=not bad and matched and exact and history_ok,
     )
     save(path / "parity.json", report)
     if not report["passed"]:

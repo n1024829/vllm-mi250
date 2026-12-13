@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from cdna2 import dspark, serve, spec_bench as bench
 from cdna2.draft_evidence import DraftExecution
-from cdna2.io import read, save
+from cdna2.io import read, save, sha
 
 
 def prom(n, spec):
@@ -106,7 +106,12 @@ def fake(root, mode, *, method="all", fault=None, blocks=5, smoke=False):
         with patch.dict(os.environ, CDNA2_EVIDENCE_DIR=str(out)):
             worker = MiniDSparkSpeculator() if arm == "dspark" else None
             proposals("startup", 2)
-            yield dict(method=arm, engine=engine, prefix_cache=False, mode_requested=mode, workers=[dict(method=arm)])
+            receipt = dict(rank=0, rocr="0", method=arm, vllm="0.35.0+synthetic", device_name="synthetic MI210",
+                           formats=["nvfp4"]*20+["mxfp8"]*4, visits=[1]*6+[3]*12+[1]*6, loop_passes=3,
+                           model="cdna2.mini", experts="cdna2_inkling.moe", activation="nvfp4/mxfp8", kv="bfloat16")
+            save(out / "worker-0.json", receipt)
+            yield dict(method=arm, engine=engine, prefix_cache=False, mode_requested=mode,
+                       device_name=receipt["device_name"], workers=[receipt])
         if mode == "decode-graph" and fault != "graph":
             width = 1 if arm == "none" else 8
             count = blocks * (127 if arm == "none" else 32)
@@ -156,6 +161,9 @@ def fake(root, mode, *, method="all", fault=None, blocks=5, smoke=False):
         data = bench.metrics(text, spec)
         if spec and fault == "position":
             del data["pos6"]
+        if spec and fault == "zero":
+            for key in ["accepted", *(f"pos{i}" for i in range(7))]:
+                data[key] = 0
         return data
 
     identity = dict(build_sha256="synthetic", mini_expert_warps=2)
@@ -165,7 +173,7 @@ def fake(root, mode, *, method="all", fault=None, blocks=5, smoke=False):
             serve,
             serving=server,
             stream_request=stream,
-            prompt_tokens=lambda s: [sum(map(ord, s))],
+            prompt_tokens=lambda s: [1 if fault == "same-prompt" else sum(map(ord, s))],
             greedy_batch=greedy,
         ),
         patch("urllib.request.urlopen", side_effect=AssertionError("No network during rehearsal")),
@@ -192,8 +200,17 @@ def rehearse(root, *, method="all"):
     root.mkdir(parents=True)
     fake(root / "smoke", "eager", method="dspark", smoke=True)
     starts = fake(root / "eager", "eager", method=method)
+    eager_sha = sha(root / "eager/result.json")
     graph_starts = fake(root / "graph", "decode-graph", method=method)
     assert starts == graph_starts
+    if method == "dspark":
+        assert starts == [("none", 0), ("dspark", 0), ("dspark", 1), ("none", 1)]
+        assert eager_sha == sha(root / "eager/result.json") == read(root / "graph/result.json")["eager_sha256"]
+        for mode in ("eager", "graph"):
+            result = read(root / mode / "result.json")
+            assert result["plan"]["methods"] == ["none", "dspark"] and result["gates_passed"]
+            assert result["plan"]["warmups"] == 3 and result["plan"]["blocks"] == 5
+            assert result["dspark"]["counters"]["accepted"] > 0 and len(result["dspark"]["acceptance_by_position"]) == 7
     try:
         fake(root / "mismatch", "eager", method=method, fault="mismatch")
     except ValueError as exc:

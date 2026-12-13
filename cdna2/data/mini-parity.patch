@@ -82,43 +82,85 @@
      has_keys = l_i > 0.0
      out = acc / tl.where(has_keys, l_i, 1.0)[:, None]
      out_token = token + split * num_tokens
-@@ -208,13 +233,13 @@
+@@ -181,6 +206,27 @@
+         if not SPLIT:
+             lse *= 0.6931471805599453
+         tl.store(Lse + head * stride_lh + out_token, lse, row_valid)
++
++
++_PARTIAL_LIMIT = 1024**3
++
++
++def _target_tiles(pages, page, window):
++    # Each row's window can start at the last key of a tile.
++    tiles = max(1, triton.cdiv(pages * page, _BLOCK_N))
++    return min(tiles, triton.cdiv(window, _BLOCK_N) + 1) if window >= 0 else tiles
++
++
++def _partial_bytes(tiles, tokens, heads, dim):
++    return 4 * tiles * tokens * heads * (dim + 1)
++
++
++def _raw_batch(kv_heads, group_bytes):
++    """Balance whole KV groups across the minimum number of bounded launches."""
++    capacity = _PARTIAL_LIMIT // group_bytes
++    if not capacity:
++        raise ValueError("Mini parity diagnostic exceeds 1 GiB of partials for one KV head")
++    return triton.cdiv(kv_heads, triton.cdiv(kv_heads, capacity))
+ 
+ 
+ def rel_attention(
+@@ -208,21 +254,34 @@
      """
      assert lse.stride(1) == 1
      _check_sheared_bias(sheared_bias, q)
 -    _launch(
-+    parts, masses = _launch(
-         q,
-         key_cache,
-         value_cache,
-         sheared_bias,
+-        q,
+-        key_cache,
+-        value_cache,
+-        sheared_bias,
 -        out,
 -        lse,
-+        None,
-+        None,
-         block_table,
-         cache_seqlens,
-         cu_seqlens_q,
-@@ -222,7 +247,17 @@
-         softmax_scale,
-         window,
-         draft=False,
+-        block_table,
+-        cache_seqlens,
+-        cu_seqlens_q,
+-        max_seqlen_q,
+-        softmax_scale,
+-        window,
+-        draft=False,
 -    )
-+        num_splits=1,
-+    )
 +    nt, heads, dim = q.shape
-+    if nt:
-+        assert out.is_contiguous() and out.dtype == lse.dtype == torch.float32
-+        _split_combine_kernel[(nt, heads)](
-+            parts, masses, lse, lse, out, cu_seqlens_q, cu_seqlens_q.shape[0] - 1,
-+            parts.shape[0] // nt, nt, masses.stride(0), lse.stride(0), 0,
-+            H=heads, D=dim, GATED=False, RAW=True, BLOCK_S=64,
++    if not nt:
++        return
++    assert out.is_contiguous() and out.dtype == lse.dtype == torch.float32
++    kv = key_cache.shape[2]
++    assert kv > 0 and heads > 0 and heads % kv == 0 and kv == value_cache.shape[2]
++    group = heads // kv
++    tiles = _target_tiles(block_table.shape[1], key_cache.shape[1], window)
++    batch = _raw_batch(kv, _partial_bytes(tiles, nt, group, dim))
++    for start in range(0, kv, batch):
++        stop = min(start + batch, kv)
++        h = slice(start * group, stop * group)
++        k = slice(start, stop)
++        width = (stop - start) * group
++        parts, masses = _launch(
++            q[:, h], key_cache[:, :, k], value_cache[:, :, k], sheared_bias[:, h],
++            None, None, block_table, cache_seqlens, cu_seqlens_q, max_seqlen_q,
++            softmax_scale, window, draft=False, num_splits=1,
++        )
++        # RAW uses the unused sink stride for the full-width output row.
++        # Write through views so padding stays untouched without a copy.
++        _split_combine_kernel[(nt, width)](
++            parts, masses, lse[h], lse, out[:, h], cu_seqlens_q, cu_seqlens_q.shape[0] - 1,
++            tiles, nt, masses.stride(0), lse.stride(0), out.stride(0),
++            H=width, D=dim, GATED=False, RAW=True, BLOCK_S=64,
 +            num_warps=1, enable_fp_fusion=False,
 +        )
++        del parts, masses  # Release before allocating the next group's scratch.
  
  
  def gated_rel_attention(
-@@ -245,27 +280,19 @@
+@@ -245,27 +304,19 @@
      """Write the gated bf16 `(T, H * D)` attention output (`gate_sink` of
      `rel_attention`) to `result`. Tokens from `num_actual_tokens` on are
      zeroed."""
@@ -158,7 +200,7 @@
  
  
  def plan_decode_attention(
-@@ -345,7 +372,8 @@
+@@ -345,7 +396,8 @@
          draft=False,
          num_splits=num_splits,
      )
@@ -168,7 +210,7 @@
  
  
  def block_decode_attention(
-@@ -429,7 +457,20 @@
+@@ -429,7 +481,17 @@
      block_q = max(1, block_m // block_h)
      num_reqs = cache_seqlens.shape[0]
      split = out is None or lse is None
@@ -177,11 +219,8 @@
 +        assert split and num_splits > 0 and block_h <= _DECODE_BLOCK_M
 +        block_m = _DECODE_BLOCK_M
 +        block_q = block_m // block_h
-+        # Each row's window can start at the last key of a tile.
-+        tiles = max(1, triton.cdiv(block_table.shape[1] * page, _BLOCK_N))
-+        if window >= 0:
-+            tiles = min(tiles, triton.cdiv(window, _BLOCK_N) + 1)
-+        if 4 * tiles * num_tokens * num_heads * (head_dim + 1) > 1024**3:
++        tiles = _target_tiles(block_table.shape[1], page, window)
++        if _partial_bytes(tiles, num_tokens, num_heads, head_dim) > _PARTIAL_LIMIT:
 +            raise ValueError("Mini parity diagnostic exceeds 1 GiB of partials")
 +        out = q.new_zeros((tiles * num_tokens, *q.shape[1:]), dtype=torch.float32)
 +        lse = q.new_full((num_heads, tiles * num_tokens), -float("inf"), dtype=torch.float32)
@@ -190,7 +229,7 @@
          assert max_seqlen_q <= block_q and num_splits > 0
          out = q.new_empty((num_splits * num_tokens, *q.shape[1:]), dtype=torch.float32)
          lse = q.new_empty((num_heads, num_splits * num_tokens), dtype=torch.float32)
-@@ -501,6 +542,7 @@
+@@ -501,16 +563,21 @@
      D: tl.constexpr,
      GATED: tl.constexpr,
      BLOCK_S: tl.constexpr,
@@ -198,8 +237,14 @@
  ):
      """Merge the split partials of one token and head, then apply the output
      gate and attention sink if `GATED`."""
-@@ -510,7 +552,8 @@
-     y_ptrs = Y + row * H * D + head * D + offs_d
+     row = tl.program_id(0).to(tl.int64)
+     head = tl.program_id(1)
+     offs_d = tl.arange(0, D)
+-    y_ptrs = Y + row * H * D + head * D + offs_d
++    if RAW:
++        y_ptrs = Y + row * stride_sink + head * D + offs_d
++    else:
++        y_ptrs = Y + row * H * D + head * D + offs_d
      # Tokens of no request (padding) have no partials.
      if row >= tl.load(CuSeqlensQ + num_reqs):
 -        tl.store(y_ptrs, tl.zeros([D], Y.dtype.element_ty))
@@ -208,7 +253,7 @@
          return
      m_i = tl.full([1], float("-inf"), tl.float32)
      l_i = tl.zeros([1], tl.float32)
-@@ -537,6 +580,10 @@
+@@ -537,6 +604,10 @@
      # Requests without keys come out zero.
      has_keys = l_i > 0.0
      y = acc / tl.where(has_keys, l_i, 1.0)
@@ -219,7 +264,7 @@
      if GATED:
          gate = tl.load(Gate + row * stride_gate + head * D + offs_d).to(tl.float32)
          sink = tl.load(Sink + row * stride_sink + head).to(tl.float32)
-@@ -580,7 +627,7 @@
+@@ -580,7 +651,7 @@
          D=head_dim,
          GATED=gated,
          # Splits merged per iteration: few splits come with large batches.

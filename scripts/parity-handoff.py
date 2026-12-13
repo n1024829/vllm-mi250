@@ -33,6 +33,12 @@ SCRIPTS = (
     "dspark-compile.py",
     "dspark_interpret.py",
     "dspark-rehearse.py",
+    "mini-contract-check.py",
+    "mi210/control.py",
+    "mi210/exporter.py",
+    "mi210/gates.py",
+    "mi210/rehearse.py",
+    "mi210/bin/docker",
     "review-replicas.py",
 )
 
@@ -119,6 +125,7 @@ def plan(root):
                 *extra,
                 "-q",
                 "-s",
+                f"--mini-collection=/results/{label}.collection.json",
                 f"--junitxml=/results/{label}.xml",
             ],
             needs,
@@ -201,9 +208,12 @@ def plan(root):
         needs = [name]
     seen = set()
     for job in jobs:
-        if not set(job["needs"]) <= seen or job["name"] in seen or "dflash" in str(job).lower():
+        if (not set(job["needs"]) <= seen or job["name"] in seen
+                or any(word in str(job).lower() for word in ("dflash", "ergo", "small", "test_expert_paths"))):
             raise ValueError("Bad dependency, duplicate or out-of-scope job")
         seen.add(job["name"])
+    if len(jobs) != 17:
+        raise ValueError("Review Mini job inventory")
     return jobs
 
 
@@ -251,7 +261,7 @@ def pack(builds):
             for name, data in sorted(files.items()):
                 entry = tarfile.TarInfo(name)
                 entry.size = len(data)
-                entry.mode = 0o755 if name.endswith(".sh") else 0o644
+                entry.mode = 0o755 if name.endswith((".sh", "/bin/docker")) else 0o644
                 tar.addfile(entry, io.BytesIO(data))
     with tarfile.open(archive, "r:gz") as tar:
         if tar.getnames() != sorted(files):

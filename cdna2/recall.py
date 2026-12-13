@@ -26,7 +26,7 @@ def check_suite(rows):
                 or row["verdict"] != "pass" or row["expected"] != case
                 or row["finish_reason"] != "stop" or row["max_tokens"] != 256 or row["tool_calls"]
                 or row["reasoning_effort"] != "low" or row["stop_policy"] != "model-eos"
-                or not text or re.search(r"</?think>|<\\|(?:analysis|reasoning)\\|>", text, re.I)):
+                or not text or re.search(r"</?think>|<\|(?:analysis|reasoning)\|>", text, re.I)):
             raise ValueError("Changed or incomplete application result")
         if row["case"] == "screening-6":
             messages = [{"role": "user", "content": case["prompt"].replace(
@@ -40,7 +40,7 @@ def check_suite(rows):
                 raise ValueError("Original recall request or accounting changed")
         if not (json.loads(text) == case["json"] if "json" in case else
                 text == case["exact"] if "exact" in case else
-                re.search(r"(?<!\\w)" + re.escape(case["contains"]) + r"(?!\\w)", text)):
+                re.search(r"(?<!\w)" + re.escape(case["contains"]) + r"(?!\w)", text)):
             raise ValueError("Wrong answer")
     return True
 

@@ -224,7 +224,7 @@ def launch(env, x, page, length, n, splits, window, parity=True, padding=0):
         nt,
         count * nt,
         nt,
-        0,
+        H * D,
         H=H,
         D=D,
         GATED=False,

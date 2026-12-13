@@ -24,7 +24,7 @@
     "vision.py": "67be0fbaf57ce66beb1681662c8b184337417c06d21f5c05cfb702c7c0d011bd"
   },
   "mini-parity": {
-    "ops/attention.py": "8ceb5aa766c6cd51957e249b1500358ebb02e0b9057acadee34e0f3df3624a42"
+    "ops/attention.py": "d470c533d9a08f65474e2a0c9be7af058878d11f12f6f5b5ba5ff84e989e33a0"
   },
   "stock": {
     "__init__.py": "751d7cfe3d453702acb2a59719126b7344d3e55278ed9bedadfe3b75f734c637",

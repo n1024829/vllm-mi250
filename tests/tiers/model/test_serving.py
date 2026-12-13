@@ -5,7 +5,7 @@ from tempfile import mkdtemp
 
 import pytest
 
-from cdna2 import isolation, recall, serve
+from cdna2 import isolation, mini_frames, parity_check, recall, serve
 from cdna2.io import append, read, save, sha
 from cdna2.models import MINI, model_shape, models
 
@@ -137,6 +137,8 @@ class TestMini(PrefixControls):
         payload.update(model=serve.MODEL, tool_choice=selected)
         result = serve.call("/v1/chat/completions", payload, timeout=300)
         save(server[0] / f"choice-{mode}.json", result)
+        save(server[0] / f"choice-{mode}-frames.json", dict(mini_frames.summary(result),
+                                                           contract=mini_frames.CONTRACT))
         tokenizer = _tokenizer(str(checkpoint))
         evidence = tool_choice(result, tokenizer, mode)
         save(server[0] / f"choice-{mode}-check.json", evidence)
@@ -147,6 +149,7 @@ class TestMini(PrefixControls):
         dispatch = read(server[0]/"dispatch.json")
         save(server[0]/"short.json", dict(result, diagnostic=False, unsplit=False,
              mode=dispatch["mode_requested"], device=dispatch["device_name"], **build_identity()))
+        assert not parity_check.scores(result)
         failures = [row for row in result["checks"] if not row["passed"]]
         assert result["stream_match"] and not failures, (result["stream_match"], failures)
 
@@ -154,9 +157,11 @@ class TestMini(PrefixControls):
         alpha, beta = isolation.seeds(serve.prompt_tokens)
         target, partner = isolation.inputs(alpha, beta, (65, 65))["AB"]
         for row in isolation.greedy_checks(serve.greedy_batch, target, partner):
-            assert row["verdict"] == "pass", row
+            append(server[0] / "greedy-isolation.jsonl", row)
+            assert len(row["expected"]["token_ids"]) == 16 and row["verdict"] == "pass", row
         for row in isolation.matrix(serve.teacher, alpha, beta, server[0],
                                     geometries=[(65, 65), (65, 1025), (1025, 65)], repetitions=1):
+            append(server[0] / "teacher-isolation.jsonl", row)
             assert row["verdict"] == "pass", row
 
     def test_chunked_prefill_single_vs_batch(self, server):
@@ -186,7 +191,7 @@ class TestMini(PrefixControls):
         out, info = server
         failures, suite = [], []
         for group in ("screening", "confirmation"):
-            for row in serve.application(group):
+            for row in serve.application(group, diagnostics=out):
                 suite.append(row)
                 append(out / "effort-low.jsonl", row)
                 if row["verdict"] != "pass":

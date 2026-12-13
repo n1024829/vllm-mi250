@@ -77,6 +77,8 @@ def test_prefill_and_mixed_calls():
         decode_graph_eligible=False,
     )
     assert draft_evidence.classify(row, "decode-graph", 8) == "prefill"
+    with pytest.raises(ValueError, match="execution"):
+        draft_evidence.classify(dict(row, decode_graph_eligible=True), "decode-graph", 8)
     row.update(
         num_reqs=2, width=512, padded=512, draft_tokens=7, scheduled=[8, 504], is_prefilling=[False, True]
     )
@@ -96,6 +98,10 @@ def test_prefill_and_mixed_calls():
         "execution",
         "short-draft",
         "short-target",
+        "zero",
+        "position",
+        "same-prompt",
+        "dispatch",
         "graph",
         "mismatch",
         "warmup",
@@ -125,6 +131,7 @@ def test_missing_or_inconsistent_live_evidence(tmp_path, fault):
         "width",
         "lifetime",
         "rollup",
+        "worker",
     ],
 )
 def test_rederive_eager_even_after_manifest_rewritten(tmp_path, fault):
@@ -152,6 +159,8 @@ def test_rederive_eager_even_after_manifest_rewritten(tmp_path, fault):
         save(path / "draft-execution.json", {"modes": ["eager"]})
     elif fault == "rollup":
         save(path / "draft-verification.json", {})
+    elif fault == "worker":
+        save(path / "worker-0.json", {"method": "dspark", "rank": 1})
     else:
         data = rows(path / "requests.jsonl")
         if fault == "block":
@@ -262,3 +271,35 @@ def test_strict_teacher_gate_recomputes_scores():
     data["stream"]["output_token_ids"][5] += 1
     with pytest.raises(ValueError, match="stream mismatch"):
         parity_check.scores(data)
+
+@pytest.mark.parametrize("fault", ["ratio", "total", "position", "eager"])
+def test_rederive_graph_rollup_and_bind_eager(tmp_path, fault):
+    eager = tmp_path / "eager"
+    graph = tmp_path / "graph"
+    simulate(eager)
+    simulate(graph, "decode-graph")
+    report = read(graph / "result.json")
+    if fault == "ratio":
+        report["paired_decode_speedup"] += 1
+    elif fault == "total":
+        report["dspark"]["counters"]["accepted"] += 1
+    elif fault == "position":
+        report["dspark"]["acceptance_by_position"][6] = 1
+    else:
+        with (eager / "result.json").open("a") as f:
+            f.write(" ")
+    with pytest.raises(ValueError):
+        spec_bench.verify_complete(graph, report, report["plan"], "decode-graph", eager)
+
+
+@pytest.mark.parametrize("gap", [float("nan"), float("inf"), .10, .09999])
+def test_isolation_strict_and_finite(gap):
+    from cdna2 import isolation
+    ref = dict(prompt_token_ids=[1], token_ids=[2], logprobs=[0.])
+    actual = dict(ref, logprobs=[-gap])
+    if gap in (.10, .09999):
+        row = isolation.compare_continuations("slot", ref, actual)
+        assert (row["verdict"] == "pass") == (gap < .10)
+    else:
+        with pytest.raises(ValueError):
+            isolation.compare_continuations("slot", ref, actual)

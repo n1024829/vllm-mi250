@@ -54,3 +54,41 @@ def test_context_probe_is_bounded_and_leaves_failure_intact(monkeypatch):
     assert result["diagnostic"] and result["verdict"] == "pass" and first["verdict"] == "failed"
     with pytest.raises(ValueError, match="remaining context"):
         recall.context_limit(first, 1966)
+
+def test_unterminated_thinking_and_repetition_are_redacted():
+    from cdna2.mini_frames import END, EOS, MODEL, TEXT, THINK, summary
+
+    ids = [MODEL, THINK] + [197] * 126
+    message = dict(reasoning="private canary")
+    choice = dict(token_ids=ids, message=message, finish_reason="length")
+    report = summary(dict(choices=[choice]))
+    assert report["state"] == "thinking" and not report["eos"] and not report["visible_chars"]
+    assert report["first_text"] is report["first_thinking_end"] is None
+    assert report["max_8gram_count"] == 119 and report["reasoning_count"] == 126
+    assert "canary" not in str(report) and "197," not in str(report)
+    ids.extend([END, MODEL, TEXT, 12, END, EOS])
+    choice.update(finish_reason="stop")
+    message.update(content="X")
+    report = summary(dict(choices=[choice]))
+    assert report["first_thinking_end"] == 128 and report["first_text"] == 130
+    assert report["eos"] and report["visible_chars"] == 1 and not report["malformed"]
+
+
+def test_original_suite_word_boundaries_and_markers(monkeypatch):
+    import json
+    from cdna2.io import read
+    cases = read(serve.DATA / "prompts.json")
+    answers = iter([c.get("exact") or c.get("contains") or json.dumps(c["json"])
+                    for group in ("screening", "confirmation") for c in cases[group]])
+
+    def call(*args, **kwargs):
+        return dict(usage=dict(prompt_tokens=1710, completion_tokens=4, completion_tokens_details=dict(reasoning_tokens=2)),
+                    choices=[dict(message=dict(content=next(answers)), finish_reason="stop")])
+    monkeypatch.setattr(serve, "call", call)
+    suite = serve.application() + serve.application("confirmation")
+    suite[6]["prompt_sha256"] = recall.ORIGINAL
+    assert suite[6]["request_sha256"] == "dced6d5905f26e1d65b061568226ef87a623a2eb1a7758ac64d5aad1c2d32589"
+    assert recall.check_suite(suite)
+    for text in ("Hello", "He <|analysis|>", "He <|reasoning|>"):
+        with pytest.raises(ValueError):
+            recall.check_suite([dict(suite[0], observed=text), *suite[1:]])
