@@ -4,6 +4,7 @@ The supervisor retains its original protection, watchdog, time and byte
 limits. The plan identifies the private inputs by hash and grants no execution authority.
 """
 
+import argparse
 from contextlib import redirect_stdout
 import json
 from pathlib import Path
@@ -27,7 +28,8 @@ def inputs(path, manifest):
     return cases
 
 
-def profile(fixed):
+def profile(fixed, *, graph_only=False):
+    require(type(graph_only) is bool, "Invalid workload selection")
     require(len(fixed) == len(device.PREREQUISITES) and set(fixed) == set(device.PREREQUISITES)
             and list(fixed)[-3:] == ["smoke", "eager", "graph"]
             and all(fixed[k]["argv"][-1] == "--proof-v2" for k in ("smoke", "eager", "graph")),
@@ -36,19 +38,24 @@ def profile(fixed):
     for repeats in (3, 5):
         for n in (1, 2):
             folder = f"native-r{repeats}-c{n}"
-            for mode in pair.MODES:
+            for mode in (("decode-graph",) if graph_only else pair.MODES):
                 eager = mode == "eager"
                 name = folder + ("-eager" if eager else "-graph")
                 args = ["bash", "scripts/rocm-python.sh", "--native-study",
                         "-m", "scripts.dspark_device", "--execute", "--inputs", "/native-inputs.json",
                         "--controls", "/results", "--repeats", str(repeats), "--concurrency", str(n),
-                        "--mode", mode, "--output", "/native/" + mode]
+                        "--mode", mode]
+                spec = dict(folder=folder, mode=mode, concurrency=n, repeats=repeats,
+                            measured_batches=12 * repeats // n)
+                if graph_only:
+                    args.append("--graph-only")
+                    spec["graph_only"] = True
+                args.extend(["--output", "/native/" + mode])
                 # The first native job requires every fixed gate. Each
                 # subsequent job also requires every preceding native result.
                 jobs[name] = dict(name=name, profile="mini-parity", argv=args, needs=list(jobs),
                                   seconds=({3: 5400, 5: 7200} if eager else {3: 3000, 5: 3600})[repeats],
-                                  native=dict(folder=folder, mode=mode, concurrency=n, repeats=repeats,
-                                              measured_batches=12 * repeats // n))
+                                  native=spec)
     # Keep instrumentation out of the timed matrix. A failed diagnostic
     # cannot veto the other arm. Both require the complete fixed comparison.
     for name, method in PROFILES.items():
@@ -60,19 +67,21 @@ def profile(fixed):
     return jobs
 
 
-def selection(r, path):
+def selection(r, path, *, graph_only=False):
     root = r.g.S
     with redirect_stdout(sys.stderr):
         runpy.run_path(str(root / "scripts/parity-handoff.py"))["verify"](root)
     manifest = root / "configs/dspark-workloads.json"
     inputs(path, manifest)
     fixed = r.profile(**r.PROOF)
-    jobs = profile(fixed)
+    jobs = profile(fixed, graph_only=graph_only)
     plan = dict(execution_authorized=False, fixed=r.PROOF, native_proof=3,
                 site=r.g.SITE, base_plan=r.g.PLAN_SHA, reasoning_plan=digest(list(fixed.values())),
                 inventory=sha(root / "SHA256SUMS"),
                 manifest=sha(manifest), inputs_sha256=pair.INPUT_SHA, cases_sha256=pair.CASES_SHA,
                 workloads=12, held_out=2, jobs=list(jobs.values()))
+    if graph_only:
+        plan["graph_only"] = True
     return dict(plan, native_plan=digest(plan))
 
 
@@ -82,7 +91,9 @@ def check_study(root, spec, previous):
     require(all(plan[k] == spec[k] for k in ("mode", "concurrency", "repeats"))
             and root.name == spec["mode"] and root.parent.name == spec["folder"]
             and len(plan["cases"]) == 12, "Wrong native job")
-    report = pair.verify(root)
+    graph_only = spec.get("graph_only", False)
+    require(plan.get("graph_only", False) is graph_only, "Wrong native comparison")
+    report = pair.verify(root, graph_only=graph_only)
     require(len(report["pairs"]) == 2 * spec["measured_batches"]
             and len(report["draft_proofs"]) == 2
             and all(p["version"] == 3 and p["requests"] == 11 + 12 * spec["repeats"]
@@ -96,11 +107,15 @@ def check_study(root, spec, previous):
     fingerprint = digest(answers)
     starts = {digest(s["start"]) for s in rows(root / "order.jsonl")}
     for detail in previous:
+        require(detail.get("graph_only", False) is graph_only, "Changed native comparison")
         require(detail["answers_sha256"] == fingerprint, "Greedy output or finish changed across jobs")
         require(starts.isdisjoint(detail["starts"]), "Reused native engine")
-    return dict(answers_sha256=fingerprint, starts=sorted(starts), report_sha256=sha(root / "result.json"),
-                measured_batches=spec["measured_batches"], pairs=len(report["pairs"]),
-                concurrency=spec["concurrency"], mode=spec["mode"], repeats=spec["repeats"])
+    result = dict(answers_sha256=fingerprint, starts=sorted(starts), report_sha256=sha(root / "result.json"),
+                  measured_batches=spec["measured_batches"], pairs=len(report["pairs"]),
+                  concurrency=spec["concurrency"], mode=spec["mode"], repeats=spec["repeats"])
+    if graph_only:
+        result["graph_only"] = True
+    return result
 
 
 def check_device(job, base, site, mtp):
@@ -128,7 +143,7 @@ def check_device(job, base, site, mtp):
 def install(r, plan):
     c, g = r.c, r.g
     fixed = r.install(**r.PROOF)
-    jobs = profile(fixed)
+    jobs = profile(fixed, graph_only=plan.get("graph_only", False))
     require(list(jobs.values()) == plan["jobs"], "Native jobs changed")
     names = tuple(k for k in jobs if k not in fixed)
     environment, check = c.environment, c.check
@@ -165,18 +180,22 @@ def install(r, plan):
 def main():
     import reasoning as r
 
-    action, arg = sys.argv[1:]
-    if action == "plan":
-        print(json.dumps(selection(r, Path(arg)), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("action", choices=("plan", "watch", "queue"))
+    parser.add_argument("path", type=Path, help="Private input file for plan, run directory otherwise")
+    parser.add_argument("--graph-only", action="store_true",
+                        help="Run only graph mode on the 12 workloads, retaining all fixed eager controls")
+    args = parser.parse_args()
+    if args.action == "plan":
+        print(json.dumps(selection(r, args.path, graph_only=args.graph_only), indent=2))
         return
-    require(action in ("queue", "watch"), "Expected plan, watch or queue")
-    run = Path(arg).resolve(strict=True)
+    run = args.path.resolve(strict=True)
     cfg = r.c.protect(run)
-    plan = selection(r, run / "inputs.private.json")
+    plan = selection(r, run / "inputs.private.json", graph_only=args.graph_only)
     require(cfg["native_plan"] == plan["native_plan"] and cfg["reasoning"] == plan["fixed"]
             and cfg["reasoning_plan"] == plan["reasoning_plan"], "Native plan drift")
     jobs = install(r, plan)
-    if action == "watch":
+    if args.action == "watch":
         r.c.watch(run, cfg["work"], False)
     else:
         state = r.c.queue(run, cfg["work"])

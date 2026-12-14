@@ -24,7 +24,18 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def _graph_only(plan):
+    # Absence retains the original eager-to-graph comparison. Never infer
+    # permission to omit native eager from a missing or failed sibling.
+    if "graph_only" not in plan:
+        return False
+    require(plan["graph_only"] is True and plan["mode"] == "decode-graph" and not plan.get("probe"),
+            "Expected an explicit graph-only decode-graph plan")
+    return True
+
+
 def cohorts(plan):
+    _graph_only(plan)
     cases = sorted(plan["cases"])
     mode, n = plan["mode"], plan["concurrency"]
     require(mode in MODES and n in (1, 2, 4, 16), "Unsupported mode or concurrency")
@@ -270,7 +281,9 @@ def inventory(root):
             if p.is_file() and p != root / "result.json"}
 
 
-def reconstruct(root, plan, eager=None, *, record_graph=False):
+def reconstruct(root, plan, eager=None, *, record_graph=False, graph_only=False):
+    require(graph_only is _graph_only(plan) and (not graph_only or eager is None),
+            "Wrong graph-only comparison")
     require(plan["source"] in ("synthetic", "device"), "Unknown evidence origin")
     if plan["source"] == "device":
         require(plan["vllm"].split("+")[0] == runtime()["vllm"] and plan["controls"]["graph"]
@@ -291,7 +304,7 @@ def reconstruct(root, plan, eager=None, *, record_graph=False):
         if reference is None:
             reference = observed
         require(observed == reference, f"ID, finish or recovery mismatch at {arm}-{index}")
-    if plan["mode"] == "decode-graph":
+    if plan["mode"] == "decode-graph" and not graph_only:
         require(eager is not None and eager["reference"] == digest(reference), "Changed eager outputs")
     pairs = []
     for i in (0, 1):
@@ -305,28 +318,34 @@ def reconstruct(root, plan, eager=None, *, record_graph=False):
                               generated=lengths[0] if len(group) == 1 else None,
                               none=a[3], dspark=b[3], accepted_per_step=counts["accepted"]/counts["steps"],
                               counters=counts))
-    return dict(source=plan["source"], diagnostic=True, reference=digest(reference), evidence=inventory(root),
-                pairs=pairs, draft_proofs=proofs, eager_sha256=digest(eager) if eager else None)
+    result = dict(source=plan["source"], diagnostic=True, reference=digest(reference), evidence=inventory(root),
+                  pairs=pairs, draft_proofs=proofs, eager_sha256=digest(eager) if eager else None)
+    if graph_only:
+        result["graph_only"] = True
+    return result
 
 
 def preceding(root, plan):
-    if plan["mode"] == "eager":
+    if _graph_only(plan) or plan["mode"] == "eager":
         return None
     eager = root.parent / "eager"
     require(read(eager / "plan.json") == dict(plan, mode="eager"), "Mismatched eager plan")
     return verify(eager)
 
 
-def verify(root):
+def verify(root, *, graph_only=False):
     root = Path(root)
     plan = read(root / "plan.json")
-    result = reconstruct(root, plan, preceding(root, plan))
-    require(result == read(root / "result.json"), "Evidence changed")
+    require(graph_only is _graph_only(plan), "Wrong graph-only verification mode")
+    result = reconstruct(root, plan, preceding(root, plan), graph_only=graph_only)
+    saved = read(root / "result.json")
+    require(result == saved and saved.get("graph_only", False) is graph_only, "Evidence changed")
     return result
 
 
 def run(root, plan, driver):
     groups = cohorts(plan)
+    graph_only = _graph_only(plan)
     require(root.name == plan["mode"] and driver.source == plan["source"], "Wrong output or driver")
     eager = preceding(root, plan)
     root.mkdir(parents=True)
@@ -368,6 +387,6 @@ def run(root, plan, driver):
                 delta(before, after, len(group), spec)
             if plan["mode"] == "decode-graph":
                 driver.drain()
-    report = reconstruct(root, plan, eager, record_graph=True)
+    report = reconstruct(root, plan, eager, record_graph=True, graph_only=graph_only)
     save(root / "result.json", report)
-    return verify(root)
+    return verify(root, graph_only=graph_only)

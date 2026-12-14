@@ -57,17 +57,41 @@ def test_native_queue_preserves_fixed_jobs_and_chains_every_native_job():
                                                input_tokens=1024, output_tokens=128, block=4)
 
 
-@pytest.mark.parametrize("fault", ["missing", "order", "legacy"])
-def test_native_queue_requires_whole_proof_v2(fault):
+def test_graph_only_keeps_fixed_eager_and_both_independent_profiles():
+    original = fixed()
+    full = native.profile(original)
+    jobs = native.profile(original, graph_only=True)
+    expected = [name for name in full if not (name.startswith("native-") and name.endswith("-eager"))]
+    assert list(jobs) == expected and len(jobs) == 24
+    variants = []
+    for name, job in jobs.items():
+        if "native" not in job:
+            assert job == full[name]
+            continue
+        baseline = deepcopy(full[name])
+        baseline["needs"] = list(original) + variants
+        baseline["argv"].insert(-2, "--graph-only")
+        baseline["native"]["graph_only"] = True
+        assert job == baseline and job["native"]["mode"] == "decode-graph"
+        variants.append(name)
+    assert variants == ["native-r3-c1-graph", "native-r3-c2-graph", "native-r5-c1-graph", "native-r5-c2-graph"]
+    assert sum(jobs[name]["seconds"] for name in variants) == 220 * 60
+
+
+@pytest.mark.parametrize("graph_only", [False, True])
+@pytest.mark.parametrize("fault", ["missing", "order", "legacy", "no-eager"])
+def test_native_queue_requires_whole_proof_v2(fault, graph_only):
     jobs = fixed()
     if fault == "missing":
         jobs.pop("reasoning")
     elif fault == "order":
         jobs["smoke"] = jobs.pop("smoke")
+    elif fault == "no-eager":
+        jobs.pop("eager")
     else:
         jobs["eager"]["argv"] = ["--method", "dspark"]
     with pytest.raises(ValueError, match="proof-v2"):
-        native.profile(jobs)
+        native.profile(jobs, graph_only=graph_only)
 
 
 def test_selection_binds_private_inputs_and_rejects_job_drift(tmp_path, monkeypatch):
@@ -84,6 +108,16 @@ def test_selection_binds_private_inputs_and_rejects_job_drift(tmp_path, monkeypa
            profile=lambda **_: fixed(), install=lambda **_: fixed())
     with patch.object(native.runpy, "run_path", return_value={"verify": lambda root: None}):
         plan = native.selection(r, path)
+        reduced = native.selection(r, path, graph_only=True)
+    assert "graph_only" not in plan and reduced["graph_only"] is True
+    assert reduced["execution_authorized"] is False and reduced["native_plan"] != plan["native_plan"]
+    assert reduced["native_plan"] == digest({k: v for k, v in reduced.items() if k != "native_plan"})
+    assert reduced["reasoning_plan"] == plan["reasoning_plan"]
+    assert reduced["jobs"] == list(native.profile(fixed(), graph_only=True).values())
+    with pytest.raises(ValueError, match="jobs changed"):
+        native.install(r, dict(reduced, jobs=plan["jobs"]))
+    with pytest.raises(ValueError, match="jobs changed"):
+        native.install(r, dict(plan, jobs=reduced["jobs"]))
     assert plan.pop("native_plan") == digest(plan)
     assert plan["execution_authorized"] is False and plan["native_proof"] == 3
     assert (plan["workloads"], plan["held_out"]) == (12, 2)
@@ -97,6 +131,22 @@ def test_selection_binds_private_inputs_and_rejects_job_drift(tmp_path, monkeypa
     save(path, {})
     with pytest.raises(ValueError, match="locked"):
         native.inputs(path, manifest)
+
+
+@pytest.mark.parametrize("action", ["watch", "queue"])
+@pytest.mark.parametrize("graph_only", [False, True])
+def test_services_refuse_a_different_reviewed_native_plan(tmp_path, monkeypatch, action, graph_only):
+    # Mock the protection record and stop before any service can be installed.
+    reviewed = dict(native_plan="full" if graph_only else "graph-only", reasoning={}, reasoning_plan="proof")
+    r = NS(c=NS(protect=lambda run: reviewed))
+    monkeypatch.setitem(sys.modules, "reasoning", r)
+    monkeypatch.setattr(sys, "argv", ["native.py", action, str(tmp_path)] + (["--graph-only"] if graph_only else []))
+    actual = dict(native_plan="graph-only" if graph_only else "full", fixed={}, reasoning_plan="proof")
+    with patch.object(native, "selection", return_value=actual) as select, patch.object(native, "install") as install:
+        with pytest.raises(ValueError, match="Native plan drift"):
+            native.main()
+        select.assert_called_once_with(r, tmp_path.resolve() / "inputs.private.json", graph_only=graph_only)
+        install.assert_not_called()
 
 
 def test_fixed_controls_stable_across_native_jobs_and_sensitive_to_fixed_drift(tmp_path, monkeypatch):

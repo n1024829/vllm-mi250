@@ -1,5 +1,6 @@
 """Rehearse a verified native inventory on Linux. Never call the live queue or Docker."""
 
+import argparse
 import json
 from pathlib import Path
 import shutil
@@ -40,6 +41,19 @@ def launcher(run, job):
     cmd = job["argv"]
     flag = "--decode-profile" if profiling else "--native-study"
     require(cmd[:3] == ["bash", "scripts/rocm-python.sh", flag], "unexpected launcher")
+    if not profiling:
+        spec = job["native"]
+        graph_only = spec.get("graph_only", False)
+        require(("--graph-only" in cmd) is graph_only and (not graph_only or spec["mode"] == "decode-graph"),
+                "wrong native launcher mode")
+        if spec["repeats"] == 3 and spec["concurrency"] == 1:
+            # A wrong output or mixing the two plans must fail before Docker.
+            toggle = [arg for arg in cmd if arg != "--graph-only"] if graph_only else [
+                *cmd[:-2], "--graph-only", *cmd[-2:]]
+            for bad in ([*cmd[:-1], "/native/wrong"], toggle):
+                rejected = subprocess.run(bad, cwd=r.g.S, env=env, capture_output=True, text=True)
+                require(rejected.returncode != 0 and rejected.stdout.splitlines() == [r.g.SITE],
+                        "unsafe native invocation accepted")
     command = subprocess.run(cmd, cwd=r.g.S, env=env, check=True, capture_output=True, text=True)
     args = command.stdout.splitlines()
     require(args[:2] == [r.g.SITE, "run"] and args[-len(cmd[3:])-1:] == [runtime()["stock_image"], *cmd[3:]]
@@ -56,14 +70,16 @@ def launcher(run, job):
                 and not any("dst=" + d in m for m in mounts for d in ("/results", "/native", "/kernel-cache")),
                 "profile isolation")
         return
-    spec = job["native"]
     folder = results / spec["folder"]
     for path, dest in ((run / "inputs.private.json", "/native-inputs.json"), (results, "/results"),
                        (run / "mini", "/model"), (run / "mtp", "/mtp"), (r.g.S / "scripts", "/workspace/scripts")):
         require(f"type=bind,src={path},dst={dest},readonly" in mounts, "missing read-only mount")
     require(f"type=bind,src={folder},dst=/native" in mounts, "wrong output")
-    if spec["mode"] == "decode-graph":
-        require(f"type=bind,src={folder}/eager,dst=/native/eager,readonly" in mounts, "unprotected eager")
+    siblings = {m for m in mounts if "dst=/native/eager" in m}
+    if spec["mode"] == "decode-graph" and not graph_only:
+        require(siblings == {f"type=bind,src={folder}/eager,dst=/native/eager,readonly"}, "unprotected eager")
+    else:
+        require(not siblings and not any(folder.iterdir()), "unexpected native sibling or stale result")
 
 
 def profile_capture(base, name, method, state, plan, output):
@@ -103,9 +119,13 @@ def simulate(plan, path, run, output):
     refused(lambda: r.c.protect(run))
     jobs = native.install(r, plan)
     fixed = r.profile(**r.PROOF)
-    require(not plan["execution_authorized"] and len(jobs) == 28 and list(jobs.values())[:18] == list(fixed.values()),
+    graph_only = plan.get("graph_only", False)
+    total = 4 if graph_only else 8
+    require(not plan["execution_authorized"] and len(jobs) == 18 + total + 2
+            and list(jobs.values())[:18] == list(fixed.values()),
             "fixed controls changed")
     state, details, receipts, profiles = {}, [], {}, {}
+    requests = 0
     base = run / "results"
     for name, job in jobs.items():
         require(r.c.disposition(job, state, 0, job["seconds"] + 91, 90) == "ready"
@@ -124,13 +144,21 @@ def simulate(plan, path, run, output):
             profiles[name] = profile_capture(base, name, native.PROFILES[name], state, plan, output)
             continue
         spec = job["native"]
+        require(spec.get("graph_only", False) is graph_only, "native plan mode mismatch")
         folder = base / spec["folder"]
         root = folder / spec["mode"]
         trial = fake.plan(folder, spec["mode"], cases, spec["concurrency"], spec["repeats"])
+        if graph_only:
+            trial["graph_only"] = True
         with (patch("subprocess.Popen", side_effect=AssertionError("No subprocess")),
               patch("socket.socket", side_effect=AssertionError("No network")),
               patch.object(serve, "serving", side_effect=AssertionError("No server"))):
-            pair.run(root, trial, fake.Fake())
+            local = pair.run(root, trial, fake.Fake())
+            expected_eager = (digest(read(folder / "eager/result.json"))
+                              if spec["mode"] == "decode-graph" and not graph_only else None)
+            require(local.get("graph_only", False) is graph_only and local["eager_sha256"] == expected_eager,
+                    "wrong native report binding")
+            refused(lambda: pair.verify(root, graph_only=not graph_only))
             refused(lambda: r.c.check(name, base, set(), ""))
             detail = native.check_study(root, spec, details)
         details.append(detail)
@@ -147,23 +175,30 @@ def simulate(plan, path, run, output):
             data = z.read(name + "/result.json")
             report = json.loads(data)
             require(report["source"] == "synthetic" and len(report["pairs"]) == detail["pairs"]
+                    and report.get("graph_only", False) is graph_only and report["eager_sha256"] == expected_eager
                     and not any(k in data for k in (b"token_ids", b"input_ids", b"emitted_sha256", b'"evidence"')),
                     "redaction")
+            requests += sum(len(row["lengths"]) for row in report["pairs"])
         print(name, detail["pairs"], "synthetic paired batches", flush=True)
-    require(len(receipts) == 8 and len(profiles) == 2 and sum(v["pairs"] for v in details) == 576
-            and len({s for v in details for s in v["starts"]}) == 32, "incomplete matrix")
+    batches = sum(v["pairs"] for v in details)
+    starts = len({s for v in details for s in v["starts"]})
+    require(len(receipts) == total and len(profiles) == 2 and starts == 4 * total
+            and batches == (288 if graph_only else 576) and requests == (384 if graph_only else 768),
+            "incomplete matrix")
     with (root / "result.json").open("ab") as stream:
         stream.write(b" ")
     refused(lambda: r.exporter.pack(base, output / "tampered.zip"))
     save(output / "simulation.json", dict(hardware_evidence=False, execution_authorized=False,
                                          native_plan=plan["native_plan"], inputs_sha256=sha(path),
-                                         fixed_jobs=len(fixed), native_jobs=len(details), paired_batches=576,
+                                         fixed_jobs=len(fixed), native_jobs=len(details), paired_batches=batches,
+                                         paired_requests=requests, native_starts=starts, graph_only=graph_only,
                                          exports=receipts, profile_exports=profiles))
 
 
-def main(path, output):
+def main(path, output, *, graph_only=False):
     require(not output.resolve().is_relative_to(r.g.S), "write outside the extraction")
-    plan = native.selection(r, path)
+    plan = native.selection(r, path, graph_only=graph_only)
+    require(plan.get("graph_only", False) is graph_only, "wrong rehearsal plan")
     require(plan["native_plan"] == digest({k: v for k, v in plan.items() if k != "native_plan"}), "plan digest")
     output.mkdir()
     with TemporaryDirectory() as tmp:
@@ -172,4 +207,9 @@ def main(path, output):
 
 
 if __name__ == "__main__":
-    main(*map(Path, sys.argv[1:]))
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    cli.add_argument("inputs", type=Path)
+    cli.add_argument("output", type=Path)
+    cli.add_argument("--graph-only", action="store_true", help="Skip eager only for the native workload jobs")
+    args = cli.parse_args()
+    main(args.inputs, args.output, graph_only=args.graph_only)

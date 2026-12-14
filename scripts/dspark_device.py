@@ -219,7 +219,8 @@ def check_branch(raw, tokens, hits, control):
 
 def cache_probe(root, plan, driver):
     """A standalone process. Public method(), spec_args() and all ordinary launchers stay closed."""
-    require(plan["mode"] == "eager" and plan["concurrency"] == 1, "Serial eager probe only")
+    require(plan["mode"] == "eager" and plan["concurrency"] == 1 and "graph_only" not in plan,
+            "Serial eager probe only")
     root.mkdir(parents=True)
     save(root / "plan.json", plan)
     reference = []
@@ -285,9 +286,11 @@ def cache_probe(root, plan, driver):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument("--execute", action="store_true")
     p.add_argument("--probe", action="store_true")
+    p.add_argument("--graph-only", action="store_true",
+                   help="Compare native graph arms without native eager. All fixed gates still apply.")
     p.add_argument("--mode", choices=pair.MODES, default="eager")
     p.add_argument("--concurrency", choices=(1, 2, 4, 16), type=int, default=1)
     p.add_argument("--repeats", type=int, choices=(3, 5), default=3)
@@ -295,15 +298,19 @@ def main():
     for key in ("inputs", "output"):
         p.add_argument("--"+key, type=Path)
     args = p.parse_args()
+    require(not args.graph_only or (args.mode == "decode-graph" and not args.probe),
+            "The graph-only study requires decode-graph and excludes the cache probe")
     require(args.mode == "eager" or args.concurrency <= 2, "No DSpark FULL captures for 4 or 16")
     require(not args.probe or (args.mode == "eager" and args.concurrency == 1), "Probe is serial eager")
+    selection = {"graph_only": True} if args.graph_only else {}
     if not args.execute:
         print(json.dumps(dict(execute=False, prerequisites=PREREQUISITES, mode=args.mode, probe=args.probe,
                               concurrency=args.concurrency, repeats=args.repeats, order=pair.ORDER,
                               required_fixed_proof=2, native_proof=None if args.probe else 3,
                               workloads=None if args.probe else 12,
                               measured_batches_per_start=None if args.probe else
-                              ((12 + args.concurrency - 1) // args.concurrency) * args.repeats)))
+                              ((12 + args.concurrency - 1) // args.concurrency) * args.repeats,
+                              **selection)))
         return
     if not args.controls or not args.output or not args.inputs or sha(args.inputs) != INPUT_SHA:
         p.error("Supply private verified controls, locked inputs and fresh output")
@@ -313,7 +320,7 @@ def main():
     receipts = admission(args.controls, build, dspark.verify_draft(mtp), require_v2=True)
     plan = dict(source="device", cases=read(args.inputs), mode=args.mode, concurrency=args.concurrency,
                 checkpoint=str(checkpoint), mtp=str(mtp), repeats=args.repeats, vllm=check_version(),
-                build=build, controls=receipts, inputs_sha256=INPUT_SHA)
+                build=build, controls=receipts, inputs_sha256=INPUT_SHA, **selection)
     plan["cases_sha256"] = digest(plan["cases"])
     if args.probe:
         cache_probe(args.output, plan, Device())

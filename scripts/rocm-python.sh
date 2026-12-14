@@ -13,15 +13,33 @@ capture=
 pythonpath=/workspace:/opt/cdna2
 if [[ ${1:-} == --native-study ]]; then
     shift
-    [[ ${MI_JOB:-} =~ ^(native-r[35]-c[12])-(eager|graph)$ ]] || exit 2
+    [[ ${MI_JOB:-} =~ ^(native-r([35])-c([12]))-(eager|graph)$ ]] || exit 2
     study=$out/${BASH_REMATCH[1]}
-    phase=${BASH_REMATCH[2]}
+    phase=${BASH_REMATCH[4]}
+    expected=(-m scripts.dspark_device --execute --inputs /native-inputs.json --controls /results
+              --repeats "${BASH_REMATCH[2]}" --concurrency "${BASH_REMATCH[3]}")
+    mode=eager
+    if [[ $phase == graph ]]; then mode=decode-graph; fi
+    expected+=(--mode "$mode")
+    received=("$@")
+    graph_only=0
+    if [[ $phase == graph && ${received[${#expected[@]}]:-} == --graph-only ]]; then
+        graph_only=1
+        expected+=(--graph-only)
+    fi
+    expected+=(--output "/native/$mode")
+    # Bind the job name, execution mode and writable output before creating it.
+    [[ $# == ${#expected[@]} ]] || exit 2
+    for i in "${!expected[@]}"; do
+        [[ ${received[i]} == "${expected[i]}" ]] || exit 2
+    done
     inputs=$(realpath -e "${CDNA2_NATIVE_INPUTS:?missing native inputs}")
     [[ -f $inputs && ! -L $study && -n ${INKLING2_DSPARK_CHECKPOINT:-} ]] || exit 2
-    if [[ $phase == eager ]]; then
+    if [[ $phase == eager || $graph_only == 1 ]]; then
         mkdir "$study"
     else
-        [[ -f $study/eager/result.json && ! -L $study/eager && ! -e $study/decode-graph ]] || exit 2
+        [[ -f $study/eager/result.json && ! -L $study/eager && ! -L $study/eager/result.json
+           && ! -e $study/decode-graph && ! -L $study/decode-graph ]] || exit 2
     fi
     results+=,readonly
     pythonpath=/workspace:/workspace/tests:/opt/cdna2
@@ -52,7 +70,7 @@ fi
 if [[ -n $study ]]; then
     args+=(--mount "type=bind,src=$inputs,dst=/native-inputs.json,readonly"
            --mount "type=bind,src=$study,dst=/native")
-    if [[ $phase == graph ]]; then
+    if [[ $phase == graph && $graph_only == 0 ]]; then
         args+=(--mount "type=bind,src=$study/eager,dst=/native/eager,readonly")
     fi
 fi

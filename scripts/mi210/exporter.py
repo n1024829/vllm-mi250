@@ -46,7 +46,7 @@ mean_prefill_s mean_decode_s peak_hbm_bytes counters acceptance accepted_per_ste
 warmups blocks smoke input_tokens output_tokens tpot_s ttft_s first_event_tokens token_events block concurrency
 status done modes phase by_phase lifetime_modes measured_serial calls_sha256 execution scheduled is_prefilling
 version measured_terminal proof_sha256 worker_sha256 schedule_sha256 legacy_refusals retired_slots
-native_plan repeats measured_batches report_sha256 answers_sha256
+native_plan graph_only repeats measured_batches report_sha256 answers_sha256
 target_replays live_draft_replays graph_sha256 trace synthetic emitted scheduled_tokens empty_steps
 graph_launches scheduled_replays extra_launches kernel_calls kernel_ms kernel_ms_per_token kernel_ms_per_step
 kernel_span_ms busy_ms uncovered_ms uncovered_pct overlap_ms busy_ms_per_token uncovered_ms_per_token
@@ -83,6 +83,8 @@ def scrub(v):
     if isinstance(v, dict):
         result = {}
         for key, x in v.items():
+            if key == "graph_only" and x is not True:
+                continue
             if field(key):
                 result[key] = scrub(x)
         return result
@@ -100,11 +102,55 @@ def scrub(v):
     return v
 
 
+def _native_mode(report):
+    """An absent eager digest is legitimate only for eager or explicit graph-only runs."""
+    modes = {row["mode"] for row in report["pairs"]}
+    if len(modes) != 1 or not modes <= {"eager", "decode-graph"}:
+        raise ValueError("Missing or mixed native modes")
+    mode, = modes
+    if any(proof["mode"] != mode for proof in report["draft_proofs"]):
+        raise ValueError("Changed native proof mode")
+    if "eager_sha256" not in report:
+        raise ValueError("Missing native eager binding")
+    eager = report["eager_sha256"]
+    if "graph_only" in report:
+        if report["graph_only"] is not True or mode != "decode-graph" or eager is not None:
+            raise ValueError("Invalid graph-only native report")
+    elif mode == "decode-graph":
+        if not isinstance(eager, str) or not re.fullmatch("[a-f0-9]{64}", eager):
+            raise ValueError("Missing native eager binding")
+    elif eager is not None:
+        raise ValueError("Unexpected native eager binding")
+    return mode
+
+
+def _native_binding(name, record, report, checksum):
+    mode = "decode-graph" if name.endswith("-graph") else "eager"
+    detail = record["detail"]
+    need(record["state"] == "pass" and type(record["code"]) is int and record["code"] == 0
+         and checksum == detail["report_sha256"] and _native_mode(report) == mode
+         and detail.get("mode", mode) == mode
+         and ("graph_only" in detail) == ("graph_only" in report)
+         and ("graph_only" not in detail or detail["graph_only"] is True),
+         "Native status and report disagree")
+
+
+def _passed_native(state):
+    passed = {name for name in NATIVE if state.get(name, {}).get("state") == "pass"}
+    variants = {"graph_only" in state[name].get("detail", {}) for name in passed}
+    need(len(variants) <= 1, "Mixed native plans")
+    if variants == {False}:
+        need(all(name.removesuffix("-graph") + "-eager" in passed
+                 for name in passed if name.endswith("-graph")), "Missing native eager sibling")
+    return passed
+
+
 def native_summary(report):
     """Keep native measurements identifiable without exporting the private inventory."""
     source = report["source"]
     if source not in ("device", "synthetic") or report["diagnostic"] is not True:
         raise ValueError("Unknown native evidence origin")
+    _native_mode(report)
     # Case names come from the public manifest. Leave unrecognized labels
     # hashed and never forward the request bodies, token IDs or event data.
     known = {item["name"] for item in read(S / "configs/dspark-workloads.json")}
@@ -128,8 +174,11 @@ def native_summary(report):
             for phase, counts in proof["by_phase"].items()
             if re.fullmatch(r"recovery|warmup-[1-3]|measured-(?:[0-9]|[1-5][0-9])", phase)}
         proofs.append(item)
-    return dict(source=source, diagnostic=True, pairs=pairs, draft_proofs=proofs,
-                reference=scrub(report["reference"]), eager_sha256=scrub(report["eager_sha256"]))
+    summary = dict(source=source, diagnostic=True, pairs=pairs, draft_proofs=proofs,
+                   reference=scrub(report["reference"]), eager_sha256=scrub(report["eager_sha256"]))
+    if "graph_only" in report:
+        summary["graph_only"] = True
+    return summary
 
 
 def summarize(f):
@@ -177,7 +226,9 @@ def native_reports(src):
     status = src / "status.json"
     if not status.is_file() or status.is_symlink():
         return
-    for name, record in read(status).items():
+    state = read(status)
+    _passed_native(state)
+    for name, record in state.items():
         if name not in NATIVE | PROFILES.keys() or record.get("state") != "pass":
             continue
         if name in PROFILES:
@@ -203,7 +254,9 @@ def native_reports(src):
         payload = path.read_bytes()
         checksum = hashed(payload)
         need(checksum == record["detail"]["report_sha256"], "changed native report")
-        yield name + "/result.json", checksum, encode(native_summary(json.loads(payload)))
+        report = json.loads(payload)
+        _native_binding(name, record, report, checksum)
+        yield name + "/result.json", checksum, encode(native_summary(report))
 
 
 def ordinary_files(src):
@@ -268,6 +321,21 @@ def pack(src, dest):
     return verify(dest)
 
 
+def _verify_native(z, index):
+    # Status binds the private file hash. Only the redacted summary is in the zip.
+    state = json.loads(z.read("status.json")) if "status.json" in index else {}
+    passed = _passed_native(state)
+    need(passed == {name for name in NATIVE if name + "/result.json" in index},
+         "Missing or unexpected native summary")
+    if not passed:
+        return
+    raw = json.loads(z.read("index.json"))["raw"]
+    for name in passed:
+        path = name + "/result.json"
+        summary = json.loads(z.read(path))
+        _native_binding(name, state[name], summary, raw.get(path))
+
+
 def verify(dest):
     need(dest.with_suffix(".zip.sha256").read_text().split() == [sha(dest), dest.name], "outer checksum")
     with zipfile.ZipFile(dest) as z:
@@ -301,6 +369,7 @@ def verify(dest):
                 and d == hashed(z.read(n)),
                 "member",
             )
+        _verify_native(z, index)
     return dict(members=len(index), sha256=sha(dest), bytes=dest.stat().st_size)
 
 

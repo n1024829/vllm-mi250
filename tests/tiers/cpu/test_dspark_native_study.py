@@ -89,6 +89,12 @@ def test_five_repeat_native_export_and_privacy(tmp_path):
 def test_graph_dispatch_binds_measured_replay(tmp_path):
     fake.rehearse(tmp_path, fake.synthetic(), n=2)
     root = tmp_path / "decode-graph"
+    for mode in pair.MODES:
+        for name in ("plan.json", "result.json"):
+            assert "graph_only" not in read(tmp_path / mode / name)
+    assert read(root / "result.json")["eager_sha256"] == digest(read(tmp_path / "eager/result.json"))
+    with pytest.raises(ValueError, match="graph-only"):
+        pair.verify(root, graph_only=True)
     path = root / "dspark-1/dispatch.json"
     dispatch = read(path)
     assert dispatch["graph_replay_verified"] and dispatch["full_graph_counts"]["16"] > 0
@@ -96,6 +102,82 @@ def test_graph_dispatch_binds_measured_replay(tmp_path):
     save(path, dispatch)
     with pytest.raises(ValueError, match="graph receipt"):
         pair.verify(root)
+
+
+def test_graph_only_requires_opt_in_and_binds_result(tmp_path):
+    root = tmp_path / "decode-graph"
+    plan = fake.plan(tmp_path, root.name, fake.synthetic(), 2)
+    with pytest.raises(FileNotFoundError):
+        pair.run(root, plan, fake.Fake())
+    assert not root.exists()
+    report = pair.run(root, dict(plan, graph_only=True), fake.Fake())
+    assert not (tmp_path / "eager").exists()
+    assert report["graph_only"] is True and report["eager_sha256"] is None
+    assert len(report["pairs"]) == 4 and len(report["draft_proofs"]) == 2
+    assert pair.verify(root, graph_only=True) == report
+    with pytest.raises(ValueError, match="graph-only"):
+        pair.verify(root)
+    with pytest.raises(ValueError, match="graph-only"):
+        pair.verify(root, graph_only=1)
+    for altered in (dict(report, graph_only=1), dict(report, eager_sha256="forged")):
+        save(root / "result.json", altered)
+        with pytest.raises(ValueError, match="Evidence changed"):
+            pair.verify(root, graph_only=True)
+
+
+@pytest.mark.parametrize("fault,reason", [("ids", "mismatch"), ("target", "graph window")])
+def test_graph_only_keeps_arm_parity_and_replay(tmp_path, fault, reason):
+    root = tmp_path / "decode-graph"
+    plan = fake.plan(tmp_path, root.name, fake.synthetic(), 1)
+    with pytest.raises(ValueError, match=reason):
+        pair.run(root, dict(plan, graph_only=True), fake.Fake(fault))
+    assert not (root / "result.json").exists()
+
+
+def test_graph_only_rejects_invalid_plans(tmp_path):
+    plan = fake.plan(tmp_path, "decode-graph", fake.synthetic(), 1)
+    for value in (False, 0, 1, None, "yes"):
+        with pytest.raises(ValueError, match="graph-only"):
+            pair.cohorts(dict(plan, graph_only=value))
+    eager = dict(plan, mode="eager", graph_only=True)
+    for invalid in (eager, dict(plan, graph_only=True, probe=True)):
+        with pytest.raises(ValueError, match="graph-only"):
+            pair.cohorts(invalid)
+    with pytest.raises(ValueError, match="probe"):
+        device.cache_probe(tmp_path / "probe", eager, fake.Fake())
+    for options in ([], ["--mode", "decode-graph", "--probe"]):
+        with patch.object(sys, "argv", ["device", "--graph-only", *options]), pytest.raises(
+                ValueError, match="graph-only"):
+            device.main()
+
+
+@pytest.mark.parametrize("options", [[], ["--graph-only"]])
+def test_graph_only_cli_preserves_fixed_gates(options, capsys):
+    argv = ["device", "--mode", "decode-graph", *options]
+    with patch.object(sys, "argv", argv):
+        device.main()
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["execute"] is False and dry["required_fixed_proof"] == 2 and dry["native_proof"] == 3
+    assert {"smoke", "eager", "graph"} <= set(dry["prerequisites"])
+    with (patch.object(sys, "argv", argv + ["--execute", "--controls", "fixed", "--inputs", "locked",
+                                          "--output", "decode-graph"]),
+          patch.object(device, "sha", return_value=pair.INPUT_SHA),
+          patch.object(device, "checkpoint_check", return_value=[]),
+          patch.object(device.bench, "build_identity", return_value={"build_sha256": "site"}),
+          patch.object(device.dspark, "verify_draft", return_value={}),
+          patch.object(device, "admission", return_value={"graph": "fixed"}) as admit,
+          patch.object(device, "read", return_value=manifest_cases()),
+          patch.object(device, "check_version", return_value="0.35.0"),
+          patch.object(pair, "run") as run):
+        device.main()
+    admit.assert_called_once_with(Path("fixed"), "site", {}, require_v2=True)
+    plan = run.call_args.args[1]
+    assert plan["controls"] == {"graph": "fixed"}
+    for item in (dry, plan):
+        if options:
+            assert item["graph_only"] is True
+        else:
+            assert "graph_only" not in item
 
 
 def test_native_engine_has_private_compiler_cache(tmp_path, monkeypatch):
