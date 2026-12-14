@@ -33,6 +33,7 @@ def test_handoff_selects_only_mini_and_dspark(tmp_path):
     assert {
         "scripts/mi210/reasoning.py", "tests/inkling_helpers/mini_probe.py",
         "scripts/mi210/native.py", "scripts/mi210/rehearse_native.py",
+        "scripts/mi210/decode_profile.py", "scripts/mi210/decode_trace.py", "scripts/mi210/fake_decode.py",
         "cdna2/backend.py", "cdna2/data/upstream.lock.json", "licenses/NOTICE.txt", "licenses/LICENSE-2.0.txt",
         "plugin/cdna2_inkling/ops/attention.py", "plugin/profiles/mini_parity/ops/attention.py",
         "tests/inkling_helpers/mini_cases.py", "tests/inkling_helpers/mini_locks.json",

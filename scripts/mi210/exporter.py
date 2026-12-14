@@ -12,6 +12,7 @@ from gates import PLAN, S, need
 
 from cdna2 import dspark_observe
 from cdna2.io import read, sha
+from scripts.mi210.decode_trace import KERNELS
 
 FILES = set(
     """heartbeat.json watchdog.json status.json telemetry.jsonl receipt.json dispatch.json worker-0.json
@@ -25,6 +26,7 @@ choice-none-check.json choice-auto.json choice-none.json choice-required.json ch
 XML = {j["name"] + ".xml" for j in PLAN["jobs"] if "pytest" in j["argv"]}
 JOBS = {j["name"] for j in PLAN["jobs"]}
 NATIVE = {f"native-r{r}-c{n}-{kind}" for r in (3, 5) for n in (1, 2) for kind in ("eager", "graph")}
+PROFILES = {"profile-ordinary": "none", "profile-dspark": "dspark"}
 # Positive field selection. Unknown keys can themselves be private or contain prompts.
 FIELDS = (
     set(
@@ -45,6 +47,10 @@ warmups blocks smoke input_tokens output_tokens tpot_s ttft_s first_event_tokens
 status done modes phase by_phase lifetime_modes measured_serial calls_sha256 execution scheduled is_prefilling
 version measured_terminal proof_sha256 worker_sha256 schedule_sha256 legacy_refusals retired_slots
 native_plan repeats measured_batches report_sha256 answers_sha256
+target_replays live_draft_replays graph_sha256 trace synthetic emitted scheduled_tokens empty_steps
+graph_launches scheduled_replays extra_launches kernel_calls kernel_ms kernel_ms_per_token kernel_ms_per_step
+kernel_span_ms busy_ms uncovered_ms uncovered_pct overlap_ms busy_ms_per_token uncovered_ms_per_token
+roles trace_sha256 quantisation grouped linear attention draft routing other total_ms share_pct ms_per_token kernels
 context terminal retired/context retired/eager retired/decode-graph
 has_prefill decode_graph_eligible seq num_reqs width query_width draft_tokens padded matched
 visible calls paired_ratio scores deviation elapsed
@@ -52,6 +58,8 @@ receipt_failure graph_replay_verified failures skipped errors tests vllm""".spli
     )
     | JOBS
     | NATIVE
+    | PROFILES.keys()
+    | KERNELS
     | {"none", "dspark", "decode", "teacher"}
 )
 
@@ -81,6 +89,8 @@ def scrub(v):
     if isinstance(v, list):
         return [scrub(x) for x in v]
     if isinstance(v, str):
+        if v == "synthetic":
+            return v
         if re.fullmatch(
             r"[a-f0-9]{64}|vllm-0\.35\.0-native|(?:thinking|text|call|ended|role|between|pass|failed|blocked|refused|skipped|finished|timeout|eager|decode-graph|dspark|none|named|required|auto|startup|recovery|low|stop|tool_calls|length|serial|prefill|mixed|bfloat16|nvfp4|mxfp8|armed|fired|attention|attention_conv|gated_output|conv_x|runtime_cpu|gpu|architecture|register|witness|chunked|smoke|graph)|(?:screening|confirmation|measured|warmup|chunked|history)-?[_0-9]+|(?:trace|model)-(?:eager|unsplit|decode-graph|graph)(?:-check)?",
             v,
@@ -168,7 +178,21 @@ def native_reports(src):
     if not status.is_file() or status.is_symlink():
         return
     for name, record in read(status).items():
-        if name not in NATIVE or record.get("state") != "pass":
+        if name not in NATIVE | PROFILES.keys() or record.get("state") != "pass":
+            continue
+        if name in PROFILES:
+            path = src / name / "result.json"
+            need(record["code"] == 0 and path.is_file() and not path.is_symlink()
+                 and not path.parent.is_symlink() and path.stat().st_size < 32768, "invalid profile report")
+            payload = path.read_bytes()
+            checksum = hashed(payload)
+            need(checksum == record["detail"]["report_sha256"], "changed profile report")
+            report = json.loads(payload)
+            origin = report["source"]
+            need(origin in ("device", "synthetic") and report["trace"]["synthetic"] is (origin == "synthetic")
+                 and report["method"] == report["trace"]["method"] == PROFILES[name]
+                 and report["diagnostic"] is True, "wrong profile evidence")
+            yield name + "/result.json", checksum, encode(dict(scrub(report), source=origin, diagnostic=True))
             continue
         folder, kind = name.rsplit("-", 1)
         mode = "eager" if kind == "eager" else "decode-graph"
@@ -185,7 +209,7 @@ def native_reports(src):
 def ordinary_files(src):
     for path, folders, files in os.walk(src):
         if Path(path) == src:
-            folders[:] = [folder for folder in folders if not folder.startswith("native-")]
+            folders[:] = [folder for folder in folders if not folder.startswith(("native-", "profile-"))]
         for name in files:
             if name in FILES or name in XML:
                 yield Path(path) / name
@@ -263,7 +287,7 @@ def verify(dest):
             need(
                 n.split("/")[-1] in allowed
                 and all(
-                    t in JOBS or (t in NATIVE and n == t + "/result.json")
+                    t in JOBS or (t in NATIVE | PROFILES.keys() and n == t + "/result.json")
                     or re.fullmatch("(?:server-[0-9]+|(?:dspark|none)-[01])", t)
                     for t in n.split("/")[:-1]
                 ),

@@ -332,11 +332,11 @@ def queue(run, limit, mocks=None):
             before = set(results.glob("mini-tp1-cache*"))
             state[name] = dict(state="running", start=time.time(), timeout=j["seconds"])
             save(stamp, state)
-            if not sim and name in DRAFT:
+            if not sim and (name in DRAFT or "decode_profile" in j):
                 try:
                     environment(run, j)
                 except (KeyError, ValueError, OSError):
-                    state[name] = dict(state="blocked", reason="MTP or protection")
+                    state[name] = dict(state="blocked", reason="MTP, evidence capacity or protection")
                     save(stamp, state)
                     continue
             if not sim and name == "graph":
@@ -386,6 +386,7 @@ def queue(run, limit, mocks=None):
                         "model-decode-graph",
                         *DRAFT,
                     )
+                    or "decode_profile" in j
                     or outcome != "pass"
                 ):
                     dest = run / "exports" / (name + ".zip")

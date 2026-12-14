@@ -186,17 +186,23 @@ def verify_dispatch(directory, method):
 
 
 def drain_graph_stats():
-    # The server prints aggregated graph statistics every 10s. Keep both
-    # drains outside the request timings and Prometheus delta.
+    # The server prints aggregated graph statistics every 10s. Drain
+    # outside request timings before reading the relevant log window.
     time.sleep(12)
 
 
-def measure(trial, directory, index, blocks, smoke):
-    directory.mkdir()
+def measure(trial, directory, index, blocks, smoke, *, profile_decode=False):
     method = trial["method"]
     speculative = method != "none"
     graph = trial["mode"] == "decode-graph"
     version = trial.get("draft_evidence_version", 1)
+    if type(profile_decode) is not bool or (profile_decode and (
+        not graph or method not in ("none", "dspark") or smoke is not False
+        or type(index) is not int or index != 0 or type(blocks) is not int or blocks != 5
+        or type(version) is not int or version != 2
+    )):
+        raise ValueError("Decode capture requires the first five-block proof-v2 graph engine")
+    directory.mkdir()
     drain = method == "dspark" and version == 2
     start_id = uuid.uuid4().hex
     if method == "dspark":
@@ -207,7 +213,8 @@ def measure(trial, directory, index, blocks, smoke):
             dspark_observe.arm(directory, start_id)
     save(directory / "trial.json", trial)
     log = directory / "logs/server.log"
-    with memory(directory), serve.serving(trial, directory, engine=index) as dispatch:
+    options = {"profile": True} if profile_decode else {}
+    with memory(directory), serve.serving(trial, directory, engine=index, **options) as dispatch:
         if (
             dispatch["method"] != method
             or dispatch["prefix_cache"]
@@ -234,13 +241,26 @@ def measure(trial, directory, index, blocks, smoke):
             if method == "dspark":
                 phase = f"warmup-{-block}" if block < 0 else f"measured-{block}"
                 draft_evidence.mark(directory, start_id, phase)
-            row = serve.stream_request(tokens, 128, f"{index}-{block}")
-            row.update(engine=index, block=block, concurrency=1)
-            append(directory / ("warmups.jsonl" if block < 0 else "requests.jsonl"), row)
-            if not bench.complete(row) or not bench.valid_stream(row):
-                raise ValueError(f"Incomplete stream at {directory} block {block}")
-            if drain:
-                dspark_observe.wait_for_returns(directory, phase)
+            capture = profile_decode and block == 4
+            if capture:
+                # Dedicated profile engines only. Keep the original five-block
+                # graph and counter windows intact for the normal proof checks.
+                drain_graph_stats()
+                trace_offset = log.stat().st_size
+                scrape(directory, "trace-before", speculative)
+                save(directory / "capture.json", dict(block=block, log_offset=trace_offset, delay_iterations=3))
+                serve.call("/start_profile", {"profile_prefix": "decode", "delay_iterations": 3})
+            try:
+                row = serve.stream_request(tokens, 128, f"{index}-{block}")
+                row.update(engine=index, block=block, concurrency=1)
+                append(directory / ("warmups.jsonl" if block < 0 else "requests.jsonl"), row)
+                if not bench.complete(row) or not bench.valid_stream(row):
+                    raise ValueError(f"Incomplete stream at {directory} block {block}")
+                if drain:
+                    dspark_observe.wait_for_returns(directory, phase)
+            finally:
+                if capture:
+                    serve.call("/stop_profile", {}, timeout=300)
         after = scrape(directory, "after", speculative)
         changes = delta(before, after, blocks, speculative)
         save(directory / "counters.json", changes)

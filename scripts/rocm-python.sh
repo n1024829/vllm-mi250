@@ -9,6 +9,7 @@ mkdir -p "${CDNA2_RESULTS:-runs/hardware}"
 out=$(realpath -e "${CDNA2_RESULTS:-runs/hardware}")
 results="type=bind,src=$out,dst=/results"
 study=
+capture=
 pythonpath=/workspace:/opt/cdna2
 if [[ ${1:-} == --native-study ]]; then
     shift
@@ -24,6 +25,18 @@ if [[ ${1:-} == --native-study ]]; then
     fi
     results+=,readonly
     pythonpath=/workspace:/workspace/tests:/opt/cdna2
+elif [[ ${1:-} == --decode-profile ]]; then
+    shift
+    case "${MI_JOB:-}" in
+        profile-ordinary) method=none; [[ -z ${INKLING2_DSPARK_CHECKPOINT:-} ]] || exit 2 ;;
+        profile-dspark) method=dspark; [[ -n ${INKLING2_DSPARK_CHECKPOINT:-} ]] || exit 2 ;;
+        *) exit 2 ;;
+    esac
+    [[ $# == 5 && "$*" == "-m scripts.mi210.decode_profile --execute --method $method" ]] || exit 2
+    capture=$out/$MI_JOB
+    mkdir "$capture"
+    results="type=bind,src=$capture,dst=/capture"
+    pythonpath=/workspace:/workspace/tests:/opt/cdna2
 fi
 args=(--rm --init --pull never --network none --shm-size 8g -w /workspace
       --mount "type=bind,src=$root/cdna2,dst=/workspace/cdna2,readonly"
@@ -33,9 +46,11 @@ args=(--rm --init --pull never --network none --shm-size 8g -w /workspace
       --mount "$results"
       -e "PYTHONPATH=$pythonpath" -e PYTHONDONTWRITEBYTECODE=1 -e CDNA2_TEST_RESULTS=/results
       -e HF_HUB_OFFLINE=1 -e VLLM_USE_RUST_FRONTEND=0 -e VLLM_NO_USAGE_STATS=1)
+if [[ -n $study || -n $capture ]]; then
+    args+=(--mount "type=bind,src=$root/scripts,dst=/workspace/scripts,readonly")
+fi
 if [[ -n $study ]]; then
-    args+=(--mount "type=bind,src=$root/scripts,dst=/workspace/scripts,readonly"
-           --mount "type=bind,src=$inputs,dst=/native-inputs.json,readonly"
+    args+=(--mount "type=bind,src=$inputs,dst=/native-inputs.json,readonly"
            --mount "type=bind,src=$study,dst=/native")
     if [[ $phase == graph ]]; then
         args+=(--mount "type=bind,src=$study/eager,dst=/native/eager,readonly")
@@ -74,7 +89,7 @@ if [[ -n ${INKLING2_DSPARK_CHECKPOINT:-} ]]; then
     mtp=$(realpath -e "$INKLING2_DSPARK_CHECKPOINT")
     args+=(--mount "type=bind,src=$mtp,dst=/mtp,readonly" -e INKLING2_DSPARK_CHECKPOINT=/mtp)
 fi
-if [[ -z $study && -n ${CDNA2_KERNEL_CACHE:-} ]]; then
+if [[ -z $study && -z $capture && -n ${CDNA2_KERNEL_CACHE:-} ]]; then
     # Reuse compilation artefacts only between trusted runs of this same build.
     cache=$(realpath -e "$CDNA2_KERNEL_CACHE")
     args+=(--mount "type=bind,src=$cache,dst=/kernel-cache"

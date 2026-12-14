@@ -14,6 +14,8 @@ from cdna2.io import digest, read, rows, sha
 from scripts import dspark_device as device, dspark_pair as pair
 from scripts.dspark_pair import require
 
+PROFILES = {"profile-ordinary": "none", "profile-dspark": "dspark"}
+
 
 def inputs(path, manifest):
     require(path.is_file() and not path.is_symlink() and sha(path) == pair.INPUT_SHA,
@@ -47,6 +49,14 @@ def profile(fixed):
                                   seconds=({3: 5400, 5: 7200} if eager else {3: 3000, 5: 3600})[repeats],
                                   native=dict(folder=folder, mode=mode, concurrency=n, repeats=repeats,
                                               measured_batches=12 * repeats // n))
+    # Keep instrumentation out of the timed matrix. A failed diagnostic
+    # cannot veto the other arm. Both require the complete fixed comparison.
+    for name, method in PROFILES.items():
+        jobs[name] = dict(name=name, profile="mini-parity", needs=list(fixed), seconds=1800,
+                          argv=["bash", "scripts/rocm-python.sh", "--decode-profile",
+                                "-m", "scripts.mi210.decode_profile", "--execute", "--method", method],
+                          decode_profile=dict(method=method, mode="decode-graph", concurrency=1,
+                                              input_tokens=1024, output_tokens=128, block=4))
     return jobs
 
 
@@ -125,7 +135,11 @@ def install(r, plan):
 
     def prepare(run, job):
         env = environment(run, job)
-        if job["name"] in names:
+        if "decode_profile" in job:
+            # Reserve room for one raw trace plus the usual evidence margin.
+            require(c.evidence_bytes(run) + 768 * 2**20 < c.protect(run)["evidence_cap"],
+                    "Insufficient profiling headroom")
+        if "native" in job:
             path = run / "inputs.private.json"
             inputs(path, g.S / "configs/dspark-workloads.json")
             env["CDNA2_NATIVE_INPUTS"] = str(path)
@@ -135,12 +149,15 @@ def install(r, plan):
         if name not in names:
             return check(name, base, newdirs, log)
         require(not newdirs, "Unexpected native server directory")
-        detail = check_device(jobs[name], base, g.SITE, g.MTP)
+        if name in PROFILES:
+            from scripts.mi210.decode_profile import check_profile
+            detail = check_profile(base, name, PROFILES[name], g.SITE, g.MTP)
+        else:
+            detail = check_device(jobs[name], base, g.SITE, g.MTP)
         return dict(detail, native_plan=plan["native_plan"])
 
-    # DRAFT activates the MTP mount, preflight and checkpoint export for
-    # every new job. No changes to the original queue in other processes.
-    c.JOBS, c.DRAFT = jobs, (*c.DRAFT, *names)
+    # The ordinary profiler must never receive an MTP mount.
+    c.JOBS, c.DRAFT = jobs, (*c.DRAFT, *(n for n in names if n != "profile-ordinary"))
     c.environment, c.check = prepare, checked
     return jobs
 

@@ -54,7 +54,7 @@ Export redacted receipts, hashes, counts, differences, failure classifications, 
 
 ## Bounded guest runner
 
-For the [12-workload DSpark follow-up](dspark-handoff.md#offline-queue-preparation), use the 26-job native profile. Its extra limits and service entry points are listed in that handoff. The base plan below still contains 17 jobs.
+For the [12-workload DSpark follow-up](dspark-handoff.md#offline-queue-preparation), use the 28-job native profile. Its extra limits and service entry points are listed in that handoff. The base plan below still contains 17 jobs.
 
 Use the verified extraction as read-only source and set `PYTHONPATH=.` and `PYTHONDONTWRITEBYTECODE=1` there. The Linux guest helpers require an external private run directory named `mini-` followed by 16 lowercase hex digits. Use the reviewed absolute paths and Linux epoch seconds in UTC. Never copy old authorisation files. The helpers cannot verify provider state themselves.
 

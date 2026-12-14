@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import runpy
 import sys
 from types import SimpleNamespace as NS
@@ -11,9 +11,10 @@ from zipfile import ZipFile
 
 import pytest
 
-from cdna2.io import digest, read, save, sha
+from cdna2 import speculation
+from cdna2.io import digest, read, rows, save, sha
 from scripts import dspark_device as device, dspark_pair as pair
-from scripts.mi210 import native
+from scripts.mi210 import decode_profile, fake_decode, native
 
 ROOT = Path(__file__).parents[3]
 FIRST = "native-r3-c1-eager"
@@ -46,7 +47,14 @@ def test_native_queue_preserves_fixed_jobs_and_chains_every_native_job():
                 "--mode", mode, "--output", "/native/" + mode,
             ]
             expected.append(name)
-    assert list(jobs) == expected and len(jobs) == 26
+    assert list(jobs) == expected + ["profile-ordinary", "profile-dspark"] and len(jobs) == 28
+    for name, method in (("profile-ordinary", "none"), ("profile-dspark", "dspark")):
+        job = jobs[name]
+        assert job["needs"] == list(before) and job["seconds"] == 1800
+        assert job["argv"] == ["bash", "scripts/rocm-python.sh", "--decode-profile", "-m",
+                               "scripts.mi210.decode_profile", "--execute", "--method", method]
+        assert job["decode_profile"] == dict(method=method, mode="decode-graph", concurrency=1,
+                                               input_tokens=1024, output_tokens=128, block=4)
 
 
 @pytest.mark.parametrize("fault", ["missing", "order", "legacy"])
@@ -80,7 +88,7 @@ def test_selection_binds_private_inputs_and_rejects_job_drift(tmp_path, monkeypa
     assert plan["execution_authorized"] is False and plan["native_proof"] == 3
     assert (plan["workloads"], plan["held_out"]) == (12, 2)
     assert "input_ids" not in json.dumps(plan) and path.name not in json.dumps(plan)
-    plan["jobs"][-1]["needs"].remove(FIRST)
+    plan["jobs"][-1]["needs"].remove("graph")
     with pytest.raises(ValueError, match="jobs changed"):
         native.install(r, plan)
     save(manifest, [])
@@ -170,3 +178,40 @@ def test_native_export_rejects_missing_passed_report(tmp_path, exporter):
     save(tmp_path / "status.json", {FIRST: dict(state="pass", code=0)})
     with pytest.raises(ValueError, match="missing or invalid native report"):
         list(exporter.native_reports(tmp_path))
+
+
+@pytest.mark.parametrize("name,method,steps", [("profile-ordinary", "none", 127), ("profile-dspark", "dspark", 64)])
+def test_separate_graph_profiles(tmp_path, exporter, monkeypatch, name, method, steps):
+    base = tmp_path / "results"
+    root = base / name
+    root.mkdir(parents=True)
+    engine = root / "engine"
+    trial = fake_decode.simulate(root, method)
+    monkeypatch.setattr(speculation, "Path", PurePosixPath)
+    reference = rows(engine / "requests.jsonl")[0]
+    report = decode_profile.analyse(engine, trial, reference)
+    assert report["trace"]["synthetic"] and report["diagnostic"]
+    assert report["target_replays"] == steps and report["trace"]["emitted"] == 127
+    assert report["trace"]["scheduled_tokens"] == (512 if method == "dspark" else 127)
+    if method == "dspark":
+        assert report["live_draft_replays"] == 63 and report["counters"]["accepted"] == 63
+    assert "paired_decode_speedup" not in report
+    with pytest.raises(ValueError, match="greedy output"):
+        decode_profile.analyse(engine, trial, dict(reference, output_token_ids=[0]*128))
+    with pytest.raises(ValueError, match="Blocked by"):
+        save(base / "status.json", {})
+        decode_profile.check_profile(base, name, method, "site", {})
+    result = root / "result.json"
+    save(result, dict(report, source="synthetic"))
+    save(base / "status.json", {name: dict(state="pass", code=0, detail=dict(report_sha256=sha(result)))})
+    dest = tmp_path / "profile.zip"
+    exporter.pack(base, dest)
+    with ZipFile(dest) as archive:
+        assert json.loads(archive.read(name + "/result.json")) == read(result)
+        assert not any("engine/" in n or "trace.json" in n for n in archive.namelist())
+    save(result, dict(report, source="device"))
+    with pytest.raises(ValueError, match="changed profile"):
+        exporter.pack(base, tmp_path / "changed.zip")
+    save(engine / "capture.json", dict(block=4, log_offset=0, delay_iterations=3))
+    with pytest.raises(ValueError, match="decode window"):
+        decode_profile.analyse(engine, trial, reference)

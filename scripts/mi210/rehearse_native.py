@@ -12,10 +12,11 @@ from zipfile import ZipFile
 import native
 import reasoning as r
 from cdna2 import serve
-from cdna2.io import digest, read, save, sha
+from cdna2.io import digest, read, rows, save, sha
 from cdna2.runtime import runtime
 from scripts import dspark_fake as fake, dspark_pair as pair
 from scripts.dspark_pair import require
+from scripts.mi210 import decode_profile, fake_decode
 
 
 def refused(fn):
@@ -30,13 +31,15 @@ def launcher(run, job):
     # Supply only the tools the launcher needs, with a recorder in place
     # of Docker. No real container runtime is reachable through this PATH.
     binary = run / "bin"
-    spec = job["native"]
+    profiling = "decode_profile" in job
     paths = {key: str(run / key) for key in ("home", "mini", "mtp")}
+    paths["evidence_cap"] = 8 * 2**30
     with patch.object(r.c, "protect", return_value=paths), patch.object(r.c.dspark, "verify_draft", return_value=r.g.MTP):
         env = r.c.environment(run, job)
     env["PATH"] = str(binary)
     cmd = job["argv"]
-    require(cmd[:3] == ["bash", "scripts/rocm-python.sh", "--native-study"], "unexpected launcher")
+    flag = "--decode-profile" if profiling else "--native-study"
+    require(cmd[:3] == ["bash", "scripts/rocm-python.sh", flag], "unexpected launcher")
     command = subprocess.run(cmd, cwd=r.g.S, env=env, check=True, capture_output=True, text=True)
     args = command.stdout.splitlines()
     require(args[:2] == [r.g.SITE, "run"] and args[-len(cmd[3:])-1:] == [runtime()["stock_image"], *cmd[3:]]
@@ -44,14 +47,45 @@ def launcher(run, job):
             and "PYTHONPATH=/workspace:/workspace/tests:/opt/cdna2" in args
             and "ROCR_VISIBLE_DEVICES=0" in args and "VLLM_PLUGINS=cdna2" in args, "launcher drift")
     results = run / "results"
-    folder = results / spec["folder"]
     mounts = {args[i+1] for i, arg in enumerate(args) if arg == "--mount"}
+    if profiling:
+        draft = job["decode_profile"]["method"] == "dspark"
+        require(f"type=bind,src={results / job['name']},dst=/capture" in mounts
+                and f"type=bind,src={run}/mini,dst=/model,readonly" in mounts
+                and (f"type=bind,src={run}/mtp,dst=/mtp,readonly" in mounts) is draft
+                and not any("dst=" + d in m for m in mounts for d in ("/results", "/native", "/kernel-cache")),
+                "profile isolation")
+        return
+    spec = job["native"]
+    folder = results / spec["folder"]
     for path, dest in ((run / "inputs.private.json", "/native-inputs.json"), (results, "/results"),
                        (run / "mini", "/model"), (run / "mtp", "/mtp"), (r.g.S / "scripts", "/workspace/scripts")):
         require(f"type=bind,src={path},dst={dest},readonly" in mounts, "missing read-only mount")
     require(f"type=bind,src={folder},dst=/native" in mounts, "wrong output")
     if spec["mode"] == "decode-graph":
         require(f"type=bind,src={folder}/eager,dst=/native/eager,readonly" in mounts, "unprotected eager")
+
+
+def profile_capture(base, name, method, state, plan, output):
+    root = base / name
+    trial = fake_decode.simulate(root, method)
+    engine = root / "engine"
+    reference = rows(engine / "requests.jsonl")[0]
+    report = decode_profile.analyse(engine, trial, reference)
+    refused(lambda: r.c.check(name, base, set(), ""))
+    result = root / "result.json"
+    save(result, dict(report, source="synthetic"))
+    detail = dict(method=method, report_sha256=sha(result), native_plan=plan["native_plan"])
+    state[name] = dict(state="pass", code=0, detail=detail)
+    save(base / "status.json", {k: v for k, v in state.items() if k in r.exporter.NATIVE or k in native.PROFILES})
+    dest = output / (name + ".zip")
+    receipt = r.exporter.pack(base, dest)
+    require(receipt == r.exporter.verify(dest), "profile export verification")
+    with ZipFile(dest) as z:
+        require(json.loads(z.read(name + "/result.json")) == read(result)
+                and not any("engine/" in n or ".pt.trace" in n for n in z.namelist()), "profile redaction")
+    print(name, report["target_replays"], "synthetic target replays", flush=True)
+    return receipt
 
 
 def simulate(plan, path, run, output):
@@ -69,9 +103,9 @@ def simulate(plan, path, run, output):
     refused(lambda: r.c.protect(run))
     jobs = native.install(r, plan)
     fixed = r.profile(**r.PROOF)
-    require(not plan["execution_authorized"] and len(jobs) == 26 and list(jobs.values())[:18] == list(fixed.values()),
+    require(not plan["execution_authorized"] and len(jobs) == 28 and list(jobs.values())[:18] == list(fixed.values()),
             "fixed controls changed")
-    state, details, receipts = {}, [], {}
+    state, details, receipts, profiles = {}, [], {}, {}
     base = run / "results"
     for name, job in jobs.items():
         require(r.c.disposition(job, state, 0, job["seconds"] + 91, 90) == "ready"
@@ -84,8 +118,12 @@ def simulate(plan, path, run, output):
         if name in fixed:
             state[name] = dict(state="pass")
             continue
-        spec = job["native"]
         launcher(run, job)
+        if name in native.PROFILES:
+            require(job["needs"] == list(fixed), "profile must be independent of other diagnostics")
+            profiles[name] = profile_capture(base, name, native.PROFILES[name], state, plan, output)
+            continue
+        spec = job["native"]
         folder = base / spec["folder"]
         root = folder / spec["mode"]
         trial = fake.plan(folder, spec["mode"], cases, spec["concurrency"], spec["repeats"])
@@ -112,7 +150,7 @@ def simulate(plan, path, run, output):
                     and not any(k in data for k in (b"token_ids", b"input_ids", b"emitted_sha256", b'"evidence"')),
                     "redaction")
         print(name, detail["pairs"], "synthetic paired batches", flush=True)
-    require(len(receipts) == 8 and sum(v["pairs"] for v in details) == 576
+    require(len(receipts) == 8 and len(profiles) == 2 and sum(v["pairs"] for v in details) == 576
             and len({s for v in details for s in v["starts"]}) == 32, "incomplete matrix")
     with (root / "result.json").open("ab") as stream:
         stream.write(b" ")
@@ -120,7 +158,7 @@ def simulate(plan, path, run, output):
     save(output / "simulation.json", dict(hardware_evidence=False, execution_authorized=False,
                                          native_plan=plan["native_plan"], inputs_sha256=sha(path),
                                          fixed_jobs=len(fixed), native_jobs=len(details), paired_batches=576,
-                                         exports=receipts))
+                                         exports=receipts, profile_exports=profiles))
 
 
 def main(path, output):

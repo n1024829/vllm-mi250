@@ -9,7 +9,7 @@ The [14 December fixed comparison](../README.md#mi210-results) passed on an earl
 1. Prepare one MI210 with Mini TP1, the pinned image, the same verified parity build for both methods, BF16 target and KV, a separate 54-tensor MTP, 4,096 context, 512-token chunks, greedy seed 7, seven proposals, standard rejection and prefix caching off.
 2. From a verified extraction, inspect `PYTHONPATH=. python3 scripts/mi210/reasoning.py plan proof-v2`. Require the complete 18-job run in the same session and build. The five original controls, both 14/14 model suites and all runtime, registration, GPU, witness, architecture, trace and isolation gates must pass. The opt-in `reserve64` applies only to the three ordinary API validation jobs. The native study and fixed timed streams leave it off.
 3. Preserve the [fixed comparison](../cdna2/spec_bench.py) in order smoke → eager → decode-graph. Require version 2 scheduler and worker evidence on all three. Preserve both 1,024/128 prompts, reversed starts, all warmup and timed IDs, recovery, positive acceptance, target FULL replay, live draft replay and unchanged eager evidence. Missing execution with K=7 still fails. K=0 needs explicit proof of context storage and never earns draft replay credit.
-4. The [native queue](../scripts/mi210/native.py) appends eight jobs after the 18 fixed checks. It mounts the private results directory read-only at `/results`. The [driver](../scripts/dspark_device.py) rechecks the five originals, nine thinking-budget probes, receipt hashes and raw fixed pairs. It binds the 18 fixed status records so appending a native result leaves the controls unchanged. The supervisor validates the ordinary test collections, logs and deployment. Independent accuracy calibration remains open.
+4. The [native queue](../scripts/mi210/native.py) runs 18 fixed checks, eight workload jobs and two separate graph profiles. For the workload jobs it mounts the private results directory read-only at `/results`. The [driver](../scripts/dspark_device.py) rechecks the five originals, nine thinking-budget probes, receipt hashes and raw fixed pairs. It binds the 18 fixed status records so appending a native result leaves the controls unchanged. The supervisor validates the ordinary test collections, logs and deployment. Independent accuracy calibration remains open.
 
 ### Native workload rehearsal
 
@@ -30,14 +30,14 @@ python3 scripts/mi210/rehearse_native.py "$run/inputs.private.json" "$run/native
 python3 scripts/parity-handoff.py verify
 ```
 
-Compare the first 18 jobs with `proof-v2.json`. The remaining eight use all 12 inputs, including the two held out of warmup. The rehearsal checks the real launch arguments using a Docker recorder, runs scripted responses, verifies synthetic reports and exports, rejects tampering and refuses synthetic device admission. Run the separate [supervisor rehearsal](mi210-parity.md#bounded-guest-runner) for process and shutdown checks. Both plans have execution disabled.
+Compare the first 18 jobs with `proof-v2.json`. Jobs 19–26 use all 12 inputs, including the two held out of warmup. The rehearsal checks the real launch arguments using a Docker recorder, runs scripted responses, verifies synthetic reports and exports, rejects tampering and refuses synthetic device admission. Run the separate [supervisor rehearsal](mi210-parity.md#bounded-guest-runner) for process and shutdown checks. Both plans have execution disabled.
 
 | Pass | Clients in order | Batches per engine at 1 / 2 | Eager timeout | Decode graph timeout |
 |---|---|---|---|---|
 | Three repeats | 1, then 2 | 36 / 18 | 90 min | 50 min |
 | Five fresh repeats | 1, then 2 | 60 / 30 | 120 min | 60 min |
 
-Each client count runs eager then graph in sibling directories. The four fresh engines per job run ordinary, DSpark, DSpark, ordinary with separate compiler caches. Across eight jobs this gives 576 paired batches. The timeouts are planning limits. They total 16 h 08 min across all 26 jobs before overhead. Each job must fit with more than 90 seconds to spare before the work cutoff. Actual native runtimes are unknown.
+Each client count runs eager then graph in sibling directories. The four fresh engines per job run ordinary, DSpark, DSpark, ordinary with separate compiler caches. Across eight jobs this gives 576 paired batches. The timeouts are planning limits. They total 17 h 08 min across all 28 jobs before overhead. Each job must fit with more than 90 seconds to spare before the work cutoff. Actual native runtimes are unknown.
 
 ## Follow-up jobs inside the supervised image
 
@@ -57,6 +57,14 @@ Each visit sends native **token IDs** through completions, with no extra special
 Use the serial results to inspect individual workloads. The concurrent unit is a mixed cohort. Rotate through the sorted manifest in contiguous groups with wraparound. Compare per-request IDs, stops, usage, timing boundaries, phase-aligned Prometheus deltas, scheduler request IDs and prompt hashes, sampled HBM, and the common streaming interval. Reject evictions, preemptions, restarts, missing evidence or any drift. The replay verifier requires at least one observed FULL count at the requested simultaneous width and sufficient measured FULL rows across widths. It verifies actual DSpark calls independently via worker callbacks. Counts are aggregated stock log evidence, not individually correlated hardware traces. A mixed call falling back to eager during a requested graph run fails conservatively. Capture sizes 4 and 16 would require an isolated new build and a separate rehearsal across all tail sizes.
 
 Require seven requested draft tokens whenever any live owner needs proposals. Context-only calls require proof that every owner is ineligible. Reconcile phase-specific scheduler returns with successful worker storage, generation or graph replay, and all seven position counters. A native cohort can have zero accepted tokens only if its verified steps, all seven zero position deltas, request counts and positive phase timings agree. The fixed comparison still requires positive acceptance. Require identical greedy outputs and stops across repeated requests, both methods and execution modes, including warmups.
+
+## Separate graph decode profiles
+
+Jobs 27 and 28 run [ordinary and DSpark profiling](../scripts/mi210/decode_profile.py) in fresh, independent processes on the same Mini parity site. Each requires the 18 fixed checks and has a 30-minute timeout. Neither depends on the other profile or the native workload outcomes. Reserve at least 768 MiB of unused evidence capacity before each. Only the DSpark container receives the separate draft checkpoint. Neither receives native inputs, previous results or a shared compiler cache.
+
+Use the first fixed prompt with 1,024 input tokens and 128 forced output tokens at TP1, concurrency one, with prefix caching off. Check recovery, three warmups and five streams against the unprofiled graph run. Capture only the final stream. Start the torch profiler with a three-iteration delay to exclude both 512-token prefill chunks. Drain pending draft returns before stopping. The [trace reader](../scripts/mi210/decode_trace.py) rejects mixed, prefill, missing or wrong-width steps. Check FULL counts in the isolated log window, a host graph launch in each target annotation and successful DSpark worker replays. A retired verification consumes GPU time and earns no accepted tokens.
+
+Inspect `profile-ordinary/result.json` and `profile-dspark/result.json` in the verified exports. Compare kernel time, uncovered time and calls per **127 emitted decode tokens**. Ordinary decode has 127 width-one steps. For DSpark, report the observed number of width-eight target steps, live draft replays, retired work and acceptance separately. The scheduled positions differ from emitted tokens. Review grouped multiplication, quantisation, projection, attention, routing and identifiable draft kernels. The role breakdown uses kernel names and can include overlapping durations. Gaps include profiler and scheduling effects. Keep raw traces private. Use the uninstrumented pairs for speed comparisons.
 
 ## Isolated cache probe
 
