@@ -6,7 +6,7 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
-from cdna2 import draft_evidence, serve, spec_bench, telemetry
+from cdna2 import draft_evidence, dspark_observe, serve, spec_bench, telemetry
 from cdna2.io import append, digest, read, rows, save, sha
 from cdna2.mini_frames import CALL, END, EOS, HELIUM_NAME, MODEL, summary
 from cdna2.models import MINI, model_shape, models
@@ -14,6 +14,9 @@ from cdna2.runtime import runtime
 
 ORDER = (("none", 0), ("dspark", 0), ("dspark", 1), ("none", 1))
 MODES = ("eager", "decode-graph")
+INPUT_SHA = "6ee8935e2be0c84b9a94b020841f1129564087ddf4d75437fb711c2ca4c476e2"
+# Canonical object digest also binds the in-memory cases after loading the file.
+CASES_SHA = "21369893aa602862d89115e559178623db46f30e15b7887dca2c796e88ac9fa1"
 
 
 def require(condition, reason):
@@ -26,7 +29,12 @@ def cohorts(plan):
     mode, n = plan["mode"], plan["concurrency"]
     require(mode in MODES and n in (1, 2, 4, 16), "Unsupported mode or concurrency")
     require(mode == "eager" or n in (1, 2), "DSpark graph capture covers one and two requests only")
-    require(len(cases) >= 3 and type(plan["repeats"]) is int and plan["repeats"] > 0, "Empty plan")
+    require(3 <= len(cases) <= 12 and type(plan["repeats"]) is int and 1 <= plan["repeats"] <= 5,
+            "Unsupported workload count or repeats")
+    if plan["source"] == "device":
+        require(plan["repeats"] in (3, 5) and plan.get("inputs_sha256") == INPUT_SHA
+                and plan.get("cases_sha256") == digest(plan["cases"]) == CASES_SHA,
+                "Expected twelve locked native inputs and three or five repeats")
     require(len({digest(item["input_ids"]) for item in plan["cases"].values()}) == len(cases),
             "Duplicate workload inputs")
     warmups = [[name] for name in (k for k in cases if not plan["cases"][k]["held_out"])][:3]
@@ -171,12 +179,13 @@ def check_calls(out, start, plan, groups, counters, capped):
             width=8, modes=sorted(lifetime)), "Wrong lifetime modes")
 
 
-def inspect_engine(root, plan, arm, index, start, groups):
+def inspect_engine(root, plan, arm, index, start, groups, *, record_graph=False):
     out = root / f"{arm}-{index}"
     config = trial(plan, arm)
     dispatch = read(out / "dispatch.json")
     worker = read(out / "worker-0.json")
     require(read(out / "trial.json") == config and read(out / "server-command.json") == serve.serve_command(config)
+            and len(list(out.glob("worker-*.json"))) == 1
             and dispatch["workers"] == [worker] and dispatch["start_id"] == start
             and dispatch["engine"] == index and dispatch["mode_requested"] == plan["mode"]
             and dispatch["method"] == worker["method"] == arm and not dispatch["prefix_cache"]
@@ -184,6 +193,11 @@ def inspect_engine(root, plan, arm, index, start, groups):
             and worker["site_sha256"] == plan["build"] and "MI210" in worker["device_name"]
             and worker["vllm"] == plan["vllm"] and worker["loop_passes"] == 3
             and worker["visits"] == [1]*6+[3]*12+[1]*6, "Wrong build or dispatch")
+    if plan["source"] == "device":
+        require(worker["formats"] == ["nvfp4"]*20 + ["mxfp8"]*4
+                and worker["model"] == "cdna2.mini" and worker["experts"] == "cdna2_inkling.moe"
+                and worker["activation"] == "nvfp4/mxfp8" and worker["fusion_enabled"] is False
+                and dispatch["device_name"] == worker["device_name"], "Unexpected native worker")
     spec_bench.verify_dispatch(out, arm)
     recovery = spec_bench.checked_recovery(out)
     devices = telemetry.summarize(rows(out / "hbm.jsonl"))
@@ -193,7 +207,7 @@ def inspect_engine(root, plan, arm, index, start, groups):
     require(peak > 0, "Missing HBM")
     spec = arm == "dspark"
     width = 8 if spec else 1
-    counters, outputs, values, capped = [], [], [], []
+    counters, outputs, values = [], [], []
     by_case = {}
     schedule = rows(out / "schedule.jsonl")
     evidence = rows(out / "batches.jsonl")
@@ -203,8 +217,6 @@ def inspect_engine(root, plan, arm, index, start, groups):
         batch = entry["streams"]
         require(entry["phase"] == name and group == entry["cases"] and len(batch) == len(group), "Wrong order")
         frames = [stream(plan["cases"][k], row) for k, row in zip(group, batch, strict=True)]
-        capped.append(sum(row["completion_tokens"] == plan["cases"][key]["max_tokens"]
-                          for key, row in zip(group, batch, strict=True)))
         outputs.append([(r["output_token_ids"], r["finish"]) for r in batch])
         for key, answer in zip(group, outputs[-1], strict=True):
             require(by_case.setdefault(key, answer) == answer, "Unstable greedy repeat")
@@ -230,8 +242,10 @@ def inspect_engine(root, plan, arm, index, start, groups):
                            total_s=statistics.median(r["end"]-r["start"] for r in batch),
                            peak_hbm_bytes=peak, throughput_tps=sum(lengths)/wall)
             values.append((group, lengths, frames, metrics, c))
+    proof = None
     if spec:
-        check_calls(out, start, plan, groups, counters, capped)
+        from scripts.dspark_native_proof import verify_calls
+        proof = verify_calls(out, start, plan, groups, counters, evidence)
     if plan["mode"] == "decode-graph":
         log = (out / "logs/server.log").read_bytes()
         offset = read(out / "offset.json")
@@ -243,7 +257,12 @@ def inspect_engine(root, plan, arm, index, start, groups):
         require(counts.get(str(n*width), 0) > 0 and
                 sum(i*counts.get(str(i*width), 0) for i in range(1, n+1)) >= minimum,
                 "Insufficient measured FULL replay")
-    return (recovery, outputs), values
+        if record_graph:
+            dispatch.update(full_graph_counts=counts, graph_replay_verified=True)
+            save(out / "dispatch.json", dispatch)
+        require(dispatch.get("graph_replay_verified") is True and dispatch.get("full_graph_counts") == counts,
+                "Changed native graph receipt")
+    return (recovery, outputs), values, proof
 
 
 def inventory(root):
@@ -251,7 +270,7 @@ def inventory(root):
             if p.is_file() and p != root / "result.json"}
 
 
-def reconstruct(root, plan, eager=None):
+def reconstruct(root, plan, eager=None, *, record_graph=False):
     require(plan["source"] in ("synthetic", "device"), "Unknown evidence origin")
     if plan["source"] == "device":
         require(plan["vllm"].split("+")[0] == runtime()["vllm"] and plan["controls"]["graph"]
@@ -262,10 +281,13 @@ def reconstruct(root, plan, eager=None):
     require([(s["arm"], s["index"]) for s in order] == list(ORDER)
             and len({s["start"] for s in order if s["start"]}) == 4, "Incomplete or reused engines")
     reference = None
-    values = {}
+    values, proofs = {}, []
     for s in order:
         arm, index = s["arm"], s["index"]
-        observed, values[arm, index] = inspect_engine(root, plan, arm, index, s["start"], groups)
+        observed, values[arm, index], proof = inspect_engine(root, plan, arm, index, s["start"], groups,
+                                                            record_graph=record_graph)
+        if arm == "dspark":
+            proofs.append(proof)
         if reference is None:
             reference = observed
         require(observed == reference, f"ID, finish or recovery mismatch at {arm}-{index}")
@@ -284,7 +306,7 @@ def reconstruct(root, plan, eager=None):
                               none=a[3], dspark=b[3], accepted_per_step=counts["accepted"]/counts["steps"],
                               counters=counts))
     return dict(source=plan["source"], diagnostic=True, reference=digest(reference), evidence=inventory(root),
-                pairs=pairs, eager_sha256=digest(eager) if eager else None)
+                pairs=pairs, draft_proofs=proofs, eager_sha256=digest(eager) if eager else None)
 
 
 def preceding(root, plan):
@@ -318,29 +340,34 @@ def run(root, plan, driver):
         save(out / "trial.json", cfg)
         spec = arm == "dspark"
         if spec:
-            mark(out, start, "startup")
+            draft_evidence.mark(out, start, "startup")
+            dspark_observe.arm_native(out, start)
         with driver.engine(cfg, out, index) as dispatch:
             save(out / "dispatch.json", dict(dispatch, start_id=start))
             spec_bench.verify_dispatch(out, arm)
             if spec:
-                mark(out, start, "recovery")
+                draft_evidence.mark(out, start, "recovery")
             driver.recovery(out)
+            if spec:
+                dspark_observe.wait_for_returns(out, "recovery")
             log = out / "logs/server.log"
             for phase, group in zip(phases(groups), groups, strict=True):
                 if phase == "measured-0" and plan["mode"] == "decode-graph":
                     driver.drain()
                     save(out / "offset.json", log.stat().st_size)
                 if spec:
-                    mark(out, start, phase)
+                    draft_evidence.mark(out, start, phase)
                 before = driver.snapshot(out, phase+"-before", spec)
                 first = len(rows(out / "schedule.jsonl"))
                 streams = driver.batch([plan["cases"][key] for key in group])
+                if spec:
+                    dspark_observe.wait_for_returns(out, phase, native_size=len(group))
                 last = len(rows(out / "schedule.jsonl"))
                 append(out / "batches.jsonl", dict(phase=phase, cases=group, streams=streams, schedule=[first, last]))
                 after = driver.snapshot(out, phase+"-after", spec)
                 delta(before, after, len(group), spec)
             if plan["mode"] == "decode-graph":
                 driver.drain()
-    report = reconstruct(root, plan, eager)
+    report = reconstruct(root, plan, eager, record_graph=True)
     save(root / "result.json", report)
     return verify(root)

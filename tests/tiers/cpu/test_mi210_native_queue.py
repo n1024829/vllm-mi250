@@ -1,0 +1,172 @@
+"""Offline checks for the native queue's plan, fixed controls and private exports."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import runpy
+import sys
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import pytest
+
+from cdna2.io import digest, read, save, sha
+from scripts import dspark_device as device, dspark_pair as pair
+from scripts.mi210 import native
+
+ROOT = Path(__file__).parents[3]
+FIRST = "native-r3-c1-eager"
+
+
+def fixed():
+    return {name: dict(name=name, argv=["--proof-v2"] if name in ("smoke", "eager", "graph") else [])
+            for name in device.PREREQUISITES}
+
+
+def test_native_queue_preserves_fixed_jobs_and_chains_every_native_job():
+    original = fixed()
+    before = deepcopy(original)
+    jobs = native.profile(original)
+    assert original == before and list(jobs.values())[:18] == list(before.values())
+    expected = list(before)
+    for repeats, concurrency, batches in ((3, 1, 36), (3, 2, 18), (5, 1, 60), (5, 2, 30)):
+        folder = f"native-r{repeats}-c{concurrency}"
+        for suffix, mode in (("eager", "eager"), ("graph", "decode-graph")):
+            name = folder + "-" + suffix
+            job = jobs[name]
+            assert job["name"] == name and job["needs"] == expected
+            assert job["native"] == dict(folder=folder, mode=mode, concurrency=concurrency,
+                                         repeats=repeats, measured_batches=batches)
+            assert job["profile"] == "mini-parity" and job["seconds"] > 0
+            assert job["argv"] == [
+                "bash", "scripts/rocm-python.sh", "--native-study", "-m", "scripts.dspark_device",
+                "--execute", "--inputs", "/native-inputs.json", "--controls", "/results",
+                "--repeats", str(repeats), "--concurrency", str(concurrency),
+                "--mode", mode, "--output", "/native/" + mode,
+            ]
+            expected.append(name)
+    assert list(jobs) == expected and len(jobs) == 26
+
+
+@pytest.mark.parametrize("fault", ["missing", "order", "legacy"])
+def test_native_queue_requires_whole_proof_v2(fault):
+    jobs = fixed()
+    if fault == "missing":
+        jobs.pop("reasoning")
+    elif fault == "order":
+        jobs["smoke"] = jobs.pop("smoke")
+    else:
+        jobs["eager"]["argv"] = ["--method", "dspark"]
+    with pytest.raises(ValueError, match="proof-v2"):
+        native.profile(jobs)
+
+
+def test_selection_binds_private_inputs_and_rejects_job_drift(tmp_path, monkeypatch):
+    manifest = tmp_path / "configs/dspark-workloads.json"
+    save(manifest, read(ROOT / "configs/dspark-workloads.json"))
+    cases = {row["name"]: dict(manifest_sha256=sha(manifest), held_out=row.get("held_out", False),
+                               input_ids=[i]) for i, row in enumerate(read(manifest))}
+    path = tmp_path / "inputs.private.json"
+    save(path, cases)
+    save(tmp_path / "SHA256SUMS", {})
+    monkeypatch.setattr(pair, "INPUT_SHA", sha(path))
+    monkeypatch.setattr(pair, "CASES_SHA", digest(cases))
+    r = NS(g=NS(S=tmp_path, SITE="site", PLAN_SHA="plan"), PROOF={"draft_proof": 2}, c=NS(),
+           profile=lambda **_: fixed(), install=lambda **_: fixed())
+    with patch.object(native.runpy, "run_path", return_value={"verify": lambda root: None}):
+        plan = native.selection(r, path)
+    assert plan.pop("native_plan") == digest(plan)
+    assert plan["execution_authorized"] is False and plan["native_proof"] == 3
+    assert (plan["workloads"], plan["held_out"]) == (12, 2)
+    assert "input_ids" not in json.dumps(plan) and path.name not in json.dumps(plan)
+    plan["jobs"][-1]["needs"].remove(FIRST)
+    with pytest.raises(ValueError, match="jobs changed"):
+        native.install(r, plan)
+    save(manifest, [])
+    with pytest.raises(ValueError, match="manifest"):
+        native.inputs(path, manifest)
+    save(path, {})
+    with pytest.raises(ValueError, match="locked"):
+        native.inputs(path, manifest)
+
+
+def test_fixed_controls_stable_across_native_jobs_and_sensitive_to_fixed_drift(tmp_path, monkeypatch):
+    # Isolate admission and status binding from the separately tested per-engine validators.
+    monkeypatch.setattr(device, "verify_reasoning", lambda base, detail: digest(detail))
+    monkeypatch.setattr(device, "verify_smoke", lambda *args: None)
+    monkeypatch.setattr(device.spec_bench, "verify_complete", lambda *args: None)
+    state = {name: dict(state="pass", code=0, detail={}) for name in device.PREREQUISITES}
+    for name in ("smoke", "eager", "graph"):
+        smoke = name == "smoke"
+        plan = dict(build="site", revision=device.dspark.REVISION, image=device.runtime()["stock_image"],
+                    draft_evidence_version=2, methods=["none", "dspark"], locks={"dspark": {}},
+                    smoke=smoke, blocks=1 if smoke else 5, warmups=0 if smoke else 3,
+                    input_tokens=1024, output_tokens=128)
+        save(tmp_path / name / "result.json", dict(plan=plan, gates_passed=True, greedy_parity=True,
+                                                    dspark={"accepted_per_step": 1}, evidence={}))
+    eager = tmp_path / "eager/result.json"
+    state["eager"]["report"] = sha(eager)
+
+    def controls():
+        save(tmp_path / "status.json", state)
+        return device.admission(tmp_path, "site", {}, require_v2=True)
+
+    initial = controls()
+    state[FIRST] = dict(state="pass", code=0)
+    assert controls() == initial
+    state["gpu"]["detail"] = {"count": 9}
+    assert controls()["status"] != initial["status"]
+    for row in (dict(state="blocked", code=0), dict(state="pass", code=False), dict(state="pass", code=1)):
+        state["gpu"] = row
+        with pytest.raises(ValueError, match="Blocked by gpu"):
+            controls()
+    state["gpu"] = dict(state="pass", code=0)
+    save(eager, {})
+    with pytest.raises(ValueError, match="Eager receipt changed"):
+        controls()
+
+
+@pytest.fixture
+def exporter(tmp_path):
+    plan = dict(execution_authorized=False, jobs=[])
+    save(tmp_path / "plan.json", plan)
+    save(tmp_path / "configs/dspark-workloads.json", read(ROOT / "configs/dspark-workloads.json"))
+    with patch.dict(sys.modules, gates=NS(PLAN=plan, S=tmp_path, need=pair.require)):
+        return NS(**runpy.run_path(str(ROOT / "scripts/mi210/exporter.py")))
+
+
+def test_pack_exports_only_passed_native_summaries_and_checks_hashes(tmp_path, exporter):
+    root = tmp_path / "results"
+    path = root / "native-r3-c1/eager/result.json"
+    secret = "private-label"
+    arm = dict(ttft_s=1, decode_tps=2, total_s=3, peak_hbm_bytes=4, throughput_tps=5, prompt=secret)
+    row = dict(mode="eager", engine=0, concurrency=1, lengths=[2], frames=[{"finish": "stop", "text": secret}],
+               held_out=[False], inputs=[3], generated=2, accepted_per_step=1, counters={"steps": 1},
+               none=arm, dspark=arm, output_token_ids=[71, 72])
+    report = dict(source="synthetic", diagnostic=True, reference=digest("answers"), eager_sha256=None,
+                  draft_proofs=[], evidence={secret: [71]}, pairs=[dict(row, workload=w) for w in ("lake", secret)])
+    save(path, report)
+    save(path.parent / "none-0/requests.jsonl", {"prompt": secret})
+    save(root / "native-r3-c1/decode-graph/result.json", {"partial": secret})
+    save(root / "status.json", {FIRST: dict(state="pass", code=0, detail=dict(report_sha256=sha(path))),
+                                "native-r3-c1-graph": dict(state="failed", code=1)})
+    archive = tmp_path / "export.zip"
+    assert exporter.pack(root, archive) == exporter.verify(archive)
+    with ZipFile(archive) as z:
+        key = FIRST + "/result.json"
+        assert set(z.namelist()) == {key, "SHA256SUMS.json", "index.json", "plan.json", "status.json"}
+        assert json.loads(z.read("index.json"))["raw"][key] == sha(path)
+        payload = z.read(key)
+        assert secret.encode() not in payload and b"token_ids" not in payload and b"evidence" not in payload
+        assert json.loads(payload)["pairs"][0]["workload"] == "lake"
+    save(path, dict(report, reference=digest("changed")))
+    with pytest.raises(ValueError, match="changed native report"):
+        exporter.pack(root, tmp_path / "tamper.zip")
+    assert not (tmp_path / "tamper.zip").exists()
+
+
+def test_native_export_rejects_missing_passed_report(tmp_path, exporter):
+    save(tmp_path / "status.json", {FIRST: dict(state="pass", code=0)})
+    with pytest.raises(ValueError, match="missing or invalid native report"):
+        list(exporter.native_reports(tmp_path))

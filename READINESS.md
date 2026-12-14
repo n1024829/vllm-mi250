@@ -57,7 +57,7 @@ The DFlash2 regression compiled `_dflash2_grouped_conv_kernel`, `_dflash2_score_
 
 ### DSpark artifacts
 
-The following historical Windows builds predate [local vendoring](vendor/NOTICE.txt). Both used the seven locked AMD diffs at `1977034556e71d16fbaa3d9d849c908f9ac7f185`, two expert warps, `lut-32x128+lut-32x64`, [the MI210 linear plan](scripts/mini-mi210-linear.json) and three decode waves. The manifests and wheels matched byte for byte. All 90 members matched the two installed trees. Transfer one complete build directory including the wheel, manifest and site.
+These historical Windows builds both used the seven locked AMD diffs at `1977034556e71d16fbaa3d9d849c908f9ac7f185`, two expert warps, `lut-32x128+lut-32x64`, [the MI210 linear plan](scripts/mini-mi210-linear.json) and three decode waves. The manifests and wheels matched byte for byte. All 90 members matched the two installed trees. Transfer one complete build directory including the wheel, manifest and site.
 
 | Artifact | Bytes | SHA-256 or site fingerprint |
 |---|---:|---|
@@ -203,7 +203,7 @@ Use the [runtime lock](cdna2/data/runtime.lock.json). The stock ROCm 10.1 image 
 
 ### Local build and upgrade checks
 
-Use a clean checkout or unpacked source distribution with the [local AMD modules](vendor/cdna2_inkling). For an offline build, use uv with cached build dependencies or pip with setuptools and wheel installed. Omit `--offline` to allow fetching Python build tools. The separate compatibility check uses an extracted v0.35.0 tree containing `vllm/`. Use the upstream archive or an LF checkout.
+Use a clean checkout or unpacked source distribution containing the [local plugin](plugin/cdna2_inkling) and its [Mini parity profile](plugin/profiles/mini_parity). For an offline build, use uv with cached build dependencies or pip with setuptools and wheel installed. Omit `--offline` to fetch missing Python build tools. The separate compatibility check uses an extracted v0.35.0 tree containing `vllm/`. Use the upstream archive or an LF checkout.
 
 ~~~sh
 python -m cdna2.stage --offline --output staging/rebuild-one
@@ -220,7 +220,7 @@ Compare `wheel_sha256` and `site_hash` in both build manifests. Keep the wheel, 
 | Model and score diagnostic, four warps, Windows, `staging/mi210-followup6/` | `aecd43a225e81b7c4517c7147e1bd46cf152eae484ae3ba6b3ce0fe53d9775f0` |
 | Experimental Mini launch, two warps, Windows, `staging/mi210-followup8/` | `21d10b9475fb4d2303ec6749df64bf5f208d305340fa099d92457f3cc7b0e0b7` |
 
-Copy the complete verified build directory for the rental. Set `plugin_directory` to its absolute `site` path on that host. The manifest binds the site and wheel to the current runtime lock. The earlier 21-file backend included the vision helper in `ops/dspark.py`. Rebuild from the [22 vendored modules](vendor/cdna2_inkling) for DSpark support. The current runtime lock rejects older manifests.
+Copy the complete verified build directory for the rental. Set `plugin_directory` to its absolute `site` path on that host. The manifest binds the site and wheel to the current runtime lock. The earlier 21-file backend included the vision helper in `ops/dspark.py`. Rebuild with the [current assembler](cdna2/stage.py) for DSpark support. The current runtime lock rejects older manifests.
 
 From the extracted project on the rental, with the stock image and Mini snapshot already staged, check both the parser and the plugin on the allocated device. Supply the actual snapshot and rebuilt plugin paths.
 

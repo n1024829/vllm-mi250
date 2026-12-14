@@ -4,6 +4,14 @@
 
 ## What to supply
 
+The 14 December desktop recheck still found no reviewed bundle at the runbook paths. For the four prompts in the current template, the producer should supply **19 teacher rows** in case order. The first two prompts need three rows each, followed by six and seven for the held-out prompts. Each row contains 200,058 finite logits, giving 3,801,102 teacher values. The separate greedy trace starts after the full prompt. Its row count is the sum of the authenticated continuation lengths, which remain unknown. Recalculate these counts if the input set changes.
+
+The template's row counts can be checked offline before transferring any full-width files.
+
+```sh
+python -c 'from cdna2.io import read; d=read("configs/oracle.example.json"); n=[len(c["token_ids"])-1 for c in d["cases"]]; print(n, sum(n), sum(n)*d["review"]["vocab"])'
+```
+
 1. Provide the exact producer source file or immutable source archive. Authenticate it against publisher semantics and the pinned Mini checkpoint, tokenizer and three loop passes. Supply its SHA-256 in both the metadata and the producer review field.
 2. Provide separately reviewed calibration material and its SHA-256. Compare actual stage shapes for both activation inputs, NVFP4 four-versus-six MAE and scale direction, MXFP8 rounding, routing and weight application, loop visits, accumulation and BF16 boundaries, FP32 output head and softcap. Include external fixtures, stage error envelopes, top-candidate margins and held-out checks. A matching file digest alone leaves all of these open.
 3. Supply private metadata with the original and held-out inputs, exact continuations, ordered greedy hash and genuine reviewer declarations. Supply one ordered teacher logit row per target with the full preceding prefix and 200,058 finite values. Supply the oracle-built score file and its independently recorded SHA-256.

@@ -6,7 +6,7 @@ Work autonomously in the local `vllm-mi250` repository while a separate MI210 ca
 
 - Stay offline and CPU-only. Leave the VM, provider, GPU, queues, watchdogs, campaign archives, ledgers and existing evidence untouched. Do not wait for the VM, connect to it, launch hardware jobs, fetch weights, push, publish or merge.
 - Inspect Git status and worktrees. Use a dedicated worktree on a fresh `codex/dspark-desktop` branch from the current commit, or resume the worktree for this task. Record the base SHA. Preserve concurrent edits. Read the original checkout's latest `TASKS.md`, `prompts/mi210-diagnostics.md`, `scripts/mi210/long_cache.py`, `cdna2/serve.py` and local evidence where available. Identify relevant uncommitted differences separately and keep the implementation compatible with the committed base.
-- Reuse the original checkout's staged inputs and Python environments read-only. Run the new code from your worktree and verify import paths. Use fresh output directories under its ignored `runs/`. Keep logs, checkpoint paths and raw token traces local. Preserve the runtime pins, vendored source, serving defaults, ordinary Mini gates and existing DSpark comparison.
+- Reuse the original checkout's staged inputs and Python environments read-only. Run the new code from your worktree and verify import paths. Use fresh output directories under its ignored `runs/`. Keep logs, checkpoint paths and raw token traces local. Preserve the runtime pins, plugin sources, serving defaults, ordinary Mini gates and existing DSpark comparison.
 
 ## 1. Start a bounded acceptance study early
 
@@ -18,7 +18,7 @@ Compare the emulated draft with the independent draft calculation. Verify commit
 
 ## 2. Investigate prefix caching
 
-Trace the local restrictions in `cdna2/speculation.py`, `cdna2/dspark.py` and the launcher through the pinned vLLM 0.35.0 scheduler, hybrid cache managers, shared DFlash/DSpark input preparation and vendored draft KV writes. Identify which restrictions are project policy, upstream limitations or unresolved correctness risks. Cite files and functions.
+Trace the local restrictions in `cdna2/speculation.py`, `cdna2/dspark.py` and the launcher through the pinned vLLM 0.35.0 scheduler, hybrid cache managers, shared DFlash/DSpark input preparation and staged draft KV writes. Identify which restrictions are project policy, upstream limitations or unresolved correctness risks. Cite files and functions.
 
 Check the ordinary Mini result for a 262,144-token history with retention interval 16,384. Establish what must be retained or recomputed for all three target passes and the draft's local and full layers when a prefix is reused. Cover aligned and unaligned branch points, distinct suffixes, partial hits, eviction, reset, chunk boundaries, rejected slots and mixed requests. Build CPU tests with identifiable synthetic rows to detect omissions, stale values and cross-request contamination. Document where a simulation cannot verify live behaviour.
 

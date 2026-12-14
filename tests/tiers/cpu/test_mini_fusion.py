@@ -11,15 +11,6 @@ from cdna2.io import read
 from cdna2.models import ROOT
 
 
-@pytest.fixture(scope="module")
-def parity(tmp_path_factory):
-    backend = tmp_path_factory.mktemp("base")
-    stage.assemble(backend, 2, "lut-32x128+lut-32x64",
-                   read(ROOT / "scripts/mini-mi210-linear.json"), 3)
-    stage.apply_mini_parity(backend)
-    return stage.check_tree(backend, "mini-parity")
-
-
 def test_only_locked_sources(parity, tmp_path):
     for variant in fusion.VARIANTS:
         sources = fusion.adapt(parity, variant)

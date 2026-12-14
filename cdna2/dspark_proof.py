@@ -35,10 +35,10 @@ def _int(x, lo, hi):
     return type(x) is int and lo <= x <= hi
 
 
-def _worker(call, worker, seq, start_id, mode):
+def _worker(call, worker, seq, start_id, mode, *, max_live_reqs=2):
     phase, slots = call["phase"], worker["slots"]
     n = len(slots)
-    _need(1 <= n <= (16 if phase == "startup" else 2), f"batch size at {seq}")
+    _need(1 <= n <= (16 if phase == "startup" else max_live_reqs), f"batch size at {seq}")
     _need(len({s["owner_sha256"] for s in slots}) == len({s["slot"] for s in slots}) == n,
           f"duplicate slot or owner at {seq}")
     for s in slots:
@@ -98,7 +98,7 @@ class _Owner:
     # seq -> number of speculative and sampled placeholders for this owner.
     holds: dict = field(default_factory=dict)
 
-    def issue(self, seq, s, w, phase, k):
+    def issue(self, seq, s, w, phase, k, *, concurrent=False):
         _need(not self.finished and self.phase == phase and self.slot == w["slot"],
               f"stale owner or slot at {seq}")
         size, incoming = w["width"], w["incoming"]
@@ -107,7 +107,7 @@ class _Owner:
         prefill = remaining > 0
         if prefill:
             _need(size <= remaining and incoming == 0, f"invalid prefill at {seq}")
-            if self.group == 1 or phase != "recovery":
+            if self.group == 1 or (phase != "recovery" and not concurrent):
                 _need(size == min(remaining, 512), f"changed serial chunk at {seq}")
         else:
             _need(size == 8 and incoming == self.previous_k == 7,
@@ -130,7 +130,13 @@ class _Owner:
         self.previous_k = k
         return prefill, unused
 
-    def complete(self, seq, s, w, has_incoming):
+    def complete(self, seq, s, w, has_incoming, *, stop_at=None):
+        # The fixed comparison ignores EOS and always terminates at its cap.
+        # Native replay can supply the first EOS position from the client
+        # stream. It affects output trimming only, never pre-step eligibility.
+        limit = self.cap if stop_at is None else stop_at
+        reason = "length" if stop_at is None else "stop"
+        _need(_int(limit, 1, self.cap), f"invalid stream boundary at {seq}")
         capacity = self.holds.pop(seq, 0)
         _match(s, f"owner, order or retirement at {seq}", owner_sha256=w["owner_sha256"],
                retired=self.finished)
@@ -147,20 +153,20 @@ class _Owner:
             _match(s, f"unexpected prefill drafts at {seq}", proposed=None, verified=None)
         if self.finished:
             # This work was already in flight when a previous return reached
-            # the cap. Its callback was required. It earns no counter credit.
-            _need(w["incoming"] == 7 and self.output == self.cap, f"unexplained late return at {seq}")
+            # the end. Its callback was required. It earns no counter credit.
+            _need(w["incoming"] == 7 and self.output == limit, f"unexplained late return at {seq}")
             if any(key in s for key in ("computed", "output_tokens", "finish")):
                 _match(s, f"late output at {seq}", computed=self.computed,
-                       output_tokens=self.output, finish="length")
+                       output_tokens=self.output, finish=reason)
             return None
-        emitted = min(sampled, self.cap - self.output)
+        emitted = min(sampled, limit - self.output)
         self.output += emitted
         # Rejection rolls back target positions. Trimming a successful
-        # verification at the length cap rolls back any further sampled IDs.
+        # verification at the length cap or EOS rolls back further sampled IDs.
         self.computed -= capacity - emitted
-        self.finished = self.output == self.cap
+        self.finished = self.output == limit
         _match(s, f"rollback or finish at {seq}", computed=self.computed, output_tokens=self.output,
-               finish="length" if self.finished else None)
+               finish=reason if self.finished else None)
         return sampled - 1 if w["incoming"] else None
 
 
@@ -169,7 +175,7 @@ RECOVERY = [(65, 16, 0), (1025, 16, 1), (65, 16, 2), (1025, 16, 2),
             (1025, 16, 3), (65, 16, 3), (65, 16, 4), (72, 9, 5)]
 
 
-def _issue(seq, event, worker, call, owners, expected):
+def _issue(seq, event, worker, call, owners, expected, *, concurrent=False):
     phase, scheduled, k = event["phase"], event["slots"], worker["requested_steps"]
     _match(event, f"invalid scheduling at {seq}", preempted=False, configured_steps=7, skip_drafts=k == 0)
     # Admission follows scheduler order, independently of vLLM's stable
@@ -190,7 +196,7 @@ def _issue(seq, event, worker, call, owners, expected):
     prefill, unused, eligible = [], [], True
     for s, w in zip(ordered, worker["slots"], strict=True):
         _need(s["owner_sha256"] == w["owner_sha256"], f"scheduler/worker order at {seq}")
-        flag, drop = owners[s["owner_sha256"]].issue(seq, s, w, phase, k)
+        flag, drop = owners[s["owner_sha256"]].issue(seq, s, w, phase, k, concurrent=concurrent)
         prefill.append(flag)
         unused.append(drop)
         eligible &= not flag or (w["width"] == 1 and w["computed"] > 0)
@@ -199,8 +205,9 @@ def _issue(seq, event, worker, call, owners, expected):
            has_prefill=any(prefill), decode_graph_eligible=eligible)
 
 
-def _counters(data, accepted, blocks, steps):
-    _need(len(accepted) == steps and sum(accepted) > 0, "missing measured verification or acceptance")
+def _counters(data, accepted, blocks, steps, *, allow_zero=False):
+    _need(len(accepted) == steps > 0 and (allow_zero or sum(accepted) > 0),
+          "missing measured verification or acceptance")
     _match(data, "counter or per-position mismatch", steps=steps, proposed=7*steps, verified=7*steps,
            accepted=sum(accepted), prefill_count=blocks, decode_count=blocks,
            **{f"pos{i}": sum(x > i for x in accepted) for i in range(7)})

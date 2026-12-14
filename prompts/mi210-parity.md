@@ -10,7 +10,7 @@ The primary question is whether matching target attention arithmetic removes the
 
 ## Prepare offline
 
-The tested pair uses vLLM 0.35.0 and ROCm 10.1, TP1, BF16 KV, the pinned Mini release, and the measured expert, projection and linear choices. Only the target attention source differs between the backend directories. Use the supplied verified pair, or use fresh empty outputs to rebuild from the clean base plus the exact scoped preflight patch with Git, Python and cached build tools. The Mini architecture selection excludes the separate Small and Ergo grouped-expert file. Older handoffs can include those tests.
+The tested pair uses vLLM 0.35.0 and ROCm 10.1, TP1, BF16 KV, the pinned Mini release, and the measured expert, projection and linear choices. Only the target attention source differs between the backend directories. Use the supplied verified pair, or use fresh empty outputs to rebuild from the [local plugin](../plugin/cdna2_inkling) and [Mini parity profile](../plugin/profiles/mini_parity/ops/attention.py) with Python and cached build tools. The Mini architecture selection excludes the separate Small and Ergo grouped-expert file. Older handoffs can include those tests.
 
 ```bash
 export PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1
@@ -53,6 +53,8 @@ Export redacted receipts, hashes, counts, differences, failure classifications, 
 
 
 ## Bounded guest runner
+
+For the [12-workload DSpark follow-up](dspark-handoff.md#offline-queue-preparation), use the 26-job native profile. Its extra limits and service entry points are listed in that handoff. The base plan below still contains 17 jobs.
 
 Use the verified extraction as read-only source and set `PYTHONPATH=.` and `PYTHONDONTWRITEBYTECODE=1` there. The Linux guest helpers require an external private run directory named `mini-` followed by 16 lowercase hex digits. Use the reviewed absolute paths and Linux epoch seconds in UTC. Never copy old authorisation files. The helpers cannot verify provider state themselves.
 

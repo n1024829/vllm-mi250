@@ -92,7 +92,7 @@ def checked_config(config, simulated=False):
 
 def code_hash(root=ROOT):
     files = list((root / "cdna2").rglob("*.py")) + list((root / "cdna2/data").glob("*.json"))
-    files.extend((root / "cdna2/data").glob("*.patch"))
+    files.extend((root / "plugin").rglob("*.py"))
     return digest({path.relative_to(root).as_posix(): sha(path) for path in files})
 
 

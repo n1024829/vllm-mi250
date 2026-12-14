@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -23,6 +24,7 @@ choice-none-check.json choice-auto.json choice-none.json choice-required.json ch
 )
 XML = {j["name"] + ".xml" for j in PLAN["jobs"] if "pytest" in j["argv"]}
 JOBS = {j["name"] for j in PLAN["jobs"]}
+NATIVE = {f"native-r{r}-c{n}-{kind}" for r in (3, 5) for n in (1, 2) for kind in ("eager", "graph")}
 # Positive field selection. Unknown keys can themselves be private or contain prompts.
 FIELDS = (
     set(
@@ -42,12 +44,14 @@ mean_prefill_s mean_decode_s peak_hbm_bytes counters acceptance accepted_per_ste
 warmups blocks smoke input_tokens output_tokens tpot_s ttft_s first_event_tokens token_events block concurrency
 status done modes phase by_phase lifetime_modes measured_serial calls_sha256 execution scheduled is_prefilling
 version measured_terminal proof_sha256 worker_sha256 schedule_sha256 legacy_refusals retired_slots
+native_plan repeats measured_batches report_sha256 answers_sha256
 context terminal retired/context retired/eager retired/decode-graph
 has_prefill decode_graph_eligible seq num_reqs width query_width draft_tokens padded matched
 visible calls paired_ratio scores deviation elapsed
 receipt_failure graph_replay_verified failures skipped errors tests vllm""".split()
     )
     | JOBS
+    | NATIVE
     | {"none", "dspark", "decode", "teacher"}
 )
 
@@ -86,9 +90,45 @@ def scrub(v):
     return v
 
 
+def native_summary(report):
+    """Keep native measurements identifiable without exporting the private inventory."""
+    source = report["source"]
+    if source not in ("device", "synthetic") or report["diagnostic"] is not True:
+        raise ValueError("Unknown native evidence origin")
+    # Case names come from the public manifest. Leave unrecognized labels
+    # hashed and never forward the request bodies, token IDs or event data.
+    known = {item["name"] for item in read(S / "configs/dspark-workloads.json")}
+    pairs = []
+    for row in report["pairs"]:
+        name = row["workload"]
+        item = {key: scrub(row[key]) for key in ("mode", "engine", "concurrency", "lengths", "frames",
+                "held_out", "inputs", "generated", "accepted_per_step", "counters")}
+        item["workload"] = name if set(name.split("+")) <= known else hashed(encode(name))
+        for arm in ("none", "dspark"):
+            item[arm] = {key: scrub(row[arm][key]) for key in
+                         ("ttft_s", "decode_tps", "total_s", "peak_hbm_bytes", "throughput_tps")}
+        pairs.append(item)
+    proofs = []
+    for proof in report["draft_proofs"]:
+        item = {key: scrub(proof[key]) for key in
+                ("version", "mode", "requests", "retired_slots", "measured_steps", "proof_sha256")}
+        item["by_phase"] = {phase: {key: scrub(v) for key, v in counts.items() if key in (
+            "serial", "batched", "prefill", "mixed", "context_only", "terminal", "retired_calls",
+            "retired_slots", "max_live_batch", "verified_steps", "accepted")}
+            for phase, counts in proof["by_phase"].items()
+            if re.fullmatch(r"recovery|warmup-[1-3]|measured-(?:[0-9]|[1-5][0-9])", phase)}
+        proofs.append(item)
+    return dict(source=source, diagnostic=True, pairs=pairs, draft_proofs=proofs,
+                reference=scrub(report["reference"]), eager_sha256=scrub(report["eager_sha256"]))
+
+
 def summarize(f):
     if f.name in (dspark_observe.SCHEDULE, dspark_observe.WORKER):
-        return b"".join(encode(dspark_observe.summary(json.loads(b))) for b in f.open("rb") if b.strip())
+        marker = f.parent / dspark_observe.MARKER
+        native = marker.is_file() and read(marker)["version"] == 3
+        with f.open("rb") as stream:
+            return b"".join(encode(dspark_observe.summary(json.loads(b), native=native))
+                            for b in stream if b.strip())
     if f.name in XML:
         return encode(
             [
@@ -115,7 +155,40 @@ def summarize(f):
                 )
             )
         )
-    return encode(scrub(read(f)))
+    data = read(f)
+    if f.name == "result.json" and isinstance(data, dict) and "draft_proofs" in data:
+        return encode(native_summary(data))
+    return encode(scrub(data))
+
+
+def native_reports(src):
+    # The supervisor has already reconstructed these reports from private
+    # receipts. Do not traverse native engine directories or export partials.
+    status = src / "status.json"
+    if not status.is_file() or status.is_symlink():
+        return
+    for name, record in read(status).items():
+        if name not in NATIVE or record.get("state") != "pass":
+            continue
+        folder, kind = name.rsplit("-", 1)
+        mode = "eager" if kind == "eager" else "decode-graph"
+        path = src / folder / mode / "result.json"
+        need(record["code"] == 0 and path.is_file()
+             and not any(p.is_symlink() for p in (path, path.parent, path.parent.parent))
+             and path.stat().st_size <= 32 * 2**20, "missing or invalid native report")
+        payload = path.read_bytes()
+        checksum = hashed(payload)
+        need(checksum == record["detail"]["report_sha256"], "changed native report")
+        yield name + "/result.json", checksum, encode(native_summary(json.loads(payload)))
+
+
+def ordinary_files(src):
+    for path, folders, files in os.walk(src):
+        if Path(path) == src:
+            folders[:] = [folder for folder in folders if not folder.startswith("native-")]
+        for name in files:
+            if name in FILES or name in XML:
+                yield Path(path) / name
 
 
 def pack(src, dest):
@@ -125,12 +198,15 @@ def pack(src, dest):
     raw = {}
     directories = {}
     size = 0
-    for p in sorted(src.rglob("*")):
+    for name, checksum, payload in native_reports(src):
+        files[name] = payload
+        raw[name] = checksum
+        size += len(payload)
+    for p in sorted(ordinary_files(src)):
         if (
             not p.is_file()
             or p.is_symlink()
             or not p.resolve().is_relative_to(src.resolve())
-            or p.name not in FILES | XML
         ):
             continue
         parts = p.relative_to(src).parts[:-1]
@@ -187,7 +263,8 @@ def verify(dest):
             need(
                 n.split("/")[-1] in allowed
                 and all(
-                    t in JOBS or re.fullmatch("(?:server-[0-9]+|(?:dspark|none)-[01])", t)
+                    t in JOBS or (t in NATIVE and n == t + "/result.json")
+                    or re.fullmatch("(?:server-[0-9]+|(?:dspark|none)-[01])", t)
                     for t in n.split("/")[:-1]
                 ),
                 "unexpected report",

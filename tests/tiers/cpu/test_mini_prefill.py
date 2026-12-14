@@ -20,14 +20,6 @@ def tools(monkeypatch):
     return NS(bench=prefill_bench, stage=prefill_stage)
 
 
-@pytest.fixture(scope="module")
-def parity(tmp_path_factory):
-    base = tmp_path_factory.mktemp("prefill")
-    stage.assemble(base, 2, "lut-32x128+lut-32x64", read(ROOT / "scripts/mini-mi210-linear.json"), 3)
-    stage.apply_mini_parity(base)
-    return stage.check_tree(base, "mini-parity")
-
-
 def test_control(parity, tools, tmp_path):
     changes = tools.stage.adapt(parity)
     assert set(changes) == {"ops/cdna2.py", "moe.py"}
@@ -59,8 +51,19 @@ def dispatch(sources, tokens, nv, case, pass_index):
     md = NS(max_query_len=1 if case == "batched" else tokens - int(case == "mixed"),
             num_actual_tokens=tokens - int(case == "padded"), query_start_loc=Tensor((requests+1,)),
             seq_lens=Tensor((requests,)))
-    ctx = NS(attn_metadata={"conv": NS(), "attention": md}, is_padding=Tensor((tokens,)),
+    conv = NS(query_start=Tensor((tokens,)), seq_idx=Tensor((tokens,)))
+    ctx = NS(attn_metadata={"conv": conv, "attention": md}, is_padding=Tensor((tokens,)),
              cudagraph_runtime_mode=NS(name="FULL" if case == "graph" else "NONE"))
+    if case in ("padded-first", "padded-last", "agreement", "incomplete"):
+        other = NS(**vars(md))
+        if case.startswith("padded-"):
+            other.num_actual_tokens = other.max_query_len = tokens - 1
+        elif case == "incomplete":
+            del other.query_start_loc
+        left, right = (other, md) if case == "padded-first" else (md, other)
+        ctx.attn_metadata = {"attention": left, "conv": conv, "other": right}
+    if case == "conv-only":
+        del ctx.attn_metadata["attention"]
     if case == "microbatch":
         ctx.attn_metadata = [ctx.attn_metadata]
     if case == "unsupported":
@@ -122,7 +125,9 @@ def test_guard_and_all_passes(parity, tools, nv):
         assert dispatch(changed, n, nv, "solo", 0) == (pair if 256 <= n <= 512 else control)
     for idx in range(3):
         assert dispatch(changed, 512, nv, "solo", idx) == pair
-        for case in ("batched", "mixed", "padded", "microbatch", "missing", "graph", "unsupported", "speculative"):
+        assert dispatch(changed, 512, nv, "agreement", idx) == pair
+        for case in ("batched", "mixed", "padded", "microbatch", "missing", "graph", "unsupported", "speculative",
+                     "padded-first", "padded-last", "incomplete", "conv-only"):
             assert dispatch(changed, 512, nv, case, idx) == control
 
 

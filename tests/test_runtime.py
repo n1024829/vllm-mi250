@@ -7,9 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-from cdna2 import campaign, plugin, stage
+from cdna2 import backend, campaign, plugin, stage
 from cdna2.cache import get_kv_cache_config
-from cdna2.io import save, save_rows, sha
+from cdna2.io import read, save, save_rows, sha
 from cdna2.plan import make_queue
 from cdna2.precision import expert_formats
 from cdna2.report import compare
@@ -109,35 +109,45 @@ class PluginTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 get_kv_cache_config(layer, config)
 
-    def test_vendored_backend_requires_no_network_git_or_patch_cache(self):
+    def test_assemble_plugin_without_git_or_network(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch("urllib.request.urlopen", side_effect=AssertionError("network")), \
                 patch("subprocess.run", side_effect=AssertionError("external command")):
-            dest = Path(tmp) / "cdna2_inkling"
-            stage.assemble(dest)
-            sources = stage.check_tree(dest, "stock")
-            self.assertEqual(len(sources), 22)
-            for name in sources:
-                self.assertEqual(sha(dest / name), sha(stage.BACKEND / name))
-            self.assertNotIn("quant_config.py", sources)
-            self.assertIn("from cdna2.quant import", sources["model.py"])
-            self.assertIn("def _round_bf16(", sources["ops/dspark.py"])
-            self.assertIn("class Inkling2DSparkModel", sources["dspark.py"])
+            root = Path(tmp)
+            stage.assemble(root / "stock")
+            self.assertEqual(stage.check_tree(root / "stock", "stock"), backend.stock_sources())
+            tuned = (2, "lut-32x128+lut-32x64", read(stage.ROOT / "scripts/mini-mi210-linear.json"), 3)
+            stage.assemble(root / "measured", *tuned)
+            stage.assemble(root / "mini-parity", *tuned, mini_parity=True)
+            base = stage.check_tree(root / "measured", "measured")
+            parity = stage.check_tree(root / "mini-parity", "mini-parity")
+            self.assertEqual([k for k in base if base[k] != parity[k]], ["ops/attention.py"])
+
+    def test_reject_changed_parity_source_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            variant = root / "variant"
+            shutil.copytree(backend.MINI_PARITY, variant)
+            (variant / "ops/attention.py").write_text("# changed")
+            with patch.object(backend, "MINI_PARITY", variant), self.assertRaisesRegex(ValueError, "source drift"):
+                stage.assemble(root / "site", 2, "lut-32x128+lut-32x64",
+                               read(stage.ROOT / "scripts/mini-mi210-linear.json"), 3, mini_parity=True)
+            self.assertFalse((root / "site").exists())
 
     def test_reject_backend_drift_before_writing_any_modules(self):
         for change in ("modified", "missing", "extra"):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp) / "sources"
-                shutil.copytree(stage.BACKEND, root)
+                shutil.copytree(backend.STOCK, root)
                 module = root / "ops/vision.py"
                 if change == "modified":
                     module.write_text("# modified")
                 elif change == "missing":
                     module.unlink()
                 else:
-                    (root / "unexpected.py").write_text("pass")
-                dest = Path(tmp) / "site"
-                with patch.object(stage, "BACKEND", root), self.assertRaisesRegex(ValueError, "source drift"):
+                    (root / "extra.py").write_text("pass")
+                dest = Path(tmp) / "cdna2_inkling"
+                with patch.object(backend, "STOCK", root), self.assertRaisesRegex(ValueError, "stock backend source drift"):
                     stage.assemble(dest, mini_expert_warps=2)
                 self.assertFalse(dest.exists())
 

@@ -1,8 +1,34 @@
 # Mini DSpark on the desktop
 
-**The short CPU sample shows acceptance inside reasoning frames. It cannot establish a conversational speedup or preservation of cached history.** All ten native prompts reached the two-step limit before visible text or a tool invocation. No model EOS, length exclusion or execution error occurred. No tool ran. Public speculation, caching defaults, vendored code, pins and the fixed benchmark remain unchanged.
+## Native workload rehearsal
+
+**14 December 2026.** The [fixed MI210 test](README.md#mi210-results) matched all ordinary and speculative output IDs. The [12-workload study](configs/dspark-workloads.json) now has a separate [version 3 verifier](scripts/dspark_native_proof.py). Only its CPU rehearsal has run. The inputs were the locked native token sequences, including two held-out requests. A scripted scheduler and draft worker produced the output tokens, callbacks and timings. No native-workload speed or acceptance estimate follows from this rehearsal.
+
+| Concurrent requests | Modes rehearsed | Measured batches per start, three repeats | Five repeats |
+|---:|---|---:|---:|
+| 1 | Eager and decode graph | 36 | 60 |
+| 2 | Eager and decode graph | 18 | 30 |
+| 4 | Eager | 9 | 15 |
+| 16 | Eager | 3 | 5 |
+
+Each mode ran two starts per method in reversed order, with three additional single-request warmups excluding held-out inputs. At 16 requests, four prompts repeat with distinct request owners. The screen rejected all 16 injected faults. The five-repeat serial graph export retained 120 pairs and two verified draft summaries without private token arrays or per-step output digests.
+
+The [recorder](cdna2/dspark_observe.py) waits for scheduler and worker returns after each cohort, outside stream timing. The verifier binds admissions to prompt hashes, checks emitted token slices against the client streams, and follows rollback, terminal steps and late returns. A speculative step can accept more tokens than the response commits at EOS or the cap. The counters count pre-trim acceptance. Retired slots receive no acceptance credit. Every measured cohort needs live verification at its requested width, even when no proposals are accepted. The [fixed verifier](cdna2/dspark_proof.py) keeps its own forced-length and positive-acceptance requirements.
+
+To repeat offline, point `INPUTS` at the private rendered file with the [pinned digest](scripts/dspark_pair.py) and use fresh ignored output directories. The dry plan does not read device state.
+
+```bash
+python -m scripts.dspark_device --mode decode-graph --concurrency 2 --repeats 3
+python -m scripts.dspark_fake runs/native-screen --inputs "$INPUTS" --repeats 3
+python -m scripts.dspark_fake runs/native-confirm --inputs "$INPUTS" --repeats 5
+python -m pytest --tier cpu -q tests/tiers/cpu/test_dspark_native_proof.py tests/tiers/cpu/test_dspark_native_study.py
+```
+
+Replay on the originating platform so absolute model and MTP paths retain their meaning. Keep the raw study private. The [handoff](prompts/dspark-handoff.md) describes admission, supported graph sizes and the separate cache probe.
 
 ## Real-weight CPU observations
+
+The earlier two-step study used the ten non-held-out inputs. All ten stopped inside reasoning before visible text, a tool call or EOS. Its acceptance counts describe real CPU model forwards. The 12-input synthetic rehearsal above tests the recording and verification code separately.
 
 Twenty steps proposed 140 tokens. **83 were accepted (59.29%, 4.15 per step).** One step accepted zero and five accepted all seven. Unconditional acceptance at proposal positions 1–7 was 95%, 75%, 70%, 70%, 45%, 35% and 25%. The staged AMD model with CPU primitives and the independent draft calculation agreed on all proposed IDs. They differed numerically, with up to 1.0 absolute difference at a sampled hidden element.
 
@@ -35,9 +61,7 @@ The lake pilot reproduced exactly and is counted once. The old raw-text controls
 
 ## Device decision
 
-**Keep DSpark off.** The original checkout's latest ordinary results still fail the unchanged limits. The JSON frame remained open at 256 tokens. The no-tool response had no visible answer at 128. Longer diagnostic requests finished at 258 and 173 respectively. The smallest next device check is to reproduce the two original requests with their controls on the selected ordinary Mini build. Require all five reasoning controls and all existing prerequisites before the unchanged cache-off smoke.
-
-A [desktop scheduler witness](scripts/dspark_skip.py) also found a likely evidence blocker. The original classifier refuses a null execution mode even on a legitimate scheduled zero-proposal call. Retain the failure if reproduced. The follow-up harness records explicit K only under its own marker and never counts those calls as successful proposals.
+Keep ordinary decoding as the default. With the optional 64-token reserve, all five original controls and both model suites passed. The 14 December fixed comparison resolved the earlier observer refusal using explicit K=0 storage evidence and matching asynchronous returns. The new workload study needs fresh [version 2 admission](prompts/dspark-handoff.md#admission-and-order) before any version 3 device runs. The [desktop scheduler witness](scripts/dspark_skip.py) remains useful for the original failure.
 
 The measured ordinary 256K run reused 262,144 tokens with periodic retention of 16,384, missed the first branch at the default interval, and reused 262,592 on exact repeat with periodic retention. The first parity retention run failed. The [bounded prefill repeat](prompts/mi210-diagnostics.md#bounded-prefill) subsequently retrieved all four codes on both builds. All 18 generated sequences differed across builds. The [cache analysis](prompts/dspark-cache-notes.md) traces every pass and draft owner and separates simulated hit lengths from actual device evidence. The [GPU handoff](prompts/dspark-handoff.md) gives admission checks, private job arguments, failure conditions and graph limits. No server, VM or GPU was used here.
 
@@ -52,6 +76,8 @@ For output length L, the constant-rate estimate uses TTFT + (L − 1) / decode r
 With ordinary cost C and combined draft plus verification cost D, a full step yields 1 + a tokens on average. The continuous break-even requirement is max(0, D/C − 1) accepted proposals per step. Over seven is impossible and exactly seven only ties at perfect acceptance. The finite estimate charges ceil((L − 1)/(1 + a)) whole blocks and includes TTFT. The finite threshold assumes a uniform integer number of accepts and counts how many full steps fit in the ordinary latency budget. A variable acceptance distribution can change the tail. Where available, the measured serial estimate divides post-first wall time by verified steps and includes scheduling, transport and the final partial block. It is descriptive, with no independent kernel timing. Missing values remain null.
 
 ## Offline verification and reproduction
+
+The following counts, site hashes and commands describe the original desktop study. See the [current checkout and package checks](TASKS.md#desktop-work-completed) for the 14 December integration.
 
 * **383 CPU tests and three subtests passed.** The targeted rerun passed 85 tests drawn from that suite. All **66 draft CPU tests** passed. The staged entry point, loader separation, Mini feature taps and synthetic Mini and Small models passed offline checks.
 * **Cache evidence.** Ten synthetic hybrid lookups and 64 slot cases passed. With real MTP weights but synthetic target features, both suffixes after a 1,088-token shared prefix matched cold draft IDs in both request orders. Maximum visible KV and proposal hidden-state error was zero. Actual device writes, eviction, overlap and capacity remain open.

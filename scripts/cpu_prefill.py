@@ -160,7 +160,9 @@ def guard_witness():
 
     valid, padded = attention(512), attention(511)
     observed = [select([valid, padded]), select([padded, valid])]
-    reference = all(select([md]) for md in (valid, padded))
+    # Derive the expected result directly from live row counts, independently
+    # of the generated guard under test.
+    reference = all(md.num_actual_tokens == 512 for md in (valid, padded))
     return dict(observed=observed, require_all=reference, disagreement=observed != [reference] * 2)
 
 

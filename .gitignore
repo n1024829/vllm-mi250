@@ -9,4 +9,5 @@ staging/
 rental.private.json
 oracle.private.json
 *.private.jsonl
+inputs.private.json
 *.safetensors

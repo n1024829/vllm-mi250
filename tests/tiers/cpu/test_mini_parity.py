@@ -32,16 +32,20 @@ def test_handoff_selects_only_mini_and_dspark(tmp_path):
     payload = {p.relative_to(root).as_posix() for p in handoff["inventory"](root)}
     assert {
         "scripts/mi210/reasoning.py", "tests/inkling_helpers/mini_probe.py",
+        "scripts/mi210/native.py", "scripts/mi210/rehearse_native.py",
+        "cdna2/backend.py", "cdna2/data/upstream.lock.json", "licenses/NOTICE.txt", "licenses/LICENSE-2.0.txt",
+        "plugin/cdna2_inkling/ops/attention.py", "plugin/profiles/mini_parity/ops/attention.py",
         "tests/inkling_helpers/mini_cases.py", "tests/inkling_helpers/mini_locks.json",
         "scripts/dspark_skip.py",
         "scripts/fusion_dry.py", "scripts/fusion_bench.py", "scripts/fusion-hardware.sh",
         "scripts/dspark_cost.py", "scripts/dspark_device.py", "scripts/dspark_fake.py",
+        "scripts/dspark_native_proof.py", "scripts/dspark_simulation.py",
         "scripts/dspark_pair.py", "scripts/dspark_summary.py", "scripts/dspark_workloads.py",
         "configs/dspark-hypothetical.json", "configs/dspark-workloads.json",
         "scripts/prefill_bench.py", "scripts/prefill_stage.py", "scripts/prefill-hardware.sh",
         "tests/inkling_helpers/prefill_device.py",
     } <= payload
-    for module in ("cpu_responses", "cpu_reference", "cpu_dspark", "cpu_scheduler",
+    for module in ("cpu_responses", "cpu_response_quality", "cpu_reference", "cpu_dspark", "cpu_scheduler",
                    "cpu_prefill", "cpu_fusion", "cpu_context", "paired_report"):
         assert {f"scripts/{module}.py", f"tests/tiers/cpu/test_{module}.py"} <= payload
     assert all((root / name).is_file() for name in payload)
@@ -191,12 +195,13 @@ def test_rederive_eager_even_after_manifest_rewritten(tmp_path, fault):
         spec_bench.require_eager(directory, report["plan"])
 
 
-def test_parity_patch_is_part_of_campaign_identity(tmp_path):
-    patch = tmp_path / "cdna2/data/mini-parity.patch"
-    patch.parent.mkdir(parents=True)
-    patch.write_text("first")
+@pytest.mark.parametrize("package", ["cdna2_inkling", "profiles/mini_parity"])
+def test_plugin_source_is_part_of_campaign_identity(tmp_path, package):
+    source = tmp_path / "plugin" / package / "ops/attention.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("first")
     original = plan.code_hash(tmp_path)
-    patch.write_text("changed")
+    source.write_text("changed")
     assert plan.code_hash(tmp_path) != original
 
 
@@ -206,7 +211,8 @@ def test_diagnostic_backend_lock_is_one_file_only(tmp_path):
     assert locks["measured"]["ops/attention.py"] == locks["stock"]["ops/attention.py"]
     assert locks["mini-parity"]["ops/attention.py"] != locks["stock"]["ops/attention.py"]
     with pytest.raises(ValueError, match="measured backend"):
-        stage.apply_mini_parity(tmp_path)
+        stage.assemble(tmp_path, mini_parity=True)
+    assert not list(tmp_path.iterdir())
 
 
 def test_graph_requires_original_target_log(tmp_path):

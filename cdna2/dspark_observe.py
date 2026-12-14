@@ -12,7 +12,7 @@ SCHEDULE = "draft-schedule.jsonl"
 WORKER = "draft-worker.jsonl"
 
 
-def summary(row):
+def summary(row, *, native=False):
     """Dedicated allowlist for observation files, independent of generic summary fields."""
     def scalar_fields(data, fields):
         result = {}
@@ -29,7 +29,9 @@ def summary(row):
             raise ValueError("Invalid observation digest")
         return value
 
-    if not re.fullmatch("startup|recovery|warmup-[1-3]|measured-[0-4]", row["phase"]):
+    # Native screens have up to 12 cases x 5 repeats. Fixed v2 has five timings.
+    measured = r"(?:[0-9]|[1-5][0-9])" if native else "[0-4]"
+    if not re.fullmatch("startup|recovery|warmup-[1-3]|measured-" + measured, row["phase"]):
         raise ValueError("Unexpected draft phase")
     record = scalar_fields(row, "seq returned preempted skip_drafts configured_steps requested_steps "
                                 "generations replays graph_reqs")
@@ -47,6 +49,10 @@ def summary(row):
             pending_steps minimum unused intermediate cap_guaranteed retired sampled proposed verified
         """)
         safe["owner_sha256"] = fingerprint(slot["owner_sha256"])
+        # A single-token output digest is enumerable. Leave all emitted
+        # slices private, including their hashes, even after replay succeeds.
+        if native and "prompt_sha256" in slot:
+            safe["prompt_sha256"] = fingerprint(slot["prompt_sha256"])
         if "finish" in slot:
             if slot["finish"] not in (None, "length", "stop", "abort", "error", "repetition"):
                 raise ValueError("Invalid finish reason")
@@ -64,6 +70,11 @@ def arm_v2(directory, start_id, smoke):
     save(directory / MARKER, dict(version=2, start_id=start_id, smoke=smoke))
 
 
+def arm_native(directory, start_id):
+    """Separate from the fixed smoke and timed comparisons."""
+    save(directory / MARKER, dict(version=3, start_id=start_id, smoke=False))
+
+
 def _start(directory):
     path = directory / MARKER
     if not path.is_file():
@@ -72,12 +83,12 @@ def _start(directory):
     start = marker["start_id"]
     if (not start or type(marker["version"]) is not int or type(marker["smoke"]) is not bool
             or set(marker) != {"version", "start_id", "smoke"}
-            or marker["version"] not in ((1, 2) if marker["smoke"] else (2,))):
+            or marker["version"] not in ((1, 2) if marker["smoke"] else (2, 3))):
         raise ValueError("Invalid DSpark observation marker")
     return start
 
 
-def _drained(directory, phase):
+def _drained(directory, phase, native_size=None):
     # A response can finish while an already-issued lookahead is still in
     # flight. Its update is written even if every owner has since retired.
     schedule = rows(directory / SCHEDULE)
@@ -89,9 +100,10 @@ def _drained(directory, phase):
         if [s["seq"] for s in stream] != list(range(len(stream))):
             raise ValueError("Missing or reordered DSpark schedule")
     admitted = {x["owner_sha256"] for s in issued if s["phase"] == phase for x in s["slots"] if x["admitted"]}
+    finishes = ("length", "stop") if native_size is not None else ("length",)
     ended = {x["owner_sha256"] for s in returned if s["phase"] == phase for x in s["slots"]
-             if not x["retired"] and x.get("finish") == "length"}
-    if admitted != ended or len(ended) != (8 if phase == "recovery" else 1):
+             if not x["retired"] and x.get("finish") in finishes}
+    if admitted != ended or len(ended) != (8 if phase == "recovery" else native_size or 1):
         return False
     workers, calls = rows(directory / WORKER), rows(directory / "draft-calls.jsonl")
     phases = [s["phase"] for s in issued]
@@ -103,12 +115,15 @@ def _drained(directory, phase):
     return len(workers) == len(calls)
 
 
-def wait_for_returns(directory, phase, timeout=15):
+def wait_for_returns(directory, phase, timeout=15, *, native_size=None):
     """Outside stream timings, before moving the phase marker or stopping."""
+    if native_size is not None and (type(native_size) is not int or native_size not in (1, 2, 4, 16)
+                                    or read(directory / MARKER)["version"] != 3):
+        raise ValueError("Invalid native DSpark cohort")
     deadline = time.monotonic() + timeout
     while True:
         try:
-            if _drained(directory, phase):
+            if _drained(directory, phase, native_size):
                 return
         except json.JSONDecodeError:
             pass  # Writer may still be appending the final line.
@@ -140,6 +155,7 @@ def observe_scheduler(directory):
 def _instrument_scheduler(cls, directory, start):
     """Observe before AsyncScheduler adds placeholders and after output trimming."""
     schedule, update = cls._update_after_schedule, cls.update_from_output
+    native = read(directory / MARKER)["version"] == 3
     pending = {}
     seq = 0
 
@@ -169,6 +185,8 @@ def _instrument_scheduler(cls, directory, start):
                     unused=unused, intermediate=computed + width < req.num_tokens,
                     cap_guaranteed=req.num_output_tokens + minimum + 1 >= req.max_tokens,
                 ))
+                if native and name in new:
+                    slots[-1]["prompt_sha256"] = digest(list(req.prompt_token_ids))
             _write(directory / SCHEDULE, dict(
                 **identity, returned=False, slots=slots,
                 preempted=bool(step.preempted_req_ids), skip_drafts=step.skip_drafts,
@@ -184,6 +202,7 @@ def _instrument_scheduler(cls, directory, start):
         # A later async step can arrive after an earlier one finished the owner.
         # Keep that return, without attributing it to a new request or counting it.
         requests = [self.requests.get(name) for name in out.req_ids]
+        offsets = [r.num_output_tokens if r is not None else 0 for r in requests] if native else None
         slots = []
         for i, (name, req) in enumerate(zip(out.req_ids, requests, strict=True)):
             slots.append(dict(
@@ -194,8 +213,12 @@ def _instrument_scheduler(cls, directory, start):
                 verified=None if out.num_verified_tokens_per_req is None else out.num_verified_tokens_per_req[i],
             ))
         result = update(self, scheduler_output, out)
-        for slot, req in zip(slots, requests, strict=True):
+        for i, (slot, req) in enumerate(zip(slots, requests, strict=True)):
             if req is not None:
+                if native and not slot["retired"]:
+                    # Hash only the committed slice after EOS/cap trimming. The
+                    # scheduler can return a retired lookahead with no new IDs.
+                    slot["emitted_sha256"] = digest(list(req.output_token_ids[offsets[i]:]))
                 reason = req.get_finished_reason()
                 slot.update(output_tokens=req.num_output_tokens, computed=req.num_computed_tokens,
                             finish=None if reason is None else str(reason))
@@ -215,7 +238,7 @@ def observe_worker(worker, directory):
     store = worker._precompute_context_kv
     generate = worker._generate_draft
     active = None
-    v2 = read(directory / MARKER)["version"] == 2
+    record_replay = read(directory / MARKER)["version"] in (2, 3)
     wrapped = None
 
     def instrument_replay(manager):
@@ -261,7 +284,7 @@ def observe_worker(worker, directory):
         ]
         row.update(slots=slots, requested_steps=kwargs.get("num_speculative_tokens"),
                    storage=[], generations=0)
-        if v2:
+        if record_replay:
             # vLLM creates the query manager after loading the MTP. Instrument
             # it lazily, counting only successful replay during real proposals.
             manager = getattr(worker, "query_cudagraph_manager", None)

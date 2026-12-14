@@ -39,4 +39,7 @@ ops/triton_bmm.py     0002                 Unchanged
 ops/vision.py         0002                 Unchanged
 
 The plugin uses cdna2.quant in place of the original quant_config.py.
-The source distribution records the original patch hashes in vendor/upstream.json.
+The Mini parity profile supplies an alternative ops/attention.py with
+tile-ordered target attention and bounded prefill. It retains the original
+licence and copyright and replaces only that module in the plugin wheel.
+The original patch hashes are recorded in cdna2/data/upstream.lock.json.

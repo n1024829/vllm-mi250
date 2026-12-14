@@ -1,6 +1,6 @@
 # Mini TP1 fusion experiment
 
-Use a separate checkout at the reviewed revision, cached build tools and fresh directories. Keep the publisher checkpoint, vendor tree, runtime and backend locks unchanged. These are diagnostic builds. No hardware work is authorised here.
+Use a separate checkout at the reviewed revision, cached build tools and fresh directories. Keep the publisher checkpoint, runtime and backend locks unchanged. These are diagnostic builds. No hardware work is authorised here.
 
 ## Offline reproduction
 

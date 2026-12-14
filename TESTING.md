@@ -12,6 +12,8 @@ The standard four-user spot check and campaign early stops are unchanged. The op
 
 Install the controller tests with `python -m pip install ".[test]"`. Run one row at a time. The default `python -m pytest` selects CPU tests before importing ROCm libraries. A selected runtime or hardware tier that skips a case exits unsuccessfully.
 
+The CPU and draft tests use the [local plugin](plugin/cdna2_inkling) and the [Mini parity attention module](plugin/profiles/mini_parity/ops/attention.py). Both run offline with the test dependencies installed. The [backend lock](cdna2/data/backend.lock.json) detects missing, extra or changed modules.
+
 | `--tier` | Requires | What a pass establishes |
 |---|---|---|
 | `cpu` | Python, pytest, jsonschema | Format and activation references, plugin contracts, API validation, campaign recovery, streaming accounting and offline profile analysis |
@@ -95,7 +97,7 @@ $cpu = '.\staging\dflash-cpu\Scripts\python.exe'
 & $ctl -m cdna2.dspark --checkpoint staging/mini-fcd43a4 --output staging/dspark-mini-mtp --cap-bytes 635801416
 ~~~
 
-Use the [vendored AMD source](vendor/cdna2_inkling), the extracted vLLM source and the same linear plan for every arm. The build retains both `ops/dspark.py` and `dspark.py`. The offline compiler checks the draft modules against the local baseline.
+Use the same plugin sources, extracted vLLM source and linear plan for every arm. The build retains both `ops/dspark.py` and `dspark.py`. The offline compiler checks the staged draft modules against the [backend lock](cdna2/data/backend.lock.json).
 
 ~~~powershell
 & $ctl -m pytest --tier cpu -q
@@ -128,7 +130,7 @@ bash -n scripts/rocm-python.sh
 bash scripts/dspark-mi210.sh --dry-run
 ~~~
 
-The portable handoff contains the controller, vendored AMD sources and notices, verified site, wheel, build manifest, launch scripts, selected tests and instructions. It excludes snapshots, external source caches, images and results. Create it in the checkout with a fresh output path. Compare its printed SHA-256 after transfer and extract it into an empty working directory. Re-run the dry run from there.
+The portable handoff contains the controller, notices, verified plugin site, wheel, build manifest, launch scripts, selected tests and instructions. It excludes snapshots, external source caches, images and results. Create it in the checkout with a fresh output path. Compare its printed SHA-256 after transfer and extract it into an empty working directory. Re-run the dry run from there.
 
 ~~~powershell
 $env:PYTHONPATH = "$PWD"
@@ -192,7 +194,7 @@ PYTHONPATH=. python scripts/dflash-compile.py staging/vllm-0.35.0 --output runs/
 
 ### MI210 comparison
 
-Use an already staged stock image, a verified two-warp plugin build, and the two local directories above. To build from the vendored sources, run `python -m cdna2.stage --offline --mini-expert-warps 2 --output staging/dflash-mini`. Set `CDNA2_TEST_WHEELS` if the image needs pytest extras. Run the CPU and device checks first. Start with eager execution. Continue to graph mode after the eager comparison shows nonzero acceptance and exact greedy agreement.
+Use an already staged stock image, a verified two-warp plugin build, and the two local directories above. To build from the local plugin, run `python -m cdna2.stage --offline --mini-expert-warps 2 --output staging/dflash-mini`. Set `CDNA2_TEST_WHEELS` if the image needs pytest extras. Run the CPU and device checks first. Start with eager execution. Continue to graph mode after the eager comparison shows nonzero acceptance and exact greedy agreement.
 
 ~~~sh
 export CDNA2_PLUGIN_SITE="$PWD/staging/dflash-mini/site"

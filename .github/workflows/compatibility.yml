@@ -25,10 +25,11 @@ jobs:
         run: |
           python -m pip install uv
           uv build --wheel --out-dir staging/controller
-      - name: Build the plugin offline from vendored AMD sources
+      - name: Build the plugin offline from local sources
         run: |
           python -m cdna2.stage --offline
           python -m cdna2.stage --offline --profile measured --output staging/measured
+          python -m cdna2.stage --offline --profile mini-parity --output staging/mini-parity
           echo "VLLM_TAG=v$(python -c 'from cdna2.runtime import runtime; print(runtime()["vllm"])')" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:

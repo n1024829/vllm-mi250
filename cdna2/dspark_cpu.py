@@ -9,7 +9,7 @@ from safetensors import safe_open
 
 from . import dspark, hf_reference
 from .dflash_cpu import CPUProjection, accepted_prefix
-from .io import save, sha
+from .io import save
 from .models import MINI, models, checkpoint_check
 from .numerics import visits
 
@@ -202,8 +202,6 @@ def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None
     if manifest:
         from scripts.dspark_workloads import inputs
         cases = inputs(tokenizer, PROMPTS, checkpoint, manifest, upstream, case)
-        if sha(site / "cdna2_inkling/dspark.py") != sha(Path(__file__).parents[1] / "vendor/cdna2_inkling/dspark.py"):
-            raise ValueError("Staged DSpark differs from checkout")
     else:
         cases = {k: dict(input_ids=tokenizer.encode(PROMPTS[k], add_special_tokens=False).ids)
                  for k in ([case] if case else PROMPTS)}

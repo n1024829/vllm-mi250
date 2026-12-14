@@ -29,9 +29,9 @@ def backend(tmp_path_factory):
     else:
         root = tmp_path_factory.mktemp("backend")
         stage.assemble(
-            root, 2, "lut-32x128+lut-32x64", stage.read(stage.ROOT / "scripts/mini-mi210-linear.json"), 3
+            root, 2, "lut-32x128+lut-32x64", stage.read(stage.ROOT / "scripts/mini-mi210-linear.json"), 3,
+            mini_parity=True,
         )
-        stage.apply_mini_parity(root)
     stage.check_tree(root, "mini-parity")
     triton = SimpleNamespace(
         jit=lambda fn=None, **kw: fn or (lambda f: f),

@@ -11,12 +11,12 @@ import zipfile
 from importlib import metadata
 from pathlib import Path
 
-from .io import digest, read, save, sha
+from .backend import check_sources, read_tree, select_mini_parity, stock_sources
+from .io import read, save, sha
 from .models import DATA, ROOT
 from .runtime import runtime, site_hash
 
-VENDOR = ROOT / "vendor"
-BACKEND = VENDOR / "cdna2_inkling"
+LICENSES = ROOT / "licenses"
 NOTICES = ("LICENSE-2.0.txt", "NOTICE.txt")
 
 
@@ -165,20 +165,7 @@ def adapt_linear(source, plan, loop):
 
 def check_tree(root, profile):
     """Read the complete, reviewed module set before applying any launch tuning."""
-    locks = read(DATA / "backend.lock.json")
-    expected = locks[profile]
-    if profile == "mini-parity":
-        expected = {**locks["measured"], **expected}
-    sources = {}
-    for path in sorted(root.rglob("*.py")):
-        if path.is_symlink():
-            raise ValueError(f"Unexpected backend symlink: {path}")
-        sources[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
-    found = {name: digest(source) for name, source in sources.items()}
-    drift = sorted(k for k in expected.keys() | found.keys() if expected.get(k) != found.get(k))
-    if drift:
-        raise ValueError(f"Review {profile} backend source drift in {drift}")
-    return sources
+    return check_sources(read_tree(root), profile)
 
 
 def check_router(model, moe):
@@ -198,7 +185,7 @@ def check_router(model, moe):
 
 
 def assemble(destination, mini_expert_warps=4, mini_projection="grouped", mini_linear=None,
-             mini_decode_waves=None):
+             mini_decode_waves=None, *, mini_parity=False):
     if mini_expert_warps not in (2, 4):
         raise ValueError("Unsupported Mini launch")
     spec = projection_spec(mini_projection)
@@ -209,7 +196,8 @@ def assemble(destination, mini_expert_warps=4, mini_projection="grouped", mini_l
     if (spec or mini_linear is not None) and mini_expert_warps != 2:
         raise ValueError("Experimental Mini projections require two expert warps")
     plan = linear_plan(mini_linear) if mini_linear is not None else None
-    for name, source in check_tree(BACKEND, "stock").items():
+    sources = stock_sources()
+    for name, source in sources.items():
         if mini_expert_warps == 2:
             if name == "ops/cdna2.py":
                 source = tune_mini_experts(source)
@@ -230,6 +218,10 @@ def assemble(destination, mini_expert_warps=4, mini_projection="grouped", mini_l
                 selected = {k: v for k, v in plan.items() if bool(k[0]) == loop}
                 if selected:
                     source = adapt_linear(source, selected, loop)
+        sources[name] = source
+    if mini_parity:
+        sources = select_mini_parity(sources)
+    for name, source in sources.items():
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         compile(source, str(target), "exec")
@@ -252,20 +244,6 @@ def inspect_site(site):
     return sorted(actual)
 
 
-def apply_mini_parity(backend):
-    """Patch only a newly assembled measured backend. Keep the vendor tree immutable."""
-    check_tree(backend, "measured")
-    patch = DATA / "mini-parity.patch"
-    # Ignore the enclosing checkout, including when staging under its worktree.
-    subprocess.run(["git", "apply", "--no-index", "--whitespace=error",
-                    "--include=ops/attention.py", str(patch.resolve())],
-                   cwd=backend, check=True, timeout=30,
-                   env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(backend.resolve().parent)))
-    check_tree(backend, "mini-parity")
-    target = backend / "ops/attention.py"
-    compile(target.read_text(encoding="utf-8"), str(target), "exec")
-
-
 def build(directory, offline=False, mini_expert_warps=4, mini_projection="grouped", mini_linear=None,
           mini_decode_waves=None, *, mini_parity=False, mini_fusion=None):
     if mini_fusion is not None:
@@ -280,13 +258,11 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
         project.mkdir()
         shutil.copy2(ROOT / "pyproject.toml", project)
         for name in NOTICES:
-            shutil.copy2(VENDOR / name, project)
+            shutil.copy2(LICENSES / name, project)
         shutil.copytree(ROOT / "cdna2", project / "cdna2",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         assemble(project / "cdna2_inkling", mini_expert_warps, mini_projection,
-                 mini_linear, mini_decode_waves)
-        if mini_parity:
-            apply_mini_parity(project / "cdna2_inkling")
+                 mini_linear, mini_decode_waves, mini_parity=mini_parity)
         if mini_fusion:
             expected = fusion.install(project / "cdna2_inkling", mini_fusion)
         if shutil.which("uv"):
@@ -304,7 +280,7 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
         with zipfile.ZipFile(wheel) as archive:
             for name in NOTICES:
                 matches = [p for p in archive.namelist() if ".dist-info/" in p and p.endswith("/" + name)]
-                if len(matches) != 1 or archive.read(matches[0]) != (VENDOR / name).read_bytes():
+                if len(matches) != 1 or archive.read(matches[0]) != (LICENSES / name).read_bytes():
                     raise ValueError(f"Missing or changed backend notice: {name}")
             archive.extractall(site)
         backend_files = inspect_site(site)
@@ -329,7 +305,8 @@ def build(directory, offline=False, mini_expert_warps=4, mini_projection="groupe
         shutil.copy2(wheel, directory / wheel.name)
         save(directory / "build.json", {"runtime": runtime(), "site_hash": fingerprint,
                                         **({"diagnostic": "mini-parity",
-                                            "patch_sha256": sha(DATA / "mini-parity.patch")} if mini_parity else {}),
+                                            "attention_sha256": sha(target / "cdna2_inkling/ops/attention.py")}
+                                           if mini_parity else {}),
                                         **({"fusion": fusion.manifest(mini_fusion, expected)} if mini_fusion else {}),
                                         "backend_files": backend_files,
                                         "mini_expert_warps": mini_expert_warps,

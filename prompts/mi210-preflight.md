@@ -14,7 +14,7 @@ Reproduce both failures before fixing them. Use the previous run's `guard.py`, `
 
 Fix the raw attention path in the optional `mini-parity` build. The required case `test_inkling2_rel_attention[1-False-48-8-16-None-prefill]` needs 1,091,971,584 bytes of partials, exceeding the 1 GiB guard. Keep the guard, original test geometry, reference tolerances and bitwise checks.
 
-- Review the proposed split across whole KV-head groups. Integrate a bounded solution into the maintained patch and build process, including `cdna2/data/mini-parity.patch` and the backend lock. Leave the measured control, vendored source, gated serving path and draft arithmetic unchanged.
+- Review the proposed split across whole KV-head groups. Integrate a bounded solution into `plugin/profiles/mini_parity/ops/attention.py` and update the backend lock. Leave the measured control, stock plugin sources, gated serving path and draft arithmetic unchanged.
 - Preserve grouped-query mapping, head order, packed K/V strides, bias, FP32 output and log-sum-exp, padding and empty requests. Bound temporary allocations and avoid unnecessary copies. Confirm that an indivisible oversized group still fails safely.
 - Exercise all 13 raw launcher shapes, the actual failing dimensions with metadata, just-below/at/above-limit cases, odd KV groups and normal calls. Compare grouped and whole execution bitwise on affordable inputs. Report calculated peak scratch including temporary output separately from measured HBM. Retain the original full-size GPU regression.
 

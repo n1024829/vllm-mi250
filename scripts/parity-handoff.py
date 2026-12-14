@@ -8,10 +8,11 @@ import json
 from pathlib import Path
 import tarfile
 
+from cdna2.backend import read_tree
 from cdna2.io import read, sha
 from cdna2.models import ROOT
 from cdna2.runtime import verified_site
-from cdna2.stage import check_tree
+from cdna2.stage import NOTICES, check_tree
 
 PROFILES = ("measured", "mini-parity")
 # Pass explicit files to pytest. test_expert_paths parametrizes only Small
@@ -35,6 +36,7 @@ SCRIPTS = (
     "dspark-rehearse.py",
     # The bundled CPU tests import these experiments. No extra jobs enter plan().
     "cpu_responses.py",
+    "cpu_response_quality.py",
     "cpu_reference.py",
     "cpu_dspark.py",
     "cpu_scheduler.py",
@@ -46,7 +48,9 @@ SCRIPTS = (
     "dspark_cost.py",
     "dspark_device.py",
     "dspark_fake.py",
+    "dspark_native_proof.py",
     "dspark_pair.py",
+    "dspark_simulation.py",
     "dspark_summary.py",
     "dspark_workloads.py",
     "fusion_dry.py",
@@ -60,6 +64,8 @@ SCRIPTS = (
     "mi210/exporter.py",
     "mi210/gates.py",
     "mi210/reasoning.py",
+    "mi210/native.py",
+    "mi210/rehearse_native.py",
     "mi210/diagnostics.py",
     "mi210/ergo_drift.py",
     "mi210/expert_steps.py",
@@ -86,21 +92,21 @@ def inventory(root):
         "TESTING.md",
         "configs/dspark-hypothetical.json",
         "configs/dspark-workloads.json",
+        "prompts/dspark-handoff.md",
         "prompts/mi210-parity.md",
         "prompts/mi210-diagnostics.md",
         "prompts/mi210-next.md",
-        "vendor/LICENSE-2.0.txt",
-        "vendor/upstream.json",
-        "vendor/NOTICE.txt",
+        "licenses/LICENSE-2.0.txt",
+        "licenses/NOTICE.txt",
     ):
         yield root / name
     for name in SCRIPTS:
         yield root / "scripts" / name
-    for name in ("tests", "cdna2", "vendor/cdna2_inkling", "configs"):
+    for name in ("tests", "cdna2", "plugin", "configs"):
         for path in sorted((root / name).rglob("*")):
             if path.is_symlink():
                 raise ValueError(f"Symlink: {path}")
-            if path.suffix not in (".py", ".patch", ".json") or "__pycache__" in path.parts:
+            if path.suffix not in (".py", ".json") or "__pycache__" in path.parts:
                 continue
             if name == "configs" and not path.name.endswith(".example.json"):
                 continue
@@ -114,22 +120,29 @@ def inventory(root):
 
 
 def attest(root, builds):
+    check_tree(root / "plugin/cdna2_inkling", "stock")
     sites, sources = {}, {}
     for profile in PROFILES:
         site = builds / profile / "site"
         build = read(site.parent / "build.json")
         if build.get("diagnostic") != (profile if profile == "mini-parity" else None):
             raise ValueError(f"Wrong profile {profile}")
-        if profile == "mini-parity" and build["patch_sha256"] != sha(root / "cdna2/data/mini-parity.patch"):
-            raise ValueError("Patch drift")
+        if profile == "mini-parity" and build.get("attention_sha256") != sha(site / "cdna2_inkling/ops/attention.py"):
+            raise ValueError("Mini parity attention drift")
         sites[profile] = verified_site(site)
+        for name in NOTICES:
+            matches = list(site.glob("*.dist-info/licenses/" + name))
+            if len(matches) != 1 or sha(matches[0]) != sha(root / "licenses" / name):
+                raise ValueError(f"Backend notice mismatch in {profile}: {name}")
         sources[profile] = check_tree(site / "cdna2_inkling", profile)
         for p in (root / "cdna2").rglob("*"):
-            if p.suffix in (".py", ".json", ".patch") and sha(p) != sha(site / p.relative_to(root)):
+            if p.suffix in (".py", ".json") and sha(p) != sha(site / p.relative_to(root)):
                 raise ValueError(f"Controller and packaged source differ at {p}")
     changed = [key for key, data in sources["measured"].items() if data != sources["mini-parity"][key]]
     if changed != ["ops/attention.py"]:
         raise ValueError(f"Unexpected backend difference {changed}")
+    if read_tree(root / "plugin/profiles/mini_parity") != {"ops/attention.py": sources["mini-parity"]["ops/attention.py"]}:
+        raise ValueError("Plugin parity source differs from the staged module")
     return sites
 
 

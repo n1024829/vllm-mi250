@@ -3,7 +3,7 @@ import textwrap
 import zipfile
 
 from .io import digest, read, sha
-from .models import DATA, ROOT
+from .models import ROOT
 from .runtime import verified_site
 
 VARIANTS = ("A", "activation", "B")
@@ -126,7 +126,7 @@ def verify(site, variant, control):
     build = read(site.parent / "build.json")
     expected = None if variant == "control" else manifest(variant, sources)
     if (build.get("fusion") != expected or build.get("diagnostic") != "mini-parity"
-            or build["patch_sha256"] != sha(DATA / "mini-parity.patch")
+            or build.get("attention_sha256") != sha(site / "cdna2_inkling/ops/attention.py")
             or build["mini_expert_warps"] != 2 or build["mini_decode_waves"] != 3
             or build["mini_projection"] != "lut-32x128+lut-32x64"
             or build["mini_linear"] != read(ROOT / "scripts/mini-mi210-linear.json")
@@ -140,7 +140,7 @@ def verify(site, variant, control):
         files = {p.relative_to(site).as_posix(): p for p in site.rglob("*")
                  if p.is_file() and "__pycache__" not in p.parts}
         controller = {p.relative_to(ROOT).as_posix() for p in (ROOT / "cdna2").rglob("*")
-                      if p.suffix in (".py", ".json", ".patch")}
+                      if p.suffix in (".py", ".json")}
         if controller != {p for p in files if p.startswith("cdna2/")}:
             raise ValueError("Unexpected controller file set")
         if sorted(archive.namelist()) != sorted(files):

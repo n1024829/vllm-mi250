@@ -10,7 +10,7 @@ from safetensors import safe_open
 from cdna2 import dspark, hf_reference
 from cdna2.dflash_cpu import CPUProjection
 from cdna2.dspark_emulate import CpuDraft
-from cdna2.io import save, sha
+from cdna2.io import save
 from cdna2.models import checkpoint_check
 
 HIT, PAGE = 1088, 16
@@ -99,8 +99,6 @@ def mixed(candidate, features, anchors, order, cold):
 def run(checkpoint, mtp, site, output):
     if output.exists() or checkpoint_check(checkpoint, hash_weights=True):
         raise ValueError("Need fresh output and verified Mini")
-    if sha(site / "cdna2_inkling/dspark.py") != sha(Path("vendor/cdna2_inkling/dspark.py")):
-        raise ValueError("Unexpected draft source")
     lock = dspark.verify_draft(mtp)
     shard, = checkpoint.glob("model-*.safetensors")
     with safe_open(str(shard), framework="pt", device="cpu") as weights:

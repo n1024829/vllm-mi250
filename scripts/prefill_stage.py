@@ -51,14 +51,20 @@ def _solo_prefill(ctx, tokens):
     metadata = getattr(ctx, "attn_metadata", None)
     if not isinstance(metadata, dict):
         return False
-    # Attention and convolution entries share this dict. All attention
-    # entries describe the same scheduler batch in ordinary TP1 Mini.
+    # Inkling short convolutions have neither query field. Every attention
+    # entry must independently confirm the same single, unpadded request.
+    found = False
     for md in metadata.values():
-        if hasattr(md, "max_query_len") and hasattr(md, "query_start_loc"):
-            return (md.max_query_len == tokens and getattr(md, "num_actual_tokens", None) == tokens
-                    and getattr(md.query_start_loc, "shape", None) == (2,)
-                    and getattr(getattr(md, "seq_lens", None), "shape", None) == (1,))
-    return False
+        if not hasattr(md, "max_query_len") and not hasattr(md, "query_start_loc"):
+            continue
+        query = getattr(md, "max_query_len", None)
+        actual = getattr(md, "num_actual_tokens", None)
+        if (type(query) is not int or type(actual) is not int or query != tokens or actual != tokens
+                or getattr(getattr(md, "query_start_loc", None), "shape", None) != (2,)
+                or getattr(getattr(md, "seq_lens", None), "shape", None) != (1,)):
+            return False
+        found = True
+    return found
 
 
 def _mini_layout(x, gate, exp):

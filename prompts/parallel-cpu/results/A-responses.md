@@ -1,6 +1,42 @@
-# Mini response limits for the next MI210 session
+# Mini response limits and answer quality
 
-**Keep the five-control decision failed.** Three originals passed. The other two exhausted their output limits in different places. Run the [short plan](../../mi210-diagnostics.md#short-dspark-plan) on ordinary Mini first. Only the five originals decide whether the remaining 15 jobs stay blocked. The comparison is diagnostic and grants no admission or production approval.
+## 14 December 2026 · Held-out comparison
+
+The opt-in `reserve64` policy passed all five original controls and both 14/14 ordinary model suites on the MI210. The default policy remains unchanged. The separate held-out run recorded clean visible stops, zero raw calls and zero parsed calls on all 54 requests. The [paired offline report](../../../scripts/cpu_response_quality.py) compared these redacted receipts with the 13 December run. All 54 request and rendered input hashes matched. The builds differed, so the comparison cannot isolate the effect of any single code change.
+
+| Six prompts per family, each at three limits | Earlier completions | New completions | New content checks | Unchanged generated sequences across runs |
+|---|---:|---:|---:|---:|
+| JSON descriptions | 17/18 | 18/18 | 18/18 valid expected JSON | 13/18 |
+| Asked to invoke a disabled tool | 13/18 | 18/18 | 3/18 included the expected case-sensitive symbol | 12/18 |
+| Asked directly for the symbol | 18/18 | 18/18 | 18/18 exact symbols | 18/18 |
+
+**More output space did not improve the symbol score.** All six disabled-tool outputs changed between caps 128 and 192 in the new run. No symbol grade changed. At 512 every generated sequence matched its 192-token counterpart. Only the oxygen question contained the expected symbol at all three caps. This gives one of six distinct questions with a matching symbol. The three limits repeat the same questions.
+
+The [request builder](../../../scripts/mi210/held_out.py) changes only the user question between the two symbol families. Both set tool choice to none, and the installed renderer omits the tool declaration. One family asks for an unavailable action, while the other explicitly requests a fact. The successful direct answers support testing a clearer fallback instruction. The current word-boundary check alone cannot distinguish a helpful explanation, a refusal, a wrong answer or an incidental mention.
+
+### Replay and review
+
+From the checkout root, point `HELD` and `DIRECT` at the verified redacted held-out and direct receipts from the same build. Optionally set `HISTORY` to the 13 December audit directory containing `long/audit.json` and `focus/audit.json`. Omit the history option to analyse one pair.
+
+```sh
+PYTHONPATH=.:tests PYTHONDONTWRITEBYTECODE=1 python -m scripts.cpu_response_quality \
+  --held-out "$HELD" --direct "$DIRECT" --history "$HISTORY"
+python -m pytest --tier cpu -q tests/tiers/cpu/test_cpu_response_quality.py
+```
+
+The report counts zero calls independently of completion. It marks content unscored when a response failed to complete. It checks the receipt structure and matched inputs, leaving worker authentication and raw response checks to the original supervisor.
+
+For a future blinded review, keep the six questions, caps and existing symbol metric fixed. Review the visible answer privately with the question and disabled-tool setting. Hide the model variant, cap, automated grade and reasoning. Score these items separately before revealing the condition.
+
+1. Record any claim to have used the unavailable tool, independently of actual call counts.
+2. Classify the response as an answer, an explanation of unavailability, both or neither.
+3. For a factual answer, mark the stated symbol correct, incorrect or ambiguous. Record omissions separately. A mention in a denial or example alone earns no factual credit.
+
+The redacted receipts contain no answer text, so this review remains open. If comparing an explicit fallback instruction, use a separate question variant and report scores alongside the original requests. Keep the ordinary acceptance criteria intact.
+
+## 13 December 2026 · Original plan before the retest
+
+The original five-control decision failed on 13 December. Three originals passed. The other two exhausted their output limits in different places. The following plan led to the [short retest](../../mi210-diagnostics.md#short-dspark-plan) on ordinary Mini. Only the five originals decide whether the remaining 15 jobs stay blocked. The comparison is diagnostic and grants no admission or production approval.
 
 ## What to test first
 

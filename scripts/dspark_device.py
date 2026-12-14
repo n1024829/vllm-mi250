@@ -2,11 +2,13 @@
 
 import argparse
 import json
+import os
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import patch
 
@@ -23,7 +25,7 @@ PREREQUISITES = (
     "trace-unsplit-check", "model-eager", "model-decode-graph", "smoke", "eager", "graph",
 )
 # Private token file produced by scripts.dspark_workloads on the pinned desktop inputs.
-INPUT_SHA = "6ee8935e2be0c84b9a94b020841f1129564087ddf4d75437fb711c2ca4c476e2"
+INPUT_SHA = pair.INPUT_SHA
 
 
 def verify_smoke(path, report):
@@ -79,10 +81,13 @@ def verify_reasoning(base, detail):
     return digest(receipt)
 
 
-def admission(base, build, lock):
+def admission(base, build, lock, *, require_v2=False):
+    """Replay historical reports at their recorded version. New runs require v2."""
     state = read(base / "status.json")
     for job in PREREQUISITES:
-        require(state[job]["state"] == "pass" and state[job]["code"] == 0, f"Blocked by {job}")
+        row = state.get(job, {})
+        require(row.get("state") == "pass" and type(row.get("code")) is int and row["code"] == 0,
+                f"Blocked by {job}")
     reasoning = verify_reasoning(base, state["reasoning"]["detail"])
     require(state["eager"]["report"] == sha(base / "eager/result.json"), "Eager receipt changed")
     reports = {}
@@ -90,10 +95,12 @@ def admission(base, build, lock):
         path = base / name
         report = read(path / "result.json")
         cfg = report["plan"]
-        require(cfg["build"] == build and cfg["locks"] == {"dspark": lock} and
-                cfg["revision"] == dspark.REVISION and cfg["image"] == runtime()["stock_image"]
+        require((not require_v2 or cfg.get("draft_evidence_version") == 2) and cfg["build"] == build
+                and cfg["locks"] == {"dspark": lock}
+                and cfg["revision"] == dspark.REVISION and cfg["image"] == runtime()["stock_image"]
                 and cfg["methods"] == ["none", "dspark"] and cfg["smoke"] == (name == "smoke")
-                and cfg["blocks"] == (1 if name == "smoke" else 5)
+                and (cfg["blocks"], cfg["warmups"]) == ((1, 0) if name == "smoke" else (5, 3))
+                and (cfg["input_tokens"], cfg["output_tokens"]) == (1024, 128)
                 and report["gates_passed"] is True and report["greedy_parity"] is True
                 and report["dspark"]["accepted_per_step"] > 0
                 and report["evidence"] == spec_bench.evidence(path), "Missing original paired gate")
@@ -104,7 +111,9 @@ def admission(base, build, lock):
             spec_bench.verify_complete(path, report, cfg, "decode-graph" if graph else "eager",
                                        base / "eager" if graph else None)
         reports[name] = sha(path / "result.json")
-    return dict(status=digest(state), reasoning=reasoning, **reports)
+    # The supervisor adds an entry after every native job. Bind only the
+    # fixed gate records so eager and graph see the same immutable controls.
+    return dict(status=digest({job: state[job] for job in PREREQUISITES}), reasoning=reasoning, **reports)
 
 
 def parse(response, start):
@@ -152,7 +161,11 @@ class Device:
 
     @contextmanager
     def engine(self, cfg, out, index):
-        with spec_bench.memory(out), serve.serving(cfg, out, engine=index) as dispatch:
+        # Give each server a fresh compiler cache outside the evidence tree.
+        with (TemporaryDirectory(prefix="dspark-") as cache,
+              patch.dict(os.environ, TRITON_CACHE_DIR=cache + "/triton", VLLM_CACHE_ROOT=cache + "/vllm",
+                         TORCHINDUCTOR_CACHE_DIR=cache + "/inductor"),
+              spec_bench.memory(out), serve.serving(cfg, out, engine=index) as dispatch):
             worker, = dispatch["workers"]
             require(worker["site_sha256"] == cfg["build_sha256"] and "MI210" in worker["device_name"]
                     and worker["rocr"] == "0" and not worker["fusion_enabled"], "Wrong worker")
@@ -277,22 +290,27 @@ def main():
     p.add_argument("--probe", action="store_true")
     p.add_argument("--mode", choices=pair.MODES, default="eager")
     p.add_argument("--concurrency", choices=(1, 2, 4, 16), type=int, default=1)
-    p.add_argument("--repeats", type=int, default=3)
-    for key in ("inputs", "controls", "output"):
+    p.add_argument("--repeats", type=int, choices=(3, 5), default=3)
+    p.add_argument("--controls", type=Path, help="Read-only fixed results directory containing status.json")
+    for key in ("inputs", "output"):
         p.add_argument("--"+key, type=Path)
     args = p.parse_args()
     require(args.mode == "eager" or args.concurrency <= 2, "No DSpark FULL captures for 4 or 16")
     require(not args.probe or (args.mode == "eager" and args.concurrency == 1), "Probe is serial eager")
     if not args.execute:
         print(json.dumps(dict(execute=False, prerequisites=PREREQUISITES, mode=args.mode, probe=args.probe,
-                              concurrency=args.concurrency, repeats=args.repeats, order=pair.ORDER)))
+                              concurrency=args.concurrency, repeats=args.repeats, order=pair.ORDER,
+                              required_fixed_proof=2, native_proof=None if args.probe else 3,
+                              workloads=None if args.probe else 12,
+                              measured_batches_per_start=None if args.probe else
+                              ((12 + args.concurrency - 1) // args.concurrency) * args.repeats)))
         return
     if not args.controls or not args.output or not args.inputs or sha(args.inputs) != INPUT_SHA:
         p.error("Supply private verified controls, locked inputs and fresh output")
     checkpoint, mtp = Path("/model"), Path("/mtp")
     require(not checkpoint_check(checkpoint, hash_weights=True), "Invalid target")
     build = bench.build_identity()["build_sha256"]
-    receipts = admission(args.controls, build, dspark.verify_draft(mtp))
+    receipts = admission(args.controls, build, dspark.verify_draft(mtp), require_v2=True)
     plan = dict(source="device", cases=read(args.inputs), mode=args.mode, concurrency=args.concurrency,
                 checkpoint=str(checkpoint), mtp=str(mtp), repeats=args.repeats, vllm=check_version(),
                 build=build, controls=receipts, inputs_sha256=INPUT_SHA)

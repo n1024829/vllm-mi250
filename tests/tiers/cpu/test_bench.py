@@ -4,7 +4,7 @@ from threading import Barrier
 
 import pytest
 
-from cdna2 import bench, serve, stage
+from cdna2 import backend, bench, serve, stage
 from cdna2.io import append, read, rows, save, save_rows
 
 
@@ -239,8 +239,8 @@ def test_linear_shapes_and_families():
             stage.linear_plan(bad)
 
 
-def test_tuning_preserves_vendored_sources(tmp_path):
-    baseline = stage.check_tree(stage.BACKEND, "stock")
+def test_tuning_preserves_stock_sources(tmp_path, stock_backend):
+    baseline = stock_backend
     graph = tmp_path / "graph-control"
     stage.assemble(graph, mini_expert_warps=2)
     assert {name for name in baseline if (graph / name).read_text(encoding="utf8") != baseline[name]} == {
@@ -248,7 +248,17 @@ def test_tuning_preserves_vendored_sources(tmp_path):
     stage.assemble(tmp_path / "measured", mini_expert_warps=2, mini_projection="lut-32x128+lut-32x64",
                    mini_linear=read(stage.ROOT / "scripts/mini-mi210-linear.json"), mini_decode_waves=3)
     stage.check_tree(tmp_path / "measured", "measured")
-    assert stage.check_tree(stage.BACKEND, "stock") == baseline
+    assert stage.stock_sources() == baseline
+
+
+def test_draft_verification_uses_staged_source(tmp_path, stock_backend, monkeypatch):
+    monkeypatch.setattr(backend, "STOCK", tmp_path / "absent")
+    draft = tmp_path / "dspark.py"
+    draft.write_text(stock_backend[draft.name], encoding="utf-8")
+    assert backend.stock_module(tmp_path, draft.name) == stock_backend[draft.name]
+    draft.write_text("# changed")
+    with pytest.raises(ValueError, match="source drift"):
+        backend.stock_module(tmp_path, draft.name)
 
 
 def test_expert_launch_guard():

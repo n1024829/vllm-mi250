@@ -8,7 +8,7 @@ from pathlib import Path
 
 from cdna2.io import read, sha
 from cdna2.runtime import verified_site
-from cdna2.stage import BACKEND, NOTICES, check_tree
+from cdna2.stage import NOTICES
 
 
 def bundle(build, output):
@@ -23,8 +23,7 @@ def bundle(build, output):
         "READINESS.md",
         "TESTING.md",
         "pyproject.toml",
-        "vendor/upstream.json",
-        *("vendor/" + name for name in NOTICES),
+        *("licenses/" + name for name in NOTICES),
         "scripts/runtime.sh",
         "scripts/rocm-python.sh",
         "scripts/smoke-stock.sh",
@@ -35,8 +34,6 @@ def bundle(build, output):
         "tests/tiers/runtime_cpu/conftest.py",
     ):
         files[name] = Path(name)
-    for name in check_tree(BACKEND, "stock"):
-        files["vendor/cdna2_inkling/" + name] = BACKEND / name
     for path in Path("scripts").glob("dspark*.py"):
         files[path.as_posix()] = path
     for tier in ("runtime_cpu", "gpu"):
@@ -44,7 +41,7 @@ def bundle(build, output):
             path = Path("tests/tiers") / tier / name
             files[path.as_posix()] = path
     for path in Path("cdna2").rglob("*"):
-        if path.suffix in (".py", ".json", ".patch"):
+        if path.suffix in (".py", ".json"):
             if sha(path) != sha(site / path):
                 raise ValueError(f"Controller differs from verified site: {path}")
             files[path.as_posix()] = path
@@ -57,7 +54,7 @@ def bundle(build, output):
         if (
             path.is_symlink()
             or path.stat().st_size > 2 << 20
-            or path.suffix not in (".json", ".py", ".patch", ".sh", ".md", ".toml", ".txt", ".whl", "")
+            or path.suffix not in (".json", ".py", ".sh", ".md", ".toml", ".txt", ".whl", "")
         ):
             raise ValueError(f"Unexpected file: {path}")
         data[name] = path.read_bytes()

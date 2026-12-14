@@ -20,7 +20,7 @@ Complete means the requested local deliverable passed, including conditional fal
 | P06 | Partial | Calibrated producer, exact prefixes, NLL, margins and greedy pass | Two historical and two held-out CPU sequences, both head arms. Ingestion and hash gates tested. Trusted production calibration missing |
 | P07 | Partial | Matching two-rank transport, sum 3 and real vLLM TP2 startup | Scoped Docker and trial identity, both workers and negative tests. Two-die host needed |
 | P08 | Complete | Verify grant or deliver inventory and conditional owner proposal | [Archive audit and proposal](PROVENANCE.md) delivered. Owner decision blocks distribution |
-| P09 | Complete | Reject drift, match wheel and site twice per profile and check compatibility | Six builds, 22 modules per site, 80 imports, both draft paths. [Local source verification](#vendored-backend) |
+| P09 | Complete | Reject drift, match wheel and site twice per profile and check compatibility | Six builds, 22 modules per site, 80 imports, both draft paths. [Local source verification](#historical-offline-builds) |
 | P10 | Complete | Reconcile A1–A8, outcomes and acceptance links | [Register](TASKS.md) linked from README and checked against the protocol |
 | P11 | Partial | Three methods, recovery, warmups, greedy parity, acceptance, target and draft replay | CPU results and compiler counts below. No device speed or memory credit |
 | P12 | Partial | Overlapping 1/2/4/16 streams, context checks, 3 screens and 5 confirmations | Added curve and rejected invalid cohorts offline. Live replay, TTFT, rates and HBM pending |
@@ -93,7 +93,7 @@ The current evidence is in `runs/review`. The original baseline had 179 controll
 | Offline gfx90a compiler | 22 DSpark, 3 DFlash2 and 26 target/Ergo code objects. Final controls include both combine sizes, gate, one-token unsplit and full prefill. No GPU execution | `final-gfx90a.json`, `final-dflash-gfx90a.json`, `verified-target-gfx90a.json` |
 | Qualification | Synthetic end-to-end review and contradiction tests pass. Empty bundle rejected with 26 missing items | `missing.json` and [tests](tests/tiers/cpu/test_review.py) |
 
-**P08–P10, before vendoring.** Rebuilt from seven pinned inputs. The [raw digests](vendor/upstream.json) cover the 23 extracted files. The [backend lock](cdna2/data/backend.lock.json) covers the 22 modules for stock and E. Each named profile produced identical wheel and extracted site hashes twice on this toolchain. Every site passed inspection. The controller wheel SHA-256 is `590bfafb18f56c923522ce1b315bf57d5edeaa61888243eebed46bf36bf3de5b`. See `wheels.json` for the inventory. These are local reproducibility results. Upstream history and distribution rights remain unauthenticated.
+**P08–P10, original patch build.** Rebuilt from seven pinned inputs. The [raw digests](cdna2/data/upstream.lock.json) cover the 23 extracted files. The [backend lock](cdna2/data/backend.lock.json) covers the 22 modules for stock and E. Each named profile produced identical wheel and extracted site hashes twice on this toolchain. Every site passed inspection. The controller wheel SHA-256 is `590bfafb18f56c923522ce1b315bf57d5edeaa61888243eebed46bf36bf3de5b`. See `wheels.json` for the inventory. These are local reproducibility results. Upstream history and distribution rights remain unauthenticated.
 
 | Profile | Wheel SHA-256 | Site SHA-256 |
 |---|---|---|
@@ -101,9 +101,9 @@ The current evidence is in `runs/review`. The original baseline had 179 controll
 | graph-control A | `91d827e3563a4a020ce2d88d981272ae26e712776dcf8dea955e22d474a6404d` | `629c159babce517a878cc9899f4b9f9f57ecbb826a8333d9a118035a4f2ba85a` |
 | measured E | `2268a92e022dd489818c649e21604a0c02b9be91f216113a08c953379806e1cf` | `330059d170d394485e1ebc1da8af2f53f99a5e3a489827ec2b7d53fb3c5a294b` |
 
-## Vendored backend
+## Historical offline builds
 
-On 12 December 2026 the Windows offline build from this checkout matched a second build from an unpacked source distribution without the patch cache. The wheel, site and manifest matched for each profile. All 22 AMD files in each profile matched their earlier patch-built versions byte for byte. The controller, runtime lock and wheel metadata changed. Use a fresh build directory for this version.
+On 12 December 2026 the Windows build at `cbe7e0a` included the AMD modules in the source distribution. A second build from that archive matched the checkout build without a patch cache. The wheel, site and manifest matched for each profile. All 22 AMD files in each profile matched their earlier patch-built versions byte for byte. The controller, runtime lock and wheel metadata changed. Use a fresh build directory for this version.
 
 | Profile | Wheel SHA-256 | Site SHA-256 |
 |---|---|---|

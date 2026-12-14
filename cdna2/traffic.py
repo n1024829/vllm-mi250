@@ -55,7 +55,8 @@ def instrument():
             starts = dict(zip(cached.req_ids, cached.num_computed_tokens, strict=True))
             starts.update({r.req_id: r.num_computed_tokens for r in result.scheduled_new_reqs})
             record = dict(tokens=result.num_scheduled_tokens, starts=starts, evictions=evictions,
-                new={r.req_id: digest(r.prompt_token_ids) for r in result.scheduled_new_reqs},
+                # vLLM 0.35 stores prompt IDs in an array-backed TokenBuffer.
+                new={r.req_id: digest(list(r.prompt_token_ids)) for r in result.scheduled_new_reqs},
                 free=self.kv_cache_manager.block_pool.get_num_free_blocks(),
                 preempted=sorted(result.preempted_req_ids or ()))
             # Avoid an fsync per decode step in this diagnostic.

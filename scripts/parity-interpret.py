@@ -17,7 +17,7 @@ import triton.runtime.interpreter as ti
 
 from cdna2.io import save, sha
 from cdna2.runtime import verified_site
-from cdna2.stage import BACKEND, check_tree
+from cdna2.stage import check_tree
 from dspark_interpret import Buffer
 
 assert __debug__ and os.environ["TRITON_INTERPRET"] == "1" and triton.__version__ == "3.9.0"
@@ -327,9 +327,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--control", type=Path, help="Measured site (defaults to the sibling measured build)")
     args = parser.parse_args()
     fingerprint = verified_site(args.site)
-    old = kernels(BACKEND, "stock")
+    control = args.control or args.site.resolve().parents[1] / "measured/site"
+    control_fingerprint = verified_site(control)
+    old = kernels(control / "cdna2_inkling", "measured")
     new = kernels(args.site / "cdna2_inkling", "mini-parity")
     with shim:
         assert tiny_dot() == 16 and round_check() == rounding_expected
@@ -344,6 +347,7 @@ def main():
             triton=triton.__version__,
             numpy=np.__version__,
             site=fingerprint,
+            control_site=control_fingerprint,
             rows=records,
             original_ones_dot=native,
             corrected_ones_dot=16,

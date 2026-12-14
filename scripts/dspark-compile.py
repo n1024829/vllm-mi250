@@ -13,10 +13,11 @@ import triton.language.extra.libdevice as tldevice
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
 
+from cdna2.backend import stock_module
 from cdna2.compat import check_release
 from cdna2.io import save, sha
 from cdna2.runtime import runtime, verified_site
-from cdna2.stage import BACKEND, check_tree
+from cdna2.stage import check_tree
 
 
 def sources(tree, site, *, parity=False):
@@ -24,14 +25,11 @@ def sources(tree, site, *, parity=False):
     fingerprint = verified_site(site)
     amd = site / "cdna2_inkling"
     paths = [amd / "ops" / f"{module}.py" for module in ("dspark", "norm", "attention")]
-    baseline = check_tree(BACKEND, "stock")
     if parity:
-        # Only the named, locked target patch may differ in this diagnostic.
-        candidate = check_tree(amd, "mini-parity")
-        baseline["ops/attention.py"] = candidate["ops/attention.py"]
-    for file in [*paths, amd / "dspark.py"]:
-        if file.read_text(encoding="utf-8") != baseline[file.relative_to(amd).as_posix()]:
-            raise ValueError(f"Staged source differs from vendored AMD input: {file}")
+        check_tree(amd, "mini-parity")
+    else:
+        for file in [*paths, amd / "dspark.py"]:
+            stock_module(amd, file.relative_to(amd).as_posix())
     paths.extend(
         tree / "vllm/v1" / p
         for p in (

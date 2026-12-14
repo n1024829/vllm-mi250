@@ -7,14 +7,40 @@ site=$(realpath -e "${CDNA2_PLUGIN_SITE:-staging/plugin/site}")
 python3 -c 'from pathlib import Path; from cdna2.runtime import verified_site; import sys; print(verified_site(Path(sys.argv[1])))' "$site"
 mkdir -p "${CDNA2_RESULTS:-runs/hardware}"
 out=$(realpath -e "${CDNA2_RESULTS:-runs/hardware}")
+results="type=bind,src=$out,dst=/results"
+study=
+pythonpath=/workspace:/opt/cdna2
+if [[ ${1:-} == --native-study ]]; then
+    shift
+    [[ ${MI_JOB:-} =~ ^(native-r[35]-c[12])-(eager|graph)$ ]] || exit 2
+    study=$out/${BASH_REMATCH[1]}
+    phase=${BASH_REMATCH[2]}
+    inputs=$(realpath -e "${CDNA2_NATIVE_INPUTS:?missing native inputs}")
+    [[ -f $inputs && ! -L $study && -n ${INKLING2_DSPARK_CHECKPOINT:-} ]] || exit 2
+    if [[ $phase == eager ]]; then
+        mkdir "$study"
+    else
+        [[ -f $study/eager/result.json && ! -L $study/eager && ! -e $study/decode-graph ]] || exit 2
+    fi
+    results+=,readonly
+    pythonpath=/workspace:/workspace/tests:/opt/cdna2
+fi
 args=(--rm --init --pull never --network none --shm-size 8g -w /workspace
       --mount "type=bind,src=$root/cdna2,dst=/workspace/cdna2,readonly"
       --mount "type=bind,src=$root/tests,dst=/workspace/tests,readonly"
       --mount "type=bind,src=$root/pyproject.toml,dst=/workspace/pyproject.toml,readonly"
       --mount "type=bind,src=$site,dst=/opt/cdna2,readonly"
-      --mount "type=bind,src=$out,dst=/results"
-      -e PYTHONPATH=/workspace:/opt/cdna2 -e PYTHONDONTWRITEBYTECODE=1 -e CDNA2_TEST_RESULTS=/results
+      --mount "$results"
+      -e "PYTHONPATH=$pythonpath" -e PYTHONDONTWRITEBYTECODE=1 -e CDNA2_TEST_RESULTS=/results
       -e HF_HUB_OFFLINE=1 -e VLLM_USE_RUST_FRONTEND=0 -e VLLM_NO_USAGE_STATS=1)
+if [[ -n $study ]]; then
+    args+=(--mount "type=bind,src=$root/scripts,dst=/workspace/scripts,readonly"
+           --mount "type=bind,src=$inputs,dst=/native-inputs.json,readonly"
+           --mount "type=bind,src=$study,dst=/native")
+    if [[ $phase == graph ]]; then
+        args+=(--mount "type=bind,src=$study/eager,dst=/native/eager,readonly")
+    fi
+fi
 if [[ ${1:-} == --mini-response-policy ]]; then
     [[ ${2:-} == reserve64 ]] || { echo 'Unsupported Mini response policy' >&2; exit 2; }
     args+=(-e "CDNA2_MINI_RESPONSE_POLICY=$2")
@@ -48,7 +74,7 @@ if [[ -n ${INKLING2_DSPARK_CHECKPOINT:-} ]]; then
     mtp=$(realpath -e "$INKLING2_DSPARK_CHECKPOINT")
     args+=(--mount "type=bind,src=$mtp,dst=/mtp,readonly" -e INKLING2_DSPARK_CHECKPOINT=/mtp)
 fi
-if [[ -n ${CDNA2_KERNEL_CACHE:-} ]]; then
+if [[ -z $study && -n ${CDNA2_KERNEL_CACHE:-} ]]; then
     # Reuse compilation artefacts only between trusted runs of this same build.
     cache=$(realpath -e "$CDNA2_KERNEL_CACHE")
     args+=(--mount "type=bind,src=$cache,dst=/kernel-cache"

@@ -332,11 +332,19 @@ def test_short_requires_normal_execution(tmp_path,monkeypatch):
     assert not qualification.short(result)
 
 
-def test_metrics_and_import_drift():
+def test_metrics():
     assert profile.phase_counters('vllm:request_prefill_time_seconds_sum{model="mini"} 1.2\n'
                                   'vllm:request_queue_time_seconds_count 2.0') == {
                                     "request_prefill_time_sum":1.2, "request_queue_time_count":2}
-    backend = stage.check_tree(stage.BACKEND, "stock")
+
+
+def test_plugin_imports(stock_backend):
+    backend = stock_backend
+    assert len(backend) == 22
+    assert "quant_config.py" not in backend
+    assert "from cdna2.quant import" in backend["model.py"]
+    assert "def _round_bf16(" in backend["ops/dspark.py"]
+    assert "class Inkling2DSparkModel" in backend["dspark.py"]
     assert "from vllm.models.inkling2.configs import " in backend["attention.py"]
     assert "from cdna2.cache import get_kv_cache_config" in backend["attention.py"]
     assert "from cdna2.dspark_config import MiniDSparkConfig" in backend["dspark.py"]

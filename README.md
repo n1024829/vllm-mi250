@@ -33,7 +33,7 @@ DSpark matched every output token ID from ordinary decoding, including warmups. 
 
 ### Install the controller
 
-Use Git and Python 3.10 or newer with `venv` and pip. The CPU tests run without Docker, a GPU or model weights. Run the following in Bash and keep the virtual environment active for the remaining steps.
+Use Git and Python 3.10 or newer with `venv` and pip. The CPU tests run without Docker, a GPU or model weights. Keep the virtual environment active for the remaining steps.
 
 ```bash
 git clone https://github.com/n1024829/vllm-mi250.git
@@ -51,7 +51,7 @@ On Windows, use `py -3 -m venv .venv` and `.\.venv\Scripts\Activate.ps1` in Powe
 
 For the GPU steps, use Linux with Docker, a working ROCm driver and access to `/dev/kfd` and `/dev/dri`. Allow [70–100 GB of free space](READINESS.md#stage-the-linux-runtime-before-a-paid-run) for the image, weights, caches and results.
 
-The controller install omits the AMD backend. The staging script builds the benchmark’s `mini-parity` plugin from [vendored sources](vendor/cdna2_inkling), pulls the [pinned Docker image](cdna2/data/runtime.lock.json) and checks the installed vLLM version. The smoke test verifies plugin registration on GPU 0 without loading weights.
+The [AMD plugin source](plugin/cdna2_inkling) ships with the project. The staging script builds the benchmark’s `mini-parity` plugin, pulls the [pinned Docker image](cdna2/data/runtime.lock.json) and checks the installed vLLM version. The smoke test verifies plugin registration on GPU 0 without loading weights.
 
 ```bash
 bash scripts/stage-stock.sh --profile mini-parity --output staging/mini-parity
@@ -62,7 +62,7 @@ bash scripts/smoke-stock.sh "$CDNA2_PLUGIN_SITE" --gfx90a
 
 Keep `site/`, `build.json` and the wheel together. Use a fresh output directory for each profile.
 
-- To build offline with the image and build tools already cached, replace the staging command with `python -m cdna2.stage --offline --profile mini-parity --output staging/mini-parity`.
+- To build offline with the image and Python build tools already cached, replace the staging command with `python -m cdna2.stage --offline --profile mini-parity --output staging/mini-parity`.
 - For the untuned baseline, use `--profile stock --output staging/stock` and point `CDNA2_PLUGIN_SITE` at `$PWD/staging/stock/site`.
 
 The [test wrapper](scripts/rocm-python.sh) runs offline and saves results under `runs/hardware/`. Run the [test tiers](TESTING.md#run-the-pytest-tiers) in order. These three checks work before you download Mini.
@@ -137,11 +137,11 @@ To inspect the benchmark, follow the [paired build instructions](prompts/mi210-p
 
 ## Runtime and patch policy
 
-The [plugin](cdna2/plugin.py) uses public registration hooks. [Staging](cdna2/stage.py) checks [backend hashes](cdna2/data/backend.lock.json) and applies profile changes to a temporary copy. Keep installed vLLM, vendored sources and publisher weights unchanged. Preserve the original quantisation scales and report activation and KV precision separately.
+The [plugin](cdna2/plugin.py) uses public registration hooks and leaves stock vLLM unchanged. [Staging](cdna2/stage.py) verifies the [source hashes](cdna2/data/backend.lock.json) and tunes the plugin in a temporary build directory. The `mini-parity` profile selects its own [attention implementation](plugin/profiles/mini_parity/ops/attention.py). No profile downloads or applies patches. Keep publisher weights and quantisation scales unchanged and report activation and KV precision separately.
 
 For upgrades, update vLLM, ROCm and the image digest together in the [runtime lock](cdna2/data/runtime.lock.json). Run the [compatibility checks](.github/workflows/compatibility.yml), then verify worker dispatch, numerical accuracy and isolation on `gfx90a`.
 
-[Source provenance](PROVENANCE.md) · [Notices](vendor/NOTICE.txt) · [Review runbook](REVIEW-RUNBOOK.md) · [Open work](TASKS.md)
+[Source provenance](PROVENANCE.md) · [Notices](licenses/NOTICE.txt) · [Review runbook](REVIEW-RUNBOOK.md) · [Open work](TASKS.md)
 
 <a name="phase-a--finish-before-renting"></a>
 <a name="candidate-queue-to-prepare-in-a6"></a>

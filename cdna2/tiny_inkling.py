@@ -5,14 +5,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import hf_reference
+from .backend import stock_sources
 from .io import digest, save, sha
 from .small_weights import verify
-from .stage import BACKEND, check_tree
 
 
 def check_loader(torch, banks):
     """Exercise the verified plugin loader against real packed tensors on CPU."""
-    source = check_tree(BACKEND, "stock")["moe.py"]
+    source = stock_sources()["moe.py"]
     node, = [n for n in ast.walk(ast.parse(source))
              if isinstance(n, ast.FunctionDef) and n.name == "_load_expert_shard"]
     env = {"torch": torch, "nn": torch.nn}

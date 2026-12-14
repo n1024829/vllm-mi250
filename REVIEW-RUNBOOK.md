@@ -4,7 +4,7 @@ See [the checklist and observed numbers](REVIEW.md), [open outcomes](TASKS.md) a
 
 ## Offline builds
 
-Use Python 3.10+ with the test dependencies, uv and a populated uv cache with the same interpreter, setuptools and wheel build tools for both builds. Preserve `uv --version`, `python -V` and the wheel's WHEEL metadata. Use one LF checkout. Set `UV_CACHE_DIR` to the prepared cache if necessary. The plugin builds from [local sources](vendor/cdna2_inkling). The compatibility checks require the pinned vLLM source tree at `staging/vllm-0.35.0`. CI builds the controller wheel to populate the Python tool cache before offline assembly.
+Use Python 3.10+ with the test dependencies, uv and a populated uv cache with the same interpreter, setuptools and wheel build tools for both builds. Preserve `uv --version`, `python -V` and the wheel's WHEEL metadata. Use one LF checkout. Set `UV_CACHE_DIR` to the prepared cache if necessary. The [plugin sources](plugin/) ship with the checkout and source distribution. Staging works without Git or access to GitLab. The compatibility checks require the pinned vLLM source tree at `staging/vllm-0.35.0`. CI builds the controller wheel to populate the Python tool cache before offline assembly.
 
 ~~~sh
 set -euo pipefail
@@ -63,7 +63,7 @@ python scripts/dflash-compile.py staging/vllm-0.35.0 --output runs/dflash-new.js
 python scripts/review-compile.py "$S" runs/target-new.json
 ~~~
 
-**Updating the vendored backend.** Review changes against the [source map](vendor/NOTICE.txt) and [original hashes](vendor/upstream.json). Record changed files and notices. Update [stock and measured hashes](cdna2/data/backend.lock.json) only for reviewed changes. Run both builds per profile and compare the modules with the prior site. Repeat import and parser checks, both drafts, production arithmetic, Q0–Q5, graph replay, batch isolation and matched timings before promotion. Retain the previous site and matching controller for rollback. See the [redistribution review](PROVENANCE.md).
+**Updating the backend.** Review changes against the [source map](licenses/NOTICE.txt) and [original hashes](cdna2/data/upstream.lock.json). Record changed files and notices. Update [stock and measured hashes](cdna2/data/backend.lock.json) only for reviewed changes. Run both builds per profile and compare the modules with the prior site. Repeat import and parser checks, both drafts, production arithmetic, Q0–Q5, graph replay, batch isolation and matched timings before promotion. Retain the previous site and matching controller for rollback. See the [redistribution review](PROVENANCE.md).
 
 ## Independent reference
 

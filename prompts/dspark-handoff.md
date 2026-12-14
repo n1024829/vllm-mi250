@@ -4,38 +4,59 @@ This plan is dormant. It grants no access or execution authority. Keep the next 
 
 ## Admission and order
 
-1. Start with **ordinary Mini**. The latest local diagnostics still have two original length stops. Rerun the original screening-5/none and tool/none unchanged on the selected build with the other three controls (screening-5/low, screening-6/low, tool/named). Use the current ordinary thresholds and pass the complete suite before admitting any speculation. Extra headroom and answer-first variants are diagnostics only.
-2. Use one MI210, Mini TP1, the pinned image, the same verified parity build for both arms, BF16 target and KV, dedicated 54-tensor MTP, 4,096 context, 512-token chunks, greedy, seed 7, seven proposals, standard rejection, prefix cache off. Preserve runtime_cpu, registration, GPU, attention witness, architecture, three traces and checks, chunked isolation, both complete model suites, and the five original reasoning checks. Require the original numbers of tests, no errors or skips and the original quality criteria. Build fresh sites and use the [short reasoning queue](mi210-diagnostics.md#short-dspark-plan) from the same integrated revision.
-3. Run **the unchanged comparison** in the order smoke → eager → decode-graph. See [the job definitions](../scripts/parity-handoff.py) and [comparison](../cdna2/spec_bench.py). Smoke earns no rate. Keep both 1,024/128 prompts, three warmups per start, five measurements per start, two fresh starts per method in opposite orders, positive acceptance and full recovery checks. Require all IDs including warmups, raw dispatch, counters, memory, FULL target widths 1 and 8, and live draft replay. Retain the eager hash and compare graph IDs against eager. The successful ordinary jobs and their raw evidence must belong to this same session and build.
-4. **Stop on missing execution evidence.** On the desktop the actual scheduler method and shared proposer with stub storage exercised a context-only path for both non-final prefill and a known terminal step. See [the witness](../scripts/dspark_skip.py). A successful K=0 call has no generation callback. The original classifier rejects a null execution field. If reproduced on smoke, preserve the refusal. Review the worker arguments for just the first 512-token chunk, final prefill chunk and first verification of a single prompt. A separate diagnostic can record explicit requested K, phase, width and context storage. Do not infer K=0 from a null callback, recategorise eager work as graph, discount missing counters, or advance past a failed original gate. No change to the original comparison was made.
-5. Only after the fixed gates pass, use [the separate driver](../scripts/dspark_device.py) for native workloads. The device subcommand expects the original private results directory with status.json, reasoning receipt and original per-engine data. Preserve the same absolute paths used by those receipts for verification. The driver rechecks all five originals and the receipt hash. For the short queue it also reconstructs all nine thinking-budget measurements from the private responses. For the full diagnostic queue it requires both diagnostic arms and marker scores. It then rechecks the raw smoke streams, counters and calls and verifies both fixed pairs. The supervised runner remains responsible for validating the ordinary raw test collections and logs. Independent accuracy calibration is still required before any promotion.
+The [14 December fixed comparison](../README.md#mi210-results) passed on an earlier build. The native workloads have CPU rehearsal coverage only. A new device session needs separate authorisation and a fresh supervised queue.
+
+1. Prepare one MI210 with Mini TP1, the pinned image, the same verified parity build for both methods, BF16 target and KV, a separate 54-tensor MTP, 4,096 context, 512-token chunks, greedy seed 7, seven proposals, standard rejection and prefix caching off.
+2. From a verified extraction, inspect `PYTHONPATH=. python3 scripts/mi210/reasoning.py plan proof-v2`. Require the complete 18-job run in the same session and build. The five original controls, both 14/14 model suites and all runtime, registration, GPU, witness, architecture, trace and isolation gates must pass. The opt-in `reserve64` applies only to the three ordinary API validation jobs. The native study and fixed timed streams leave it off.
+3. Preserve the [fixed comparison](../cdna2/spec_bench.py) in order smoke → eager → decode-graph. Require version 2 scheduler and worker evidence on all three. Preserve both 1,024/128 prompts, reversed starts, all warmup and timed IDs, recovery, positive acceptance, target FULL replay, live draft replay and unchanged eager evidence. Missing execution with K=7 still fails. K=0 needs explicit proof of context storage and never earns draft replay credit.
+4. The [native queue](../scripts/mi210/native.py) appends eight jobs after the 18 fixed checks. It mounts the private results directory read-only at `/results`. The [driver](../scripts/dspark_device.py) rechecks the five originals, nine thinking-budget probes, receipt hashes and raw fixed pairs. It binds the 18 fixed status records so appending a native result leaves the controls unchanged. The supervisor validates the ordinary test collections, logs and deployment. Independent accuracy calibration remains open.
+
+### Native workload rehearsal
+
+The [version 3 verifier](../scripts/dspark_native_proof.py) matches every admission to a prompt in the cohort. It follows each request through worker order, speculation, rollback and natural EOS or length termination. It checks committed token slices against the stream and counts acceptance before trimming. It waits for outstanding returns before changing phase or taking the final counter sample. Retired work earns no acceptance. Raw outputs and per-step output hashes stay private.
+
+Use the [offline procedure](../DSPARK-DESKTOP.md#native-workload-rehearsal) to rehearse all 12 inputs. Neither a synthetic report nor a successful legacy diagnostic admits a device result.
+
+## Offline queue preparation
+
+Use the [verified Mini package](mi210-parity.md) and a separate copy of the locked token file named `inputs.private.json`. Keep the file, exports and logs outside the extraction. On Linux, from its root, with the private directory set to `$run`, inspect the plans and rehearse offline.
+
+```sh
+export PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1
+python3 scripts/parity-handoff.py verify
+python3 scripts/mi210/reasoning.py plan proof-v2 > "$run/proof-v2.json"
+python3 scripts/mi210/native.py plan "$run/inputs.private.json" > "$run/native.json"
+python3 scripts/mi210/rehearse_native.py "$run/inputs.private.json" "$run/native-rehearsal"
+python3 scripts/parity-handoff.py verify
+```
+
+Compare the first 18 jobs with `proof-v2.json`. The remaining eight use all 12 inputs, including the two held out of warmup. The rehearsal checks the real launch arguments using a Docker recorder, runs scripted responses, verifies synthetic reports and exports, rejects tampering and refuses synthetic device admission. Run the separate [supervisor rehearsal](mi210-parity.md#bounded-guest-runner) for process and shutdown checks. Both plans have execution disabled.
+
+| Pass | Clients in order | Batches per engine at 1 / 2 | Eager timeout | Decode graph timeout |
+|---|---|---|---|---|
+| Three repeats | 1, then 2 | 36 / 18 | 90 min | 50 min |
+| Five fresh repeats | 1, then 2 | 60 / 30 | 120 min | 60 min |
+
+Each client count runs eager then graph in sibling directories. The four fresh engines per job run ordinary, DSpark, DSpark, ordinary with separate compiler caches. Across eight jobs this gives 576 paired batches. The timeouts are planning limits. They total 16 h 08 min across all 26 jobs before overhead. Each job must fit with more than 90 seconds to spare before the work cutoff. Actual native runtimes are unknown.
 
 ## Follow-up jobs inside the supervised image
 
-Bind the additional scripts, both workload files, freshly built site and wheel, private prepared input digest, immutable command, budget and evidence checks into the reviewed job inventory first. The archive now contains the driver and workload files for offline tests. The 17-job plan schedules no follow-up jobs. Do not change an existing queue. Use separate read-only copies of the private inputs and gates, private outputs, per-engine caches, and the verified image with only the intended device. Put the checkout root, tests and the plugin site on PYTHONPATH. Do not export raw receipts or prompts. Each invocation below is one future job, given as Python arguments. Without `--execute` the driver prints a plan and returns before inspecting a device, touching the output or opening a socket.
+Only after a new authorisation, follow the [bounded guest runner](mi210-parity.md#bounded-guest-runner). Bind `limits.private.json` to the reviewed archive and copy `fixed` as `reasoning`, plus `reasoning_plan` and `native_plan`, from the reviewed `native.json`. Keep the base `plan.json` hash in the separate protection record. The native digest covers the package inventory, build, manifest, inputs, commands, timeouts and dependencies. Use `scripts/mi210/native.py` for both supervised services (`watch` then `queue`), once in a fresh run with the identical private inputs. The original controller and reasoning-only plans remain available separately. No prior authorisation, timer, or device receipt carries over.
 
-```sh
-python -m scripts.dspark_device
-python -m scripts.dspark_device --probe
-# Future admitted jobs only, using the same flags and files on both sides.
-common="--inputs /private/inputs.json --controls /private/original --repeats 3"
-python -m scripts.dspark_device --execute $common --concurrency 1 --mode eager --output /private/c1/eager
-python -m scripts.dspark_device --execute $common --concurrency 1 --mode decode-graph --output /private/c1/decode-graph
-python -m scripts.dspark_cost measured /private/c1/decode-graph /private/c1/cost.json
-```
+Check each redacted ZIP and sidecar with the packaged exporter. A passing native job contributes only its verified result summary and status. Keep engine logs, raw IDs and schedule and worker receipts private. Failed or refused prerequisites block the rest of the matrix. A changed eager plan or evidence file blocks graph. Changed stops or output IDs across client counts or passes also fail.
 
-Keep graph and eager siblings. A changed eager plan or evidence file blocks graph. Repeat at 2, then 4 and 16 with fresh roots. Screen with three repeats and confirm separately with five, including fresh eager runs. Each visit sends native **token IDs** through completions, with no extra special tokens, no tool execution, natural EOS and the manifest cap. Held-out inputs are excluded from warmup and CPU acceptance. Inspect lengths and frame states, including unfinished outputs at the cap. The tool check requires a declared single name and its exact compact empty-arguments wrapper. Automatic tool choice can decline the call. A well-formed stop says nothing about answer quality. No independent application score is inferred. Extremely short streams without a measurable decode interval cannot earn rates.
+Each visit sends native **token IDs** through completions, with no extra special tokens, no tool execution, natural EOS and the manifest cap. Held-out inputs are excluded from warmup and CPU model acceptance. Inspect lengths and frame states, including unfinished outputs at the cap. The tool check requires a declared single name and its exact compact empty-arguments wrapper. Automatic tool choice can decline the call. A well-formed stop says nothing about answer quality. No independent application score is inferred. Extremely short streams without a measurable decode interval cannot earn rates.
 
 | Simultaneous requests | Eager | Graph target widths ordinary / speculative | Required evidence |
 |---|---|---|---|
-| 1 | Planned | 1 / 8 | Serial verification in each phase |
-| 2 | Planned | 2 / 16 at full overlap, 1 / 8 on tails | Client and scheduler overlap, batched live proposals and FULL counts |
-| 4 | Planned | 4 / 32 unsupported | No graph claim under current capture list |
-| 16 | Planned | 16 / 128 unsupported | Repeats four of twelve inputs, requires sixteen distinct live request IDs |
+| 1 | Queued | 1 / 8 | Serial verification in each phase |
+| 2 | Queued | 2 / 16 at full overlap, 1 / 8 on tails | Client and scheduler overlap, batched live proposals and FULL counts |
+| 4 | Deferred | 4 / 32 unsupported | No graph claim under current capture list |
+| 16 | Deferred | 16 / 128 unsupported | Repeats four of twelve inputs, requires sixteen distinct live request IDs |
 
 Use the serial results to inspect individual workloads. The concurrent unit is a mixed cohort. Rotate through the sorted manifest in contiguous groups with wraparound. Compare per-request IDs, stops, usage, timing boundaries, phase-aligned Prometheus deltas, scheduler request IDs and prompt hashes, sampled HBM, and the common streaming interval. Reject evictions, preemptions, restarts, missing evidence or any drift. The replay verifier requires at least one observed FULL count at the requested simultaneous width and sufficient measured FULL rows across widths. It verifies actual DSpark calls independently via worker callbacks. Counts are aggregated stock log evidence, not individually correlated hardware traces. A mixed call falling back to eager during a requested graph run fails conservatively. Capture sizes 4 and 16 would require an isolated new build and a separate rehearsal across all tail sizes.
 
-The worker records requested proposal counts only when the new marker asks for them. Explicitly observed K=0 supplies **no** live proposal proof. Permit a non-eligible pure prefill, or a final eight-wide verification consistent with a cap exit. Never admit missing K, a callback inconsistent with K, ambiguous mixed K=0, or a phase without live calls. The existing positive-acceptance check still applies to the fixed gate. The new workload admits flat zero acceptance only with actual steps, verified and proposed tokens, seven intact zero position deltas, both phase counts and positive timings. Require identical greedy outputs for repeats, including warmups. After the initial anchor of each request, emitted tokens must fit within the sum of verified steps and accepted proposals.
+Require seven requested draft tokens whenever any live owner needs proposals. Context-only calls require proof that every owner is ineligible. Reconcile phase-specific scheduler returns with successful worker storage, generation or graph replay, and all seven position counters. A native cohort can have zero accepted tokens only if its verified steps, all seven zero position deltas, request counts and positive phase timings agree. The fixed comparison still requires positive acceptance. Require identical greedy outputs and stops across repeated requests, both methods and execution modes, including warmups.
 
 ## Isolated cache probe
 

@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .backend import stock_module
 from .runtime import verified_site
 
 
@@ -78,7 +79,7 @@ class CpuDraft:
         verified_site(site)
         self.md = {}
         source = site / "cdna2_inkling/dspark.py"
-        tree = ast.parse(source.read_text(encoding="utf-8"))
+        tree = ast.parse(stock_module(source.parent, source.name))
         tree.body = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))]
         c = NS(**config, draft_block_size=config["block_size"])
         scheduler = NS(max_num_seqs=2)

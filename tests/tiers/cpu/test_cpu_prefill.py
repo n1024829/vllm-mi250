@@ -4,8 +4,6 @@ from collections import Counter
 
 import pytest
 
-from cdna2 import stage
-from cdna2.io import read
 from cdna2.models import ROOT
 from scripts import cpu_prefill as cpu, prefill_stage
 
@@ -29,14 +27,12 @@ def test_chunk_boundaries_and_loop_visits():
             list(cpu.chunks(n, kind))
 
 
-def test_against_generated_forward(tmp_path, monkeypatch):
+def test_against_generated_forward(parity, monkeypatch):
     # Reuse the existing launch spy on generated code, with no torch imports.
     from test_mini_prefill import dispatch
 
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    stage.assemble(tmp_path, 2, "lut-32x128+lut-32x64", read(ROOT / "scripts/mini-mi210-linear.json"), 3)
-    stage.apply_mini_parity(tmp_path)
-    code = prefill_stage.adapt(stage.check_tree(tmp_path, "mini-parity"))
+    code = prefill_stage.adapt(parity)
     for nv in (False, True):
         for kind in ("solo", *cpu.FALLBACK):
             for n in (255, 256, 511, 512, 513, 1024, 3840) if kind == "solo" else (512,):
@@ -52,7 +48,8 @@ def test_against_generated_forward(tmp_path, monkeypatch):
 def test_contradictory_metadata_must_fall_back():
     evidence = cpu.guard_witness()
     assert evidence["require_all"] is False
-    assert evidence["disagreement"] == any(evidence["observed"])
+    assert evidence["observed"] == [False, False]
+    assert evidence["disagreement"] is False
 
 
 @pytest.mark.parametrize("pattern", cpu.PATTERNS)

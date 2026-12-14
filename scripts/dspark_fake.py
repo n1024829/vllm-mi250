@@ -6,10 +6,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from cdna2 import dspark, isolation, serve, spec_bench
+from cdna2 import dspark, dspark_observe, isolation, serve, spec_bench
 from cdna2.io import append, digest, read, save
 from cdna2.mini_frames import CALL, END, EOS, MODEL, TEXT
 from scripts import dspark_pair as pair
+from scripts.dspark_simulation import Simulation
 
 FAULTS = ("ids", "warmup", "recovery", "dispatch", "missing", "fallback", "target", "short",
           "overlap", "scheduler", "truncated", "call", "hbm", "order", "repeat", "steps")
@@ -21,9 +22,9 @@ def synthetic():
             for i, name in enumerate(("a", "b", "c", "d"))}
 
 
-def plan(root, mode, cases, n):
+def plan(root, mode, cases, n, repeats=1):
     return dict(mode=mode, source="synthetic", concurrency=n, checkpoint=str((root / "model").resolve()),
-                mtp=str((root / "mtp").resolve()), cases=cases, repeats=1, vllm="0.35.0+fake",
+                mtp=str((root / "mtp").resolve()), cases=cases, repeats=repeats, vllm="0.35.0+fake",
                 build="synthetic")
 
 
@@ -61,8 +62,8 @@ class Fake:
         save(out / "server-command.json", serve.serve_command(cfg))
         if self.spec:
             save(out / "draft.json", {} if self.fault == "dispatch" else dspark.expected_dispatch())
-            save(out / "draft-execution.json", dict(speculator="MiniDSparkSpeculator", width=8,
-                                                    modes=[self.mode]))
+            if (out / dspark_observe.MARKER).exists():
+                self.simulation = Simulation(out, self.mode)
         worker = dict(method=arm, vllm="0.35.0+fake", device_name="synthetic MI210", rank=0, rocr="0",
                       kv="bfloat16", visits=[1]*6+[3]*12+[1]*6, loop_passes=3, site_sha256="synthetic")
         save(out / "worker-0.json", worker)
@@ -85,7 +86,10 @@ class Fake:
         if self.fault == "recovery" and self.spec:
             suffix["token_ids"][0] += 1
         save(out / "isolation.json", dict(checks=checks, suffix=suffix))
-        self.proposal(1, 1)
+        if self.spec:
+            for group in ([a], [b], [a, b], [b, a], [a], [suffix]):
+                self.simulation.visit([(r["prompt_token_ids"], r["token_ids"], len(r["token_ids"]), "length")
+                                       for r in group])
 
     def snapshot(self, out, name, spec):
         lines = [f"vllm:request_{phase}_time_seconds_{kind} {self.requests}"
@@ -113,7 +117,11 @@ class Fake:
         batch, steps = [], []
         for i, item in enumerate(items):
             prompt = item["input_ids"]
-            if item["tool"]:
+            finish = "stop"
+            if item.get("simulate_cap"):
+                ids = [MODEL, TEXT] + [11] * (item["max_tokens"] - 2)
+                finish = "length"
+            elif item["tool"]:
                 ids = [MODEL, *item["tool_ids"], CALL, *item["payload_ids"], END, EOS]
                 if self.fault == "call":
                     ids[1] += 1
@@ -130,12 +138,15 @@ class Fake:
             last = first + (len(ids)-1)*(0.05 if self.spec else 0.08)
             batch.append(dict(prompt_token_ids=prompt, output_token_ids=ids, start=start, first=first,
                               last=last, end=last+0.01, first_event_tokens=1, events=len(ids),
-                              prompt_tokens=len(prompt), completion_tokens=len(ids), finish="stop",
+                              prompt_tokens=len(prompt), completion_tokens=len(ids), finish=finish,
                               done=self.fault != "truncated"))
             steps.append(math.ceil((len(ids)-1)/(1 if zero or not self.spec else 2)))
+        if self.spec:
+            self.simulation.visit([(r["prompt_token_ids"], r["output_token_ids"], item["max_tokens"], r["finish"])
+                                   for r, item in zip(batch, items, strict=True)],
+                                  stride=1 if zero else 2, fallback=self.fault == "fallback" and measured)
         for j in range(max(steps)):
             size = sum(k > j for k in steps)
-            self.proposal(size, 1)
             if measured:
                 self.graph[size*width] = self.graph.get(size*width, 0) + 1
         self.requests += n
@@ -151,24 +162,25 @@ class Fake:
         return batch[:-1] if self.fault == "short" and measured else batch
 
 
-def rehearse(root, cases, *, n=1, fault=None):
+def rehearse(root, cases, *, n=1, fault=None, repeats=1):
     with (patch("subprocess.Popen", side_effect=AssertionError("No subprocess")),
           patch("socket.socket", side_effect=AssertionError("No network")),
           patch.object(serve, "serving", side_effect=AssertionError("No server"))):
         for mode in pair.MODES if n <= 2 else ("eager",):
             driver = Fake(fault if mode == "decode-graph" or n > 2 else None)
-            pair.run(root / mode, plan(root, mode, cases, n), driver)
+            pair.run(root / mode, plan(root, mode, cases, n, repeats), driver)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("output", type=Path)
     p.add_argument("--inputs", type=Path)
+    p.add_argument("--repeats", type=int, choices=(1, 3, 5), default=1)
     args = p.parse_args()
     args.output.mkdir(parents=True)
     for size in (1, 2, 4, 16):
         cases = read(args.inputs) if args.inputs else synthetic()
-        rehearse(args.output / str(size), cases, n=size)
+        rehearse(args.output / str(size), cases, n=size, repeats=args.repeats)
         print(f"Synthetic pairs passed at concurrency {size}", flush=True)
     for fault in FAULTS:
         target = args.output / "failures" / fault

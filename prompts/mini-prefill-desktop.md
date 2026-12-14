@@ -8,7 +8,7 @@ The goal is to get closer to **8,000 uncached input tokens/s for one user at 1K 
 
 - Work offline on the desktop CPU. Leave the VM, GPU, provider, queues, timers, deployment, ledgers and original results untouched. No hardware jobs, downloads, publishing, pushing or merging. Do not wait for the active campaign.
 - Inspect the existing worktrees and Git status. Create or resume a separate worktree on `codex/mini-prefill-desktop` from the current committed base. Record its SHA. Preserve concurrent edits. Read the original checkout's uncommitted changes and ignored results in place. Run your own code from the new worktree and check import paths. Reuse staged weights, Python environments and cached WSL Triton tools read-only where available. Write new outputs under the worktree's ignored `runs/`.
-- Keep stock vLLM, ROCm, model weights, vendored source, existing build profiles, accuracy thresholds, DSpark and serving defaults unchanged. Use a separately selectable experiment with an exact control and an easy rollback. Keep raw data and local paths private.
+- Keep stock vLLM, ROCm, model weights, plugin sources, existing build profiles, accuracy thresholds, DSpark and serving defaults unchanged. Use a separately selectable experiment with an exact control and an easy rollback. Keep raw data and local paths private.
 
 ## Establish the baseline
 
