@@ -9,6 +9,7 @@ from pathlib import Path
 
 from gates import PLAN, S, need
 
+from cdna2 import dspark_observe
 from cdna2.io import read, sha
 
 FILES = set(
@@ -17,7 +18,7 @@ short.json first.json teacher-isolation.jsonl greedy-isolation.jsonl recall-fram
 choice-auto-frames.json choice-none-frames.json choice-required-frames.json choice-named-frames.json chunked.json chunked-prefill.json parity.json split-differences.json
 split5-differences.json effort-none.jsonl effort-low.jsonl components.jsonl counters.json graphs.json
 result.json requests.jsonl warmups.jsonl hbm.jsonl draft.json draft-execution.json draft-verification.json
-draft-calls.jsonl isolation.json choice-required-check.json choice-auto-check.json choice-named-check.json
+draft-calls.jsonl draft-schedule.jsonl draft-worker.jsonl isolation.json choice-required-check.json choice-auto-check.json choice-named-check.json
 choice-none-check.json choice-auto.json choice-none.json choice-required.json choice-named.json""".split()
 )
 XML = {j["name"] + ".xml" for j in PLAN["jobs"] if "pytest" in j["argv"]}
@@ -40,6 +41,8 @@ gates_passed greedy_parity paired_decode_speedup median_decode_tps median_ttft_s
 mean_prefill_s mean_decode_s peak_hbm_bytes counters acceptance accepted_per_step acceptance_by_position
 warmups blocks smoke input_tokens output_tokens tpot_s ttft_s first_event_tokens token_events block concurrency
 status done modes phase by_phase lifetime_modes measured_serial calls_sha256 execution scheduled is_prefilling
+version measured_terminal proof_sha256 worker_sha256 schedule_sha256 legacy_refusals retired_slots
+context terminal retired/context retired/eager retired/decode-graph
 has_prefill decode_graph_eligible seq num_reqs width query_width draft_tokens padded matched
 visible calls paired_ratio scores deviation elapsed
 receipt_failure graph_replay_verified failures skipped errors tests vllm""".split()
@@ -84,6 +87,8 @@ def scrub(v):
 
 
 def summarize(f):
+    if f.name in (dspark_observe.SCHEDULE, dspark_observe.WORKER):
+        return b"".join(encode(dspark_observe.summary(json.loads(b))) for b in f.open("rb") if b.strip())
     if f.name in XML:
         return encode(
             [

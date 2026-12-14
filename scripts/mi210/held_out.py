@@ -113,6 +113,15 @@ def validate(report):
                 differing=sum(not r["token_match"] for r in report["checks"]))
 
 
+def record_replay(out, dispatch, report, offset):
+    """Bind the same post-start FULL observations to both worker and case checks."""
+    log = out / "logs/server.log"
+    counts = serve.graph_counts(log.read_bytes()[offset:].decode(errors="replace"))
+    for name, data in (("dispatch", dispatch), ("receipt", report)):
+        data.update(graph_replay_verified=counts.get("1", 0) >= 2, full_graph_counts=counts)
+        save(out / (name + ".json"), data)
+
+
 def run(out, *, direct=False):
     from cdna2.bench import build_identity
     from cdna2_inkling.ops import attention
@@ -141,9 +150,7 @@ def run(out, *, direct=False):
                 last = inspect(raw, tokenizer, key, body, expected, last, direct=direct)
                 report["checks"].append(last)
                 save(out / "receipt.json", report)
-        counts = serve.graph_counts(log.read_bytes()[offset:].decode(errors="replace"))
-        report.update(graph_replay_verified=counts.get("1", 0) >= 2, full_graph_counts=counts)
-        save(out / "receipt.json", report)
+        record_replay(out, dispatch, report, offset)
     print(validate(report))
 
 

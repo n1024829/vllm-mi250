@@ -3,9 +3,22 @@ import json
 
 import pytest
 
-from cdna2.io import digest
+from cdna2.io import digest, read
 from inkling_helpers.mini_cases import fixtures
 from scripts.mi210 import held_out
+
+
+@pytest.mark.parametrize("count", [1, 2, 6222])
+def test_worker_and_held_out_use_same_post_start_graph_counts(tmp_path, count):
+    (tmp_path / "logs").mkdir()
+    boot = b"| 1 | 1 | 0 | FULL | 999 |\n"
+    rows = f"| 1 | 1 | 0 | FULL | {count} |\n| 1 | 1 | 0 | NONE | 50 |\n"
+    (tmp_path / "logs/server.log").write_bytes(boot + rows.encode())
+    held_out.record_replay(tmp_path, {"graph_replay_verified": False, "method": "none"},
+                           {"diagnostic": True}, len(boot))
+    replay = dict(graph_replay_verified=count >= 2, full_graph_counts={"1": count})
+    assert read(tmp_path / "dispatch.json") == dict(method="none", **replay)
+    assert read(tmp_path / "receipt.json") == dict(diagnostic=True, **replay)
 
 
 def test_held_out_limits():

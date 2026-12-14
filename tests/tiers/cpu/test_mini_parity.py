@@ -33,8 +33,7 @@ def test_handoff_selects_only_mini_and_dspark(tmp_path):
     assert {
         "scripts/mi210/reasoning.py", "tests/inkling_helpers/mini_probe.py",
         "tests/inkling_helpers/mini_cases.py", "tests/inkling_helpers/mini_locks.json",
-        "scripts/cpu_responses.py", "scripts/cpu_dspark.py", "scripts/dspark_skip.py",
-        "tests/tiers/cpu/test_cpu_responses.py", "tests/tiers/cpu/test_cpu_dspark.py",
+        "scripts/dspark_skip.py",
         "scripts/fusion_dry.py", "scripts/fusion_bench.py", "scripts/fusion-hardware.sh",
         "scripts/dspark_cost.py", "scripts/dspark_device.py", "scripts/dspark_fake.py",
         "scripts/dspark_pair.py", "scripts/dspark_summary.py", "scripts/dspark_workloads.py",
@@ -42,6 +41,9 @@ def test_handoff_selects_only_mini_and_dspark(tmp_path):
         "scripts/prefill_bench.py", "scripts/prefill_stage.py", "scripts/prefill-hardware.sh",
         "tests/inkling_helpers/prefill_device.py",
     } <= payload
+    for module in ("cpu_responses", "cpu_reference", "cpu_dspark", "cpu_scheduler",
+                   "cpu_prefill", "cpu_fusion", "cpu_context", "paired_report"):
+        assert {f"scripts/{module}.py", f"tests/tiers/cpu/test_{module}.py"} <= payload
     assert all((root / name).is_file() for name in payload)
     tests = {name for name in payload if name.startswith("tests/")}
     for job in jobs:

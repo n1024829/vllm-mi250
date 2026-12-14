@@ -12,7 +12,7 @@ import uuid
 import urllib.request
 from pathlib import Path
 
-from . import bench, draft_evidence, dspark, isolation, serve, telemetry
+from . import bench, draft_evidence, dspark, dspark_observe, isolation, serve, telemetry
 from .dflash import CAP, CAPTURE, TOKENS, VOCAB, verify_draft
 from .io import append, read, rows, save, sha
 from .models import MINI, checkpoint_check, model_shape, models
@@ -196,9 +196,15 @@ def measure(trial, directory, index, blocks, smoke):
     method = trial["method"]
     speculative = method != "none"
     graph = trial["mode"] == "decode-graph"
+    version = trial.get("draft_evidence_version", 1)
+    drain = method == "dspark" and version == 2
     start_id = uuid.uuid4().hex
     if method == "dspark":
         draft_evidence.mark(directory, start_id, "startup")
+        if drain:
+            dspark_observe.arm_v2(directory, start_id, smoke)
+        elif smoke:
+            dspark_observe.arm(directory, start_id)
     save(directory / "trial.json", trial)
     log = directory / "logs/server.log"
     with memory(directory), serve.serving(trial, directory, engine=index) as dispatch:
@@ -216,6 +222,8 @@ def measure(trial, directory, index, blocks, smoke):
         if method == "dspark":
             draft_evidence.mark(directory, start_id, "recovery")
         recovery = probes(directory)
+        if drain:
+            dspark_observe.wait_for_returns(directory, "recovery")
         tokens = bench.prompt(bench.PROMPTS[index])
         for block in range(0 if smoke else -3, blocks):
             if block == 0:
@@ -231,6 +239,8 @@ def measure(trial, directory, index, blocks, smoke):
             append(directory / ("warmups.jsonl" if block < 0 else "requests.jsonl"), row)
             if not bench.complete(row) or not bench.valid_stream(row):
                 raise ValueError(f"Incomplete stream at {directory} block {block}")
+            if drain:
+                dspark_observe.wait_for_returns(directory, phase)
         after = scrape(directory, "after", speculative)
         changes = delta(before, after, blocks, speculative)
         save(directory / "counters.json", changes)
@@ -251,8 +261,9 @@ def measure(trial, directory, index, blocks, smoke):
         if counts.get(str(width), 0) < minimum:
             raise ValueError("Missing FULL target replay evidence")
     if method == "dspark":
-        verification = draft_evidence.verify_calls(
-            directory, start_id, trial["mode"], blocks, 0 if smoke else 3, changes["steps"], TOKENS + 1
+        verification = draft_evidence.verify_versioned(
+            directory, start_id, trial["mode"], blocks, 0 if smoke else 3, changes["steps"], TOKENS + 1,
+            version=version,
         )
         save(directory / "draft-verification.json", verification)
     if graph:
@@ -360,6 +371,7 @@ def verify_complete(directory, report, plan, mode, eager=None):
                     raise ValueError("Missing or changed TP1 worker")
             if (
                 trial["method"] != method or trial["mode"] != mode or trial["prefix_cache"]
+                or trial.get("draft_evidence_version", 1) != plan.get("draft_evidence_version", 1)
                 or trial["build_sha256"] != plan["build"] or trial["revision"] != plan["revision"]
                 or trial["image"] != plan["image"] or trial["tp"] != 1 or trial["model"] != MINI
                 or trial["runtime"] != "plugin" or dispatch["engine"] != index
@@ -402,8 +414,9 @@ def verify_complete(directory, report, plan, mode, eager=None):
                         or not dispatch["graph_replay_verified"] or dispatch["full_graph_counts"] != counts):
                     raise ValueError("Invalid FULL target log or graph receipt")
             if method == "dspark":
-                verification = draft_evidence.verify_calls(
-                    path, dispatch["start_id"], mode, plan["blocks"], 3, counters["steps"], TOKENS + 1
+                verification = draft_evidence.verify_versioned(
+                    path, dispatch["start_id"], mode, plan["blocks"], 3, counters["steps"], TOKENS + 1,
+                    version=plan.get("draft_evidence_version", 1),
                 )
                 if read(path / "draft-verification.json") != verification:
                     raise ValueError("DSpark verification changed")
@@ -449,10 +462,12 @@ def verify_complete(directory, report, plan, mode, eager=None):
 
 
 def run(
-    directory, checkpoint, draft, blocks, mode="eager", *, method="dflash2", mtp=None, smoke=False, eager=None
+    directory, checkpoint, draft, blocks, mode="eager", *, method="dflash2", mtp=None, smoke=False, eager=None,
+    proof_v2=False,
 ):
     if (
         method not in (*METHODS, "all")
+        or (proof_v2 and (method != "dspark" or (not smoke and blocks != 5)))
         or blocks < 1
         or (smoke and mode != "eager")
         or mode not in ("eager", "decode-graph")
@@ -496,6 +511,8 @@ def run(
         revision=trial["revision"],
         prompts=list(bench.PROMPTS),
     )
+    if proof_v2:
+        trial["draft_evidence_version"] = plan["draft_evidence_version"] = 2
     if mode == "decode-graph":
         eager = eager or directory.parent / "eager"
         require_eager(eager, plan)
@@ -521,6 +538,8 @@ def run(
             command += [arg, str(path)]
     if smoke:
         command.append("--smoke")
+    if proof_v2:
+        command.append("--proof-v2")
     report = dict(
         plan=plan,
         mode=mode,
@@ -620,6 +639,7 @@ def main():
     parser.add_argument("--blocks", type=int, default=5)
     parser.add_argument("--mode", choices=("eager", "decode-graph"), default="eager")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--proof-v2", action="store_true", help="Require scheduler and worker DSpark evidence")
     parser.add_argument("--eager-results", type=Path)
     args = parser.parse_args()
     if args.method in ("dflash2", "all"):
@@ -635,6 +655,7 @@ def main():
         method=args.method,
         mtp=args.mtp,
         smoke=args.smoke,
+        proof_v2=args.proof_v2,
         eager=args.eager_results,
     )
 

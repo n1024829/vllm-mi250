@@ -35,7 +35,13 @@ SCRIPTS = (
     "dspark-rehearse.py",
     # The bundled CPU tests import these experiments. No extra jobs enter plan().
     "cpu_responses.py",
+    "cpu_reference.py",
     "cpu_dspark.py",
+    "cpu_scheduler.py",
+    "cpu_prefill.py",
+    "cpu_fusion.py",
+    "cpu_context.py",
+    "paired_report.py",
     "dspark_skip.py",
     "dspark_cost.py",
     "dspark_device.py",

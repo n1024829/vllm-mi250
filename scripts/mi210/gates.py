@@ -127,7 +127,7 @@ def junit(path, name):
     return len(result)
 
 
-def worker(p, mode, cache=False, method="none"):
+def worker(p, mode, cache=False, method="none", *, response_policy=None):
     d = read(p / "dispatch.json")
     (w,) = d["workers"]
     need(
@@ -161,7 +161,8 @@ def worker(p, mode, cache=False, method="none"):
                 mode=mode,
                 prefix_cache=cache,
                 api_validation=p.name.startswith("mini-tp1-cache"),
-            )
+            ),
+            response_policy=response_policy,
         )
         need(read(p / "server-command.json") == expected, "changed server command")
     if mode == "decode-graph":
@@ -233,11 +234,11 @@ def validate_choice(p, choice, entry):
         need(frame["visible_chars"] > 0 and frame["first_text"] is not None, "no visible answer")
 
 
-def model(dirs, mode):
+def model(dirs, mode, *, response_policy=None):
     need(len(dirs) == 2, "cache directories")
     for cache in (True, False):
         (p,) = [q for q in dirs if q.name.startswith("mini-tp1-cache" + str(int(cache)) + "-")]
-        worker(p, mode, cache)
+        worker(p, mode, cache, response_policy=response_policy)
         need(
             [r["length"] for r in rows(p / "components.jsonl")] == [130, 1023, 1024, 1025]
             and all(
@@ -305,7 +306,7 @@ def model(dirs, mode):
     }
 
 
-def draft(base, name, log):
+def draft(base, name, log, *, draft_proof=1):
     p = base / name
     mode = "decode-graph" if name == "graph" else "eager"
     smoke = name == "smoke"
@@ -313,6 +314,7 @@ def draft(base, name, log):
     plan = rep["plan"]
     need(
         plan["methods"] == ["none", "dspark"]
+        and plan.get("draft_evidence_version", 1) == draft_proof
         and plan["build"] == SITE
         and plan["smoke"] is smoke
         and (plan["blocks"], plan["warmups"]) == ((1, 0) if smoke else (5, 3))
@@ -348,6 +350,7 @@ def draft(base, name, log):
             trial = read(sub / "trial.json")
             need(
                 serve_command(trial) == read(sub / "server-command.json")
+                and trial.get("draft_evidence_version", 1) == draft_proof
                 and trial["tp"] == 1
                 and trial["build_sha256"] == SITE
                 and trial["method"] == method,
@@ -376,18 +379,19 @@ def draft(base, name, log):
                 )
                 need(
                     read(sub / "draft-verification.json")
-                    == draft_evidence.verify_calls(
-                        sub, d["start_id"], mode, plan["blocks"], plan["warmups"], c["steps"], 8
+                    == draft_evidence.verify_versioned(
+                        sub, d["start_id"], mode, plan["blocks"], plan["warmups"], c["steps"], 8,
+                        version=draft_proof,
                     ),
                     "phase paths",
                 )
     return {"paired_ratio": None if smoke else rep["paired_decode_speedup"]}
 
 
-def check(name, base, newdirs, log):
+def check(name, base, newdirs, log, *, response_policy=None, draft_proof=1):
     if name in CASES or name == "witness":
         count = junit(base / (name + ".xml"), name)
-        detail = model(newdirs, name[6:]) if name.startswith("model-") else {}
+        detail = model(newdirs, name[6:], response_policy=response_policy) if name.startswith("model-") else {}
         return dict(count=count, **detail)
     if name == "register":
         probes = []
@@ -417,7 +421,7 @@ def check(name, base, newdirs, log):
         )
         return {"vllm": probe["vllm"]}
     if name in ("smoke", "eager", "graph"):
-        return draft(base, name, log)
+        return draft(base, name, log, draft_proof=draft_proof)
     folder = name.removesuffix("-check")
     p = base / folder
     mode = "decode-graph" if folder == "trace-graph" else "eager"

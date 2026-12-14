@@ -75,3 +75,23 @@ The [comparison](../../../scripts/cpu_responses.py) uses the existing probe, res
 - The commands above passed **27 tests** across the four requested files. The [synthetic cases](../../../tests/tiers/cpu/test_cpu_responses.py) cover changed prefixes, early stops, missing markers, repeated and zero-length blocks, duplicate and reordered evidence, and failed originals alongside successful alternatives. No model ran.
 - The CLI replay produced 134 distinct rows, 125 observed and nine unavailable. All 44 measured prefix comparisons matched. Replaying seven redacted exported receipts separately agreed on their 119 rows. The six additional failures came from the model-suite summary. Both output formats were checked for private fields and paths.
 - Base `69f57d927f7ff9c4ae1cc77af0252a4aad6155f4` is the README addition resolved on local main. Git ancestry differs from the brief. Its parent `141e609` has the identical tree to `aaf5dee`, and the base has the identical tree to `3ef5be1` on the other history. The fixture builder, prompts, API requests and lock file have no diff from the base. Canonical JSON checks also passed. No shared edits are needed.
+
+## Candidate server policy for the overnight retest
+
+The [opt-in processor](../../../cdna2/response_policy.py) is a candidate on top of `7bc84f4e9345101fa63c91c0a40cd38fed1e9cb2`. Select it on a dedicated Mini server with `--logits-processors cdna2.response_policy:MiniResponsePolicy`. No processor is registered by default.
+
+The pinned Python frontend passes the effort through `InklingRenderer._render`. For Inkling2, `none` becomes a numeric zero and the model can still open a thinking block. With tool choice none the renderer omits the declaration. The parser keeps special tokens available. The normal EOS stops sampling, while END marks the boundary between messages. Reaching the cap with correct text still leaves an incomplete response if END and EOS are absent.
+
+On unmasked greedy Mini responses with native framing and model EOS, an independent instance of vLLM's `ThinkingBudgetState` uses `max(0, max_tokens - 64)` per block. It adjusts the next-token decision at the thinking limit. The model still has to produce the answer, its final END and EOS inside the total limit. The processor leaves the client request, rendered prompt, original sampling parameters, stop rules, output and validators untouched. Explicit nonnegative thinking allowances stay with vLLM's own processor. vLLM normalizes the unlimited sentinel `-1` to an unset budget before worker admission, so this candidate would apply there too. Keep it restricted to the validation server.
+
+In vLLM 0.35 the V2 GPU sampler uses the return from `add_request` to decide whether greedy sampling needs logits processing. A recycled slot always clears or replaces the previous allowance. The stock verification path also calls `apply_sampling_params` on expanded draft rows before rejection. Fixed-length streams with `ignore_eos`, teacher scores, constrained outputs and custom stop requests receive no default allowance. One reopened block can consume the remaining answer space. Retest held-out requests and all original gates after any policy change.
+
+From a clean worktree with its root and tests on `PYTHONPATH`, run the following offline. Set `source` to the verified vLLM 0.35.0 source root. The second invocation uses Triton 3.9.0 and NumPy.
+
+```bash
+python -m pytest --tier cpu -q tests/tiers/cpu/{test_response_policy,test_cpu_responses,test_mini_thinking,test_mini_response,test_mini_held_out}.py
+TRITON_INTERPRET=1 python tests/inkling_helpers/mini_response_interpret.py "$source"
+git diff --check
+```
+
+The controller run passed 47 tests, including 20 focused policy cases. The [interpreter check](../../../tests/inkling_helpers/mini_response_interpret.py) passed nine synthetic scenarios covering 29 logits rows, including the 194/66 boundaries, natural closure, reopening, reversed slots, slot recycling, width-eight verification, rejected drafts and immediate closure. It reads the exact pinned V2 interface and thinking kernels with host storage adapters. These checks establish the dispatch and marker calculations only. They cannot demonstrate model correctness, GPU execution or admission.

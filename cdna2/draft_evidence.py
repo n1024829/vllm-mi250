@@ -88,6 +88,23 @@ def verify_calls(directory, start_id, mode, blocks, warmups, steps, width):
     )
 
 
+def verify_versioned(directory, start_id, mode, blocks, warmups, steps, width, *, version):
+    """Select only the recorder pinned before launch. Never retry a refusal."""
+    from . import dspark_observe as obs
+
+    marker = directory / obs.MARKER
+    if type(version) is int and version == 1:
+        if marker.exists() and read(marker).get("version") != 1:
+            raise ValueError("DSpark proof version mismatch")
+        return verify_calls(directory, start_id, mode, blocks, warmups, steps, width)
+    if (type(version) is not int or version != 2 or not marker.is_file()
+            or canonical(read(marker)) != canonical(dict(version=2, start_id=start_id, smoke=warmups == 0))):
+        raise ValueError("Missing or mismatched DSpark v2 marker")
+    from . import dspark_proof
+
+    return dspark_proof.verify_calls(directory, start_id, mode, blocks, warmups, steps, width)
+
+
 class DraftExecution:
     _observed = None
     _call_seq = 0
