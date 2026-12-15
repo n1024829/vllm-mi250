@@ -13,6 +13,23 @@ from .quant import Inkling2QuantConfig
 from .runtime import check_version
 
 
+def enable_draft_fusion(config, variant, requested, single_rank):
+    """Opt in only for a diagnostic Mini DSpark target on the matching site."""
+    if requested is None:
+        return False
+    spec = config.speculative_config
+    if (requested not in ("A", "B") or requested != variant or not single_rank
+            or spec is None or spec.method != "dspark" or spec.custom_method
+            or config.cache_config.enable_prefix_caching
+            or config.parallel_config.tensor_parallel_size != 1
+            or config.parallel_config.pipeline_parallel_size != 1):
+        raise ValueError("Expected the requested Mini fusion variant with cache-off TP1 DSpark")
+    from .dspark import validate_spec
+    from .dspark_config import get_eagle3_aux_layers_from_config
+    validate_spec(spec, get_eagle3_aux_layers_from_config(spec))
+    return True
+
+
 class Inkling2LoopForConditionalGeneration(LoopModel):
     # An MTP file is never a target shard, even in a bundled publisher snapshot.
     allow_patterns_overrides = ["model-00001-of-00001.safetensors"]
@@ -32,9 +49,11 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         visits = inspect_pass_caches(self.model.layers, self.text_config)
         from cdna2_inkling.ops import cdna2 as ops
         fusion = getattr(ops, "MINI_FUSION", None)
-        if fusion:
-            enabled = (vllm_config.speculative_config is None
-                       and all(layer.mlp.experts.ep_size == 1 for layer in self.model.layers))
+        requested = os.environ.get("CDNA2_DSPARK_FUSION")
+        if fusion or requested is not None:
+            single_rank = all(layer.mlp.experts.ep_size == 1 for layer in self.model.layers)
+            combined = enable_draft_fusion(vllm_config, fusion, requested, single_rank)
+            enabled = single_rank and (vllm_config.speculative_config is None or combined)
             table = None
             if enabled and fusion in ("A", "activation"):
                 table = ops.fusion.activation_table(self.model.layers[0].mlp.gate.weight.device)
@@ -65,6 +84,8 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             from .runtime import site_hash
             selection = {"mini_fusion": fusion, "site_sha256": site_hash(Path(ops.__file__).resolve().parents[2]),
                          "fusion_enabled": bool(fusion and all(m.mlp._mini_fusion for m in self.model.layers))}
+            if requested is not None:
+                selection["dspark_fusion"] = requested
             save(Path(directory) / f"worker-{rank}.json",
                  {**selection, "vllm": check_version(), "rank": rank, "nccl_p2p_disable": os.getenv("NCCL_P2P_DISABLE"),
                   "device_name": torch.cuda.get_device_name(), "rocr": os.getenv("ROCR_VISIBLE_DEVICES"), "model": type(self).__module__,

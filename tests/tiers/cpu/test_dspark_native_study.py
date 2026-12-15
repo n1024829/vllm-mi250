@@ -32,6 +32,59 @@ def manifest_cases():
             for i, r in enumerate(read(ROOT / "configs/dspark-workloads.json"))}
 
 
+def test_native_log_waits_for_inherited_writer(tmp_path):
+    if sys.platform != "linux":
+        # The device driver runs on Linux. Exercise the busy and closed cases elsewhere.
+        from unittest.mock import Mock
+        lease = NS(F_SETLEASE=1, F_RDLCK=2, fcntl=Mock(side_effect=[BlockingIOError(), 0]))
+        log = tmp_path / "server.log"
+        log.write_bytes(b"first\n")
+        with patch.dict(sys.modules, fcntl=lease):
+            pair._wait_log_closed(log)
+        assert lease.fcntl.call_count == 2
+        return
+    import subprocess
+    log = tmp_path / "server.log"
+    code = "import sys, time; sys.stdin.readline(); time.sleep(.25); print('last')"
+    with log.open("wb") as writer:
+        child = subprocess.Popen([sys.executable, "-B", "-c", code], stdin=subprocess.PIPE, stdout=writer)
+    with child:
+        try:
+            with pytest.raises(TimeoutError):
+                pair._wait_log_closed(log, timeout=.05)
+            child.stdin.close()
+            pair._wait_log_closed(log, timeout=5)
+            assert log.read_bytes() == b"last\n"
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def test_native_log_timeout_prevents_result(tmp_path):
+    root = tmp_path / "decode-graph"
+    plan = dict(fake.plan(tmp_path, root.name, fake.synthetic(), 2), graph_only=True)
+    driver = fake.Fake()
+    driver.source = "device"
+    with (patch.object(pair, "cohorts", return_value=pair.cohorts(plan)),
+          patch.object(pair, "_wait_log_closed", side_effect=TimeoutError) as barrier,
+          pytest.raises(TimeoutError)):
+        pair.run(root, dict(plan, source="device"), driver)
+    barrier.assert_called_once_with(root / "none-0/logs/server.log")
+    assert not (root / "result.json").exists()
+
+
+def test_native_log_append_after_seal_is_still_rejected(tmp_path):
+    root = tmp_path / "decode-graph"
+    plan = dict(fake.plan(tmp_path, root.name, fake.synthetic(), 2), graph_only=True)
+    with patch.object(pair, "_wait_log_closed") as barrier:
+        pair.run(root, plan, fake.Fake())
+    barrier.assert_not_called()
+    with (root / "none-1/logs/server.log").open("ab") as log:
+        log.write(b"late shutdown message\n")
+    with pytest.raises(ValueError, match="Evidence changed"):
+        pair.verify(root, graph_only=True)
+
+
 @pytest.mark.parametrize("n", [1, 2, 4, 16])
 @pytest.mark.parametrize("repeats", [3, 5])
 def test_native_plan(tmp_path, n, repeats):

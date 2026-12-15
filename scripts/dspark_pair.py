@@ -2,6 +2,7 @@
 
 import math
 import statistics
+import time
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -343,6 +344,26 @@ def verify(root, *, graph_only=False):
     return result
 
 
+def _wait_log_closed(log, timeout=15.0):
+    """Wait for all inherited writable log descriptors before hashing evidence."""
+    import fcntl  # Linux device driver only
+
+    # serving() waits for the server leader, but its children may still write
+    # stdout/stderr. A read lease on our own log requires zero open writers,
+    # even idle ones. Closing the descriptor releases the lease immediately.
+    deadline = time.monotonic() + timeout
+    with log.open("rb") as reader:
+        while True:
+            try:
+                fcntl.fcntl(reader, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+                return
+            except BlockingIOError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Server log still has open writers") from exc
+                time.sleep(min(0.1, remaining))
+
+
 def run(root, plan, driver):
     groups = cohorts(plan)
     graph_only = _graph_only(plan)
@@ -387,6 +408,8 @@ def run(root, plan, driver):
                 delta(before, after, len(group), spec)
             if plan["mode"] == "decode-graph":
                 driver.drain()
+        if plan["source"] == "device":
+            _wait_log_closed(log)
     report = reconstruct(root, plan, eager, record_graph=True, graph_only=graph_only)
     save(root / "result.json", report)
     return verify(root, graph_only=graph_only)

@@ -44,6 +44,28 @@ The interpreter emulates BF16 conversions and the signed one-hot dot. It checks 
 
 The stress run uses 2,048 seeds, with eight expert slots per seed for the CPU oracles. The interpreter checks one rotating A slot and a full eight-slot B reduction per seed. It also reconstructs all 131,072 FP32 factor words with a 98 KiB experimental table. Only the offline compiler and interpreter see this layout. It raises register and instruction counts at four warps. Keep the original table for the first hardware comparison. The region counts in `stress.json` describe synthetic address coverage, with no cache or throughput model.
 
+## Combined DSpark diagnostic
+
+On 14–15 December 2026, one MI210 ran the [two fixed prompts](README.md#fixed-length-benchmark) against fresh graph controls. Each comparison used ten timed pairs across four engine starts. Output IDs matched in every pair.
+
+| Decoder | Variant | Control (tokens/s) | Fused (tokens/s) | Paired decode gain |
+|---|---|---:|---:|---:|
+| Ordinary | A · input preparation and quantisation | 35.78 | 38.38 | 7.38% |
+| Ordinary | B · output reduction | 35.25 | 36.27 | 2.91% |
+| DSpark | A · input preparation and quantisation | 112.03 | 117.09 | 4.43% |
+
+With DSpark, A reduced median time to first token from 682 to 642 ms and median request time from 1.820 to 1.730 s. Both arms accepted 1,065 of 1,505 draft tokens. B has only been measured with ordinary decoding. The next comparison is DSpark with and without A on the [12 application prompts](configs/dspark-workloads.json).
+
+### Repeating the comparison
+
+First compare A and B separately against fresh ordinary controls. Rank the candidates that pass output parity and dispatch checks by paired full-model decode speedup. A single surviving candidate can be screened with DSpark, but that result cannot establish which candidate is fastest. DSpark verifies eight target positions together, so the ranking may differ from ordinary one-token decode.
+
+Stage a fresh control and the selected variant from the same source. In the dedicated diagnostic driver inside the container, set `CDNA2_DSPARK_FUSION` to `A` or `B` before launching only the matching DSpark candidate. Leave it unset for the control and for ordinary runs. The [Mini target](cdna2/mini.py) rejects a mismatched selection, prefix caching, multiple ranks and unsupported draft settings. With the variable absent, speculative decoding keeps fusion disabled. The ordinary fusion qualification procedure below remains separate.
+
+Compare fresh DSpark-only and DSpark-plus-fusion engines in both launch orders using the same 1,024/128 requests, warmups, seven proposals and cache-off settings. Verify output IDs and recovery, all seven acceptance counters, actual draft replay and width-eight FULL target graphs. Record the selected site hash, `method=dspark`, `fusion_enabled=true` and matching `mini_fusion` and `dspark_fusion` on the candidate worker. Require a separate decode trace showing the selected kernel on all 48 expert visits per target step and no other fusion variant. Count retired graph launches in GPU work only. Keep traces out of request timings. Report paired speedup against DSpark alone, time to first token, total latency, acceptance and sampled peak memory.
+
+The [CPU tests](tests/tiers/cpu/test_mini_dspark_fusion.py) exercise worker selection and rejection with simulated dependencies. Each new build still needs device measurements and independent accuracy checks.
+
 ## After a Mini fix
 
 Use a new reviewed base and bring over the isolated fusion changes. Rebuild both sides and repeat the offline checks. Inspect any new Mini tests or response contracts and extend the required case inventory where appropriate. Keep the existing accuracy gates. The `bind` command below creates a fresh comparison directory, recording verified site identities, reviewed score hash and gate sources. Every job and the final review recheck this record. Any change requires a clean comparison. Do not reuse earlier campaign evidence.
