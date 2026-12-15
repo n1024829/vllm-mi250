@@ -75,7 +75,7 @@ def attention(q, k, v, out, *, block_table, cache_seqlens, cu_seqlens_q, block, 
 
 
 class CpuDraft:
-    def __init__(self, site, config, weights, embed, head):
+    def __init__(self, site, config, weights, embed, head, *, attention_fn=attention):
         verified_site(site)
         self.md = {}
         source = site / "cdna2_inkling/dspark.py"
@@ -132,7 +132,7 @@ class CpuDraft:
             canonicalize_singleton_dim_strides=lambda x: x,
             qk_norm_rope_=qk,
             rope_=rotary,
-            block_decode_attention=attention,
+            block_decode_attention=attention_fn,
             mix_rmsnorm=mix,
             silu_and_mul=lambda x: (F.silu(x.float().chunk(2, -1)[0]) * x.float().chunk(2, -1)[1]).bfloat16(),
             add_softcap=cap,
