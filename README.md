@@ -8,18 +8,33 @@ Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on 
 
 ## MI210 results
 
-On two fixed prompts, DSpark raised graph decode speed from **35.75 to 111.73 tokens/s**. Median time for the full request fell from **4.23 s to 1.82 s**. Time to first token increased by about 2 ms.
+Across [12 application prompts](configs/dspark-workloads.json), DSpark delivered a median end-to-end speedup of **1.60× with one client** and **1.50× with two**. Both decoders returned identical token IDs and stopped at the same point in all 384 paired requests. Eight prompts finished naturally and four reached their output limits.
 
-| Execution mode | Decoder | Decode (tokens/s) | Paired speedup | First token (ms) | Total (s) |
-|---|---|---:|---:|---:|---:|
-| Decode graph | Ordinary | 35.75 | 1.00× | 678.56 | 4.231 |
-| Decode graph | DSpark | **111.73** | **3.13×** | 680.83 | 1.821 |
-| Eager | Ordinary | 4.05 | 1.00× | 678.51 | 32.065 |
-| Eager | DSpark | **22.05** | **5.45×** | 680.37 | 6.460 |
+### Application prompts
 
-The [paired benchmark](scripts/paired_report.py) ran on one MI210 on 14 December 2026. It used the `mini-parity` plugin, a 4,096-token context, BF16 KV cache and no prefix caching. A single client sent one request at a time with 1,024 input tokens and 128 output tokens. Each row shows medians from ten timed requests across two server starts, excluding six warmups. Speedup is the median of the paired decode ratios within each mode.
+The 14–15 December 2026 run used one MI210, the `mini-parity` profile, a 4,096-token context and BF16 KV cache. Prefix caching and the response reserve were off. The application tests used graph decode only. Arrows show ordinary decoding → DSpark.
 
-DSpark matched every output token ID from ordinary decoding, including warmups. Mini accepted 1,065 of 1,505 proposed tokens (70.76%) in each mode. Acceptance depends on the prompt.
+| Clients | Paired batches | First token (ms) | Total (s) | Decode (tokens/s) | Throughput (tokens/s) | End-to-end speedup |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 192 | 262 → 281 | 2.20 → 1.46 | 36.04 → 63.41 | 31.95 → 52.40 | **1.60×** |
+| 2 | 96 | 381 → 408 | 3.09 → 2.17 | 30.00 → 50.99 | 44.23 → 60.69 | **1.50×** |
+
+DSpark took longer to return the first token but finished requests sooner. Mini accepted 27.7% of draft tokens at each client count. Across the 128 single-client pairs that finished naturally, the median speedup was 1.67×.
+
+The [benchmark](scripts/dspark_pair.py) counts each batch once. Latency and decode rate use the median across requests in a batch. Throughput counts all output tokens over the batch’s wall time. The tables report medians, with speedups calculated within each pair before taking the median.
+
+### Fixed-length benchmark
+
+One client repeatedly sent two prompts with 1,024 input tokens and **128 forced output tokens**. Mini accepted 1,065 of 1,505 proposals (70.8%) in each mode, compared with 27.7% on the application prompts. The speedups below measure decoding after the first token.
+
+| Mode | Decode (tokens/s) | Paired decode speedup | First token (ms) | Total per request (s) |
+|---|---:|---:|---:|---:|
+| Decode graph | 35.71 → 112.08 | **3.14×** | 677 → 681 | 4.235 → 1.818 |
+| Eager | 4.22 → 22.40 | **5.41×** | 676 → 678 | 30.775 → 6.348 |
+
+Each mode included ten [timed pairs](scripts/paired_report.py) across two starts per decoder, plus six warmup pairs excluded from timing. All output IDs matched across decoders and modes, including warmups.
+
+In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnostic), combining input preparation and quantisation raised DSpark graph decode from **112.03 to 117.09 tokens/s** (+4.43% paired) against a fresh control. Fusion A remains opt-in. Only the two fixed prompts have been tested with DSpark and fusion together.
 
 ### Accuracy and long context
 
@@ -46,6 +61,13 @@ python -m pytest --tier cpu -q
 ```
 
 On Windows, use `py -3 -m venv .venv` and `.\.venv\Scripts\Activate.ps1` in PowerShell for the CPU steps.
+
+To run the optional Mini, Small and Ergo draft tests, install the [draft dependencies](pyproject.toml) in the active environment. These tests use CPU PyTorch.
+
+```bash
+python -m pip install -e ".[test,draft]"
+python -m pytest --tier draft_cpu -q
+```
 
 ### Build the plugin and check the runtime
 
@@ -127,12 +149,18 @@ python -m cdna2.dspark --checkpoint "$INKLING2_MINI_CHECKPOINT" \
   --output "$INKLING2_DSPARK_CHECKPOINT" --cap-bytes 635801416
 ```
 
-To inspect the benchmark, follow the [paired build instructions](prompts/mi210-parity.md#prepare-offline). From the verified Linux archive extraction, run `PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 python3 scripts/mi210/reasoning.py plan proof-v2`. This prints the [18-job plan](scripts/mi210/reasoning.py) without starting a server.
+Preview the two-client application benchmark from the checkout. This command needs only the controller and prints the plan without starting a server or loading weights.
+
+```bash
+python -m scripts.dspark_device --mode decode-graph --graph-only --concurrency 2 --repeats 3
+```
+
+For the full comparison, follow the [paired build instructions](prompts/mi210-parity.md#prepare-offline) and [offline queue preparation](prompts/dspark-handoff.md#offline-queue-preparation). The 24 jobs cover 18 fixed checks, four application tests and two separate profiling runs. The `--graph-only` flag applies to the application tests. The fixed comparison still runs both eager and graph decode.
 
 ## Scope and evidence
 
-- [Inkling 2 Small](SMALL-256K.md) has passed synthetic component checks on MI210. The two-replica MI250 layout still needs hardware validation.
-- [Tiny Ergo](TINY-ERGO.md) diverged from its CPU reference on device. Amazon Ergo serving remains disabled.
+- [Inkling 2 Small](SMALL-256K.md) has passed synthetic component checks on MI210. The [ordered CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals and every recorded stage on synthetic target inputs. The [TP8 expert fusion](SMALL-FUSION.md) and two-replica MI250 layout still need hardware validation.
+- [Tiny Ergo](TINY-ERGO.md) diverged on MI210. The [corrected CPU arithmetic](ERGO-CPU.md) and [Triton interpreter](ERGO-EXACT.md) matched eager results on the tested cases. [Compensated Ergo DSpark attention](ERGO-DSPARK.md#numerical-investigation) matched the rounded FP64 reference on two synthetic inputs. Amazon Ergo serving remains disabled.
 - [Mistral Large 4](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4) is tracked for metadata only.
 
 ## Runtime and patch policy

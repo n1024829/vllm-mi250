@@ -2,7 +2,7 @@
 
 ## Native workload rehearsal
 
-**14 December 2026.** The [fixed MI210 test](README.md#mi210-results) matched all ordinary and speculative output IDs. The [12-workload study](configs/dspark-workloads.json) now has a separate [version 3 verifier](scripts/dspark_native_proof.py). Only its CPU rehearsal has run. The inputs were the locked native token sequences, including two held-out requests. A scripted scheduler and draft worker produced the output tokens, callbacks and timings. No native-workload speed or acceptance estimate follows from this rehearsal.
+**14 December 2026.** This CPU rehearsal exercised the [version 3 verifier](scripts/dspark_native_proof.py) on [12 workloads](configs/dspark-workloads.json), including two held-out requests. A scripted scheduler and draft worker produced the output tokens, callbacks and timings. See the [subsequent MI210 measurements](README.md#application-prompts) for device performance and acceptance.
 
 | Concurrent requests | Modes rehearsed | Measured batches per start, three repeats | Five repeats |
 |---:|---|---:|---:|

@@ -4,7 +4,7 @@ This plan is dormant. It grants no access or execution authority. Keep the next 
 
 ## Admission and order
 
-The [14 December fixed comparison](../README.md#mi210-results) passed on an earlier build. The native workloads have CPU rehearsal coverage only. A new device session needs separate authorisation and a fresh supervised queue.
+The [14–15 December MI210 run](../README.md#mi210-results) covered the fixed comparison and all 12 native workloads at one and two clients. A new device session needs separate authorisation and a fresh supervised queue.
 
 1. Prepare one MI210 with Mini TP1, the pinned image, the same verified parity build for both methods, BF16 target and KV, a separate 54-tensor MTP, 4,096 context, 512-token chunks, greedy seed 7, seven proposals, standard rejection and prefix caching off.
 2. From a verified extraction, inspect `PYTHONPATH=. python3 scripts/mi210/reasoning.py plan proof-v2`. Require the complete 18-job run in the same session and build. The five original controls, both 14/14 model suites and all runtime, registration, GPU, witness, architecture, trace and isolation gates must pass. The opt-in `reserve64` applies only to the three ordinary API validation jobs. The native study and fixed timed streams leave it off.
@@ -37,7 +37,7 @@ Compare the first 18 jobs with `proof-v2.json`. Require `graph_only: true` in th
 | 19–20 | Three repeats | 1, then 2 | 36 / 18 | 50 min |
 | 21–22 | Five fresh repeats | 1, then 2 | 60 / 30 | 60 min |
 
-The four fresh engines per job run ordinary, DSpark, DSpark, ordinary with separate compiler caches. Across four jobs this gives 16 starts, 288 paired batches and 384 paired request comparisons. The timeouts total 10 h 08 min across all 24 jobs before overhead. Each job must fit with more than 90 seconds to spare before the work cutoff. Actual native runtimes are unknown.
+The four fresh engines per job run ordinary, DSpark, DSpark, ordinary with separate compiler caches. Across four jobs this gives 16 starts, 288 paired batches and 384 paired request comparisons. The timeouts total 10 h 08 min across all 24 jobs before overhead. Each job must fit with more than 90 seconds to spare before the work cutoff. The four successful native jobs each took about 30–35 minutes on the December MI210 run.
 
 Graph-only results establish agreement between ordinary and DSpark graph execution. They cannot establish eager equivalence on these 12 workloads or exclude a shared graph error. The original 28-job comparison remains available for a separate investigation. Omitting `--graph-only` throughout selects that plan, with eager before graph at each workload setting and matching eager evidence required. It needs its own reviewed digest and fresh directories.
 
