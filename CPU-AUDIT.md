@@ -72,7 +72,7 @@ The [AVX2 study](MINI-PREFETCH.md#8-avx2-cpu-inference) already checked 58,397,1
 
 ## Which hardware tests are actually queued
 
-The [36-job plan](runs/cpu16/final/next.json) and [26-job focused plan](runs/cpu16/final/focused.json) supersede the sealed 35/26 controls. Both rehearsed on CPU with simulated engines. The [handoff](prompts/mi210-prefetch.md) governs execution on a separately authorised MI210.
+The [seven-hour plan](runs/mi210-seven-1216/final/seven.json) preserves the [27 focused jobs](runs/mi210-loop-1216/final/focused.json) and adds up to eight diagnostics. The [offline rehearsal](runs/mi210-seven-1216/final/seven-rehearsal.json) used simulated engines. The [handoff](prompts/mi210-prefetch.md) governs execution on a separately authorised MI210.
 
 | Jobs | Scope and evidence required |
 |---|---|
@@ -80,10 +80,13 @@ The [36-job plan](runs/cpu16/final/next.json) and [26-job focused plan](runs/cpu
 | 20–22 | Fresh route captures for this build and 20 verifier cases. The historical captures inform fixture design. They cannot supply the new build's selection evidence. |
 | 23–24 | Run eligible expert choices at one and two clients with three repeats and 72 paired requests each. Require unchanged IDs, stops, acceptance and graph evidence. Zero eligible choices means no timing result. |
 | 25–26 | Standalone `packed16` and `exact16` against lookup. Require 28 correctness and timing cases per loader, all 2,304 output columns and actual dispatch. |
-| 27–35 | Full plan only. Prefill 512/256, predictive W13 at both client counts, two profiles and projection refreshes at 8, 16 and 1 rows. |
-| 36 | Separate 96-case sensitivity comparison. Preserve the five selector patterns. |
+| 27 | [Loop controller down](MINI-LOOP.md). Compare three CPU-screened kernels at 1, 2, 8 and 16 rows using real Mini weights and seeded inputs. |
+| 28 | Summarise private launch-to-health receipts from passing jobs. No extra engine. |
+| 29–32 | Separate 96-case sensitivity comparison and projection wins at 8, 16 and 1 rows. Preserve the five selector patterns. |
+| 33–34 | Paired prefill at 512/256 only if both timeouts and margins fit. |
+| 35 | Compare full and parallel repeated verification on the rental host, charging index construction. Keep the canonical hashes. |
 
-**Outside both plans** are the linear-only application trial, five-repeat confirmation of new winners, full fusion, context, higher concurrency and release qualification. The [release checks](TESTING.md#implemented-evidence-contract) still require independent accuracy, isolation across slots and cache states, held-out answers, matched launch orders, timing and memory review. The [19 local teacher rows and eight greedy rows](MINI-CPU-STUDY.md#calibration-prepared-for-review) are diagnostic. The reviewed score file, metadata and reference environment settings were absent at the documented locations. Keep the [redistribution decision](PROVENANCE.md) separate.
+**Deferred** work includes predictive W13 application trials, repeated profiles, linear-only application trials, five-repeat confirmation of new winners, full fusion, context, higher concurrency and release qualification. The [release checks](TESTING.md#implemented-evidence-contract) still require independent accuracy, isolation across slots and cache states, held-out answers, matched launch orders, timing and memory review. The [19 local teacher rows and eight greedy rows](MINI-CPU-STUDY.md#calibration-prepared-for-review) are diagnostic. The reviewed score file, metadata and reference environment settings were absent at the documented locations. Keep the [redistribution decision](PROVENANCE.md) separate.
 
 ## Other project work worth retaining
 

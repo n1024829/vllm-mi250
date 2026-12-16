@@ -1,4 +1,4 @@
-"""Shared specifications for the standalone Mini controller down experiment."""
+"""Shared specifications for the Mini controller down experiment."""
 
 import ast
 from pathlib import Path
@@ -13,6 +13,16 @@ N = 64
 LAYERS = tuple(range(6, 18))
 ORDER = ("attn", "k", "v", "mlp")
 SHORTLIST = ("ahead128", "lanes256", "pipe128")
+JOB = "loop-down"
+SAMPLES = 20
+KERNEL_SHA256 = "af23ffbeeb27879c537cdcf81b20f29d9f78cf104bae62857aba5c827f650788"
+# Layer-major BF16 bytes in ORDER, from the fully hashed Mini snapshot.
+WEIGHTS_SHA256 = "2e7822fa1d8dd50a18c82986d87f95c71691ced6398a7519ee840339219b63a5"
+CASES = tuple((w, s, r) for w in WIDTHS for s in STREAMS for r in (False, True))
+
+
+def arms(width):
+    return ("control", *(("tuned",) if width != 1 else ()), *SHORTLIST)
 
 
 def control(site):

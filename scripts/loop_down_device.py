@@ -9,7 +9,8 @@ import re
 from statistics import median
 
 from cdna2.io import save, sha
-from scripts.loop_down import K, LAYERS, N, SHORTLIST, STREAMS, WIDTHS, spec
+from cdna2.models import MINI, models
+from scripts.loop_down import CASES, K, LAYERS, N, SAMPLES, SHORTLIST, STREAMS, WIDTHS, arms, spec
 
 
 def dispatch(obj, arm):
@@ -29,11 +30,36 @@ def dispatch(obj, arm):
 
 def compare(samples, base, arm):
     a, b = samples[base], samples[arm]
-    if len(a) != 20 or len(b) != 20 or not all(math.isfinite(t) and t > 0 for t in a + b):
+    if (len(a) != SAMPLES or len(b) != SAMPLES
+            or not all(type(t) in (float, int) and math.isfinite(t) and t > 0 for t in a + b)):
         raise ValueError("Invalid controller event samples")
     ratios = [u / v for u, v in zip(a, b, strict=True)]
     return dict(speedup=median(ratios), forward=median(ratios[::2]), reverse=median(ratios[1::2]),
                 wins=sum(x > 1 for x in ratios))
+
+
+def comparisons(samples):
+    return {base: {arm: compare(samples, base, arm) for arm in samples if arm != base}
+            for base in samples if base not in SHORTLIST}
+
+
+def timed(torch, graphs, count):
+    """All events share the replay stream. Wait once for the whole balanced sequence."""
+    order = tuple(graphs)
+    events = [(arm, torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True))
+              for i in range(SAMPLES) for arm in order[::1 if i % 2 == 0 else -1]]
+    for graph in graphs.values():
+        for _ in range(4):
+            graph.replay()
+    for arm, start, end in events:
+        start.record()
+        graphs[arm].replay()
+        end.record()
+    events[-1][2].synchronize()
+    samples = {arm: [] for arm in order}
+    for arm, start, end in events:
+        samples[arm].append(start.elapsed_time(end) * 1000 / count)
+    return samples
 
 
 def measure(torch, ops, candidate, bank, pairs, width, rotate):
@@ -43,7 +69,6 @@ def measure(torch, ops, candidate, bank, pairs, width, rotate):
             or pairs.shape != (count, streams, 16, K) or bank.dtype != torch.bfloat16
             or pairs.dtype != bank.dtype or pairs.device != bank.device):
         raise ValueError("Unexpected Mini controller fixture")
-    arms = ("control", *(("tuned",) if width != 1 else ()), *SHORTLIST)
     x = pairs[:, :, :width].contiguous().clone()
     w = bank.contiguous().clone()
     storage = x.new_empty((count, streams * width * N + 128))
@@ -66,7 +91,7 @@ def measure(torch, ops, candidate, bank, pairs, width, rotate):
     if not torch.isfinite(ref).all() or not torch.equal(ref.view(torch.int16), full[:, :, :width].view(torch.int16)):
         raise ValueError("Nonfinite or batch-dependent control")
     info, graphs = {}, {}
-    for arm in arms:
+    for arm in arms(width):
         grid, constants, options = spec(arm, streams, width)
 
         def launch():
@@ -106,28 +131,15 @@ def measure(torch, ops, candidate, bank, pairs, width, rotate):
             graph.replay()
             check(arm + " " + step, wanted)
 
-    samples = {arm: [] for arm in arms}
-    for graph in graphs.values():
-        for _ in range(4):
-            graph.replay()
-    torch.cuda.synchronize()
-    for i in range(20):
-        for arm in arms[::1 if i % 2 == 0 else -1]:
-            start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
-            start.record()
-            graphs[arm].replay()
-            end.record()
-            end.synchronize()
-            samples[arm].append(start.elapsed_time(end) * 1000 / count)
-    ratios = {base: {arm: compare(samples, base, arm) for arm in arms if arm != base}
-              for base in arms if base not in SHORTLIST}
+    samples = timed(torch, graphs, count)
     return dict(width=width, streams=streams, rotate=rotate, calls=count, words_per_check=ref.numel(),
-                launches=info, samples_us=samples, ratios=ratios)
+                launches=info, samples_us=samples, ratios=comparisons(samples))
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--execute", action="store_true")
+    cli.add_argument("--admitted", action="store_true", help="Queue already verified the full checkpoint")
     for key in ("site", "checkpoint", "dest"):
         cli.add_argument(key, type=Path)
     args = cli.parse_args()
@@ -151,20 +163,18 @@ def main():
     if Path(loop.__file__).resolve() != site / "cdna2_inkling/ops/loop.py":
         cli.error("Wrong controller module")
     args.dest.mkdir(parents=True)
-    raw = weights(args.checkpoint)
+    raw = weights(args.checkpoint, admitted=args.admitted)
     banks = torch.from_numpy(raw.view(np.int16)).view(torch.bfloat16).cuda()
     data = np.stack([inputs(layer) for layer in LAYERS])
     pairs = torch.from_numpy(data.view(np.int16)).view(torch.bfloat16).cuda()
     result = dict(site=identity, devices=devices, vllm=check_version(), triton=triton.__version__,
                   weights_sha256=sha256(raw).hexdigest(), source=sha(Path(__file__).with_name("loop_down_ops.py")),
-                  component_only=True, qualifies=False, cases=[], complete=False)
-    for width in WIDTHS:
-        for streams in STREAMS:
-            s = slice(0, 3) if streams == 3 else slice(3, 4)
-            for rotate in (False, True):
-                row = measure(torch, loop, _loop_down, banks[:, s], pairs[:, s], width, rotate)
-                result["cases"].append(row)
-                save(args.dest / "summary.json", result)
+                  revision=models()[MINI]["revision"], component_only=True, qualifies=False, cases=[], complete=False)
+    for width, streams, rotate in CASES:
+        s = slice(0, 3) if streams == 3 else slice(3, 4)
+        row = measure(torch, loop, _loop_down, banks[:, s], pairs[:, s], width, rotate)
+        result["cases"].append(row)
+        save(args.dest / "summary.json", result)
     result["complete"] = True
     save(args.dest / "summary.json", result)
 

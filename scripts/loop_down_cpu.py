@@ -10,13 +10,13 @@ import numpy as np
 from cdna2.io import save
 from cdna2.models import MINI, checkpoint_check, checkpoint_identity, models
 from scripts.fusion_reference import bf, unpack
-from scripts.loop_down import K, LAYERS, N, ORDER
+from scripts.loop_down import K, LAYERS, N, ORDER, WEIGHTS_SHA256
 
 
-def weights(checkpoint):
-    """Verify the local snapshot once and read exactly the 48 BF16 projections."""
+def weights(checkpoint, *, admitted=False):
+    """The protected queue already hashes the snapshot. Always pin every consumed byte."""
     before = checkpoint_identity(checkpoint)
-    if errors := checkpoint_check(checkpoint, hash_weights=True):
+    if errors := checkpoint_check(checkpoint, hash_weights=not admitted):
         raise ValueError(errors)
     shard, = [x for x in models()[MINI]["files"] if x["name"].startswith("model-")
               and x["name"].endswith(".safetensors")]
@@ -35,8 +35,9 @@ def weights(checkpoint):
                 f.seek(8 + size + start)
                 if f.readinto(result[i, j]) != stop - start:
                     raise ValueError(f"Short read for {key}")
-    if before != checkpoint_identity(checkpoint) or not np.isfinite(unpack(result)).all():
-        raise ValueError("Changed checkpoint or non-finite weights")
+    if (before != checkpoint_identity(checkpoint) or hashlib.sha256(result).hexdigest() != WEIGHTS_SHA256
+            or not np.isfinite(unpack(result)).all()):
+        raise ValueError("Changed checkpoint, controller digest or non-finite weights")
     return result
 
 

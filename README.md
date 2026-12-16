@@ -4,22 +4,24 @@ Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on 
 
 **Tested on one 64 GiB MI210.** MI250 hardware validation and [independent accuracy checks](REVIEW-RUNBOOK.md#independent-reference) are still pending.
 
-[Installation](#installation) · [MI210 results](#mi210-results) · [DSpark setup](#optional-dspark-setup) · [Test guide](TESTING.md) · [Model support](#scope-and-evidence)
+[Installation](#installation) · [MI210 results](#mi210-results) · [Next MI210 run](#next-mi210-run) · [DSpark setup](#optional-dspark-setup) · [Test guide](TESTING.md) · [Model support](#scope-and-evidence)
 
 ## MI210 results
 
-Across [12 application prompts](configs/dspark-workloads.json), DSpark delivered a median end-to-end speedup of **1.60× with one client** and **1.50× with two**. Both decoders returned identical token IDs and stopped at the same point in all 384 paired requests. Eight prompts finished naturally and four reached their output limits.
+On [12 application prompts](configs/dspark-workloads.json), bundled DSpark delivered a median end-to-end speedup of **1.594× with one client** and **1.563× with two** in the five-repeat test. Across the three- and five-repeat tests, both decoders returned identical token IDs and stopped at the same point in all 384 paired requests. In 128 pairs, both reached the output limit.
 
 ### Application prompts
 
-The 14–15 December 2026 run used one MI210, the `mini-parity` profile, a 4,096-token context and BF16 KV cache. Prefix caching and the response reserve were off. The application tests used graph decode only. Arrows show ordinary decoding → DSpark.
+The [15–16 December 2026 run](prompts/mi210-overnight-dspark.md) used one MI210, the `mini-parity` profile, a 4,096-token context, BF16 KV cache and graph decode. Prefix caching, expert fusion and the response reserve were off. Each [comparison](scripts/mini_screen.py) used two fresh starts per decoder in opposite orders. Arrows show ordinary decoding → DSpark with seven proposals.
 
-| Clients | Paired batches | First token (ms) | Total (s) | Decode (tokens/s) | Throughput (tokens/s) | End-to-end speedup |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 192 | 262 → 281 | 2.20 → 1.46 | 36.04 → 63.41 | 31.95 → 52.40 | **1.60×** |
-| 2 | 96 | 381 → 408 | 3.09 → 2.17 | 30.00 → 50.99 | 44.23 → 60.69 | **1.50×** |
+| Repeats per start | Clients | Paired batches | First token (ms) | Total (s) | Decode (tokens/s) | Throughput (tokens/s) | End-to-end speedup |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3 | 1 | 72 | 263 → 282 | 2.182 → 1.470 | 35.95 → 63.38 | 31.83 → 52.37 | 1.595× |
+| 3 | 2 | 36 | 402 → 401 | 3.189 → 2.161 | 29.85 → 50.85 | 43.77 → 67.21 | 1.533× |
+| 5 | 1 | 120 | 265 → 270 | 2.185 → 1.470 | 36.05 → 63.04 | 31.85 → 52.71 | **1.594×** |
+| 5 | 2 | 60 | 396 → 395 | 3.186 → 2.164 | 29.81 → 52.28 | 43.70 → 67.02 | **1.563×** |
 
-DSpark took longer to return the first token but finished requests sooner. Mini accepted 27.7% of draft tokens at each client count. Across the 128 single-client pairs that finished naturally, the median speedup was 1.67×.
+Most of the gain came after the first token. Mini accepted 27.7% of draft tokens at each client count. In the five-repeat test, median paired speedups ranged from 1.22× to 1.91× across the 12 individual prompts and from 1.36× to 1.80× across the six two-client prompt groups.
 
 The [benchmark](scripts/dspark_pair.py) counts each batch once. Latency and decode rate use the median across requests in a batch. Throughput counts all output tokens over the batch’s wall time. The tables report medians, with speedups calculated within each pair before taking the median.
 
@@ -29,8 +31,8 @@ One client repeatedly sent two prompts with 1,024 input tokens and **128 forced 
 
 | Mode | Decode (tokens/s) | Paired decode speedup | First token (ms) | Total per request (s) |
 |---|---:|---:|---:|---:|
-| Decode graph | 35.71 → 112.08 | **3.14×** | 677 → 681 | 4.235 → 1.818 |
-| Eager | 4.22 → 22.40 | **5.41×** | 676 → 678 | 30.775 → 6.348 |
+| Decode graph | 35.47 → 112.10 | **3.16×** | 679 → 681 | 4.263 → 1.818 |
+| Eager | 4.22 → 22.82 | **5.41×** | 677 → 679 | 30.768 → 6.250 |
 
 Each mode included ten [timed pairs](scripts/paired_report.py) across two starts per decoder, plus six warmup pairs excluded from timing. All output IDs matched across decoders and modes, including warmups.
 
@@ -41,6 +43,12 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 - **Response limits.** With the optional [64-token response reserve](cdna2/response_policy.py), Mini passed 14/14 model tests in each mode. The default policy passed 11/14 because [two prompts hit their output limits](prompts/mi210-diagnostics.md#mini-responses). The timing runs used no response reserve.
 - **Tool use.** Mini made no tool calls across 54 held-out requests with tools disabled. When asked to call a disabled tool, it included the expected chemical symbol in only 3/18 replies. Asking for the symbol directly yielded 18/18 exact answers.
 - **[256K context](prompts/mi210-diagnostics.md#long-context).** In a separate test, the `measured` build decoded at 27.88 tokens/s and `mini-parity` at 20.39 tokens/s. Both reused 262,144 cached tokens and retrieved all four codes, but their generated sequences differed.
+
+## Next MI210 run
+
+Grouped expert projections accounted for [44.16% of DSpark kernel time](CPU-AUDIT.md#why-these-come-first) in a separate fixed-prompt trace. The [next run](MI210-PLAN-1216.md) will capture fresh routing data and compare eligible expert kernels against the current seven-proposal baseline on the same 12 prompts. It will also test two weight loaders and the [Mini loop controller](MINI-LOOP.md) separately. Serving defaults remain unchanged.
+
+The [seven-hour queue](prompts/mi210-prefetch.md#sealed-package) has 27 core jobs and up to eight optional diagnostics, including [server startup and checkpoint verification](MI210-ADMISSION.md). The CPU rehearsal used simulated engines. It forecasts **5 h 18 min** for all 35 jobs including setup and cleanup. The schedule reserves the final 75 minutes for collection and shutdown. Reproducing the rehearsal requires local archives and inputs under `runs/`, which Git excludes.
 
 <a name="quick-start"></a>
 
@@ -155,7 +163,7 @@ Preview the two-client application benchmark from the checkout. This command nee
 python -m scripts.dspark_device --mode decode-graph --graph-only --concurrency 2 --repeats 3
 ```
 
-For the full comparison, follow the [paired build instructions](prompts/mi210-parity.md#prepare-offline) and [offline queue preparation](prompts/dspark-handoff.md#offline-queue-preparation). The 24 jobs cover 18 fixed checks, four application tests and two separate profiling runs. The `--graph-only` flag applies to the application tests. The fixed comparison still runs both eager and graph decode.
+For the original 24-job DSpark benchmark, follow the [paired build instructions](prompts/mi210-parity.md#prepare-offline) and [offline queue preparation](prompts/dspark-handoff.md#offline-queue-preparation). It covers 18 fixed checks, four application tests and two profiling runs. The `--graph-only` flag applies to the application tests. The fixed comparison still runs both eager and graph decode.
 
 The [Intuit DSpark comparison](INTUIT-DSPARK.md) stages a second, separately verified checkpoint. Its opt-in MI210 plan compares both drafts on the same 12 prompts with one and two clients. The bundled draft remains the default for DSpark. Hardware results for Intuit are pending.
 

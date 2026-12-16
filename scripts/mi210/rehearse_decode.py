@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,7 +13,7 @@ from zipfile import ZipFile
 import native
 import reasoning as r
 from rehearse_prefetch import FixtureEngine, check_short, rejected
-from cdna2 import serve
+from cdna2 import fusion, serve
 from cdna2.io import digest, read, rows, save, sha
 from scripts import dspark_fake, verifier_rehearse, verifier_select, verifier_stage, verifier_study
 from scripts.dspark_pair import require
@@ -43,11 +42,21 @@ def admission(run, plan, jobs):
         if not plan["focused"]:
             require(trial["prefetch-512"]["state"] == "pass", "Lost independent work")
     if not plan["focused"]:
-        first, second = queue.prefetch.PREDICTION
+        seven_hour = "extras" in plan
+        first, second = queue.prefetch.COMPONENTS if seven_hour else queue.prefetch.PREDICTION
         check = queue.pair_admission(decide, jobs)
         limit = jobs[first]["seconds"] + jobs[second]["seconds"] + 180
         require(check(jobs[first], states, 0, limit, 90) == "refused"
-                and check(jobs[first], states, 0, limit+1, 90) == "ready", "Stranded predictive pair")
+                and check(jobs[first], states, 0, limit+1, 90) == "ready", "Stranded optional pair")
+        if seven_hour:
+            budget = dict(work=queue.SEVEN_SECONDS-native.RESERVE_SECONDS, authorised_at=0)
+            queue.check_window(native, budget, True)
+            rejected(lambda: queue.check_window(native, dict(budget, work=budget["work"]+1), True))
+            refused = {**states, **{k: dict(state="refused") for k in queue.EXTRAS}}
+            refused[second] = dict(state="blocked")
+            queue.check_completion(native, jobs, refused, True)
+            for key, outcome in ((expert.loop.JOB, "refused"), (first, "failed"), (expert.SENSITIVITY, "timeout")):
+                rejected(lambda: queue.check_completion(native, jobs, {**refused, key: dict(state=outcome)}, True))
         cfg = dict(tag=run.name, native_plan=plan["native_plan"], work=20000)
         failed = next(iter(expert.LOADERS))
         states[failed] = dict(state="failed", code=1)
@@ -58,16 +67,18 @@ def admission(run, plan, jobs):
         request = dict(tag=run.name, native_plan=plan["native_plan"], failed_job=failed,
                        cpu_report_sha256=sha(report), replacement_sha256=sha(replacement), required_seconds=10000)
         save(run / queue.prefetch.REQUEST, dict(request, native_plan=digest("stale")))
-        boundary = queue.prefetch.repair_boundary(decide, run, cfg, jobs, last_priority=expert.NAMES[-1])
-        first_later = jobs["prefetch-512"]
+        boundary = queue.later_work(decide, run, cfg, jobs)
+        first_later = jobs[list(jobs)[27]]
         require(boundary(first_later, states, 0, cfg["work"], 90) == "ready", "Accepted stale repair")
         save(run / queue.prefetch.REQUEST, request)
         require(boundary(first_later, states, 10000, cfg["work"], 90) == "ready", "Accepted late repair")
         for name in expert.NAMES:
             require(boundary(jobs[name], states, 0, cfg["work"], 90) == "ready", "Early deferral")
-        require(boundary(jobs["prefetch-512"], states, 0, cfg["work"], 90) == "refused",
+        if seven_hour:
+            require(boundary(jobs[second], states, 0, cfg["work"], 90) == "ready", "Interrupted prefill pair")
+        require(boundary(first_later, states, 0, cfg["work"], 90) == "refused",
                 "Failed to defer lower priority work")
-        require(read(run / queue.prefetch.HANDOFF)["first_deferred"] == "prefetch-512", "Wrong boundary")
+        require(read(run / queue.prefetch.HANDOFF)["first_deferred"] == first_later["name"], "Wrong boundary")
         require(boundary(jobs[expert.SENSITIVITY], states, 0, cfg["work"], 90) == "refused", "Late repair leak")
         require(decide(jobs[failed], {}, 0, cfg["work"], 90) == "blocked", "Reused a pass after repair")
         rejected(lambda: native.check_completion(jobs, states, True))
@@ -104,6 +115,12 @@ def command(run, jobs, name):
     if name in expert.LOADERS:
         mode = expert.LOADERS[name]
         require(args[-4:] == ["--w13", mode, "--w2", mode], "Wrong loader")
+    elif name == expert.loop.JOB:
+        require(args[-8:] == ["-B", "-m", "scripts.loop_down_device", "--execute", "/control/site",
+                              "/model", "/results/controller", "--admitted"]
+                and all(any(f"dst=/{target},readonly" in t for t in mounts)
+                        for target in ("workspace/cdna2", "workspace/scripts", "control")),
+                "Wrong controller command or mounts")
     else:
         require(any("dst=/workspace/cdna2,readonly" in t for t in mounts), "Missing component fixtures")
         component = "scripts.mini_sensitivity_device" if name == expert.SENSITIVITY else "cdna2.verifier_device"
@@ -142,10 +159,74 @@ def engine(run, env, builds, cases, clients, index, variant, selected=None):
     return result
 
 
-def rehearse(inputs, output, focused, short_eager):
-    plan, parents = queue.selection(r, native, inputs, focused, short_eager)
+def controller(run, jobs):
+    loop = expert.loop
+    site = expert.BASE / "site"
+    require(fusion.verify(site, "control", site) == r.g.SITE, "Changed controller site")
+    (run / "mini/config.json").touch()
+    command(run, jobs, loop.JOB)
+    cases = []
+    for width, streams, rotate in loop.CASES:
+        samples = {arm: [1.0, 2.0]*(loop.SAMPLES//2) for arm in loop.arms(width)}
+        cases.append(dict(width=width, streams=streams, rotate=rotate, median_us=dict.fromkeys(samples, 1.5),
+                          ratios=expert.loop_down_device.comparisons(samples)))
+    receipt = dict(checks=len(cases), comparisons=cases, summary_sha256=digest(cases))
+    require(r.exporter.scrub(receipt) == receipt, "Lost controller evidence")
+    expert.check_loop_report(receipt)
+    rejected(lambda: expert.check_loop_report(dict(receipt, comparisons=cases[:-1])))
+    return len(cases)
+
+
+def host_checks(run, jobs):
+    """Exercise both supervised host commands on local, disposable data."""
+    startup, pilot = expert.HOST
+    state = {k: dict(state="pass", start=0, end=20, code=0, detail=dict(requests=72))
+             for k in list(jobs)[:27]}
+    save(run / "status.json", {**state, startup: dict(state="running")})
+    results = run / "results"
+    probe = "mini-tp1-cache0-reasoning"
+    paths = [results / probe, results / native.ZERO / probe]
+    paths.extend(results / job for job in ("trace-graph", "trace-eager", "trace-unsplit", "chunked"))
+    for mode in ("eager", "decode-graph"):
+        for i in (0, 1):
+            path = results / f"mini-tp1-cache{i}-{mode}"
+            save(path / "dispatch.json", dict(mode_requested=mode, prefix_cache=bool(i)))
+            paths.append(path)
+    for job in ("smoke", "eager", "graph"):
+        for i in range(1 if job == "smoke" else 2):
+            paths.extend(results / job / f"{arm}-{i}" for arm in ("none", "dspark"))
+    paths.extend(run / "decode" / name / "capture/dspark-0" for name in expert.ROUTES)
+    for name in expert.TRIALS:
+        paths.extend(run / "decode" / name / f"{arm}-{i}/dspark-{i}" for arm, i in expert.ORDER)
+    for path in paths:
+        save(path / "startup.json", dict(seconds=2, private="discard"))
+    env = environment(run, jobs[startup])
+    require("INKLING2_MINI_CHECKPOINT" not in env, "Startup review received weights")
+    with patch.dict(os.environ, env, clear=True):
+        expert.execute(startup)
+    detail = r.c.check(startup, results, set(), "")
+    require(detail["starts"] == 30 and detail["startup_s"] == 60, "Lost server starts")
+    save(paths[-1] / "startup.json", dict(seconds=3))
+    rejected(lambda: r.c.check(startup, results, set(), ""))
+    env = environment(run, jobs[pilot])
+    weights = expert.weight_recheck
+    path = Path(env["INKLING2_MINI_CHECKPOINT"]) / "fixture"
+    path.write_bytes(b"synthetic" * 100)
+    shard = dict(name=path.name, size=path.stat().st_size, sha256=sha(path))
+    reference = weights.index(path, shard["size"], shard["sha256"])
+    with (patch.dict(os.environ, env, clear=True), patch.object(weights, "locked_shard", return_value=shard),
+          patch.object(weights, "INDEX_SHA", digest(vars(reference)))):
+        expert.execute(pilot)
+        detail = r.c.check(pilot, results, set(), "")
+        require(len(detail["abba_s"]) == 4 and detail["index_sha256"] == weights.INDEX_SHA,
+                "Lost host comparison")
+    rejected(lambda: r.c.check(pilot, results, set(), ""))
+
+
+def rehearse(inputs, output, focused, short_eager, seven_hour=False):
+    plan, parents = queue.selection(r, native, inputs, focused, short_eager, seven_hour)
     jobs = queue.install(r, native, plan, parents)
-    require(list(jobs)[19:26] == list(expert.NAMES) and len(jobs) == (26 if focused else 36)
+    require(list(jobs)[19:27] == list(expert.NAMES) and len(jobs) == (35 if seven_hour else 27 if focused else 37)
             and plan["execution_authorized"] is False and "fast_screen" not in plan
             and not set(jobs).intersection(native.screen.JOBS), "Wrong experiment")
     cases = native.inputs(inputs, r.g.S / "configs/dspark-workloads.json")
@@ -178,6 +259,7 @@ def rehearse(inputs, output, focused, short_eager):
             expert.loader.source(expert.BASE / "site", mode)
         for name in (*expert.LOADERS, expert.VERIFY):
             command(run, jobs, name)
+        loop_cases = controller(run, jobs)
         builds = run / "builds"
         shutil.copytree(expert.BASE, builds / "control")
         captures = [engine(run, environment(run, jobs[name]), builds, cases, n, 0, "control")
@@ -216,10 +298,12 @@ def rehearse(inputs, output, focused, short_eager):
             save(marker, dict(read(marker), keys=[]))
             rejected(lambda: verifier_study.verify(marker.parents[1]))
         if not focused:
-            for name in queue.prefetch.PREFETCH:
+            for name in queue.prefetch.COMPONENTS if seven_hour else queue.prefetch.PREFETCH:
                 require("PREFETCH_RESULTS" in environment(run, jobs[name]), "Lost prefetch wrapper")
             for name in queue.ROTATIONS:
                 require("INKLING2_MINI_CHECKPOINT" not in environment(run, jobs[name]), "Unexpected model")
+        if seven_hour:
+            host_checks(run, jobs)
         states = {name: dict(state="refused", requires=job["needs"]) for name, job in jobs.items()}
         save(run / "results/status.json", states)
         archive = run / "receipt.zip"
@@ -231,7 +315,8 @@ def rehearse(inputs, output, focused, short_eager):
     save(output, dict(execution_authorized=False, hardware_evidence=False, rehearsal="passed",
                       native_plan=plan["native_plan"], supervised_jobs=len(jobs), synthetic_pairs=counts, no_survivor_requests=0,
                       synthetic=True, repair_boundary=expert.NAMES[-1] if not focused else None,
-                      docker="recorder", focused=focused, short_eager=short_eager))
+                      docker="recorder", focused=focused, short_eager=short_eager, controller_cases=loop_cases,
+                      host_checks=seven_hour))
 
 
 if __name__ == "__main__":
@@ -239,7 +324,8 @@ if __name__ == "__main__":
     cli.add_argument("inputs", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--focused", action="store_true")
+    cli.add_argument("--seven-hour", action="store_true")
     cli.add_argument("--short-eager", action="store_true")
     cli.add_argument("--reserve64-zero", action="store_true", required=True)
     args = cli.parse_args()
-    rehearse(args.inputs, args.output, args.focused, args.short_eager)
+    rehearse(args.inputs, args.output, args.focused, args.short_eager, args.seven_hour)

@@ -2,7 +2,9 @@
 
 For any failure, start the [CPU repair and GPU retest procedure](mi210-prefetch.md#cpu-repair-and-gpu-retest) while independent work continues. Keep the first failure and the new attempt separate.
 
-**Next fresh session.** Use the [grouped decode queue and matching archive](mi210-prefetch.md) with `scripts/mi210/decode_queue.py` and `--reserve64-zero --short-eager`. Preserve jobs 1–19 including both graph response probes, the 14 graph and 11 eager model checks, and full fixed DSpark parity. Run `packed16`, `exact16`, route captures and the packed and sparse verifier comparisons before prefetch. Compare eligible kernels at one and two clients with seven bundled proposals. Park direct and trimmed four for a future higher-concurrency study. Follow the current [sealed package instructions](mi210-prefetch.md#sealed-package) for all plan, rehearsal, supervision and reporting commands.
+**Next fresh session.** Use the [seven-hour queue](mi210-prefetch.md) with `scripts/mi210/decode_queue.py` and `--reserve64-zero --short-eager --seven-hour`. Expect 5 h 18 min including setup and cleanup. Preserve the 18 gates, both response probes, all 14 graph and 11 eager model checks, and the fixed DSpark reference. Capture routes, verify kernels and compare eligible experts at one and two clients with seven bundled proposals. Run `packed16`, `exact16`, then **`loop-down` at job 27**.
+
+Use the [remaining budget](../MI210-PLAN-1216.md#decisions-while-running) for the startup audit, route sensitivity, projection wins, paired prefill sizes and the host checksum pilot. Protect 75 minutes for shutdown and close early. Defer predictive application comparisons, repeat profiles, four-proposal trials and confirmation runs. Follow the [sealed package instructions](mi210-prefetch.md#sealed-package) for planning, rehearsal, supervision and reporting. New authorisation is required.
 
 ## Historical 13 December procedure
 

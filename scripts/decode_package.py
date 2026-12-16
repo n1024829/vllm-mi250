@@ -14,7 +14,9 @@ UPDATE = {"scripts/mi210/control.py", "scripts/rocm-python.sh"}
 ADD = {"scripts/" + p for p in (
     "mini_sensitivity.py", "mini_fixtures.py", "mini-sensitivity.json", "mini_sensitivity_device.py",
     "mini_loader.py", "mini_loader_device.py", "mini-loader-hardware.sh",
+    "loop_down.py", "loop_down_cpu.py", "loop_down_device.py", "loop_down_ops.py", "loop-down.sh",
     "mi210/decode_jobs.py", "mi210/decode_queue.py", "mi210/rehearse_decode.py",
+    "mi210/startup_audit.py", "mi210/weight_recheck.py",
 )}
 
 

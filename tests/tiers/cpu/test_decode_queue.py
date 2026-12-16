@@ -12,7 +12,7 @@ def plans():
     fixed = ["runtime_cpu", "register", "reasoning", "reasoning-zero",
              *(f"gate{i}" for i in range(12)), "smoke", "eager", "graph"]
     base = dict(session="separate-prefetch", graph_only=True, reserve64_zero=True, execution_authorized=False,
-                jobs=[dict(name=k, needs=[]) for k in (*fixed, *queue.prefetch.PREFETCH)])
+                jobs=[dict(name=k, needs=[], seconds=60) for k in (*fixed, *queue.prefetch.PREFETCH)])
     native = {k: dict(name=k, needs=fixed[-3:]) for k in queue.PROFILES}
     return base, native
 
@@ -21,12 +21,16 @@ def test_seven_only_after_fixed_gates():
     base, native = plans()
     focused = queue.schedule(base, native, True)
     full = queue.schedule(base, native, False)
-    assert list(full.items())[:26] == list(focused.items()) and len(full) == 36
+    assert list(full.items())[:27] == list(focused.items()) and len(full) == 37
     assert list(focused)[19:] == list(jobs.NAMES)
     assert list(full)[19:26] == [*jobs.ROUTES, jobs.VERIFY, *jobs.TRIALS, *jobs.LOADERS]
-    assert list(full)[-1] == jobs.SENSITIVITY and jobs.SENSITIVITY not in focused
+    assert list(full)[26] == "loop-down"
+    controller = focused[jobs.loop.JOB]
+    assert controller["seconds"] == 600 and controller["expert_decode"]["cases"] == 16
+    assert controller["expert_decode"]["widths"] == [1, 2, 8, 16]
+    assert list(full)[33:] == [jobs.SENSITIVITY, *queue.ROTATIONS] and jobs.SENSITIVITY not in focused
     assert full[jobs.SENSITIVITY]["expert_decode"]["selector"] is False
-    assert list(full)[26:30] == list(queue.prefetch.PREFETCH)
+    assert list(full)[27:31] == list(queue.prefetch.PREFETCH)
     assert set(full).isdisjoint({"mini-screen", "rotate-5", "rotate-10"})
     for name in jobs.NAMES:
         spec = full[name]
@@ -103,6 +107,50 @@ def test_no_survivor_never_launches_or_reports_a_rate(tmp_path, monkeypatch):
         jobs.application(tmp_path, "site", 1)
 
 
+def controller_data():
+    loop = jobs.loop
+    cases = []
+    for width, streams, rotate in loop.CASES:
+        launches, samples = {}, {}
+        for i, arm in enumerate(loop.arms(width)):
+            grid, constants, options = loop.spec(arm, streams, width)
+            code = dict(name="_loop_down" if arm in loop.SHORTLIST else "_grouped_linear_kernel",
+                        assembly_sha256=digest([arm, width]), text_sha256=digest(arm))
+            launches[arm] = dict(grid=list(grid), constants=constants, options=options, code=code)
+            samples[arm] = [1.0 + i, 2.0 + i]*10
+        cases.append(dict(width=width, streams=streams, rotate=rotate, launches=launches,
+                          calls=12, words_per_check=12*streams*width*64, samples_us=samples,
+                          ratios=jobs.loop_down_device.comparisons(samples)))
+    return dict(devices=[dict(name="MI210", arch="gfx90a", supported=True)], vllm=runtime()["vllm"],
+                site="fixture", source=loop.KERNEL_SHA256, revision=models()[MINI]["revision"], triton="3.9.0",
+                component_only=True, qualifies=False, cases=cases, weights_sha256=loop.WEIGHTS_SHA256, complete=True)
+
+
+def test_loop_receipt_and_rejections(tmp_path):
+    data = controller_data()
+    save(tmp_path / "device/controller/summary.json", data)
+    result = jobs.verify(jobs.loop.JOB, tmp_path, "fixture")
+    assert result["checks"] == 16 and result["summary_sha256"] == digest(data)
+    assert result["comparisons"][0]["median_us"]["control"] == 1.5
+    assert "tuned" in result["comparisons"][-1]["ratios"]
+    for mutate in (
+        lambda x: x.update(weights_sha256=digest("wrong")),
+        lambda x: x.update(source=digest("wrong")),
+        lambda x: x.update(complete=False),
+        lambda x: x["cases"].pop(),
+        lambda x: x["cases"][0].update(rotate=True),
+        lambda x: x["cases"][0]["launches"]["control"]["grid"].pop(),
+        lambda x: x["cases"][1]["launches"]["pipe128"]["code"].update(text_sha256=digest("new")),
+        lambda x: x["cases"][2]["samples_us"]["ahead128"].pop(),
+        lambda x: x["cases"][3]["ratios"]["control"]["pipe128"].update(reverse=8),
+        lambda x: x["cases"][4]["launches"].pop("tuned"),
+    ):
+        bad = deepcopy(data)
+        mutate(bad)
+        with pytest.raises(ValueError):
+            jobs.loop_summary(bad, "fixture")
+
+
 def test_report_binds_plan_and_rejects_incomplete_pairs():
     base, native = plans()
     profile = queue.schedule(base, native, True)
@@ -111,9 +159,18 @@ def test_report_binds_plan_and_rejects_incomplete_pairs():
              for name in profile}
     for name in jobs.NAMES:
         trial = dict(clients=jobs.TRIALS[name], selected={}, requests=0) if name in jobs.TRIALS else {}
+        if name == jobs.loop.JOB:
+            trial = jobs.loop_summary(controller_data(), "fixture")
         state[name]["detail"].update(**trial, report_sha256=digest(trial))
     trial = "expert-dspark-c1"
     assert queue.report(plan, state)["measurements"][trial]["outcome"] == "no eligible kernel"
+    assert queue.report(plan, state)["measurements"][jobs.loop.JOB]["checks"] == 16
+    partial = jobs.loop_summary(controller_data(), "fixture")
+    partial["comparisons"].pop()
+    changed = deepcopy(state)
+    changed[jobs.loop.JOB]["detail"].update(**partial, report_sha256=digest(partial))
+    with pytest.raises(ValueError):
+        queue.report(plan, changed)
     for name in ("expert-routes-c1", jobs.VERIFY):
         with pytest.raises(ValueError):
             queue.report(plan, dict(state, **{name: {"state": "timeout"}}))
@@ -136,6 +193,49 @@ def test_predictive_pair_budget_and_blocked_dependency():
     assert decide(profile[first], {}, 10, 6791, 90) == "ready"
     assert decide(profile[second], {}, 10, 3401, 90) == "ready"
     assert queue.pair_admission(lambda *_: "blocked", profile)(profile[first], {}, 10, 6790, 90) == "blocked"
+
+
+def test_seven_hour_queue_preserves_core_and_only_adds_bounded_diagnostics():
+    base, native = plans()
+    full = queue.schedule(base, native, False)
+    seven = queue.schedule(base, native, False, True)
+    assert list(seven.items())[:27] == list(full.items())[:27]
+    assert list(seven)[27:] == [
+        "startup-audit", jobs.SENSITIVITY, "rotate-8", "rotate-16", "rotate-1",
+        "prefetch-512", "prefetch-256", "weight-recheck"]
+    assert all(seven[k] == full[k] for k in seven if k not in jobs.HOST)
+    assert all(seven[k]["expert_decode"]["host_only"] for k in jobs.HOST)
+    assert seven["weight-recheck"]["expert_decode"]["readers"] == [1, 8, 8, 1]
+    with pytest.raises(ValueError):
+        queue.schedule(base, native, True, True)
+
+
+def test_seven_hour_strict_pair_cutoff_and_useful_shorter_fallback():
+    from scripts.mi210.decode_forecast import replay
+
+    base, native = plans()
+    first, second = queue.prefetch.COMPONENTS
+    for job in base["jobs"]:
+        if job["name"] in (first, second):
+            job.update(seconds=900, needs=[] if job["name"] == first else [first])
+    seven = queue.schedule(base, native, False, True)
+    cost = dict.fromkeys(seven, 20)
+
+    def decide(job, state, now, cutoff, margin):
+        if any(state[k]["state"] != "pass" for k in job["needs"]):
+            return "blocked"
+        return "ready" if now + job["seconds"] + margin < cutoff else "refused"
+
+    def run(remaining):
+        cost[jobs.SENSITIVITY] = 1500
+        start = sum(cost[k] for k in list(seven)[:32])
+        return replay(list(seven.values()), cost, queue.pair_admission(decide, seven),
+                      0, start + remaining, guard=True)
+
+    late = run(1980)
+    assert late["states"][first]["state"] == "refused" and late["states"][second]["state"] == "blocked"
+    assert late["states"]["weight-recheck"]["state"] == "pass"
+    assert all(run(1981)["states"][k]["state"] == "pass" for k in (first, second))
 
 
 def test_sensitivity_device_delegates_replay_and_restores_generator(monkeypatch):
@@ -177,3 +277,20 @@ def test_offline_decision_timing_and_failure_costs():
     assert failure["end_s"] == 400 + 19*55 and failure["states"]["independent"]["state"] == "pass"
     late = replay(jobs_in, cost, disposition, 300, 490)
     assert late["admitted"] == 0 and late["omitted"][names[0]] == "refused"
+
+
+def test_controller_window_includes_full_timeout_and_margin():
+    from scripts.mi210.decode_forecast import LOOP, replay
+
+    profile = list(queue.schedule(*plans(), focused=True).values())
+    costs = {j["name"]: j["seconds"] for j in profile}
+    costs[LOOP] = 300
+    start = sum(costs.values()) - costs[LOOP]
+
+    def decide(job, states, now, cutoff, margin):
+        return "ready" if now + job["seconds"] + margin < cutoff else "refused"
+
+    limit = start + 600 + 90
+    assert replay(profile, costs, decide, 0, limit)["omitted"] == {LOOP: "refused"}
+    result = replay(profile, costs, decide, 0, limit + 1)
+    assert result["controller_s"] == start + 300 and result["minimum_work_s"] == limit + 1

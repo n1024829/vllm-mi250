@@ -1,6 +1,7 @@
-"""Private grouped expert component checks and seven-proposal application trials."""
+"""Private grouped expert trials and the independent Mini loop controller benchmark."""
 
 import argparse
+import math
 import os
 from pathlib import Path
 import re
@@ -13,9 +14,11 @@ from cdna2.io import digest, read, rows, save, sha
 from cdna2.models import MINI, ROOT, models
 from cdna2.runtime import runtime, verified_site
 from scripts import dspark_pair as pair, mini_loader as loader, verifier_round, verifier_select
+from scripts import loop_down as loop, loop_down_device
 from scripts import mini_sensitivity, verifier_stage, verifier_study
 from scripts.dspark_pair import require
 from scripts.mini_loader_device import statistics
+from scripts.mi210 import startup_audit, weight_recheck
 
 BASE = ROOT / "staging/mini-parity"
 LOADERS = {"decode-packed16": "packed16", "decode-exact16": "exact16"}
@@ -23,9 +26,10 @@ ROUTES = {"expert-routes-c1": 1, "expert-routes-c2": 2}
 VERIFY = "expert-verifier"
 TRIALS = {"expert-dspark-c1": 1, "expert-dspark-c2": 2}
 ORDER = (("control", 0), ("expert", 0), ("expert", 1), ("control", 1))
-NAMES = (*ROUTES, VERIFY, *TRIALS, *LOADERS)
+NAMES = (*ROUTES, VERIFY, *TRIALS, *LOADERS, loop.JOB)
 SENSITIVITY = "expert-sensitivity"
-ALL = (*NAMES, SENSITIVITY)
+HOST = (startup_audit.JOB, weight_recheck.JOB)
+ALL = (*NAMES, SENSITIVITY, *HOST)
 FORMATS = ("nvfp4", "mxfp8")
 PATTERNS = ("repeated", "skewed", "dispersed")
 ARMS = verifier.expert_arms(True)
@@ -43,6 +47,10 @@ def specs():
     for name, mode in LOADERS.items():
         yield name, 15, dict(loader=mode, projections=["w13", "w2"], routed_rows=[8, 64, 128],
                              patterns=list(PATTERNS), cases=28, blocks=20, launches=10)
+    yield loop.JOB, 10, dict(cases=len(loop.CASES), widths=list(loop.WIDTHS), streams=list(loop.STREAMS),
+                             layers=list(loop.LAYERS), rotations=[False, True], samples=loop.SAMPLES,
+                             arms={str(w): list(loop.arms(w)) for w in loop.WIDTHS},
+                             weights_sha256=loop.WEIGHTS_SHA256, source_sha256=loop.KERNEL_SHA256)
     yield SENSITIVITY, 40, dict(cases=96, rotations=15, selector=False,
                                 fixtures_sha256=digest(read(mini_sensitivity.FIXTURES)))
 
@@ -52,6 +60,55 @@ def device(config):
     require("MI210" in card["name"] and "synthetic" not in card["name"] and card["arch"] == "gfx90a"
             and card["supported"] is True and config["vllm"].split("+")[0] == runtime()["vllm"]
             and config["revision"] == models()[MINI]["revision"], "Unexpected component environment")
+
+
+def check_loop_report(summary):
+    """Check the complete redacted comparison, including both launch orders."""
+    require(summary["checks"] == len(loop.CASES) and re.fullmatch("[a-f0-9]{64}", summary["summary_sha256"]),
+            "Incomplete controller receipt")
+    for (width, streams, rotate), row in zip(loop.CASES, summary["comparisons"], strict=True):
+        arms = set(loop.arms(width))
+        require(row["width"] == width and row["streams"] == streams and row["rotate"] is rotate
+                and set(row["median_us"]) == arms and set(row["ratios"]) == arms.difference(loop.SHORTLIST)
+                and all(math.isfinite(t) and t > 0 for t in row["median_us"].values()),
+                "Wrong controller case or controls")
+        for base, ratios in row["ratios"].items():
+            require(set(ratios) == arms - {base}, "Missing paired comparison")
+            for stats in ratios.values():
+                require(type(stats["wins"]) is int and 0 <= stats["wins"] <= loop.SAMPLES
+                        and all(math.isfinite(stats[k]) and stats[k] > 0 for k in ("speedup", "forward", "reverse")),
+                        "Invalid controller timing")
+
+
+def loop_summary(data, site):
+    device(data)
+    require(data["site"] == site and data["complete"] is True and data["triton"] == "3.9.0"
+            and data["component_only"] is True and data["qualifies"] is False
+            and data["source"] == loop.KERNEL_SHA256 and data["weights_sha256"] == loop.WEIGHTS_SHA256,
+            "Unexpected controller experiment")
+    comparisons, binaries = [], {}
+    for (width, streams, rotate), row in zip(loop.CASES, data["cases"], strict=True):
+        samples = row["samples_us"]
+        require(row["width"] == width and row["streams"] == streams and row["rotate"] is rotate
+                and row["calls"] == len(loop.LAYERS) and row["words_per_check"] == row["calls"]*streams*width*loop.N
+                and set(samples) == set(row["launches"]) == set(loop.arms(width)), "Incomplete controller case")
+        seen = set()
+        for arm, launch in row["launches"].items():
+            grid, constants, options = loop.spec(arm, streams, width)
+            code = launch["code"]
+            symbol = "_loop_down" if arm in loop.SHORTLIST else "_grouped_linear_kernel"
+            require(launch["grid"] == list(grid) and launch["constants"] == constants and launch["options"] == options
+                    and code["name"] == symbol and code["text_sha256"] not in seen
+                    and all(re.fullmatch("[a-f0-9]{64}", code[k]) for k in ("text_sha256", "assembly_sha256"))
+                    and binaries.setdefault((width, arm), code) == code, "Changed controller dispatch")
+            seen.add(code["text_sha256"])
+        ratios = loop_down_device.comparisons(samples)
+        require(ratios == row["ratios"], "Changed controller timings")
+        comparisons.append(dict(width=width, streams=streams, rotate=rotate, ratios=ratios,
+                                median_us={arm: median(values) for arm, values in samples.items()}))
+    summary = dict(checks=len(comparisons), comparisons=comparisons, summary_sha256=digest(data))
+    check_loop_report(summary)
+    return summary
 
 
 def binary(record, mode, symbol):
@@ -216,6 +273,14 @@ def application(root, site, clients, *, run=False):
 
 
 def verify(name, root, site):
+    if name == startup_audit.JOB:
+        summary = startup_audit.supervised(root.parent.parent)
+        require(summary == read(root / "summary.json"), "Changed startup timings")
+        return summary
+    if name == weight_recheck.JOB:
+        return weight_recheck.pilot_summary(read(root / "pilot/summary.json"))
+    if name == loop.JOB:
+        return loop_summary(read(root / "device/controller/summary.json"), site)
     if name in LOADERS:
         return loader_summary(read(root / "device/loaders/summary.json"), LOADERS[name], site)
     if name in ROUTES:
@@ -230,8 +295,18 @@ def execute(name):
     root = Path(os.environ["DECODE_RESULTS"])
     require(root.name == name and root.parent.name == "decode", "Unexpected output path")
     root.mkdir(mode=0o700)
+    if name == startup_audit.JOB:
+        save(root / "summary.json", startup_audit.supervised(root.parent.parent))
+        return
+    if name == weight_recheck.JOB:
+        weight_recheck.benchmark(Path(os.environ["INKLING2_MINI_CHECKPOINT"]), root / "pilot", pilot=True)
+        return
     site = verified_site(BASE / "site")
-    if name in LOADERS:
+    if name == loop.JOB:
+        require(sha(ROOT / "scripts/loop_down_ops.py") == loop.KERNEL_SHA256, "Unreviewed controller kernel")
+        subprocess.run(["bash", "scripts/loop-down.sh", "--execute", str(BASE),
+                        os.environ["INKLING2_MINI_CHECKPOINT"], str(root / "device")], cwd=ROOT, check=True)
+    elif name in LOADERS:
         mode = LOADERS[name]
         subprocess.run(["bash", "scripts/mini-loader-hardware.sh", str(BASE),
                         os.environ["INKLING2_MINI_CHECKPOINT"], str(root / "device"), mode, mode], cwd=ROOT, check=True)

@@ -2,7 +2,7 @@
 
 16 December 2026 · CPU study against `3b3cbe8` · gfx90a, BF16, TP1
 
-**Measure `pipe128` and `lanes256` first alongside `ahead128`.** All three matched the CPU reference across the 48 controller matrices. The first two avoided shared memory in the offline compiler. Device rounding, graph replay and latency remain open. Keep the [grouped expert queue](prompts/mi210-prefetch.md) intact. This is a separate component experiment with no serving dispatch.
+**Compare `pipe128`, `lanes256` and `ahead128` together.** All three matched the CPU reference across the 48 controller matrices. The first two avoided shared memory in the offline compiler. Device rounding, graph replay and latency remain open. The [MI210 queue](prompts/mi210-prefetch.md) runs this component at job 27, after both grouped expert loaders. Serving dispatch stays unchanged.
 
 ## Why this projection
 
@@ -30,23 +30,13 @@ The [interpreter replay](runs/loop-down-1216/i1/summary.json) checked every down
 
 **Exclude independent split-K partial sums.** The [negative control](runs/loop-down-1216/order/summary.json) split each 4,608-element dot into two, four or eight equal runs. Against the single accumulator, 17, 19 and 21 of 49,152 BF16 results changed respectively. Eight splits changed one first-row result. These are synthetic inputs with real weights. They show sensitivity to reordering without establishing a model accuracy effect.
 
-## Separate device comparison
+## Queued device comparison
 
-The [local archive](runs/loop-down-1216/loop-down.tar.gz) contains the isolated scripts and a verified Mini parity control, with no checkpoint or prompts. SHA-256 is `8893e805eb4e543ab8e66e721e49acb5acfa73097a1b82af30ae7d6268b96935`. The [Linux rehearsal](runs/loop-down-1216/verify2/rehearsal.json) used a recording executable for Docker and checked the device validator on 20 offline binaries. No container or GPU ran. The [controller tests](tests/tiers/cpu/test_loop_down.py) and [CPU PyTorch rehearsal](tests/tiers/draft_cpu/test_loop_down.py) check launch geometry, timing summaries, both orders, changed and restored buffers, stale replay and guard corruption.
+**Run once at job 27.** Use the [sealed grouped decode archive and commands](prompts/mi210-prefetch.md#sealed-package). The [seven-hour plan](runs/mi210-seven-1216/final/seven.json) checks for a prepared repair here before optional diagnostics. The [original standalone archive](runs/loop-down-1216/loop-down.tar.gz) and [earlier rehearsal](runs/loop-down-1216/verify2/rehearsal.json) are historical evidence. Do not launch them in addition to the queued test.
 
-Use only on a separately admitted idle MI210 with the pinned stock image and the existing verified Mini checkpoint. Keep the [host and shutdown requirements](REVIEW-RUNBOOK.md#host-preflight) and run outside the timed application jobs. In a fresh directory containing the archive and its [checksum](runs/loop-down-1216/loop-down.tar.gz.sha256), run the following after admission.
+Allow **five minutes** for this job, with 2–8 minutes modelled and a ten-minute timeout. Reserve the full timeout and 90-second margin before starting. The [session estimate](MI210-PLAN-1216.md#timing-and-alternatives) includes staging, fresh admission and export. One isolated process handles all widths and both weight conditions without starting a model server. The supervisor hashes the full snapshot at admission. The [packaged reader](scripts/loop_down_cpu.py) checks metadata and verifies all 28,311,552 consumed bytes against the digest from the full-hash CPU study. The [offline check](runs/mi210-loop-1216/weight-check.json) verified the same bank and rejected a wrong digest.
 
-```bash
-set -euo pipefail
-sha256sum -c loop-down.tar.gz.sha256
-mkdir loop-study
-tar -xzf loop-down.tar.gz -C loop-study
-cd loop-study
-sha256sum --quiet -c SHA256SUMS
-bash scripts/loop-down.sh --execute control "$INKLING2_MINI_CHECKPOINT" results
-```
-
-The [driver](scripts/loop_down_device.py) writes `results/controller/summary.json`. Require `complete=true` and 16 cases. Each graph makes 12 calls using one reused weight or all 12 successive layers. This measures a real layer cycle, with no assumption of cold caches. Before timing each case, require matching eager bits, agreement with the 16-row control, guard integrity, distinct compiled kernels and correct replay after changing inputs, changing weights and restoring both. The 20 alternating samples report microseconds per launch. Ratios above one favour the candidate.
+The [driver](scripts/loop_down_device.py) writes `$run/decode/loop-down/device/controller/summary.json` privately. Require `complete=true` and 16 cases. Each graph makes 12 calls using one reused weight or all 12 successive layers. This measures a real layer cycle, with no assumption of cold caches. Before timing each case, require matching eager bits, agreement with the 16-row control, guard integrity, distinct compiled kernels and correct replay after changing inputs, changing weights and restoring both. The driver records 20 alternating samples per arm on one stream, then waits once per case. This reduces timing waits from 1,520 to 16. The [receipt check](scripts/mi210/decode_jobs.py) recomputes ratios and medians from the raw events before export. Read `measurements.loop-down.comparisons` in the queue report. Times are microseconds per launch. A ratio above one favours the compared arm over the named control.
 
 Review medians and both launch orders separately by width and stream count. Compare with the stronger control under both weight conditions. To rank complete target steps, sum the one- and three-stream median times and multiply by 24. Any contender still needs an isolated build, proof of actual graph dispatch, unmodified fallback for other shapes, eager and graph correctness, and untraced paired applications before adoption.
 

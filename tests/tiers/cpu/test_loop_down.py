@@ -1,11 +1,12 @@
 """The Mini controller experiment has no runtime imports in planning mode."""
 
 import math
+from types import SimpleNamespace
 
 import pytest
 
 from scripts.loop_down import K, N, SHORTLIST, STREAMS, VARIANTS, WIDTHS, spec
-from scripts.loop_down_device import compare, main
+from scripts.loop_down_device import compare, main, timed
 
 
 def test_launch_matrix():
@@ -44,6 +45,29 @@ def test_alternating_pairs():
     for bad in ([1]*19, [0]*20, [math.inf]*20, [math.nan]*20):
         with pytest.raises(ValueError):
             compare(dict(samples, candidate=bad), "control", "candidate")
+
+
+def test_record_all_pairs_before_waiting():
+    order, waits = [], []
+
+    class Event:
+        def __init__(self, enable_timing):
+            assert enable_timing
+
+        def record(self):
+            self.at = len(order)
+
+        def synchronize(self):
+            waits.append(self.at)
+
+        def elapsed_time(self, end):
+            assert waits == [72] and end.at == self.at + 1
+            return 0.012
+
+    graphs = {k: SimpleNamespace(replay=lambda k=k: order.append(k)) for k in "abc"}
+    result = timed(SimpleNamespace(cuda=SimpleNamespace(Event=Event)), graphs, 12)
+    assert order == list("aaaabbbbcccc" + "abccba"*10)
+    assert result == {k: [1.0]*20 for k in graphs}
 
 
 def test_device_needs_explicit_execution(monkeypatch):
