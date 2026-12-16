@@ -4,6 +4,8 @@ This is the implementation contract for [Phase A](README.md). The primary measur
 
 ## Review diagnostics
 
+Use the [optional MI210 expert loader comparison](prompts/mi210-expert-loaders.md) after the scheduled grouped-decode work. It compares the CPU-screened NVFP4 and MXFP8 paths against a matching staged control, with full-bank operand hashes and fixed and rotating weight timings. Keep its package separate from the active queue and its results separate from application throughput.
+
 Use [the runbook](REVIEW-RUNBOOK.md) for separate short and chunk probes, recall controls, tool-choice cases, capacity and mixed traffic, TP2 transport, named A/E settings and the evidence review. The [review results](REVIEW.md) distinguish CPU, simulation and historical device observations. Keep all existing score and timing thresholds. Raw successful HTTP runs remain provisional. A reviewer must authenticate independent scores, held-out and scheduling evidence before the read-only profile decision.
 
 The standard four-user spot check and campaign early stops are unchanged. The opt-in `cdna2.bench curve` takes three or five trials at 1, 2, 4 and 16 users with separate first-use and context controls. `cdna2.bench mixed` waits for streaming progress and checks scheduler overlap. Treat partial throughput and per-stream success as diagnostics. Only complete overlapping cohorts count for concurrency.

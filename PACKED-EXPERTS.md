@@ -4,6 +4,8 @@
 
 **Ready for a single-device correctness check.** The new backend is opt-in. The installed vLLM profiles, checkpoint locks and serving defaults are unchanged. All results here came from the desktop CPU. There are no device timings for this kernel yet.
 
+The [16 December follow-up](EXPERT-FEEDBACK.md) checks the Mini scale range, signed zeros, column order, larger prefill tiles and the cost of changing Ergo activation precision.
+
 ## What can be reused
 
 The grouped multiply reads a contiguous local expert bank, decodes only the current tile, accumulates in FP32 and writes BF16 outputs in original route-slot order. It widens indices before multiplying by expert strides. Model code still owns routing decisions, nonlinearities, gain placement, shared branches and collectives.
