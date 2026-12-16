@@ -16,48 +16,11 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def forecast(out, src):
-    """Replay strict admission with measured gate durations and estimated component costs."""
-    sys.path[:0] = [str(src), str(src / "tests"), str(src / "scripts/mi210")]
-    import control
-    import native
-
-    prior = read(ROOT / "runs/mi210-routine-1216/schedule.json")
-    full = read(out / "next.json")
-    cap = native.SESSION_SECONDS - native.RESERVE_SECONDS
-    result = dict(execution_authorized=False, hardware_evidence=False, native_plan=full["native_plan"],
-                  work_seconds=cap, admission_margin_s=90, scenarios={})
-    for name, old in prior["scenarios"].items():
-        a = old["assumptions_minutes"]
-        cost = {k: round(v * a["scale"]) for k, v in prior["historical_seconds"].items()}
-        cost["reasoning-zero"] = prior["reasoning_zero_assumed_minutes"] * 60
-        for k, v in a["savings"].items():
-            cost[k] -= v * 60
-        for k in ("decode-packed16", "decode-exact16", "expert-verifier", "prefetch-512", "prefetch-256"):
-            cost[k] = a["component"] * 60
-        for n in (1, 2):
-            cost[f"expert-routes-c{n}"] = cost[f"mini-routes-c{n}"]
-            cost[f"expert-dspark-c{n}"] = cost[f"predict-dspark-c{n}"] = a["prediction"] * 60
-        now, states, elapsed, window = a["setup"] * 60, {}, 0, 0
-        for job in full["jobs"]:
-            key = job["name"]
-            assert 0 < cost[key] <= job["seconds"]
-            window = max(window, elapsed + job["seconds"] + 91)
-            elapsed += cost[key]
-            action = control.disposition(job, states, now, cap, 90)
-            if action == "ready":
-                now += cost[key]
-                action = "pass"
-            states[key] = dict(state=action, end_s=now, estimated_s=cost[key], fresh_window_s=window)
-        result["scenarios"][name] = dict(assumptions_minutes=a, states=states, end_s=now,
-            admitted=sum(s["state"] == "pass" for s in states.values()))
-        print(name, states["expert-dspark-c2"], result["scenarios"][name]["admitted"], now, flush=True)
-    (out / "schedule.json").write_text(json.dumps(result, indent=2) + "\n")
-
-
-def verify(out, inputs):
+def verify(out, inputs, evidence, window):
     if not __debug__:
         raise RuntimeError("Assertions must be enabled")
+    if any((out / name).exists() for name in ("next.json", "schedule.json")):
+        raise ValueError("Use a freshly packaged output directory")
     archive = out / "decode.tar.gz"
     checksum = sha256(archive.read_bytes()).hexdigest()
     assert (out / "decode.tar.gz.sha256").read_text().split() == [checksum, archive.name]
@@ -84,13 +47,16 @@ def verify(out, inputs):
             plan = run("scripts/mi210/decode_queue.py", "plan", inputs, *flags)
             (out / f"{label}.json").write_bytes(plan)
             current = json.loads(plan)
-            old = read(ROOT / "runs/mi210-routine-1216" / f"{prefix}next.json")
+            old = read(evidence / "mi210-routine-1216" / f"{prefix}next.json")
             for k in ("site", "prediction_site", "fixed", "base_plan", "reasoning_plan", "component_plan"):
                 assert current[k] == old[k]
             jobs = current["jobs"]
             assert jobs[:19] == old["jobs"][:19] and jobs[:26] == read(out / f"{prefix}next.json")["jobs"][:26]
             assert not current["execution_authorized"] and "fast_screen" not in current
-            assert current["proposals"] == 7 and len(jobs) == (26 if focused else 35)
+            assert current["proposals"] == 7 and len(jobs) == (26 if focused else 36)
+            historical = read(evidence / "mi210-decode-1216" / f"{label}.json")
+            assert {j["name"]: j for j in historical["jobs"]} == {
+                j["name"]: j for j in jobs if j["name"] != "expert-sensitivity"}
             if not focused:
                 assert jobs[26:30] == old["jobs"][19:23]
             print(label, current["native_plan"], flush=True)
@@ -98,11 +64,21 @@ def verify(out, inputs):
             run("scripts/mi210/rehearse_decode.py", inputs, path, *flags)
             result = read(path)
             assert result["rehearsal"] == "passed" and result["native_plan"] == current["native_plan"]
+            assert result["synthetic"] and result["no_survivor_requests"] == 0 and not result["hardware_evidence"]
+            assert result["repair_boundary"] == (None if focused else "decode-exact16")
+            assert not result["execution_authorized"] and list(result["synthetic_pairs"].values()) == [72, 72]
             print(label, result["synthetic_pairs"], flush=True)
         run("scripts/mi210/rehearse_prefetch.py", inputs, out / "prefetch-rehearsal.json",
             "--reserve64-zero", "--short-eager", "--focused")
         run("scripts/parity-handoff.py", "verify")
-        forecast(out, src)
+        from decode_forecast import forecast
+        sys.path[:0] = [str(src), str(src / "tests"), str(src / "scripts/mi210")]
+        import control
+        import native
+        from scripts.mi210 import decode_queue
+        assert Path(decode_queue.__file__).resolve().is_relative_to(src)
+        forecast(out, evidence, control.disposition, decode_queue.pair_admission,
+                 native.SESSION_SECONDS, native.RESERVE_SECONDS, window)
     print("Verified extraction and both plans", checksum)
 
 
@@ -110,5 +86,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out", type=Path)
     cli.add_argument("--inputs", type=Path, default=ROOT / "runs/mi210-graph-only-20261214/inputs.private.json")
+    cli.add_argument("--evidence", type=Path, default=ROOT / "runs")
+    cli.add_argument("--window", type=int, default=8 * 3600, help="Total authorised seconds including shutdown")
     args = cli.parse_args()
-    verify(args.out.resolve(), args.inputs.resolve())
+    verify(args.out.resolve(), args.inputs.resolve(), args.evidence.resolve(), args.window)

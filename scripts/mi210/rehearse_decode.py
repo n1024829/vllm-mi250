@@ -15,7 +15,7 @@ import native
 import reasoning as r
 from rehearse_prefetch import FixtureEngine, check_short, rejected
 from cdna2 import serve
-from cdna2.io import digest, read, rows, save
+from cdna2.io import digest, read, rows, save, sha
 from scripts import dspark_fake, verifier_rehearse, verifier_select, verifier_stage, verifier_study
 from scripts.dspark_pair import require
 from scripts.mi210 import decode_jobs as expert, decode_queue as queue
@@ -38,19 +38,39 @@ def admission(run, plan, jobs):
             if name in expert.NAMES and name != failure:
                 depends = name in expert.TRIALS and (failure in expert.ROUTES or failure == expert.VERIFY)
                 require(outcome == ("blocked" if depends else "ready"), "Wrong grouped decode dependency")
-            trial[name] = dict(state="failed" if name == failure else "pass" if outcome == "ready" else outcome)
+            failed = "timeout" if failure == expert.VERIFY else "failed"
+            trial[name] = dict(state=failed if name == failure else "pass" if outcome == "ready" else outcome)
+        if not plan["focused"]:
+            require(trial["prefetch-512"]["state"] == "pass", "Lost independent work")
     if not plan["focused"]:
+        first, second = queue.prefetch.PREDICTION
+        check = queue.pair_admission(decide, jobs)
+        limit = jobs[first]["seconds"] + jobs[second]["seconds"] + 180
+        require(check(jobs[first], states, 0, limit, 90) == "refused"
+                and check(jobs[first], states, 0, limit+1, 90) == "ready", "Stranded predictive pair")
         cfg = dict(tag=run.name, native_plan=plan["native_plan"], work=20000)
         failed = next(iter(expert.LOADERS))
         states[failed] = dict(state="failed", code=1)
-        save(run / queue.prefetch.REQUEST, dict(tag=run.name, native_plan=plan["native_plan"], failed_job=failed,
-             cpu_report_sha256=digest("cpu"), replacement_sha256=digest("repair"), required_seconds=10000))
+        report, replacement = run / "repair-cpu.json", run / "replacement.json"
+        save(replacement, dict(synthetic=True, build=digest("new"), execution_authorized=False))
+        save(report, dict(synthetic=True, passed=True, replacement=sha(replacement)))
+        require(read(report)["passed"] and read(report)["replacement"] == sha(replacement), "Bad repair fixture")
+        request = dict(tag=run.name, native_plan=plan["native_plan"], failed_job=failed,
+                       cpu_report_sha256=sha(report), replacement_sha256=sha(replacement), required_seconds=10000)
+        save(run / queue.prefetch.REQUEST, dict(request, native_plan=digest("stale")))
         boundary = queue.prefetch.repair_boundary(decide, run, cfg, jobs, last_priority=expert.NAMES[-1])
-        for name in expert.NAMES[1:]:
+        first_later = jobs["prefetch-512"]
+        require(boundary(first_later, states, 0, cfg["work"], 90) == "ready", "Accepted stale repair")
+        save(run / queue.prefetch.REQUEST, request)
+        require(boundary(first_later, states, 10000, cfg["work"], 90) == "ready", "Accepted late repair")
+        for name in expert.NAMES:
             require(boundary(jobs[name], states, 0, cfg["work"], 90) == "ready", "Early deferral")
         require(boundary(jobs["prefetch-512"], states, 0, cfg["work"], 90) == "refused",
                 "Failed to defer lower priority work")
         require(read(run / queue.prefetch.HANDOFF)["first_deferred"] == "prefetch-512", "Wrong boundary")
+        require(boundary(jobs[expert.SENSITIVITY], states, 0, cfg["work"], 90) == "refused", "Late repair leak")
+        require(decide(jobs[failed], {}, 0, cfg["work"], 90) == "blocked", "Reused a pass after repair")
+        rejected(lambda: native.check_completion(jobs, states, True))
 
 
 def environment(run, job):
@@ -85,7 +105,10 @@ def command(run, jobs, name):
         mode = expert.LOADERS[name]
         require(args[-4:] == ["--w13", mode, "--w2", mode], "Wrong loader")
     else:
-        require("cdna2.verifier_device" in args, "Missing verifier component")
+        require(any("dst=/workspace/cdna2,readonly" in t for t in mounts), "Missing component fixtures")
+        component = "scripts.mini_sensitivity_device" if name == expert.SENSITIVITY else "cdna2.verifier_device"
+        require(component in args and any("dst=/workspace/scripts,readonly" in t for t in mounts)
+                == (name == expert.SENSITIVITY), "Missing or mixed verifier component")
     rejected(lambda: environment(run, jobs[name]))
 
 
@@ -122,7 +145,7 @@ def engine(run, env, builds, cases, clients, index, variant, selected=None):
 def rehearse(inputs, output, focused, short_eager):
     plan, parents = queue.selection(r, native, inputs, focused, short_eager)
     jobs = queue.install(r, native, plan, parents)
-    require(list(jobs)[19:26] == list(expert.NAMES) and len(jobs) == (26 if focused else 35)
+    require(list(jobs)[19:26] == list(expert.NAMES) and len(jobs) == (26 if focused else 36)
             and plan["execution_authorized"] is False and "fast_screen" not in plan
             and not set(jobs).intersection(native.screen.JOBS), "Wrong experiment")
     cases = native.inputs(inputs, r.g.S / "configs/dspark-workloads.json")
@@ -137,6 +160,20 @@ def rehearse(inputs, output, focused, short_eager):
             check_short(run, jobs)
         admission(run, plan, jobs)
         recorder(run)
+        if not focused:
+            command(run, jobs, expert.SENSITIVITY)
+            fixtures = []
+            for width in (8, 16):
+                for fmt in expert.FORMATS:
+                    arms = expert.verifier.expert_arms(fmt == "nvfp4")
+                    for key, ids in expert.mini_sensitivity.representative(width, fmt):
+                        fixtures.append(dict(**expert.verifier.histogram(ids), format=fmt, pattern=key,
+                                             samples_ms={k: [1.0]*15 for k in arms}, median_ms=dict.fromkeys(arms, 1.0)))
+            matrix = expert.mini_sensitivity.sensitivity(fixtures)
+            require(len(matrix) == 6 and r.exporter.scrub(matrix) == matrix, "Lost sensitivity data")
+            receipt = dict(shape_wins=[[0, 32, 2304, 16, 1, True, 10, 15, True]])
+            require(r.exporter.scrub(receipt) == receipt, "Lost projection counts")
+            rejected(lambda: expert.mini_sensitivity.sensitivity(fixtures[:-1]))
         for mode in ("control", *expert.LOADERS.values()):
             expert.loader.source(expert.BASE / "site", mode)
         for name in (*expert.LOADERS, expert.VERIFY):
@@ -152,6 +189,14 @@ def rehearse(inputs, output, focused, short_eager):
         matrix = rows(run / "expert/components.jsonl")
         winners, _ = verifier_select.experts(matrix, [c["routes"] for c in captures])
         require(len(winners) == 4, "Incomplete synthetic selection")
+        # A losing matrix must never create an engine or report a rate.
+        for name, n in expert.TRIALS.items():
+            dest = run / ("loser-" + name)
+            dest.mkdir()
+            with patch.object(expert, "choose", return_value=({"table": {"expert": {}, "linear": {}}}, {})):
+                empty = expert.application(dest, r.g.SITE, n, run=True)
+                require(empty["requests"] == 0 and "decode_tps" not in empty
+                        and empty == expert.application(dest, r.g.SITE, n), "Unexpected unselected timing")
         counts = {}
         for name, n in expert.TRIALS.items():
             enabled = {k: v for k, v in winners.items() if n == 2 or k.startswith("8/")}
@@ -184,7 +229,8 @@ def rehearse(inputs, output, focused, short_eager):
             result = queue.report(plan, json.loads(z.read("status.json")))
             require(set(result["job_states"]) == set(jobs) and not result["measurements"], "Export mismatch")
     save(output, dict(execution_authorized=False, hardware_evidence=False, rehearsal="passed",
-                      native_plan=plan["native_plan"], supervised_jobs=len(jobs), synthetic_pairs=counts,
+                      native_plan=plan["native_plan"], supervised_jobs=len(jobs), synthetic_pairs=counts, no_survivor_requests=0,
+                      synthetic=True, repair_boundary=expert.NAMES[-1] if not focused else None,
                       docker="recorder", focused=focused, short_eager=short_eager))
 
 

@@ -23,6 +23,23 @@ class Trace:
     def __init__(self):
         self.schedule = visits(models()[MINI]["config"]["text_config"])
         self.data = defaultdict(list)
+        self.override = None
+
+    def reference(self, key, target):
+        rows = self.baseline[self.index, key][self.offset:self.offset+self.length]
+        return rows.reshape_as(target).to(target.dtype)
+
+    def attention(self, module, args):
+        x = args[0]
+        if self.override == "attention" or (self.override == "visit2" and self.index == 2):
+            x = self.reference("attention_mix", x)
+        self.add("attention_mix", x[0])
+        return (x, *args[1:])
+
+    def reduction(self, module, args, result):
+        if self.override == "reverse":
+            rows = self.data[self.index, "w2_weight"][-1].reshape(self.length, 8, -1)
+            return rows.flip(1).float().sum(1).reshape_as(result).to(result.dtype)
 
     def before(self, layer, args):
         self.index += 1
@@ -30,13 +47,16 @@ class Trace:
         self.add("residual", args[0][0])
 
     def router(self, module, args, result):
+        if self.override == "router":
+            result = (result[0], self.reference("route_weights", result[1]), self.reference("routes", result[2]))
         self.add("router_input", args[0])
         self.add("routes", result[2])
         self.add("route_weights", result[1])
+        return result
 
     def observe_attention(self, layer):
-        layer.self_attn.o_proj.register_forward_pre_hook(
-            lambda module, args: self.add("attention_mix", args[0][0]))
+        layer.self_attn.o_proj.register_forward_pre_hook(self.attention)
+        layer.mlp.experts.register_forward_hook(self.reduction)
         for name, module in (("attention_out", layer.self_attn.o_proj),
                              ("attention_conv", layer.post_attention_convolution),
                              ("expert_conv", layer.post_mlp_convolution)):
@@ -63,9 +83,11 @@ class Trace:
     def collect(self, model, project, prompt, suffix, cached, *, chunk=1):
         self.project = project
         self.data.clear()
+        self.offset = 0
         if cached:
             cache = self.forward(prompt, None, True)
             for i in range(0, len(suffix), chunk):
+                self.offset = len(prompt)+i
                 cache = self.forward(suffix[i:i+chunk], cache, True)
         else:
             self.forward(prompt+suffix, None, False)
@@ -158,7 +180,11 @@ def run(args):
             ("single", len(sequence), 1, False), ("allocate", len(sequence), 1, True),
             ("two_chunks", len(tokens), overlap, True), ("last_only", len(sequence)-1, 1, True),
             ("incremental", len(tokens), 1, True),
+            *((name, len(tokens), 1, True) for name in ("router", "visit2", "attention", "reverse")),
         ):
+            if label in ("router", "visit2", "attention", "reverse"):
+                trace.baseline = previous["single"]
+                trace.override = label
             data, logits = trace.collect(model, project, sequence[:split], sequence[split:], cached, chunk=chunk)
             trial = measure(data, logits, len(tokens), overlap, old, new)
             # Re-score only the two disputed rows in FP64 on the identical final hidden state.
@@ -167,7 +193,7 @@ def run(args):
             raw = model.lm_head.weight[pair].double() @ data[47,"final"][-1].double()
             a,b = model.logit_softcap(raw).tolist()
             study["trials"][label] = dict(trial, split=split, chunk=chunk, cached=cached,
-                                          fp64_old_minus_new=a-b)
+                                          fp64_old_minus_new=a-b, greedy=int(logits[-1].argmax()))
             for key, other in previous.items():
                 study["contrasts"][key+" vs "+label] = compare(other, data, len(sequence))
             previous[label] = data

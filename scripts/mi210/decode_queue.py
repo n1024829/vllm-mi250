@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-from cdna2.io import digest, sha
+from cdna2.io import digest, read, rows, sha
+from cdna2.linear_timing import launches, shapes
 from scripts.dspark_pair import require
 from scripts.mi210 import decode_jobs as expert, prefetch_queue as prefetch
 
@@ -25,11 +26,14 @@ def schedule(base, native_jobs, focused):
     require(len(needs) == 18 and list(jobs)[3] == "reasoning-zero" and needs[-3:] == ["smoke", "eager", "graph"],
             "Changed fixed gates")
     for name, minutes, spec in expert.specs():
+        if name == expert.SENSITIVITY and focused:
+            continue
         deps = [*expert.ROUTES, expert.VERIFY] if name in expert.TRIALS else []
         jobs[name] = dict(name=name, profile="mini-parity", seconds=minutes * 60, needs=needs + deps,
                           argv=["python3", "-B", "-m", "scripts.mi210.decode_jobs", "--execute", name],
                           expert_decode=spec)
     if not focused:
+        sensitivity = jobs.pop(expert.SENSITIVITY)
         jobs.update((name, original[name]) for name in prefetch.PREFETCH)
         for name in PROFILES:
             jobs[name] = dict(native_jobs[name], seconds=1200)
@@ -37,6 +41,7 @@ def schedule(base, native_jobs, focused):
             jobs[name] = dict(name=name, profile="mini-parity", needs=needs.copy(), seconds=900,
                               argv=["bash", "scripts/rocm-python.sh", "-m", "cdna2.linear_rotation",
                                     "--tokens", str(width), "--output", "/results"], rotation=width)
+        jobs[expert.SENSITIVITY] = sensitivity
     seen = set()
     for name, job in jobs.items():
         require(set(job["needs"]) <= seen and "screen" not in job and job["name"] == name,
@@ -52,6 +57,31 @@ def selection(r, native, path, focused=False, short_eager=True):
     plan.update(session=SESSION, focused=focused, proposals=7, jobs=list(jobs.values()),
                 queued=list(jobs)[19:])
     return dict(plan, native_plan=digest(plan)), (base, original)
+
+
+def pair_admission(disposition, jobs):
+    """Reserve room for the other client before starting an optional predictive pair."""
+    first, second = prefetch.PREDICTION
+
+    def decide(job, state, now, deadline, margin):
+        action = disposition(job, state, now, deadline, margin)
+        if action == "ready" and job["name"] == first:
+            if now + job["seconds"] + jobs[second]["seconds"] + 2 * margin >= deadline:
+                return "refused"
+        return action
+
+    return decide
+
+
+def win_counts(folder, width):
+    # Export only launch parameters and counts in the fixed shapes() order.
+    review = expert.mini_sensitivity.projection_review(
+        rows(folder / "components.jsonl"), width, read(folder / "config.json")["budget"])
+    result = []
+    for (s, n, k, _), entry in zip(shapes(), review.values(), strict=True):
+        options = {expert.verifier_select.name(p): p for p in launches(s, n)}
+        result.append([s, n, k, *options[entry["best"]], *entry["wins"], entry["eligible"]])
+    return result
 
 
 def install(r, native, plan, parents):
@@ -70,7 +100,7 @@ def install(r, native, plan, parents):
     def prepare(run, job):
         env = prior_env(run, job)
         name = job["name"]
-        if name in expert.NAMES:
+        if name in expert.ALL:
             dest = run / "decode" / name
             require(not dest.exists() and not dest.is_symlink(), "Reused expert results")
             env.pop("CDNA2_KERNEL_CACHE", None)
@@ -90,16 +120,18 @@ def install(r, native, plan, parents):
             require(not newdirs, "Unexpected server during rotation")
             data = projections(results / name, ROTATIONS[name], r.g.SITE)
             return dict(native_plan=plan["native_plan"], count=len(data), changed=sum(x["changed"] for x in data),
+                        shape_wins=win_counts(results / name, ROTATIONS[name]),
                         rotated_ratio=[x["rotated_ratio"] for x in data],
                         report_sha256=sha(results / name / "complete.json"))
-        if name not in expert.NAMES:
+        if name not in expert.ALL:
             return prior_check(name, results, newdirs, log)
         require(not newdirs, "Unexpected fixed server")
         summary = expert.verify(name, results.parent / "decode" / name, r.g.SITE)
         require(r.exporter.scrub(summary) == summary, "Unexportable decode fields")
         return dict(summary, native_plan=plan["native_plan"], report_sha256=digest(summary))
 
-    r.exporter.FIELDS.update({*expert.NAMES, *expert.ARMS, *expert.PATTERNS, *expert.verifier.PATTERNS,
+    groups = {"sensitivity/" + k for k in read(expert.mini_sensitivity.FIXTURES)["observed"]}
+    r.exporter.FIELDS.update({*groups, "shape_wins", *expert.ALL, *expert.ARMS, *expert.PATTERNS, *expert.verifier.PATTERNS,
                               "w13", "w2", "rows", "projection", "pattern", "control_over_candidate",
                               "by_launch_order", "paired_mad", "matrix", "median_ms", "rejected",
                               "selection_sha256", "selected"})
@@ -126,9 +158,26 @@ def report(plan, state):
             continue
         detail = row["detail"]
         require(detail["native_plan"] == plan["native_plan"], "Receipt from another plan")
-        if name in expert.NAMES:
+        if name in ROTATIONS:
+            require(detail["count"] == len(list(shapes())) == len(detail["shape_wins"]), "Lost shape receipts")
+            for shape, receipt in zip(shapes(), detail["shape_wins"], strict=True):
+                s, n, k, _ = shape
+                require(len(receipt) == 9 and receipt[:3] == [s, n, k]
+                        and tuple(receipt[3:6]) in launches(s, n)
+                        and all(type(w) is int and 0 <= w <= 15 for w in receipt[6:8])
+                        and type(receipt[-1]) is bool, "Invalid win counts")
+                if receipt[-1]:
+                    key = expert.verifier_select.table_key(ROTATIONS[name], s, n, k)
+                    prior = read(expert.mini_sensitivity.FIXTURES)["shortlist"]["linear"]
+                    require(prior.get(key) == receipt[3:6] and min(receipt[6:8]) >= expert.verifier_select.MIN_WINS,
+                            "Unsupported projection")
+        if name in expert.ALL:
             summary = {k: v for k, v in detail.items() if k not in ("report_sha256", "native_plan")}
             require(detail["report_sha256"] == digest(summary), "Changed expert receipt")
+            if name == expert.SENSITIVITY:
+                groups = {"sensitivity/" + k for k in read(expert.mini_sensitivity.FIXTURES)["observed"]}
+                require(summary["checks"] == 96 and set(summary["matrix"]) == groups
+                        and all("control" in v for v in summary["matrix"].values()), "Incomplete sensitivity")
             if name in expert.TRIALS:
                 require(summary["clients"] == expert.TRIALS[name]
                         and summary["requests"] == (72 if summary["selected"] else 0)
@@ -150,7 +199,7 @@ def main():
     cli.add_argument("path", type=Path)
     cli.add_argument("--reserve64-zero", action="store_true", required=True)
     cli.add_argument("--short-eager", action="store_true")
-    cli.add_argument("--focused", action="store_true", help="Finish after grouped decode trials")
+    cli.add_argument("--focused", action="store_true", help="Finish after both standalone loaders")
     cli.add_argument("--inputs", type=Path)
     args = cli.parse_args()
     run = args.path.resolve(strict=True)
@@ -181,8 +230,8 @@ def main():
     (run / "decode").mkdir(mode=0o700)
     if not args.focused:
         (run / "prefetch").mkdir(mode=0o700)
-        r.c.disposition = prefetch.repair_boundary(r.c.disposition, run, cfg, jobs,
-                                                  last_priority=list(expert.TRIALS)[-1])
+        boundary = prefetch.repair_boundary(r.c.disposition, run, cfg, jobs, last_priority=expert.NAMES[-1])
+        r.c.disposition = pair_admission(boundary, jobs)
     state = r.c.queue(run, cfg["work"])
     native.check_completion(jobs, state, True)
 

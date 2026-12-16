@@ -13,7 +13,7 @@ from cdna2.io import digest, read, rows, save, sha
 from cdna2.models import MINI, ROOT, models
 from cdna2.runtime import runtime, verified_site
 from scripts import dspark_pair as pair, mini_loader as loader, verifier_round, verifier_select
-from scripts import verifier_stage, verifier_study
+from scripts import mini_sensitivity, verifier_stage, verifier_study
 from scripts.dspark_pair import require
 from scripts.mini_loader_device import statistics
 
@@ -23,16 +23,15 @@ ROUTES = {"expert-routes-c1": 1, "expert-routes-c2": 2}
 VERIFY = "expert-verifier"
 TRIALS = {"expert-dspark-c1": 1, "expert-dspark-c2": 2}
 ORDER = (("control", 0), ("expert", 0), ("expert", 1), ("control", 1))
-NAMES = (*LOADERS, *ROUTES, VERIFY, *TRIALS)
+NAMES = (*ROUTES, VERIFY, *TRIALS, *LOADERS)
+SENSITIVITY = "expert-sensitivity"
+ALL = (*NAMES, SENSITIVITY)
 FORMATS = ("nvfp4", "mxfp8")
 PATTERNS = ("repeated", "skewed", "dispersed")
 ARMS = verifier.expert_arms(True)
 
 
 def specs():
-    for name, mode in LOADERS.items():
-        yield name, 15, dict(loader=mode, projections=["w13", "w2"], routed_rows=[8, 64, 128],
-                             patterns=list(PATTERNS), cases=28, blocks=20, launches=10)
     for name, clients in ROUTES.items():
         yield name, 20, dict(clients=clients, proposals=7, repeats=3, capture=True)
     yield VERIFY, 20, dict(widths=[8, 16], patterns=list(verifier.PATTERNS), rotations=15,
@@ -41,6 +40,11 @@ def specs():
         yield name, 55, dict(clients=clients, proposals=7, repeats=3, order=list(map(list, ORDER)),
                              gain=verifier_select.MIN_GAIN, wins=verifier_select.MIN_WINS,
                              max_regression=verifier_select.MAX_REGRESSION)
+    for name, mode in LOADERS.items():
+        yield name, 15, dict(loader=mode, projections=["w13", "w2"], routed_rows=[8, 64, 128],
+                             patterns=list(PATTERNS), cases=28, blocks=20, launches=10)
+    yield SENSITIVITY, 40, dict(cases=96, rotations=15, selector=False,
+                                fixtures_sha256=digest(read(mini_sensitivity.FIXTURES)))
 
 
 def device(config):
@@ -100,7 +104,7 @@ def loader_summary(data, mode, site):
     return dict(checks=28, comparisons=comparisons, summary_sha256=digest(data))
 
 
-def components(folder, site):
+def components(folder, site, *, sensitivity=False):
     config, complete = read(folder / "config.json"), read(folder / "complete.json")
     device(config)
     values = rows(folder / "components.jsonl")
@@ -109,8 +113,11 @@ def components(folder, site):
             and config["planner"] == sha(ROOT / "cdna2/verifier_ops.py")
             and config["source"] == sha(folder / "verifier_projections.py")
             and (folder / "verifier_projections.py").read_text(encoding="utf8") == verifier.projection_sources(source)
-            and complete == dict(cases=20, checkpoint_verified=True, config=sha(folder / "config.json"),
+            and complete == dict(cases=96 if sensitivity else 20, checkpoint_verified=True, config=sha(folder / "config.json"),
                                  data=sha(folder / "components.jsonl")), "Wrong verifier components")
+    if sensitivity:
+        matrix = mini_sensitivity.sensitivity(values)
+        return dict(checks=96, matrix=matrix, summary_sha256=digest(complete)), values
     # Validate every pattern even when a route capture failed. No synthetic weighting for selection.
     matrix = {}
     for row in values:
@@ -213,8 +220,8 @@ def verify(name, root, site):
         return loader_summary(read(root / "device/loaders/summary.json"), LOADERS[name], site)
     if name in ROUTES:
         return capture_summary(leg(root / "capture", site, ROUTES[name], capture=True))
-    if name == VERIFY:
-        return components(root / "expert", site)[0]
+    if name in (VERIFY, SENSITIVITY):
+        return components(root / "expert", site, sensitivity=name == SENSITIVITY)[0]
     return application(root, site, TRIALS[name])
 
 
@@ -228,10 +235,10 @@ def execute(name):
         mode = LOADERS[name]
         subprocess.run(["bash", "scripts/mini-loader-hardware.sh", str(BASE),
                         os.environ["INKLING2_MINI_CHECKPOINT"], str(root / "device"), mode, mode], cwd=ROOT, check=True)
-    elif name == VERIFY:
-        verifier_round.launch(BASE / "site", root / "expert",
-                              ["-u", "-m", "cdna2.verifier_device", "--checkpoint", "/model", "--output", "/results"],
-                              BASE)
+    elif name in (VERIFY, SENSITIVITY):
+        args = (["--expert-sensitivity"] if name == SENSITIVITY else
+                ["-u", "-m", "cdna2.verifier_device", "--checkpoint", "/model", "--output", "/results"])
+        verifier_round.launch(BASE / "site", root / "expert", args, BASE)
     else:
         builds = root / "builds"
         shutil.copytree(BASE, builds / "control")
@@ -243,5 +250,5 @@ def execute(name):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--execute", required=True, choices=NAMES)
+    cli.add_argument("--execute", required=True, choices=ALL)
     execute(cli.parse_args().execute)

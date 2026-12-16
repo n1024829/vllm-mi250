@@ -24,7 +24,7 @@ def scalar_projection(tensors, name, expert, column, activation, outer, fmt):
 
 
 class Audit(CPUProjection):
-    """Sample the first route of the last prompt token on each physical visit."""
+    """Sample every route of the last prompt token on each physical visit."""
 
     def __init__(self):
         super().__init__()
@@ -47,36 +47,47 @@ class Audit(CPUProjection):
                                  routes_match=set(chosen.tolist()) == set(ids.tolist()),
                                  weight_gap=float((result[1][-1].double()-weights).abs().max())))
         self.row = -len(ids)
-        self.expected = x.tolist()
-        self.routing = float(result[1][-1,0])
+        self.routing = result[1][-1].double().tolist()
+        self.activations = [x.tolist()]*len(ids)
+        self.ids = ids.tolist()
 
     def __call__(self, tensors, name, ids, values, maximum, repetitions):
         result = super().__call__(tensors, name, ids, values, maximum, repetitions)
         if self.samples is None:
             return result
+        if ids[self.row:].tolist() != self.ids:
+            raise ValueError("Routed projection order changed")
+        samples = []
+        for j, expected in enumerate(self.activations):
+            row = self.row + j
+            samples.append(self.sample(tensors, name, ids, values, maximum, repetitions, result, row, expected))
+            if name == "w13_weight":
+                # Reconstruct the individual routed down-projection inputs.
+                gate, up = result[row].double().reshape(-1, 2).T
+                routed = 4*(gate/4).tanh()*gate.sigmoid()*25*(up/25).tanh()*self.routing[j]
+                self.activations[j] = routed.tolist()
+        self.samples[-1][name] = samples
+        return result
+
+    @staticmethod
+    def sample(tensors, name, ids, values, maximum, repetitions, result, row, expected):
         fmt = "nvfp4" if maximum is not None else "mxfp8"
-        row = self.row
-        quant, outer = numerics.activation(self.expected, fmt)
+        quant, outer = numerics.activation(expected, fmt)
         observed = values[row].float().tolist()
         if fmt == "nvfp4":
             # W13 repeats each token maximum for all routes. W2 has one per routed row.
-            require(float(maximum[row//repetitions]) == max(abs(numerics.bf16(v)) for v in self.expected),
+            require(float(maximum[row//repetitions]) == max(abs(numerics.bf16(v)) for v in expected),
                     "Wrong activation maximum")
         expert = int(ids[row])
         columns = [0, 1, result.shape[1]//2, result.shape[1]-1]
         exact = [scalar_projection(tensors, name, expert, j, observed, outer, fmt) for j in columns]
         output = result[row, columns].float().tolist()
         require(all(math.isfinite(v) for v in exact+output), "Nonfinite projection")
-        self.samples[-1][name] = dict(fmt=fmt, inputs=len(quant), outputs=result.shape[1],
+        return dict(fmt=fmt, inputs=len(quant), outputs=result.shape[1],
             activation_mismatches=sum(a != b for a,b in zip(quant, observed, strict=True)),
             scalar_dots=len(columns), bf16_mismatches=sum(numerics.bf16(a) != b for a,b in zip(exact,output)),
             max_abs_before_rounding=max(abs(a-b) for a,b in zip(exact,output)),
             max_abs_after_rounding=max(abs(numerics.bf16(a)-b) for a,b in zip(exact,output)))
-        if name == "w13_weight":
-            # Independently reconstruct the routed down-projection input in higher precision.
-            gate, up = result[row].double().reshape(-1,2).T
-            self.expected = (4*(gate/4).tanh()*gate.sigmoid()*25*(up/25).tanh()*self.routing).tolist()
-        return result
 
 
 def append_row(handle, case, position, prefix, logits):

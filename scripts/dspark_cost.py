@@ -9,6 +9,84 @@ from cdna2.io import read, save, sha
 
 HISTORICAL = "84543c224748353e1ca27f1fa09bcfd8aa88213d9d623f242cf002982625c908"
 FIELDS = ("ttft_s", "decode_tps", "total_s", "peak_hbm_bytes", "throughput_tps")
+WIDTHS = (1, 3, 5, 7)
+
+
+def prefix_histogram(steps, positions):
+    """Recover counts of exactly 0..7 accepts from prefix survival counts."""
+    counts = [steps, *positions, 0]
+    if (len(positions) != 7 or any(type(n) is not int for n in counts) or steps <= 0
+            or counts != sorted(counts, reverse=True)):
+        raise ValueError("Expected seven nested nonnegative position counts")
+    return [a-b for a, b in zip(counts, counts[1:])]
+
+
+def prefix_bounds(post, steps, positions, width):
+    """At the *observed starts* only, assume the first k proposals are identical.
+
+    Exactly the final round can lose output to the stop. Its acceptance count
+    is unknown, but must be observed and at least the total loss. Shortening
+    a block can absorb some or all of that loss. These are bounds on credit
+    at the same starts, not on the number of rounds in a new generation.
+    """
+    hist = prefix_histogram(steps, positions)
+    loss = steps + sum(positions) - post
+    if type(post) is not int or loss < 0 or width not in WIDTHS or type(width) is not int:
+        raise ValueError("Invalid delivery or width")
+    untrimmed = steps + sum(positions[:width])
+    delivered = [untrimmed - max(0, loss - max(0, accepts-width))
+                 for accepts, n in enumerate(hist) if n and accepts >= loss]
+    if not delivered:
+        raise ValueError("No feasible final round")
+    return min(delivered), max(delivered)
+
+
+def adaptive_width(previous_accepts):
+    """Start wide. Use three after a weak round, reopen at two accepts."""
+    return 7 if previous_accepts is None or previous_accepts >= 2 else 3
+
+
+def renewal(post, survival, policy):
+    """Expected counts under i.i.d. draws, including the paid terminal round.
+
+    The simulator knows the eventual number of post-first tokens. A policy
+    can only see the previous (possibly censored) accepted count. There is
+    one bonus on full acceptance and one correction otherwise, before trim.
+    """
+    if type(post) is not int or post < 0 or len(survival) != 7 or not all(
+        type(p) in (float, int) and 0 <= p <= 1 for p in survival
+    ) or list(survival) != sorted(survival, reverse=True):
+        raise ValueError("Invalid remaining length or survival probabilities")
+    adaptive = policy == "adaptive"
+    if not adaptive and (type(policy) is not int or policy not in WIDTHS):
+        raise ValueError("Unknown width policy")
+    first = adaptive_width(None) if adaptive else policy
+    # Flow through a finite acyclic chain. Each visit consumes at least one
+    # token. Branching is by observable min(accepts, width), not future draws.
+    states = [{} for _ in range(post + 1)]
+    states[post][first] = 1.
+    rounds = dict.fromkeys(WIDTHS, 0.)
+    accepted = bonus = correction = lost = 0.
+    for remaining in range(post, 0, -1):
+        for k, mass in states[remaining].items():
+            rounds[k] += mass
+            tails = [1., *survival[:k], 0.]
+            for a in range(k + 1):
+                prob = mass * (tails[a] - tails[a+1])
+                if not prob:
+                    continue
+                accepted += prob * a
+                if a < remaining:
+                    bonus += prob * (a == k)
+                    correction += prob * (a != k)
+                lost += prob * max(0, a + 1 - remaining)
+                if remaining > a + 1:
+                    target = states[remaining-a-1]
+                    nxt = adaptive_width(a) if adaptive else k
+                    target[nxt] = target.get(nxt, 0.) + prob
+    return dict(rounds=sum(rounds.values()), rounds_by_width=rounds,
+                accepted_before_trim=accepted, emitted_bonus=bonus,
+                emitted_correction=correction, terminal_loss=lost)
 
 
 def positive(value):

@@ -109,12 +109,15 @@ def evidence(replay, chunks, traffic, avx):
         },
         "Missing full-K chunk",
     )
+    if "policy" in avx:
+        from scripts.mini_cpu_results import projections
+        projections(avx)
     require(
         chunks["routes_sha256"] == traffic["routes_sha256"] == avx["routes_sha256"]
         and avx["cpu_only"]
         and avx["complete"]
-        and len(avx["rows"]) == 16
-        and all(x["unequal"] == 0 and x["n"] == 2304 and x["pairs"] >= 4 for x in avx["rows"]),
+        and ("policy" in avx or (len(avx["rows"]) == 16
+             and all(x["unequal"] == 0 and x["n"] == 2304 and x["pairs"] >= 4 for x in avx["rows"]))),
         "Inconsistent CPU timings or captured routes",
     )
     for row in chunks["expert"]:
@@ -152,19 +155,24 @@ def build(site, first, second, replay, chunks, dense, long_kv, traffic, avx, for
     )
     counts["long_attention"] = len(long_rows)
     model = read(forward)
-    require(
-        model["complete"]
-        and model["cpu_only"]
-        and model["routes_sha256"] == read(traffic)["routes_sha256"]
-        and model["library"] == read(avx)["library"]
-        and [r["tokens"] for r in model["comparisons"]] == [8, 32, 256]
-        and all(
-            r["unequal"] == 0 and r["route_ids"] == r["tokens"] * 48 * 8 and r["words"] == r["tokens"] * 2304
-            for r in model["comparisons"]
-        ),
-        "Incomplete CPU forward check",
-    )
-    counts["hidden_words"] = sum(r["words"] for r in model["comparisons"])
+    if "sweep" in model:
+        from scripts.mini_cpu_results import summarise
+        summarise(avx, forward)
+        counts["hidden_words"] = sum((r["tokens"]+model["steps"])*2304 for r in model["comparisons"])
+    else:
+        require(
+            model["complete"]
+            and model["cpu_only"]
+            and model["routes_sha256"] == read(traffic)["routes_sha256"]
+            and model["library"] == read(avx)["library"]
+            and [r["tokens"] for r in model["comparisons"]] == [8, 32, 256]
+            and all(
+                r["unequal"] == 0 and r["route_ids"] == r["tokens"] * 48 * 8 and r["words"] == r["tokens"] * 2304
+                for r in model["comparisons"]
+            ),
+            "Incomplete CPU forward check",
+        )
+        counts["hidden_words"] = sum(r["words"] for r in model["comparisons"])
     jobs = plans(rows)
     require(
         jobs and all(not k.startswith("attn_") for j in jobs for k in j["control"] + j["candidate"]),

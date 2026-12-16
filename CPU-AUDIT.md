@@ -2,9 +2,13 @@
 
 16 December 2026 · Inkling 2 Mini on CDNA 2 · [Next MI210 run](prompts/mi210-prefetch.md) · [Full backlog](TASKS.md)
 
-**Keep bundled seven as the comparison point. Start with more representative expert routes, then prepare a separate BF16 projection trial.** The lookup loader, two more packed loaders, sparse kernels, fusion and prefetch all have implementations. The highest-value CPU work is to improve how we choose between them. For a direct speedup of the desktop reference, start with item 3.
+**Keep bundled seven as the comparison point.** All seven desktop investigations are documented below. Review the [revised job ledger](MI210-PLAN-1216.md) before planning further hardware work.
 
-## Today's CPU list
+## Completed desktop follow-up
+
+See [the seven-task CPU report](MINI-CPU-1216.md) for the recovered study, reproduction and remaining checks. The new fixtures track all six active means within 0.03. The linear-only shortlist awaits fresh samples. Selective AVX2 reuse cut the 512-token prompt median from 172.92 to 151.81 seconds. Keep generation on control. Compact planning, predictor changes, simulated scores and local calibration remain experimental.
+
+## Original CPU list
 
 | Order | Work to do | How to decide whether it helped |
 |---|---|---|
@@ -16,7 +20,7 @@
 | 6 | **Make the 256K score comparison runnable.** Connect the [fixed-prefix checker](scripts/cpu_context.py) to a bounded score collector. Rehearse one common target after cold and warm prefixes, then the seven-turn sequence. Include stale hits, eviction, reset and a deliberately changed prefix. | Locate the first differing score at identical token history. Reject mismatched prefixes or cache geometry. Check 262,144 hits on a new branch and 262,624 or 262,592 on exact repeats for 32- or 64-token alignment. Start with BF16. |
 | 7 | **Extend the numerical and response checks.** Replay the [edit split divergence](MINI-CPU-STUDY.md) at fixed prefixes, isolating router, attention and reduction order. Expand the [local calibration](scripts/mini_calibration.py) beyond the first route. Separately prepare larger-cap cases for `discount`, `edit`, `lake` and `sql`. | Preserve the first differing stage, logit margins and greedy decision. Score visible answer, stop, JSON, symbol and tool compliance separately. Keep the locked 12 prompts unchanged and exclude held-out cases from tuning. |
 
-**Preserve the isolated work before rebuilding it.** Compare the [15 December patch](runs/mini-decode-cpu-1215/mini-decode.patch) with the current checkout. Bring the missing tests and offline tools into a reviewable change separately from any serving integration. A clean clone cannot reproduce all the studies from the main tree alone.
+**Recovery complete for the offline paths.** The [patch](runs/mini-decode-cpu-1215/mini-decode.patch) and private inputs remain local. The two device and session drivers still require the isolated A+B stack. See the [file reconciliation](MINI-CPU-1216.md#starting-point-and-recovery).
 
 ## Why these come first
 
@@ -51,7 +55,7 @@ This is a shortlist from medians. The local export omits the 15 individual timin
 
 ### The desktop CPU path has a measurable crossover
 
-The [AVX2 study](MINI-PREFETCH.md#8-avx2-cpu-inference) already checked 58,397,132 raw FP32 words. NVFP4 W2 ran at 0.97× control speed at eight tokens and 1.08× at sixteen. MXFP8 W2 reached 2.33× at 512. A [256-token forward](runs/mini-prefetch-1215/forward.json) took 93.09 seconds with control and 81.62 with reuse. That was one control-first comparison under competing load. A repeated, order-balanced generation benchmark is still missing.
+The [AVX2 study](MINI-PREFETCH.md#8-avx2-cpu-inference) already checked 58,397,132 raw FP32 words. NVFP4 W2 ran at 0.97× control speed at eight tokens and 1.08× at sixteen. MXFP8 W2 reached 2.33× at 512. A [256-token forward](runs/mini-prefetch-1215/forward.json) took 93.09 seconds with control and 81.62 with reuse. That was one control-first comparison under competing load. The later [balanced measurements](MINI-CPU-1216.md#3-avx2-cpu-inference) supersede that comparison for desktop planning.
 
 ## What has already run and what remains
 
@@ -68,15 +72,16 @@ The [AVX2 study](MINI-PREFETCH.md#8-avx2-cpu-inference) already checked 58,397,1
 
 ## Which hardware tests are actually queued
 
-The current [35-job plan](runs/mi210-decode-1216/next.json) and [26-job focused plan](runs/mi210-decode-1216/focused.json) supersede the earlier 37/23-job prefetch order. Both rehearsed on CPU with simulated engines. The [handoff](prompts/mi210-prefetch.md) governs execution on a separately authorised MI210.
+The [36-job plan](runs/cpu16/final/next.json) and [26-job focused plan](runs/cpu16/final/focused.json) supersede the sealed 35/26 controls. Both rehearsed on CPU with simulated engines. The [handoff](prompts/mi210-prefetch.md) governs execution on a separately authorised MI210.
 
 | Jobs | Scope and evidence required |
 |---|---|
 | 1–19 | Repeat admission on the new build, including the independent zero-budget comparison at jobs 3–4. Routine mode retains 14 graph and 11 eager model tests, smoke and the fixed eager reference. Use complete eager coverage for qualification or a suspected mode regression. |
-| 20–21 | Standalone `packed16` and `exact16` against lookup. Require 28 correctness and timing cases per loader, all 2,304 output columns and actual dispatch. |
-| 22–24 | Fresh route captures for this build and 20 verifier cases. The historical captures inform fixture design. They cannot supply the new build's selection evidence. |
-| 25–26 | Run eligible expert choices at one and two clients with three repeats and 72 paired requests each. Require unchanged IDs, stops, acceptance and graph evidence. Zero eligible choices means no timing result. |
+| 20–22 | Fresh route captures for this build and 20 verifier cases. The historical captures inform fixture design. They cannot supply the new build's selection evidence. |
+| 23–24 | Run eligible expert choices at one and two clients with three repeats and 72 paired requests each. Require unchanged IDs, stops, acceptance and graph evidence. Zero eligible choices means no timing result. |
+| 25–26 | Standalone `packed16` and `exact16` against lookup. Require 28 correctness and timing cases per loader, all 2,304 output columns and actual dispatch. |
 | 27–35 | Full plan only. Prefill 512/256, predictive W13 at both client counts, two profiles and projection refreshes at 8, 16 and 1 rows. |
+| 36 | Separate 96-case sensitivity comparison. Preserve the five selector patterns. |
 
 **Outside both plans** are the linear-only application trial, five-repeat confirmation of new winners, full fusion, context, higher concurrency and release qualification. The [release checks](TESTING.md#implemented-evidence-contract) still require independent accuracy, isolation across slots and cache states, held-out answers, matched launch orders, timing and memory review. The [19 local teacher rows and eight greedy rows](MINI-CPU-STUDY.md#calibration-prepared-for-review) are diagnostic. The reviewed score file, metadata and reference environment settings were absent at the documented locations. Keep the [redistribution decision](PROVENANCE.md) separate.
 
@@ -94,15 +99,17 @@ The current [35-job plan](runs/mi210-decode-1216/next.json) and [26-job focused 
 
 The snapshot started at `a4c4126` with 59 modified and 131 untracked files. I checked 30 local branch tips, all 15 additional worktrees, the parallel CPU reports and 11 dated MI210 reports including failed preflights. The additional worktrees were clean. Branch-only paths were the former vendor layout and old parity patch. Eight Python paths had alternate versions outside the main commit history. All their function and class names were present in the checkout. This inventory leaves behavioural differences between versions untested.
 
-The most important exception is the [isolated Mini decode study](runs/mini-decode-cpu-1215/REPORT.md). Of the 32 paths in its patch, four matched the checkout after line-ending normalisation, 18 differed and **ten were absent from the main working tree**. The missing copies are in [the isolated source](runs/mini-decode-cpu-1215/src/).
+The most important exception is the [isolated Mini decode study](runs/mini-decode-cpu-1215/REPORT.md). Of the 32 paths in its patch, four matched the checkout after line-ending normalisation, 18 differed and **ten were absent from the main working tree**. The original copies are in [the isolated source](runs/mini-decode-cpu-1215/src/).
 
 - `scripts/dspark_efficiency.py` and `tests/tiers/cpu/test_dspark_efficiency.py`
 - `scripts/mini_decode.py`, `mini_decode_device.py`, `mini_decode_dry.py`, `mini_decode_fixed.py`, `mini_decode_session.py` and `tests/tiers/cpu/test_mini_decode.py`
 - `scripts/mini_loader_compile.py` and `scripts/mini_loader_interpret.py`
 
-The loader execution scripts are already in the main checkout. The [combined handoff](runs/strata-ready/START.md) also retains the comparison drivers. Preserve the isolated version and port only reviewed differences, including the A+B selector and tests. A wholesale patch could overwrite newer evidence checks.
+The loader execution scripts are already in the main checkout. The [combined handoff](runs/strata-ready/START.md) also retains the comparison drivers. Eight of the ten paths above have since been restored. Keep the A+B selector and dependent drivers separate from newer evidence checks.
 
 ### Checks repeated on 16 December
+
+- After the seven investigations and queue changes, [CPU](runs/cpu16/cpu-final.log) passed 1,285 tests and three subtests. [Draft CPU](runs/cpu16/draft-final.log) passed 235 with the same read-only warning. [All four plan rehearsals](runs/cpu16/final.log) passed offline.
 
 - [Checkout CPU](runs/project-audit-1216/cpu.log) passed 1,235 tests and three subtests. [Draft CPU](runs/project-audit-1216/draft.log) passed 231 tests with one PyTorch warning about a read-only buffer.
 - [Isolated study verification](runs/mini-decode-cpu-1215/verify.py) passed 446 checksums, eight staged sites and three schedules. [Five focused test files](runs/project-audit-1216/isolated.log) passed 122 tests there. These overlap the checkout tests and are reported separately.

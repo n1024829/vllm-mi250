@@ -1,20 +1,21 @@
 # MI210 grouped expert decode queue
 
-**Use the [35-job plan](../runs/mi210-decode-1216/next.json) for the next authorised Mini run on one retained MI210.** The [26-job focused plan](../runs/mi210-decode-1216/focused.json) stops after the same decode experiments. Select the plan before launch and use its own hash throughout. This handoff grants no authority to launch, transfer or spend.
+**Use the [36-job plan](../runs/cpu16/final/next.json) for the next authorised Mini run on one retained MI210.** The [26-job focused plan](../runs/cpu16/final/focused.json) ends after the two standalone loaders. Select the plan before launch and use its own hash throughout. This handoff grants no authority to launch, transfer or spend.
 
 Keep bundled DSpark at **seven proposals**. Park direct four, trimmed four, the width screen, finalist runs and 5/10-row projection tests. Revisit width at higher concurrency in a separate capacity-tested study with matched requests and sustained simultaneous decodes. The 8/16-row tests below both run seven proposals, with one/two clients respectively. Keep Small, Ergo, Mistral, Intuit, DFlash2 and multi-GPU work outside this session.
 
 | Jobs | Work in execution order | Timeout per job |
 | --- | --- | ---: |
 | 1–19 | Preserve the 18 fixed controls and the independent [zero-budget diagnostic](mi210-reserve64-zero.md#results-to-review) at job 4 | Existing limits |
-| 20–21 | `decode-packed16`, then `decode-exact16` against the current lookup-table kernel | 15 min |
-| 22–23 | `expert-routes-c1` and `expert-routes-c2` on the current Mini parity control | 20 min |
-| 24 | `expert-verifier` with packed W13, packed W2, shared planning and sparse kernels | 20 min |
-| 25–26 | `expert-dspark-c1` and `expert-dspark-c2` for eligible expert changes only | 55 min |
+| 20–21 | `expert-routes-c1` and `expert-routes-c2` on the current Mini parity control | 20 min |
+| 22 | `expert-verifier` with packed W13, packed W2, shared planning and sparse kernels | 20 min |
+| 23–24 | `expert-dspark-c1` and `expert-dspark-c2` for eligible expert changes only | 55 min |
+| 25–26 | `decode-packed16`, then `decode-exact16` against the lookup-table kernel | 15 min |
 | 27–28 | Full plan only. Paired expert prefill and weight lookahead at 512 and 256 tokens | 15 min |
 | 29–30 | Full plan only. Predictive W13 prefetch at one and two clients | 55 min |
 | 31–32 | Full plan only. Separate DSpark and ordinary profiles | 20 min |
 | 33–35 | Full plan only. Rotating BF16 projections at 8, 16 and 1 rows | 15 min |
+| 36 | Full plan only. `expert-sensitivity` with six independently fitted groups | 40 min |
 
 Every expert job requires the 18 fixed passes. A zero-budget failure stays visible and does not block the component tests. Each loader, route capture and verifier component job is independent after admission. The application trials require both fresh route captures and the verifier matrix. A failed standalone loader cannot block another loader or the separate verifier study. The prefetch jobs retain their own dependency chain. Keep results diagnostic and serving defaults unchanged.
 
@@ -28,6 +29,10 @@ Every expert job requires the 18 fixed passes. A zero-budget failure stays visib
 
 For an eligible choice, build an isolated expert-only candidate from the verified parity control outside the extraction. Compare control → candidate → candidate → control with fresh starts, three repeats, greedy decoding and prefix caching off. Require the expected dispatch keys, full graph replay, matching token IDs, stops, recovery, native evidence and identical draft counters. Verify **72 paired requests per client count** against the matching capture. Report median control and candidate decode tokens/s, throughput, first-token and total latency, peak HBM and candidate/control ratios. Keep concurrency levels separate. Use only these uninstrumented application pairs for claims about decode speed.
 
+**Additional evidence.** For jobs 33–35 retain private raw components. The redacted `shape_wins` rows contain streams, output, input, tile, warps, split flag, reuse wins, rotating wins and eligibility in manifest order. Both 4608 × 64 groups stay on control at each width. Keep the [linear-only case](../scripts/mini_linear_case.py) separate. It needs fresh 15-sample receipts, ten wins and a 3% reduction in each condition. Rebuild and verify the guarded dispatch site for that later trial. The sealed grouped queue retains its original controller and wheels.
+
+Job 36 checks 16 fixtures per group, including C2 visits with eight live rows. Compare the mean of fixture medians among arms valid throughout each group to the five-pattern ranking. Preserve rejected arms privately. Never feed this evidence into job 22 or report it as application timing. See the [seven CPU findings](../MINI-CPU-1216.md) and [deferred work](../MI210-PLAN-1216.md#cpu-findings-and-deferred-work). The separate optional packed-loader study in `prompts/mi210-expert-loaders.md` does not gate either plan.
+
 ## Eager and graph coverage
 
 Use `--short-eager` for routine shared-backend work. The [model collection](../runs/mi210-routine-1216/coverage.json) keeps all 14 graph tests. The shortened eager suite requires that exact graph collection, passing JUnit results and a successful graph status on this build. It checks all 11 remaining cases by name, including all four tool choices, chat and JSON, tokenizer framing, numerical and streaming agreement, batch and chunk isolation and cache replay and reset with prefix caching off and on.
@@ -37,11 +42,11 @@ Use `--short-eager` for routine shared-backend work. The [model collection](../r
 | 3–4 | Both response policies run on fresh ordinary decode-graph servers | Keep all 28 requests. Require matching modes, cache off and at least two live width-one FULL replays per server. |
 | 10 and 16 | Run the long application cases on graphs | Omit only three eager loops covering 11 low-effort and 22 effort-none responses. |
 | 17–19 | Keep smoke and fixed DSpark proof v2 | Keep both starts per method, three warmups and five measured requests per start, recovery and cross-mode token parity. |
-| 20–35 | Run only seven-proposal application trials | The focused queue ends at job 26. |
+| 20–36 | Run only seven-proposal application trials | The focused queue ends at job 26. |
 
 The [saved-output comparison](../runs/mi210-routine-1216/schedule.json) matched request, prompt and generated-token hashes for **33 of 33** application responses across modes on 15–16 December. Those eager repeats produced 3,220 tokens. Removing them gives up direct eager coverage of those long answers on the new build. The fixed DSpark graph test still reads and checks the fresh eager reference. Removing that reference would invalidate the comparison.
 
-For release qualification, changes to the ordinary serving path or baseline response semantics, or a suspected mode-specific regression, use a fresh [full eager plan](../runs/mi210-decode-1216/standard-next.json) or [focused full eager plan](../runs/mi210-decode-1216/standard-focused.json). Omit only `--short-eager` throughout and bind the chosen plan's own hashes. Both responses then use eager and both model suites run all 14 tests. Keep any failed graph evidence and resolve it before qualification. Never mix receipts across plans.
+For release qualification, changes to the ordinary serving path or baseline response semantics, or a suspected mode-specific regression, use a fresh [full eager plan](../runs/cpu16/final/standard-next.json) or [focused full eager plan](../runs/cpu16/final/standard-focused.json). Omit only `--short-eager` throughout and bind the chosen plan's own hashes. Both responses then use eager and both model suites run all 14 tests. Keep any failed graph evidence and resolve it before qualification. Never mix receipts across plans.
 
 In the [15–16 December measurements](../runs/wiline-mi210-20261215T203532Z-overnight/REPORT.md), four jobs with eager in their names took **42 min 42 s** in total. The paired timing control accounted for 18 min 32 s of that. The response probe, unsplit trace and check, chunking and smoke test also used eager. Together the nine jobs occupied **1 h 09 min 33 s** including startup and evidence checks. Only the paired control measured a speedup. The other jobs checked correctness or diagnosed response behaviour. The new zero-budget probe is additional.
 
@@ -49,28 +54,30 @@ In the [15–16 December measurements](../runs/wiline-mi210-20261215T203532Z-ove
 
 Use the shorter of the authorised limit and eight hours. Preserve the final 75 minutes for collection and shutdown. Run serially. A job starts only if its entire timeout plus 90 seconds fits strictly before the work cutoff. Stop early when useful work ends.
 
-The [offline replay](../runs/mi210-decode-1216/schedule.json) uses the previous measured gate, routing, profile and projection durations with the [shorter eager estimates](../runs/mi210-routine-1216/schedule.json). It assumes both expert trials have a survivor and all admitted jobs pass. Times include setup. The slower case increases previously measured times by 15%. New components and paired application jobs have estimated costs only.
+The [synthetic schedule](../runs/cpu16/final/schedule.json) and [job ledger](../MI210-PLAN-1216.md) reproduce the [35-job control](../runs/mi210-decode-1216/next.json) and compare moving both loaders after the expert decision. The [26-job control](../runs/mi210-decode-1216/focused.json) remains sealed too. Verified the prior archive, sidecar, plans and rehearsals first. The older test1 trial has the same job definitions. No newer verified replacement was found.
 
-| Scenario | Setup | Each new component | Each paired application job | Through job 26 | Full plan admitted |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Quick | 25 min | 5 min | 30 min | 3 h 34 min | 35/35 |
-| Planning | 38 min | 10 min | 33 min | 4 h 12 min | 35/35 |
-| Slower | 45 min | 15 min | 45 min | 5 h 24 min | 33/35 |
+| Routine estimate | Setup | Gates complete | Expert decision | Through both loaders | Full jobs run | Total with cleanup |
+|---|---:|---:|---:|---:|---:|---:|
+| Quick | 25 min | 2:01:07 | 3:23:43 | 3:33:43 | 36 | 5:25:29 |
+| Planning | 38 min | 2:18:07 | 3:51:43 | 4:11:43 | 36 | 6:32:29 |
+| Slower | 45 min | 2:48:20 | 4:53:34 | 5:23:34 | 33 | 6:26:18 |
 
-The slower replay refuses predictive prefetch at one client and blocks its two-client follow-up. Both expert trials still fit. Recalculate with observed timings. Each 55-minute trial needs more than 56 min 30 s before cutoff. In an eight-hour window the last such start must be before T+5 h 48 min 30 s.
+**Planning checkpoints.** Expect captures by 2:35:43, verifier by 2:45:43, expert C1 by 3:18:43 and C2 by 3:51:43. That brings the decision forward 20 minutes without changing cost for equal coverage. After the loaders check for repairs. Expect prefill by 4:31:43, predictive C2 by 5:37:43, profiles and rotations by 5:57:29 and sensitivity by 6:22:29. Allow ten minutes of the reserve for final verification and cleanup, then shut down promptly. Focused planning ends at 4:21:43 including cleanup. Keep the full reserve even when expecting an early finish.
+
+Each 55-minute trial must start before T+5:48:30 in an eight-hour window. For the optional predictive pair require both timeouts and both margins before starting C1, strictly before T+4:52:00. Recheck C2 separately. Slower refuses predictive C1, blocks C2 and refuses sensitivity. Moving predictive ahead of loaders can strand one concurrency. Defer five-repeat confirmation until both initial comparisons justify the cost. No new width, fusion, larger response or cache trial in this queue.
 
 ## CPU repair and GPU retest
 
 1. **Triage each failure immediately.** Preserve the first failing input, hashes and smallest reproducible difference in private evidence. Check whether the fault is in the implementation, measurement, environment or guard. A slower correct result is useful evidence. A blocked job or deadline refusal is a scheduling outcome. If protection or device health fails, stop promptly.
 2. **Fix on desktop CPU while the protected queue runs independent work.** Add a failing regression, make the smallest repair and rerun the affected tests. For responses, replay the fixed controls, positive budgets and both zero cases. For kernels, use the CPU reference, interpreter and offline gfx90a compilation. For graph failures, exercise both startup and live replay, including mixed and two-request recovery. Keep thresholds, inputs, parity, graph requirements and held-out cases unchanged. Repeat packaging, site checks and a fresh CPU rehearsal for changed code. A device-only defect may justify a narrow diagnostic when CPU replay cannot resolve it.
 3. **Choose a useful retest.** Prefer a fix that restores correctness or unblocks shared DSpark work. Estimate the time from the end of the current job through cleanup, transfer, verification, fresh admission, the failed job and the dependent comparisons worth recovering. Use observed timings and the full timeout plus 90 seconds for each admission. Count cumulative bytes across attempts. A repeated unchanged test needs an identified transient cause. If the fix is unready or cannot fit, keep productive work running and record the next test for a future authorised session. Do not keep an idle paid VM running for CPU work.
-4. **Use the next safe boundary.** A prepared CPU repair for a failure or timeout in jobs 1–26 may defer unstarted lower-priority work after job 26. Let independent expert jobs finish. The focused plan ends at that boundary. See [deferring later work](#deferring-later-work).
+4. **Use the next safe boundary.** A prepared CPU repair for a failure or timeout in jobs 1–26 may defer unstarted lower-priority work after job 26. Let independent expert jobs and both loaders finish. The last priority job is `decode-exact16`. The focused plan ends at that boundary. See [deferring later work](#deferring-later-work).
 5. **Close and verify before retesting.** Verify the old final archive and record failed, blocked, refused and deferred jobs separately. Confirm the queue, watchdog and owned containers have exited. Use a fresh protected attempt on the same boot with new paths, verified archive and plan, fresh prerequisites and unchanged absolute deadlines. Never patch the active extraction, resume a previous queue or count a prior build's passes towards a changed build. Run the failed check first after its required controls where the plan permits, then the affected downstream comparisons. A diagnostic alone cannot qualify the build. Do not restart the VM or extend paid time.
 6. **Report both attempts.** Update the chat and morning report with the failure, CPU reproduction, changes and tests, GPU outcome and any remaining gap. Retain the original result even when the fix passes. Report a CPU-only repair as pending device validation.
 
 ### Deferring later work
 
-The [timing replay](../runs/mi210-decode-1216/schedule.json) gives `fresh_window_s` for every target. This is the minimum projected window through that job on a fresh attempt under the scenario assumptions. Include cleanup, staging and the new admission checks in the calculation. Select the last required dependent job when assessing a repair. Only the coordinator may request deferral, after inspecting the CPU report, verifying the replacement archive, checking that the retry is useful and confirming the remaining time and protections. Atomically place a small private `repair-ready.json` at the current run root, outside the source and results. Use exactly these fields.
+The [timing replay](../runs/cpu16/final/schedule.json) gives `scenarios.<case>.comparisons.primary.states.<job>.fresh_window_s` for the entire fresh prefix, including setup, staging and admission. Add time to close the old attempt once. Keep the final reserve intact. Recalculate from observed times for a shorter retry. Select the last required dependent job when assessing a repair. Only the coordinator may request deferral, after inspecting the CPU report, verifying the replacement archive, checking that the retry is useful and confirming the remaining time and protections. Atomically place a small private `repair-ready.json` at the current run root, outside the source and results. Use exactly these fields.
 
 | Field | Value |
 | --- | --- |
@@ -91,19 +98,33 @@ Only eligible TP1 FULL verifier graphs at 8 or 16 rows can activate this path. A
 
 ## Sealed package
 
-Verify [decode.tar.gz](../runs/mi210-decode-1216/decode.tar.gz) against its [sidecar](../runs/mi210-decode-1216/decode.tar.gz.sha256) and the full digest below. The [packager](../scripts/decode_package.py) uses the pinned routine prefetch archive. The new queue retains the same Mini parity and predictive sites, all 19 initial jobs and the four prefetch definitions. Use `scripts/mi210/decode_queue.py` for this session. The older prefetch entry point still reproduces its historical width screen.
+Verify [decode.tar.gz](../runs/cpu16/final/decode.tar.gz) against its [sidecar](../runs/cpu16/final/decode.tar.gz.sha256) and the full digest below. The [packager](../scripts/decode_package.py) uses the pinned routine prefetch archive. The new queue retains the same Mini parity and predictive sites, all 19 initial jobs and the four prefetch definitions. Use `scripts/mi210/decode_queue.py` for this session. The older prefetch entry point still reproduces its historical width screen.
 
 | Item | SHA-256 |
 | --- | --- |
-| Archive | `45aefdbcdb9b15b5eb063cf9dd4d0e3a2eb3ed2f28a5a5490466b90e5ed538f7` |
-| [Routine full](../runs/mi210-decode-1216/next.json) | `c393a2343a6a5606474ed4287e22c765ca362d2bb81f077467a21b65b09d48a7` |
-| [Routine focused](../runs/mi210-decode-1216/focused.json) | `2ccbe39c84d5d79f3b17138e299d999028e6055443e0d7ef4756a0883c178ca7` |
-| [Full eager](../runs/mi210-decode-1216/standard-next.json) | `682004b478252e7e65fd3c01e4540cea0709db85c5e2515ad845f31a50856613` |
-| [Focused full eager](../runs/mi210-decode-1216/standard-focused.json) | `6b9948143f51c75424f177f9dc090a517431651852503df5927f393124da123e` |
+| Archive | `975aec87700e9d899b6e76a7fbb2fcbc2412b7c95b9403f1c7bde210236e6961` |
+| [Routine full](../runs/cpu16/final/next.json) | `5cd22fecb04b3a828d211e6d59f5bcb6ec36fa705450f2a0086624df17d0726a` |
+| [Routine focused](../runs/cpu16/final/focused.json) | `a8168ce688721f2f666cf0b195a3466ba57ded9d6de48a8d28ddb8b6f764f0ca` |
+| [Full eager](../runs/cpu16/final/standard-next.json) | `cc5fec6e717c63b9561152480de28dff888a9b1e00da600936fd5efa152d2cfc` |
+| [Focused full eager](../runs/cpu16/final/standard-focused.json) | `7ff3c6067cddc4eda8f4a903c4256cfd65a7aa016d046e5c9c0e0eed4d4dff53` |
 | Mini parity site | `306a547c0d48cb3bb7a7e00dd4699c3b499bba05e7bb703a74cd5bccb0589ac4` |
 | Predictive site | `81929776a062504fd912ebb1a47d56efc8455c08b2291dbae84057c979f0bc3b` |
 
-From the repository root, reproduce the archive in a new output directory and check it under Linux with `python3 -B -m scripts.decode_package runs/mi210-routine-1216/prefetch.tar.gz "$out"` and `python3 -B scripts/mi210/verify_decode_bundle.py "$out"`. The [full rehearsal](../runs/mi210-decode-1216/next-rehearsal.json) and [focused rehearsal](../runs/mi210-decode-1216/focused-rehearsal.json) used simulated engines and an argument recorder. No GPU result is implied.
+Reproduce offline on Linux from the original repository root with the branch in `staging/cpu16`. Use a new output directory. After integration omit the directory change. The [full rehearsal](../runs/cpu16/final/next-rehearsal.json), [focused rehearsal](../runs/cpu16/final/focused-rehearsal.json) and both full-eager variants used simulated engines and an argument recorder. The rehearsal also runs the earlier prefetch control. No GPU evidence.
+
+~~~bash
+set -euo pipefail
+root="$PWD"
+out="$root/runs/cpu16/rebuild"
+cd staging/cpu16
+export PYTHONPATH=.:scripts UV_OFFLINE=1 HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
+export CUDA_VISIBLE_DEVICES='' ROCR_VISIBLE_DEVICES='' HIP_VISIBLE_DEVICES=''
+python3 -B -m scripts.decode_package "$root/runs/mi210-routine-1216/prefetch.tar.gz" "$out"
+python3 -B scripts/mi210/verify_decode_bundle.py "$out" --evidence "$root/runs" \
+  --inputs "$root/runs/mi210-graph-only-20261214/inputs.private.json" --window 28800
+~~~
+
+The initial overlay failed controller parity. Its results remain in `runs/cpu16/verify1`. Sensitivity now uses a separate read-only scripts mount with the sealed measurement function. The final verification covered 843 payload files, both sites, the original fixed definitions, every retained job by name and the common prefix. The four synthetic runs checked 72 pairs per eligible client, no eligible kernels, independent failure paths, blocked dependencies, timeout, late admission and repair.
 
 From the fresh verified extraction, keep the approved plans, private inputs and results outside the source tree. Set `run` and `checks` to absolute private directories. Use the same flags for every command. Append `--focused` for the 26-job queue. Omit `--short-eager` only for a reviewed full-eager alternative.
 

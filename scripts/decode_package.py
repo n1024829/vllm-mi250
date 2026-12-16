@@ -10,8 +10,9 @@ from cdna2.models import ROOT
 from scripts.dspark_pair import require
 
 PARENT = "2096caecbd7e84d5f441490f9830e738f7e5cbb22b3e43c36b1906cf265fbbbc"
-UPDATE = {"scripts/mi210/control.py"}
+UPDATE = {"scripts/mi210/control.py", "scripts/rocm-python.sh"}
 ADD = {"scripts/" + p for p in (
+    "mini_sensitivity.py", "mini_fixtures.py", "mini-sensitivity.json", "mini_sensitivity_device.py",
     "mini_loader.py", "mini_loader_device.py", "mini-loader-hardware.sh",
     "mi210/decode_jobs.py", "mi210/decode_queue.py", "mi210/rehearse_decode.py",
 )}

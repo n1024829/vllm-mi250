@@ -1,6 +1,7 @@
 """Check AVX2 reuse through real Mini CPU forwards and all 48 router calls."""
 
 import argparse
+import hashlib
 import math
 import time
 from itertools import chain, cycle, islice
@@ -12,10 +13,9 @@ from cdna2.io import read, save, sha
 from cdna2 import hf_reference
 from cdna2.models import ROOT, checkpoint_check
 from scripts.dspark_pair import require
-from scripts.dspark_trajectories import PackedCPU
 from scripts.mi210.native import inputs
 from scripts.mini_cpu_target import FrozenWeights
-from scripts.prefetch_avx import ReuseCPU
+from scripts.prefetch_avx import ARMS, WIDTHS, ReuseCPU, apply
 
 
 class MappedCheckpoint(FrozenWeights):
@@ -45,23 +45,26 @@ class MappedCheckpoint(FrozenWeights):
 
 
 @torch.inference_mode()
-def run(native, checkpoint, routes, library, threads, output):
+def run(native, checkpoint, routes, library, threads, output, sweep, pairs, steps):
+    study = read(sweep)
+    require(study["complete"] and study["library"] == sha(library)
+            and study["routes_sha256"] == sha(routes) and study["threads"] == threads
+            and pairs >= 2 and not pairs % 2 and steps > 0, "Unpaired CPU policy")
+    torch.manual_seed(12162026)
     data = read(routes)
     require(not output.exists() and data["config"]["inputs"] == sha(native), "Check inputs or destination")
     cases = inputs(native, ROOT / "configs/dspark-workloads.json")
     dev = [cases[k]["input_ids"] for k in sorted(cases) if not cases[k]["held_out"]]
-    tokens = list(islice(cycle(chain.from_iterable(dev)), 256))
+    tokens = list(islice(cycle(chain.from_iterable(dev)), 512))
     projector = ReuseCPU(library, threads)
 
     class Switch:
         calls = 0
-        reuse = False
+        mode = 'control'
 
         def __call__(self, *args, **kwargs):
             self.calls += 1
-            if self.reuse:
-                return projector(*args, **kwargs)
-            return PackedCPU.__call__(projector, *args, **kwargs)
+            return apply(projector, self.mode, study["policy"], *args, **kwargs)
 
     switch = Switch()
     try:
@@ -80,53 +83,50 @@ def run(native, checkpoint, routes, library, threads, output):
         for layer in model.model.language_model.layers:
             layer.mlp.gate.register_forward_hook(collect)
 
-        def forward(n, reuse):
+        def forward(ids, cache):
             switch.calls = 0
-            switch.reuse = reuse
             observed.clear()
             start = time.perf_counter()
-            hidden = model.model.language_model(
-                input_ids=torch.tensor([tokens[:n]]), use_cache=False
-            ).last_hidden_state
+            result = model.model.language_model(input_ids=torch.tensor([ids]), cache=cache, use_cache=True)
+            hidden = result.last_hidden_state
+            logits = model.logit_softcap(model.lm_head(hidden[:, -1]).float())
+            token = int(logits.argmax(-1).item())
             elapsed = time.perf_counter() - start
-            require(
-                len(observed) == 48 and switch.calls == 96 and hidden.isfinite().all(),
-                "Incomplete projection run",
-            )
-            return hidden, torch.stack(observed), elapsed
+            require(len(observed) == 48 and switch.calls == 96 and hidden.isfinite().all()
+                    and logits.isfinite().all() and result.cache is not None, "Incomplete forward")
+            def fingerprint(tensor):
+                return hashlib.sha256(tensor.contiguous().view(torch.uint8).numpy()).hexdigest()
+            return result.cache, elapsed, token, [fingerprint(hidden), fingerprint(torch.stack(observed)), token]
 
-        report = dict(
-            cpu_only=True,
-            complete=False,
-            threads=threads,
-            library=sha(library),
-            routes_sha256=sha(routes),
-            comparisons=[],
-        )
-        for n in (8, 32, 256):
-            a, ids, control = forward(n, False)
-            b, actual, reuse = forward(n, True)
-            require(
-                torch.equal(a.view(torch.uint8), b.view(torch.uint8)) and torch.equal(ids, actual),
-                "Different final hidden states or router choices",
-            )
-            if n == 256:
-                require(
-                    torch.equal(ids, torch.tensor(data["cases"]["chunk256"]["routes"])),
-                    "Different captured routes",
-                )
-            report["comparisons"].append(
-                dict(
-                    tokens=n,
-                    words=a.numel(),
-                    route_ids=ids.numel(),
-                    unequal=0,
-                    control_seconds=control,
-                    reuse_seconds=reuse,
-                )
-            )
-            print("Identical", n, a.numel(), ids.numel(), flush=True)
-            save(output, report)
+        def trial(n, mode):
+            switch.mode = mode
+            cache, prompt, token, proof = forward(tokens[:n], None)
+            checks, generation = [proof], []
+            for _ in range(steps):
+                cache, elapsed, token, proof = forward([token], cache)
+                generation.append(elapsed)
+                checks.append(proof)
+            return dict(mode=mode, prompt=prompt, generation=generation), checks
+
+        report = dict(cpu_only=True, complete=False, seed=12162026, threads=threads, steps=steps,
+                      library=sha(library), sweep=sha(sweep), routes_sha256=sha(routes),
+                      policy=study["policy"], source=source, pairs=pairs, warmup_width=8, comparisons=[])
+        for mode in ARMS:
+            trial(8, mode)
+        for n in WIDTHS:
+            record = dict(tokens=n, samples=[])
+            report["comparisons"].append(record)
+            expected = None
+            for pair in range(pairs):
+                for mode in ARMS[::(-1 if pair%2 else 1)]:
+                    sample, checks = trial(n, mode)
+                    if expected is None:
+                        expected = record["hidden_routes_ids"] = checks
+                    require(checks == expected, f"Hidden states, routes or greedy IDs changed at {n}/{mode}")
+                    record["samples"].append(sample)
+                    print(n, pair, mode, round(sample["prompt"], 3), round(sum(sample["generation"]), 3),
+                          flush=True)
+                    save(output, report)
         report["complete"] = True
         save(output, report)
     finally:
@@ -135,7 +135,9 @@ def run(native, checkpoint, routes, library, threads, output):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    for key in ("native", "checkpoint", "routes", "library", "output"):
+    for key in ("native", "checkpoint", "routes", "library", "output", "sweep"):
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument("--threads", type=int, default=5)
+    cli.add_argument("--pairs", type=int, default=2)
+    cli.add_argument("--steps", type=int, default=2)
     run(**vars(cli.parse_args()))

@@ -17,6 +17,14 @@ def eligible(ctx, tokens):
         return False
     found = False
     for md in metadata.values():
+        # Explicit prefill metadata takes precedence over matching tensor shapes.
+        # Never inspect device scalars during graph capture.
+        if getattr(md, "is_prefill", False) is True:
+            return False
+        for field in ("num_prefills", "num_prefill_tokens"):
+            value = getattr(md, field, None)
+            if value is not None and (type(value) is not int or value != 0):
+                return False
         if not hasattr(md, "max_query_len") and not hasattr(md, "query_start_loc"):
             continue
         if (getattr(md, "max_query_len", None) != 8 or getattr(md, "num_actual_tokens", None) != tokens

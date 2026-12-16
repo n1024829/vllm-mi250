@@ -21,8 +21,11 @@ def test_seven_only_after_fixed_gates():
     base, native = plans()
     focused = queue.schedule(base, native, True)
     full = queue.schedule(base, native, False)
-    assert list(full.items())[:26] == list(focused.items()) and len(full) == 35
+    assert list(full.items())[:26] == list(focused.items()) and len(full) == 36
     assert list(focused)[19:] == list(jobs.NAMES)
+    assert list(full)[19:26] == [*jobs.ROUTES, jobs.VERIFY, *jobs.TRIALS, *jobs.LOADERS]
+    assert list(full)[-1] == jobs.SENSITIVITY and jobs.SENSITIVITY not in focused
+    assert full[jobs.SENSITIVITY]["expert_decode"]["selector"] is False
     assert list(full)[26:30] == list(queue.prefetch.PREFETCH)
     assert set(full).isdisjoint({"mini-screen", "rotate-5", "rotate-10"})
     for name in jobs.NAMES:
@@ -123,3 +126,54 @@ def test_report_binds_plan_and_rejects_incomplete_pairs():
     state[trial]["detail"].update(**bad, report_sha256=digest(bad))
     with pytest.raises(ValueError):
         queue.report(plan, state)
+
+
+def test_predictive_pair_budget_and_blocked_dependency():
+    first, second = queue.prefetch.PREDICTION
+    profile = {name: dict(name=name, seconds=3300) for name in (first, second)}
+    decide = queue.pair_admission(lambda *_: "ready", profile)
+    assert decide(profile[first], {}, 10, 6790, 90) == "refused"
+    assert decide(profile[first], {}, 10, 6791, 90) == "ready"
+    assert decide(profile[second], {}, 10, 3401, 90) == "ready"
+    assert queue.pair_admission(lambda *_: "blocked", profile)(profile[first], {}, 10, 6790, 90) == "blocked"
+
+
+def test_sensitivity_device_delegates_replay_and_restores_generator(monkeypatch):
+    from scripts import mini_sensitivity_device as runner
+
+    pattern, ids = next(runner.representative(8, "nvfp4"))
+    original = runner.device.routes
+
+    def check(torch, ns, bank, width, key, nv):
+        assert runner.device.routes(width, key) == ids
+        assert runner.device.routes(width, "skew", 22) == original(width, "skew", 22)
+        raise RuntimeError("cancel")
+
+    monkeypatch.setattr(runner.device, "measure", check)
+    with pytest.raises(RuntimeError, match="cancel"):
+        runner.measure(None, None, None, 8, pattern, True, ids)
+    assert runner.device.routes is original
+
+
+def test_offline_decision_timing_and_failure_costs():
+    from scripts.mi210.decode_forecast import EXPERT, FINAL, replay
+
+    names = [f"gate-{i}" for i in range(19)] + [*EXPERT, "independent"]
+    jobs_in = [dict(name=k, seconds=100, needs=[names[0]] if k in EXPERT else []) for k in names]
+    cost = dict.fromkeys(names, 55)
+
+    def disposition(job, states, now, cap, margin):
+        if any(states[k]["state"] != "pass" for k in job["needs"]):
+            return "blocked"
+        return "ready" if now + job["seconds"] + margin < cap else "refused"
+
+    won = replay(jobs_in, cost, disposition, 300, 2000)
+    assert won["decision_s"] == 300 + 21*55 and won["total_s"] == 300 + 22*55 + FINAL
+    assert won["expert_pairs"] == [72, 72]
+    lost = replay(jobs_in, cost, disposition, 300, 2000, empty=True)
+    assert lost["expert_pairs"] == [0, 0] and lost["decision_s"] == 300 + 19*55 + 60
+    failure = replay(jobs_in, cost, disposition, 300, 2000, failure=(names[0], "timeout"))
+    assert failure["decision_s"] is None and failure["omitted"][EXPERT[1]] == "blocked"
+    assert failure["end_s"] == 400 + 19*55 and failure["states"]["independent"]["state"] == "pass"
+    late = replay(jobs_in, cost, disposition, 300, 490)
+    assert late["admitted"] == 0 and late["omitted"][names[0]] == "refused"

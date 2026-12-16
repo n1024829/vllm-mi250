@@ -2,22 +2,37 @@
 
 See the [16 December CPU audit and ranked optimisation list](CPU-AUDIT.md) for completed experiments, work preserved outside Git and the remaining device checks.
 
+## Desktop follow-up · 16 December
+
+- [x] [Recover offline tools and complete the seven CPU tasks](MINI-CPU-1216.md). The 96 synthetic fixtures cover six observed groups. Retain the five selector patterns. Keep the isolated A+B serving stack separate.
+- [x] Check CPU inference, compact planning, causal prefetch costs, BF16 forced scores, edit divergence and all-route calibration. Keep selective reuse experimental for longer CPU prompts only.
+- [ ] Obtain independent scores and blind review. Larger caps, simulated cold/warm scores and local teacher rows cannot clear those gates.
+
 ## Next fresh MI210 run · grouped expert decode first
 
 - [ ] **On failure, reproduce and repair on the desktop CPU.** Follow the [repair and retest procedure](prompts/mi210-prefetch.md#cpu-repair-and-gpu-retest). Keep useful independent GPU work running. Give a verified fix priority over repeats when it can reach the failed check on the same boot. Preserve the failure, repeat all applicable checks on the new build and leave the original cutoff and shutdown reserve intact.
-- [x] **Prepare the grouped decode queue.** Use the [35-job plan](runs/mi210-decode-1216/next.json) or its [26-job focused prefix](runs/mi210-decode-1216/focused.json) with the [matching archive and hashes](prompts/mi210-prefetch.md#sealed-package). Use `scripts/mi210/decode_queue.py` and `--reserve64-zero --short-eager` throughout. The previous run is closed. This plan requires new authorisation.
+- [x] **Prepare the grouped decode queue.** Use the [36-job plan](runs/cpu16/final/next.json) or its [26-job focused prefix](runs/cpu16/final/focused.json) with the [matching archive and hashes](prompts/mi210-prefetch.md#sealed-package). Use `scripts/mi210/decode_queue.py` and `--reserve64-zero --short-eager` throughout. The previous run is closed. This plan requires new authorisation.
 - [ ] **Jobs 1–19.** Require all 14 model tests on graphs before the 11 [eager parity checks](prompts/mi210-prefetch.md#eager-and-graph-coverage). Run the 33 long responses once on graphs. Retain the smoke check, traces, chunking and full fixed DSpark eager reference. All 12-task timing comparisons use graphs.
 - [ ] **Run the paired response diagnostic at jobs 3–4.** Require fresh decode-graph servers for both arms and verify live FULL replays. Follow the [response checks](prompts/mi210-reserve64-zero.md#results-to-review) with the new plan hash. Record actual times for jobs 3, 4, 10 and 16 to check the projected saving.
 - [ ] **Report the comparison independently.** Require all five controls and seven positive-budget outputs to match, then check both zero-budget answers, JSON correctness, symbol, natural stops and no calls. Retain the original admission results and serving defaults. Allow a further 20-minute job timeout plus the normal 90-second admission margin within the existing work limit.
 
-- [ ] **Jobs 20–21.** Run the [CPU-tested grouped loaders](runs/mini-decode-cpu-1215/A/REPORT.md), `packed16` and `exact16`, as independent component jobs. Check both projections, all 28 cases, exact FP16 unpacking and BF16 outputs, fallback controls and actual dispatch. Report kernel time separately from application decode throughput.
-- [ ] **Jobs 22–24.** Capture fresh routing at one and two clients. Compare the [verifier kernels](MINI-VERIFIER.md#cpu-results) at 8 and 16 rows, including packed W13 and W2 independently, the shared planner and both sparse tile sizes. Check changed and restored routes.
-- [ ] **Jobs 25–26.** Use seven bundled proposals throughout. Time only eligible expert dispatch choices against fresh seven-proposal controls across all twelve tasks. Check 72 paired requests per concurrency, native proof, output and stop equality, graph replays and identical acceptance counters. Report zero requests explicitly when no choice qualifies.
+- [ ] **Jobs 20–22.** Capture fresh routing at one and two clients. Compare the [verifier kernels](MINI-VERIFIER.md#cpu-results) at 8 and 16 rows, including packed W13 and W2 independently, the shared planner and both sparse tile sizes. Check changed and restored routes.
+- [ ] **Jobs 23–24.** Use seven bundled proposals throughout. Time only eligible expert dispatch choices against fresh seven-proposal controls across all twelve tasks. Check 72 paired requests per concurrency, native proof, output and stop equality, graph replays and identical acceptance counters. Report zero requests explicitly when no choice qualifies.
+- [ ] **Jobs 25–26.** Run the [CPU-tested grouped loaders](runs/mini-decode-cpu-1215/A/REPORT.md), `packed16` and `exact16`, as independent component jobs. Check both projections, all 28 cases, exact FP16 unpacking and BF16 outputs, fallback controls and actual dispatch. Report kernel time separately from application decode throughput.
 - [ ] **Jobs 27–35, full queue only.** Keep 512/256 prefill and predictive W13 prefetch at one and two clients after grouped decode. Then collect DSpark and ordinary profiles and rotating projections at 8, 16 and 1 rows.
+- [ ] **Job 36, full queue only.** Report 96 representative cases independently of the five selector patterns. Collect per-shape wins on both weight regimes at jobs 33–35. Leave linear-only dispatch, fusion, new predictors, larger responses and BF16 long-context work in [separate plans](MI210-PLAN-1216.md#cpu-findings-and-deferred-work).
 
 **Park four versus seven.** Keep the direct and trimmed implementations available for a separate higher-concurrency study. Compare them under sustained simultaneous load once the backend is stable and the requested concurrency has passed capacity checks. Neither active queue contains a width screen or finalist runs.
 
-The [eight-hour forecast](runs/mi210-decode-1216/schedule.json) places job 26 at **4 h 12 min** including setup in the planning case. In the slower case, both grouped trials fit by 5 h 24 min while predictive prefetch misses the cutoff. Use [actual timings and admission limits](prompts/mi210-prefetch.md#eight-hour-forecast) during execution.
+The [synthetic replay](runs/cpu16/final/schedule.json) places admission at **2:18:07**, the expert decision at **3:51:43** (20 min earlier), and the repair boundary after `decode-exact16` at **4:11:43**. Planning totals with closure are **6:32:29 full or 4:21:43 focused**. Slower loses predictive C1/C2 and sensitivity. Never spend the 75-minute reserve. Check both predictive timeouts plus two margins before C1. Follow the [job ledger](MI210-PLAN-1216.md), [reproduction commands](prompts/mi210-prefetch.md#sealed-package) and [fresh retest rules](prompts/mi210-prefetch.md#cpu-repair-and-gpu-retest).
+
+| Verified package or plan | SHA-256 |
+|---|---|
+| Archive | `975aec87700e9d899b6e76a7fbb2fcbc2412b7c95b9403f1c7bde210236e6961` |
+| Routine full / focused | `5cd22fecb04b3a828d211e6d59f5bcb6ec36fa705450f2a0086624df17d0726a` / `a8168ce688721f2f666cf0b195a3466ba57ded9d6de48a8d28ddb8b6f764f0ca` |
+| Full eager / focused | `cc5fec6e717c63b9561152480de28dff888a9b1e00da600936fd5efa152d2cfc` / `7ff3c6067cddc4eda8f4a903c4256cfd65a7aa016d046e5c9c0e0eed4d4dff53` |
+
+Regenerate offline with `python3 -B -m scripts.decode_package "$parent" "$out"` then `python3 -B scripts/mi210/verify_decode_bundle.py "$out" --evidence "$root/runs" --inputs "$inputs"` using the pinned parent and locked input paths in the handoff. Bind one plan before launch and repeat its prerequisites on every replacement build. No execution is authorised.
 
 ## Overnight MI210 plan · 15–16 December 2026
 
@@ -135,7 +150,7 @@ For every application comparison check warmups, exact greedy IDs and stops, live
 ### Width and verifier
 
 - [ ] **Parked for higher concurrency.** The [four-versus-seven experiment](MINI-EXTENSIONS.md#1-compare-four-proposals-with-seven) ranked seven slightly ahead at one client. A later study should compare both widths directly at the target concurrency and record graph padding, acceptance, throughput and request latency.
-- [ ] [**Real routing and components**](prompts/mi210-prefetch.md#grouped-decode-measurements). Reuse the existing CPU-verified implementations. Reconstruct the selection from jobs 22–24 and keep linear launch tuning separate from the expert timing pairs.
+- [ ] [**Real routing and components**](prompts/mi210-prefetch.md#grouped-decode-measurements). Reuse the existing CPU-verified implementations. Reconstruct the selection from jobs 20–22 and keep linear launch tuning separate from the expert timing pairs.
 - [ ] [**Projection weight reuse**](MINI-EXTENSIONS.md#2-compare-fixed-and-rotating-projection-weights). Finish any shapes left from the first window in fresh directories. Compare repeated and rotating matrices at 8, 16 and 1 rows in this queue. Leave 5 and 10 for the parked width study. Require equal changed and restored outputs. Record ranking changes and collect cache, bandwidth, occupancy, MFMA and VALU counters separately where available.
 - [ ] [**Later combined study**](MINI-VERIFIER.md#application-comparisons). Keep the combined matrix separate from the next expert-only queue. Run only emitted candidates. Compare expert and linear separately before both. A-based variants need a reviewed A, then fresh A controls. Check the best combination against the original too. Budget eight starts per comparison, confirm survivors with five repeats. Retain the control if none qualify.
 
@@ -160,7 +175,7 @@ Use the [isolated wheel pair and CPU results](MINI-KV.md) on one authorised MI21
 
 ### Separate fusion trials and loader references
 
-The next queue already schedules the two standalone loader tests below as jobs 20–21. Do not repeat them as separate jobs. Fusion stays outside the grouped expert comparison.
+The next queue already schedules the two standalone loader tests below as jobs 25–26. Do not repeat them as separate jobs. Fusion stays outside the grouped expert comparison.
 
 Use the [combined checksums and archive pair](runs/strata-ready/START.md) with the local [MI210 commands](runs/mini-decode-cpu-1215/MI210.md) for a later session. Require fresh admission on that build. Prioritise the shared bundled DSpark path before comparing draft checkpoints. If calibrated scores or A receipts are absent, skip the affected trials and use eligible component screens.
 

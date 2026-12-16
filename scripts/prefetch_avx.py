@@ -69,43 +69,59 @@ def raw_check(project, w, s, ids, x, nv):
     return a.numel()
 
 
-def measure(project, tensors, name, ids, x, maximum, repeat, pairs):
+WIDTHS = (1, 2, 4, 8, 16, 32, 256, 512)
+ARMS = ("control", "reuse", "selective")
+
+
+def choose(policy, name, ids, nv):
+    """A policy contains the minimum mean assignments per distinct expert."""
+    threshold = policy.get(("nv/" if nv else "mx/") + name)
+    if threshold is None or len(ids) < (64 if nv else 16):
+        return False
+    return len(ids) >= threshold * len(set(ids.tolist()))
+
+
+def apply(project, mode, policy, tensors, name, ids, values, maximum, repetitions):
+    if mode == "selective":
+        mode = "reuse" if choose(policy, name, ids, maximum is not None) else "control"
+    if mode not in ARMS[:2]:
+        raise ValueError("Unknown CPU projection")
+    fn = ReuseCPU if mode == "reuse" else PackedCPU
+    return fn.__call__(project, tensors, name, ids, values, maximum, repetitions)
+
+
+def fit(rows):
+    """Keep only a consistent winning suffix of the controlled reuse sweep."""
+    limit = None
+    for row in sorted(rows, key=lambda r: -r["multiplicity"]):
+        ratios = row["ratios"]["reuse"]
+        if statistics.median(ratios) < 1.04 or sum(v > 1 for v in ratios) < .75 * len(ratios):
+            break
+        limit = row["multiplicity"]
+    return limit
+
+
+def measure(project, tensors, name, ids, x, maximum, repeat, pairs, policy):
     args = (tensors, name, ids, x, maximum, repeat)
-
-    def control():
-        return PackedCPU.__call__(project, *args)
-
-    def candidate():
-        return project(*args)
-
-    expected = control()
+    arms = ARMS if policy is not None else ARMS[:2]
+    expected = apply(project, "control", policy, *args)
 
     def check(output):
-        if not output.isfinite().all() or not torch.equal(
-            output.view(torch.int16), expected.view(torch.int16)
-        ):
+        if not output.isfinite().all() or not torch.equal(output.view(torch.int16), expected.view(torch.int16)):
             raise ValueError("AVX2 rounded output mismatch")
 
-    check(candidate())
-    times = [[], []]
+    times = {key: [] for key in arms}
+    for key in arms:
+        check(apply(project, key, policy, *args))
     for i in range(pairs):
-        for index in (1, 0) if i % 2 else (0, 1):
-            fn = (control, candidate)[index]
+        for key in arms[::(-1 if i%2 else 1)]:
             start = time.perf_counter_ns()
-            output = fn()
-            times[index].append((time.perf_counter_ns() - start) * 1e-6)
+            output = apply(project, key, policy, *args)
+            times[key].append((time.perf_counter_ns()-start)*1e-6)
             check(output)
-    a, b = map(statistics.median, times)
-    return dict(
-        control=times[0],
-        reuse=times[1],
-        control_ms=a,
-        reuse_ms=b,
-        speedup=a / b,
-        words=expected.numel(),
-        pairs=pairs,
-        unequal=0,
-    )
+    ratios = {key: [a/b for a,b in zip(times["control"], times[key], strict=True)] for key in arms[1:]}
+    return dict(milliseconds=times, ratios=ratios, multiplicity=len(ids)/len(set(ids.tolist())),
+                words=expected.numel(), pairs=pairs, unequal=0)
 
 
 @torch.inference_mode()
@@ -124,7 +140,8 @@ def run(routes, target, library, checkpoint, output, threads, pairs):
     project = ReuseCPU(library, threads)
     (path,) = checkpoint.glob("model-*.safetensors")
     rows = []
-    report = dict(
+    policy = {}
+    report = dict(policy=policy, seed=12152026, manifest=sha(target/'trajectories.json'),
         cpu_only=True,
         library=sha(library),
         threads=threads,
@@ -155,23 +172,34 @@ def run(routes, target, library, checkpoint, output, threads, pairs):
                     report["raw_words"] += raw_check(
                         project, test[name], test[name + "_scale"], mixed, torch.randn(len(mixed), k), nv
                     )
-                    for tokens in (8, 16, 256, 512):
-                        width = 2304
-                        tensors = take(width)
-                        ids = torch.tensor(
-                            arrays["chunk" + str(max(256, tokens))][visit, :tokens].flatten(),
-                            dtype=torch.int64,
-                        )
-                        values = torch.randn(tokens * 8 // repeat, k)
-                        x = values.repeat_interleave(repeat, dim=0)
-                        maximum = values.abs().amax(1, keepdim=True) if nv else None
-                        report["raw_words"] += raw_check(
-                            project, tensors[name], tensors[name + "_scale"], ids, x, nv
-                        )
-                        result = measure(project, tensors, name, ids, x, maximum, repeat, pairs)
-                        rows.append(dict(result, layer=layer, projection=name, tokens=tokens, n=width, k=k))
-                        print(layer, name, tokens, round(result["speedup"], 3), flush=True)
-                        save(output, report)
+                    key = ("nv/" if nv else "mx/") + name
+                    training = []
+                    for fold, sizes in (("fit", (1, 2, 4, 8, 16)), ("validation", WIDTHS)):
+                        for size in sizes:
+                            tokens = 16 if fold == "fit" else size
+                            tensors = take(2304)
+                            if fold == "fit":
+                                ids = torch.randperm(128)[:128//size].repeat(size)
+                            else:
+                                source = arrays["chunk" + str(max(256, tokens))]
+                                ids = torch.tensor(source[visit, :tokens].flatten(), dtype=torch.int64)
+                            values = torch.randn(tokens * 8 // repeat, k)
+                            x = values.repeat_interleave(repeat, dim=0)
+                            maximum = values.abs().amax(1, keepdim=True) if nv else None
+                            report["raw_words"] += raw_check(
+                                project, tensors[name], tensors[name + "_scale"], ids, x, nv
+                            )
+                            item = measure(project, tensors, name, ids, x, maximum, repeat, pairs,
+                                           policy if fold == "validation" else None)
+                            rows.append(dict(item, fold=fold, key=key, tokens=tokens, layer=layer,
+                                             selected=choose(policy, name, ids, nv) if fold=="validation" else None))
+                            if fold == "fit":
+                                training.append(item)
+                            print(key, fold, size, *(round(statistics.median(v), 3)
+                                                    for v in item["ratios"].values()), flush=True)
+                            save(output, report)
+                        if fold == "fit":
+                            policy[key] = fit(training)
     finally:
         project.pool.shutdown()
     report["complete"] = True

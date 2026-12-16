@@ -14,7 +14,14 @@ verifier=
 tail_study=
 intuit=
 pythonpath=/workspace:/opt/cdna2
-if [[ ${1:-} == --conv-tail-study ]]; then
+sensitivity=
+if [[ ${1:-} == --expert-sensitivity ]]; then
+    shift
+    [[ ${MI_JOB:-} == expert-sensitivity && -n ${INKLING2_MINI_CHECKPOINT:-} &&
+       -z ${INKLING2_DSPARK_CHECKPOINT:-} && $# == 0 ]] || exit 2
+    set -- -u -m scripts.mini_sensitivity_device --checkpoint /model --output /results
+    sensitivity=1
+elif [[ ${1:-} == --conv-tail-study ]]; then
     shift
     [[ $# == 3 && "$*" == "-m scripts.conv_tail_study --execute" && -f $out/job.json &&
        -n ${INKLING2_MINI_CHECKPOINT:-} ]] || exit 2
@@ -106,7 +113,7 @@ args=(--rm --init --pull never --network none --shm-size 8g -w /workspace
       --mount "$results"
       -e "PYTHONPATH=$pythonpath" -e PYTHONDONTWRITEBYTECODE=1 -e CDNA2_TEST_RESULTS=/results
       -e HF_HUB_OFFLINE=1 -e VLLM_USE_RUST_FRONTEND=0 -e VLLM_NO_USAGE_STATS=1)
-if [[ -n $study || -n $capture || -n $verifier || -n $tail_study ]]; then
+if [[ -n $study || -n $capture || -n $verifier || -n $tail_study || -n $sensitivity ]]; then
     args+=(--mount "type=bind,src=$root/scripts,dst=/workspace/scripts,readonly")
 fi
 if [[ -n $verifier ]]; then

@@ -78,13 +78,16 @@ def test_down_projection_compares_the_correct_route_maximum(monkeypatch):
     audit = cal.Audit()
     audit.samples = [{}]
     audit.row = -2
-    audit.expected = [1.]*16
+    audit.activations = [[1.]*16, [7.]*16]
+    audit.ids = [0,1]
     monkeypatch.setattr(cal.CPUProjection, "__call__", lambda *args: torch.zeros(2,4))
     monkeypatch.setattr(cal, "scalar_projection", lambda *args: 0.)
-    values = torch.tensor([cal.numerics.activation(audit.expected, "nvfp4")[0]]*2)
+    values = torch.tensor([cal.numerics.activation(x, "nvfp4")[0] for x in audit.activations])
     args = ({}, "w2_weight", torch.tensor([0,1]), values)
     audit(*args, torch.tensor([[1.],[7.]]), 1)
-    assert audit.samples[0]["w2_weight"]["activation_mismatches"] == 0
+    assert [s["activation_mismatches"] for s in audit.samples[0]["w2_weight"]] == [0,0]
+    with pytest.raises(ValueError, match="order"):
+        audit({}, "w2_weight", torch.tensor([1,0]), values, torch.tensor([[1.],[7.]]), 1)
     with pytest.raises(ValueError, match="activation maximum"):
         audit(*args, torch.tensor([[7.],[1.]]), 1)
 
