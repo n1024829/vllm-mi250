@@ -159,6 +159,106 @@ def test_only_originals_decide(monkeypatch):
         cpu.compare(responses=[extra])
 
 
+def test_exact_empty_loop_needs_the_full_output_hash(monkeypatch):
+    data = short(monkeypatch, early=True)
+    zeros = [r for r in data["budgets"] if r["thinking_token_budget"] == 0]
+    for r in zeros:
+        cap = r["max_tokens"]
+        ids = ([MODEL, THINK, END] * 86)[:cap]
+        r.update(summary(raw([], ids, 0, "length", "")), complete=False, reopened=True)
+        if r["symbol"] is not None:
+            r["symbol"] = False
+
+    def results():
+        return [r for r in cpu.compare(reasoning=data)["rows"] if r.get("thinking_token_budget") == 0]
+
+    rows = results()
+    assert [(r["thinking_blocks"], r["state"]) for r in rows] == [(85, "role"), (43, "thinking")]
+    assert all(r["empty_thinking_loop"] and r["outcome"] == "length" for r in rows)
+    zeros[0]["generated_sha256"] = digest("other")
+    assert not results()[0]["empty_thinking_loop"]
+    zeros[1]["visible_chars"] = 1
+    with pytest.raises(ValueError, match="inconsistent empty thinking loop"):
+        results()
+
+
+def test_zero_comparison_accepts_earlier_text_and_rejects_drift(monkeypatch):
+    control = short(monkeypatch, early=True)
+    candidate = deepcopy(control)
+    for row in candidate["budgets"]:
+        if row["thinking_token_budget"] == 0:
+            ids = [MODEL, TEXT, 9, END, EOS]
+            row.update(summary(raw([], ids, 0)), token_match=False, ended_at_budget=False, reopened=False)
+    assert cpu.compare_zero(control, candidate) == dict(
+        diagnostic=True, count=14, matched_controls=5, matched_positive=7, zero_completed=2, symbol=True)
+    graph = dict(mode="decode-graph", prefix_cache=False, graph_replay_verified=True,
+                 full_graph_counts={"1": 7})
+    assert cpu.compare_zero(dict(control, **graph), dict(candidate, **graph), mode="decode-graph") == (
+        cpu.compare_zero(control, candidate))
+    with pytest.raises(ValueError, match="wrong reasoning profile"):
+        cpu.compare_zero(control, dict(candidate, **graph), mode="decode-graph")
+    with pytest.raises(ValueError, match="wrong reasoning profile"):
+        cpu.compare_zero(dict(control, **graph), dict(candidate, **graph))
+    # Absence of the symbol is a separate content score, independent of no-call compliance.
+    candidate["budgets"][-1]["symbol"] = False
+    assert not cpu.compare_zero(control, candidate)["symbol"]
+    for key, index, change in (
+        ("checks", 0, dict(generated_sha256=digest("changed"))),
+        ("budgets", 0, dict(generated_sha256=digest("changed"), token_match=False)),
+        ("budgets", -1, dict(complete=False)),
+        ("budgets", -1, dict(first_text=2)),
+        ("budgets", -1, dict(visible_chars=0)),
+        ("budgets", -1, dict(parsed_calls=1)),
+        ("budgets", -1, dict(ended_at_budget=True)),
+    ):
+        bad = deepcopy(candidate)
+        bad[key][index].update(change)
+        with pytest.raises(ValueError):
+            cpu.compare_zero(control, bad)
+    with pytest.raises(ValueError):
+        cpu.compare_zero(control, control)
+    candidate["budgets"].pop()
+    with pytest.raises(ValueError):
+        cpu.compare_zero(control, candidate)
+
+
+def test_reasoning_graph_replay_is_live_and_rechecked(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "logs/server.log"
+    log.parent.mkdir()
+    startup = b"| 1 | 1 | 0 | FULL | 900 |\n"
+    partial = b"| 1 | 1 | 0 | PIECEWISE | 9 |\n| 1 | 1 | 0 | FULL | 1 |\n"
+    log.write_bytes(startup + partial)
+    with pytest.raises(ValueError, match="missing ordinary graph replay"):
+        probe.graph_replays(tmp_path, len(startup))
+    live = b"| 1 | 1 | 0 | FULL | 7 |\n"
+    log.write_bytes(startup + live)
+    counts = probe.graph_replays(tmp_path, len(startup))
+    assert counts == {"1": 7}
+    receipt = dict(short(monkeypatch, tmp_path), mode="decode-graph", prefix_cache=False,
+                   graph_replay_verified=True, full_graph_counts=counts)
+    save(tmp_path / "dispatch.json", dict(mode_requested="decode-graph", graph_replay_verified=True,
+                                          full_graph_counts=counts))
+    log.write_bytes(startup + live + startup)
+    rows = cpu.compare(reasoning=receipt, private=tmp_path, reasoning_mode="decode-graph")["rows"]
+    assert all(r["mode"] == "decode-graph" for r in rows[:14])
+    save(tmp_path / "receipt.json", receipt)
+    cli = ["cpu_responses", "--reasoning", str(tmp_path / "receipt.json"), "--verify-private"]
+    monkeypatch.setattr("sys.argv", [*cli, "--reasoning-mode", "decode-graph"])
+    cpu.main()
+    assert json.loads(capsys.readouterr().out)["rows"] == rows
+    monkeypatch.setattr("sys.argv", cli)
+    with pytest.raises(SystemExit):
+        cpu.main()
+    with pytest.raises(ValueError, match="unexpected graph evidence"):
+        probe.check_mode(dict(receipt, mode="eager"), "eager")
+    for change in ({"full_graph_counts": {"1": 1}}, {"graph_replay_verified": False}, {"prefix_cache": True}):
+        with pytest.raises(ValueError):
+            probe.check_mode(dict(receipt, **change), "decode-graph", tmp_path)
+    log.write_bytes(startup + live.replace(b"7", b"9"))
+    with pytest.raises(ValueError, match="changed graph replay"):
+        probe.check_mode(receipt, "decode-graph", tmp_path)
+
+
 def test_early_natural_stop_and_changed_prefix(monkeypatch):
     data = short(monkeypatch, early=True)
     report = cpu.compare(reasoning=data)

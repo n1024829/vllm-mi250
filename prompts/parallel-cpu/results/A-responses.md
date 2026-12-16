@@ -1,5 +1,45 @@
 # Mini response limits and answer quality
 
+## 15 December 2026 · Zero thinking budgets
+
+**The [next fresh MI210 plan](../../mi210-reserve64-zero.md) includes `reserve64-zero` as a separate comparison.** This [optional processor](../../../cdna2/response_policy.py) masks the opening THINK marker when an eligible greedy request has zero thinking allowance. It keeps the original output cap, prompt, parser and stop rules. It leaves the model free to choose the next permitted token. A direct answer can still be wrong.
+
+The current MI210 reasoning job passed all five original controls. Both explicit zero-budget probes spent their entire 256 and 128 tokens repeating MODEL, THINK, END. The last repetition ended partway through its header. The two requests used 97.2 seconds between them. vLLM closed every open thinking block immediately, but the next message could start another one. No reasoning payload or visible text appeared.
+
+The [offline comparison](../../../scripts/cpu_responses.py) checks the generated SHA-256 against the complete repeated marker sequence truncated at the cap. All ten zero-budget hashes matched across five verified reasoning exports from three sessions. The 13 December overnight session contributed b0, b1 and b3, and 14 and 15 December each contributed b0. The first export used the default policy and the others used `reserve64`. All 35 positive-budget probes completed. These are repetitions of two questions. One positive probe used two 16-token thinking blocks and still finished, so reopening alone is a poor failure signal.
+
+### CPU comparison
+
+The [Mini CPU replay](../../../scripts/mini_zero_cpu.py) used the local verified model and the locked 39- and 26-token prompts. Each cell shows generated tokens and thinking blocks. All CPU cases used zero thinking payload tokens.
+
+| Policy | JSON, cap 256 | Disabled tool, cap 128 |
+|---|---|---|
+| Native zero-budget rule on the MI210 | 256, 85 blocks, no text | 128, 43 blocks, no text |
+| Same rule simulated on CPU | 34, 2 blocks, correct JSON | 128, 43 blocks, same output hash as MI210 |
+| Mask THINK immediately on CPU | 28, 0 blocks, correct JSON | 95, 0 blocks, symbol present |
+| Allow one empty block on CPU | 31, 1 block, correct JSON | 72, 1 block, symbol present |
+
+Both candidate variants produced visible text followed by END and EOS with no raw calls. The direct mask changed the greedy winner only at generated offset 1. Blocking reopening changed it at offset 4. The immediate mask needs no history scan and never opens an empty block. The CPU path diverged on the unmodified JSON case, so the CPU results cannot establish MI210 behaviour.
+
+All four candidate outputs reproduced their hashes on a second CPU pass. Both visible tool-disabled answers explained that the function was unavailable and correctly identified helium as He. Neither claimed to have called it. The server processor matched the direct mask on all 123 CPU score vectors using host tensors and a stand-in for vLLM's budget state. The check covers the mask itself. The live parser and device execution remain untested for this candidate.
+
+The new option also covers implicit zero when `reserve64` computes a zero allowance at a total limit of 64 or less. That boundary has synthetic tests only. Positive budgets still use native processing. The optional server policy excludes custom stops, constrained decoding, fixed streams and other requests outside the existing greedy profile. Setting effort to `none` alone does not select the mask.
+
+### Reproduction and device check
+
+Use the offline [CPU study environment](../../../MINI-CPU-STUDY.md#reproduction), the verified Mini checkpoint and a fresh output filename. The [optional AVX2 library](../../../DSPARK-POLICY.md#reproduce) was used for these measurements. The CPU tool records hashes and counts, never visible or reasoning text. Set `receipt` to the verified redacted `server-0/receipt.json` from the reasoning export.
+
+```bash
+export PYTHONPATH=.:tests HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
+python -m scripts.cpu_responses --reasoning "$receipt" --markdown
+python -m scripts.mini_zero_cpu --checkpoint "$checkpoint" --library "$library" \
+  --threads 4 --output "$out/zero.json"
+python -m pytest --tier cpu -q tests/tiers/cpu/{test_cpu_responses,test_response_policy}.py
+python -m pytest --tier draft_cpu -q tests/tiers/draft_cpu/test_mini_zero_cpu.py
+```
+
+For a later isolated Mini 4K TP1 parity test, compare `--mini-response-policy reserve64` with `--mini-response-policy reserve64-zero` using the same [five controls and nine probes](../../../tests/inkling_helpers/mini_probe.py). Keep both original caps. Check matching prompt hashes, identical five control and seven positive outputs, no THINK on either zero row, visible text, correct JSON, no raw or parsed calls, normal stop, END and EOS. Review the disabled-tool answer for factual accuracy and claims of tool use separately. Repeat on held-out prompts and short limits before promotion. No qualification plan or default selects this candidate.
+
 ## 14 December 2026 · Held-out comparison
 
 The opt-in `reserve64` policy passed all five original controls and both 14/14 ordinary model suites on the MI210. The default policy remains unchanged. The separate held-out run recorded clean visible stops, zero raw calls and zero parsed calls on all 54 requests. The [paired offline report](../../../scripts/cpu_response_quality.py) compared these redacted receipts with the 13 December run. All 54 request and rendered input hashes matched. The builds differed, so the comparison cannot isolate the effect of any single code change.

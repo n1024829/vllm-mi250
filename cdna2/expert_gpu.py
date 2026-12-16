@@ -9,13 +9,13 @@ from .models import models
 from .reference import error_metrics
 
 
-def _weights(torch, bank, n, k, fmt):
-    """Build packed bytes on device. The CPU reference independently uses scalar packing."""
+def _weights(torch, bank, n, k, fmt, *, device="cuda"):
+    """Build packed bytes for the device screen or its offline rehearsal."""
     group = 16 if fmt == "nvfp4" else 32
     stride = k if fmt == "mxfp8" else k // 2
-    raw = torch.zeros((len(bank), n, stride), dtype=torch.uint8, device="cuda")
-    r = torch.arange(n, device="cuda")[None, :]
-    e = torch.tensor(bank, device="cuda")[:, None]
+    raw = torch.zeros((len(bank), n, stride), dtype=torch.uint8, device=device)
+    r = torch.arange(n, device=device)[None, :]
+    e = torch.tensor(bank, device=device)[:, None]
     c = (7 * r + 3 * e) % k
     negative = (r + e) % 3 == 0
     if fmt == "mxfp8":
@@ -24,7 +24,7 @@ def _weights(torch, bank, n, k, fmt):
         codes = torch.where(negative, 10, 2) << (4 * (c % 2))
         c = c // 2
     raw.scatter_(2, c.unsqueeze(2), codes.to(torch.uint8).unsqueeze(2))
-    b = torch.arange(k // group, device="cuda")
+    b = torch.arange(k // group, device=device)
     exp = ((r + e).unsqueeze(2) + b) % 3 - 1
     scales = (56 + 8 * exp if fmt == "nvfp4" else 127 + exp).to(torch.uint8)
     return raw, scales

@@ -155,6 +155,7 @@ def request(tokens, cap):
 
 class Device:
     source = "device"
+    fusion_a = False
     recovery = staticmethod(spec_bench.probes)
     snapshot = staticmethod(spec_bench.scrape)
     drain = staticmethod(spec_bench.drain_graph_stats)
@@ -168,7 +169,9 @@ class Device:
               spec_bench.memory(out), serve.serving(cfg, out, engine=index) as dispatch):
             worker, = dispatch["workers"]
             require(worker["site_sha256"] == cfg["build_sha256"] and "MI210" in worker["device_name"]
-                    and worker["rocr"] == "0" and not worker["fusion_enabled"], "Wrong worker")
+                    and worker["rocr"] == "0" and worker["fusion_enabled"] is self.fusion_a
+                    and (not self.fusion_a or (cfg["method"] == "dspark" and
+                         worker.get("dspark_fusion") == worker["mini_fusion"] == "A")), "Wrong worker")
             yield dispatch
 
     def batch(self, items):

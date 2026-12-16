@@ -3,37 +3,26 @@ import argparse
 from importlib import import_module
 import os
 from pathlib import Path
-import re
 
 import numpy as np
 import triton
-from triton.backends.compiler import GPUTarget
-from triton.compiler import ASTSource
 
 from cdna2 import small_dspark_ops as pair
 from cdna2.io import save, sha
 from dspark_interpret import Buffer
+from dspark_triton import compile_kernel, save_object
 
 
 def compile_all(ns, directory):
     records = []
 
     def emit(fn, args, warps=4, fusion=True, **constants):
-        sig = dict(zip([k for k in fn.arg_names if k not in constants], args, strict=True))
         opts = dict(num_warps=warps, num_stages=1, enable_fp_fusion=fusion)
-        target = GPUTarget("hip", "gfx90a", 64)
-        obj = triton.compile(ASTSource(fn, signature=sig, constexprs=constants),
-                             target=target, options=opts)
-        asm = obj.asm["amdgcn"]
-        blob = obj.asm["hsaco"]
-        if obj.metadata.target != target or "gfx90a" not in asm or blob[:4] != b"\x7fELF":
-            raise ValueError("Invalid AMD code object")
+        sig, blob, asm = compile_kernel(fn, args, constants, opts)
         path = directory / f"{len(records):02d}-{fn.__name__}.hsaco"
-        path.write_bytes(blob)
-        stats = {k: int(re.search(r"\."+k+r":\s+(\d+)", asm)[1])
-                 for k in ["vgpr_count", "sgpr_count", "vgpr_spill_count", "sgpr_spill_count"]}
+        digest, stats = save_object(path, blob, asm)
         records.append(dict(kernel=fn.__name__, options=opts, constants=constants, signature=sig,
-                            file=path.name, sha256=sha(path), stats=stats))
+                            file=path.name, sha256=digest, stats=stats))
         print(path.name, stats, flush=True)
 
     bf, fp, i, j = "*bf16", "*fp32", "*i32", "*i64"

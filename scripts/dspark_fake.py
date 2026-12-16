@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cdna2 import dspark, dspark_observe, isolation, serve, spec_bench
+from cdna2.mini_width import width as mini_width
 from cdna2.io import append, digest, read, save
 from cdna2.mini_frames import CALL, END, EOS, MODEL, TEXT
 from scripts import dspark_pair as pair
@@ -33,6 +34,7 @@ class Fake:
 
     def __init__(self, fault=None):
         self.fault = fault
+        self.sizes = mini_width()
 
     def drain(self):
         pass
@@ -56,14 +58,15 @@ class Fake:
         self.out, self.mode, self.spec = out, cfg["mode"], arm == "dspark"
         self.seq = self.batch_no = self.requests = self.steps = self.accepts = 0
         self.graph = {}
+        self.sizes = mini_width(cfg.get("width_arm"))
         (out / "logs").mkdir()
         log = out / "logs/server.log"
         log.touch()
         save(out / "server-command.json", serve.serve_command(cfg))
         if self.spec:
-            save(out / "draft.json", {} if self.fault == "dispatch" else dspark.expected_dispatch())
+            save(out / "draft.json", {} if self.fault == "dispatch" else dspark.expected_dispatch(cfg.get("width_arm")))
             if (out / dspark_observe.MARKER).exists():
-                self.simulation = Simulation(out, self.mode)
+                self.simulation = Simulation(out, self.mode, cfg.get("width_arm"))
         worker = dict(method=arm, vllm="0.35.0+fake", device_name="synthetic MI210", rank=0, rocr="0",
                       kv="bfloat16", visits=[1]*6+[3]*12+[1]*6, loop_passes=3, site_sha256="synthetic")
         save(out / "worker-0.json", worker)
@@ -95,12 +98,12 @@ class Fake:
         lines = [f"vllm:request_{phase}_time_seconds_{kind} {self.requests}"
                  for phase in ("prefill", "decode") for kind in ("count", "sum")]
         if spec:
-            stats = dict(steps=self.steps, proposed=self.steps*7, verified=self.steps*7, accepted=self.accepts)
+            stats = dict(steps=self.steps, proposed=self.steps*self.sizes.verify, verified=self.steps*self.sizes.verify, accepted=self.accepts)
             if self.fault == "steps":
                 stats.update(steps=self.requests, proposed=self.requests*7, verified=self.requests*7)
             lines += [f"vllm:spec_decode_num_{key}_total {stats[k]}" for k, key in spec_bench.COUNTERS.items()]
             lines += [f'vllm:spec_decode_num_accepted_tokens_per_pos_total{{position="{i}"}} '
-                      f'{self.accepts if i == 0 else 0}' for i in range(7)]
+                      f'{self.accepts if i == 0 else 0}' for i in range(self.sizes.draft)]
             if self.fault == "missing":
                 lines.pop()
         text = "\n".join(lines)
@@ -113,7 +116,7 @@ class Fake:
         # For the short-counter fault, keep the reported counters internally
         # consistent. Only the independently observed stream gives it away.
         zero = self.batch_no % 2 == 1 or self.fault == "steps"
-        width = 8 if self.spec else 1
+        width = self.sizes.verify+1 if self.spec else 1
         batch, steps = [], []
         for i, item in enumerate(items):
             prompt = item["input_ids"]

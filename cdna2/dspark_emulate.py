@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from .backend import stock_module
+from .draft_cpu import local_pair
 from .runtime import verified_site
 
 
@@ -44,6 +45,10 @@ def gate(raw, state):
 
 def cap(a, b, limit):
     return (((a + b).float() / limit).tanh() * limit).bfloat16()
+
+
+def dspark_argmax(base, bias, softcap, valid):
+    return local_pair(cap(base, bias, softcap), 0, valid)[1].long()
 
 
 def linear(width, rows, bias=False, prefix=""):
@@ -137,7 +142,7 @@ class CpuDraft:
             silu_and_mul=lambda x: (F.silu(x.float().chunk(2, -1)[0]) * x.float().chunk(2, -1)[1]).bfloat16(),
             add_softcap=cap,
             markov_gate=gate,
-            dspark_argmax=lambda a, b, limit, n: cap(a, b, limit)[:, :n].argmax(-1),
+            dspark_argmax=dspark_argmax,
         )
         # Keep device modules out of sys.modules, including during the real target replay.
         import __future__
@@ -156,7 +161,7 @@ class CpuDraft:
         draft.attach_target(NS(model=NS(embed_norm=embed.embed_norm)))
         self.draft = draft
 
-    def __call__(self, taps, anchor):
+    def __call__(self, taps, anchor, *, first_logits=False):
         self.mixes = []
         m, c = self.draft, self.draft.config
         length = len(taps)
@@ -190,6 +195,8 @@ class CpuDraft:
         for j, context in enumerate(contexts):
             state, bias = m.markov_step(state, prev, context)
             trace[f"state.{j}"] = state[0]
+            if first_logits and j == 0:
+                trace["first_logits"] = m.markov_logits(logits[:1], bias)[0]
             prev = m.markov_argmax(logits[j : j + 1], bias)
             draft.append(int(prev.item()))
         return draft, trace

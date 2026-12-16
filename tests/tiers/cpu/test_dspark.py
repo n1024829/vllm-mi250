@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from cdna2 import dspark, ergo_dspark, serve
+from cdna2 import cpu_drafts, dspark, ergo_dspark, serve
 from cdna2.draft_evidence import DraftExecution
 from cdna2.io import read, sha
 from cdna2.models import DATA, MINI, git_blob_id
@@ -124,6 +124,22 @@ def test_staging_cap_hash_revision_and_atomic_publish(tmp_path, monkeypatch):
     lock["revision"] = "drift"
     with pytest.raises(ValueError, match="revision"):
         dspark.verify_draft(dst)
+
+
+def test_ergo_header_before_torch(tmp_path, monkeypatch):
+    pin = cpu_drafts.spec("ergo")
+    layout = ergo_dspark.shapes(pin["config"])
+    assert len(layout) == 62 and layout["layers.4.self_attn.k_proj.weight"] == (1024, 8192)
+    assert not any("_ctx." in name for name in layout)
+    path = tmp_path / "model.safetensors"
+    header = b'{"fc.weight":{"shape":[2],"dtype":"BF16","data_offsets":[0,4]}}'
+    path.write_bytes(len(header).to_bytes(8, "little") + header + bytes(4))
+    pin["files"] = {path.name: dict(size=path.stat().st_size, sha256=sha(path))}
+    monkeypatch.setattr(cpu_drafts, "spec", lambda name: pin)
+    with pytest.raises(ValueError, match="draft names"):
+        cpu_drafts.verify("ergo", tmp_path)
+    monkeypatch.setattr(ergo_dspark, "shapes", lambda config: {"fc.weight": (2,)})
+    assert cpu_drafts.verify("ergo", tmp_path)["files"] == pin["files"]
 
 
 def test_ergo_separate_draft():

@@ -1,5 +1,7 @@
 # Mini DSpark diagnostic handoff
 
+For the next fresh MI210 session include [the paired zero-budget check](mi210-reserve64-zero.md). Carry `--reserve64-zero` through the native plan, rehearsal, both services and report. The historical queue sizes and digests below exclude this additional diagnostic.
+
 This plan is dormant. It grants no access or execution authority. Keep the next authorised supervised session, its receipts, and any cache experiments separate from the active campaign. The desktop report is in [DSPARK-DESKTOP.md](../DSPARK-DESKTOP.md).
 
 ## Admission and order

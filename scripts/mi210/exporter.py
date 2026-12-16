@@ -11,7 +11,8 @@ from pathlib import Path
 from gates import PLAN, S, need
 
 from cdna2 import dspark_observe
-from cdna2.io import read, sha
+from cdna2.io import digest, read, sha
+from scripts import intuit_study, mini_screen
 from scripts.mi210.decode_trace import KERNELS
 
 FILES = set(
@@ -46,7 +47,7 @@ mean_prefill_s mean_decode_s peak_hbm_bytes counters acceptance accepted_per_ste
 warmups blocks smoke input_tokens output_tokens tpot_s ttft_s first_event_tokens token_events block concurrency
 status done modes phase by_phase lifetime_modes measured_serial calls_sha256 execution scheduled is_prefilling
 version measured_terminal proof_sha256 worker_sha256 schedule_sha256 legacy_refusals retired_slots
-native_plan graph_only repeats measured_batches report_sha256 answers_sha256
+native_plan graph_only repeats measured_batches report_sha256 answers_sha256 summary_sha256
 target_replays live_draft_replays graph_sha256 trace synthetic emitted scheduled_tokens empty_steps
 graph_launches scheduled_replays extra_launches kernel_calls kernel_ms kernel_ms_per_token kernel_ms_per_step
 kernel_span_ms busy_ms uncovered_ms uncovered_pct overlap_ms busy_ms_per_token uncovered_ms_per_token
@@ -58,6 +59,13 @@ receipt_failure graph_replay_verified failures skipped errors tests vllm""".spli
     )
     | JOBS
     | NATIVE
+    | intuit_study.JOBS.keys()
+    | mini_screen.JOBS.keys()
+    | mini_screen.ROUTES.keys()
+    | {"route_calls", "visits_per_call", "reference_sha256", "excluded", "route_groups", "prefill_or_partial",
+       "retired", "padded_or_terminal", "experts_by_rows", "closest", "spread", "pair", "reuse", "skew",
+       "uniform", "8/nvfp4", "8/mxfp8", "16/nvfp4", "16/mxfp8"}
+    | {"rotate-1", "rotate-5", "rotate-8", "rotate-10", "rotate-16", "changed", "rotated_ratio"}
     | PROFILES.keys()
     | KERNELS
     | {"none", "dspark", "decode", "teacher"}
@@ -229,6 +237,22 @@ def native_reports(src):
     state = read(status)
     _passed_native(state)
     for name, record in state.items():
+        if name in intuit_study.JOBS.keys() | mini_screen.JOBS.keys() and record.get("state") == "pass":
+            path = src / name / "comparison/result.json"
+            need(record["code"] == 0 and path.is_file() and path.stat().st_size < 32 * 2**20
+                 and not any(p.is_symlink() for p in (path, path.parent, path.parent.parent)), "Missing study report")
+            payload = path.read_bytes()
+            checksum = hashed(payload)
+            need(checksum == record["detail"]["report_sha256"], "Changed study report")
+            data = json.loads(payload)
+            if name in mini_screen.JOBS:
+                need(data["job"] == name, "Wrong screening job")
+                summary = mini_screen.public(data)
+            else:
+                summary = intuit_study.public(name, data)
+            need(digest(summary) == record["detail"]["summary_sha256"], "Changed study summary")
+            yield name + "/result.json", checksum, encode(summary)
+            continue
         if name not in NATIVE | PROFILES.keys() or record.get("state") != "pass":
             continue
         if name in PROFILES:
@@ -262,7 +286,8 @@ def native_reports(src):
 def ordinary_files(src):
     for path, folders, files in os.walk(src):
         if Path(path) == src:
-            folders[:] = [folder for folder in folders if not folder.startswith(("native-", "profile-"))]
+            folders[:] = [folder for folder in folders if not folder.startswith(
+                ("native-", "profile-", "intuit-", "mini-screen", "mini-final-", "mini-routes-", "rotate-"))]
         for name in files:
             if name in FILES or name in XML:
                 yield Path(path) / name
@@ -324,6 +349,28 @@ def pack(src, dest):
 def _verify_native(z, index):
     # Status binds the private file hash. Only the redacted summary is in the zip.
     state = json.loads(z.read("status.json")) if "status.json" in index else {}
+    for name in mini_screen.JOBS:
+        path = name + "/result.json"
+        need((path in index) == (state.get(name, {}).get("state") == "pass"), "Screen summary coverage")
+        if path in index:
+            record = state[name]
+            data = json.loads(z.read(path))
+            need(record["code"] == 0 and record["detail"]["report_sha256"] ==
+                 json.loads(z.read("index.json"))["raw"][path]
+                 and digest(data) == record["detail"]["summary_sha256"]
+                 and data["job"] == name and data["source"] in ("device", "synthetic")
+                 and data["diagnostic"] is True and data["qualified"] is False
+                 and data["selected"] in mini_screen.ARMS, "Inconsistent screening result")
+    for name in intuit_study.JOBS:
+        path = name + "/result.json"
+        need((path in index) == (state.get(name, {}).get("state") == "pass"), "Intuit summary coverage")
+        if path in index:
+            record = state[name]
+            summary = json.loads(z.read(path))
+            need(record["code"] == 0 and record["detail"]["report_sha256"] ==
+                 json.loads(z.read("index.json"))["raw"][path]
+                 and digest(summary) == record["detail"]["summary_sha256"]
+                 and summary == intuit_study.public(name, summary), "Inconsistent Intuit summary")
     passed = _passed_native(state)
     need(passed == {name for name in NATIVE if name + "/result.json" in index},
          "Missing or unexpected native summary")
@@ -355,7 +402,8 @@ def verify(dest):
             need(
                 n.split("/")[-1] in allowed
                 and all(
-                    t in JOBS or (t in NATIVE | PROFILES.keys() and n == t + "/result.json")
+                    t in JOBS or (t in NATIVE | PROFILES.keys() | intuit_study.JOBS.keys() | mini_screen.JOBS.keys()
+                                  and n == t + "/result.json")
                     or re.fullmatch("(?:server-[0-9]+|(?:dspark|none)-[01])", t)
                     for t in n.split("/")[:-1]
                 ),

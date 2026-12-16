@@ -157,7 +157,8 @@ class DraftExecution:
         if self._execution and active:
             batch = args[0] if args else kwargs["input_batch"]
             # Prefill can run eagerly. Only record serial verification blocks.
-            if batch.num_reqs == 1 and batch.num_tokens == self.num_query_per_req:
+            target_width = getattr(self, "_observed_target_width", self.num_query_per_req)
+            if batch.num_reqs == 1 and batch.num_tokens == target_width:
                 if self._observed is None:
                     self._observed = set()
                 if self._execution not in self._observed:

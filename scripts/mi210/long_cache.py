@@ -157,7 +157,8 @@ def branch_points(history, branches, retention):
         yield end, label, history[:end] + suffix, end // retention * retention
 
 
-def run(out, length, retention=0, parity=False, timing=False, boundaries=False, *, budget=None):
+def run(out, length, retention=0, parity=False, timing=False, boundaries=False, *, budget=None,
+        conv_tail_study=None):
     from cdna2.bench import build_identity
     from cdna2_inkling.ops import attention
     from inkling_helpers.inkling_api_preflight import _tokenizer
@@ -173,6 +174,8 @@ def run(out, length, retention=0, parity=False, timing=False, boundaries=False, 
                  tp=1, prefix_cache=True, api_validation=True, mode="decode-graph")
     if budget is not None:
         trial.update(chunk_budget=budget, max_seqs=1)
+    if conv_tail_study:
+        trial.update(conv_tail_study=conv_tail_study)
     command(trial, length, retention)  # Validate the profile before creating any output.
     out.mkdir()
     report = dict(diagnostic=True, length=length, retention=retention, parity=parity,

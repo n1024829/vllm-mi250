@@ -1,5 +1,13 @@
 # Next GPU session · Inkling 2 Mini on one MI210
 
+For any failure, start the [CPU repair and GPU retest procedure](mi210-prefetch.md#cpu-repair-and-gpu-retest) while independent work continues. Keep the first failure and the new attempt separate.
+
+**Next fresh session.** Use the [grouped decode queue and matching archive](mi210-prefetch.md) with `scripts/mi210/decode_queue.py` and `--reserve64-zero --short-eager`. Preserve jobs 1–19 including both graph response probes, the 14 graph and 11 eager model checks, and full fixed DSpark parity. Run `packed16`, `exact16`, route captures and the packed and sparse verifier comparisons before prefetch. Compare eligible kernels at one and two clients with seven bundled proposals. Park direct and trimmed four for a future higher-concurrency study. Follow the current [sealed package instructions](mi210-prefetch.md#sealed-package) for all plan, rehearsal, supervision and reporting commands.
+
+## Historical 13 December procedure
+
+The package, order and commands below belong to the earlier session. They cannot admit the new queue.
+
 Use the integrated Mini and DSpark build to answer two questions. Does the new attention path fix the score errors at positions 2 and 6 while preserving batch isolation? If ordinary Mini passes, does DSpark replay on real requests and improve decode speed on that same build?
 
 Run only the authorised session. This file grants no permission to start a VM or spend money. Keep Ergo, Tiny Ergo, Inkling 2 Small, DFlash2, multi-GPU work and long-context experiments out of scope. Keep serving defaults unchanged. Never execute generated tool calls.

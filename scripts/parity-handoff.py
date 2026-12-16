@@ -32,6 +32,7 @@ SCRIPTS = (
     "review-compile.py",
     "parity-interpret.py",
     "dspark-compile.py",
+    "dspark_triton.py",
     "dspark_interpret.py",
     "dspark-rehearse.py",
     # The bundled CPU tests import these experiments. No extra jobs enter plan().
@@ -52,12 +53,37 @@ SCRIPTS = (
     "dspark_pair.py",
     "dspark_simulation.py",
     "dspark_summary.py",
+    "dspark_candidates.py",
+    "dspark_cache_cpu.py",
+    "dspark_policy.py",
     "dspark_workloads.py",
+    "intuit_study.py",
+    "mini_screen.py",
+    "mini_kv_layout.py",
+    "mini_kv_plan.py",
+    "mini_kv_probe.py",
+    "mini_kv_stage.py",
+    "intuit_cpu.py",
     "fusion_dry.py",
     "fusion_bench.py",
     "fusion-hardware.sh",
     "prefill_bench.py",
     "prefill_stage.py",
+    "verifier_select.py",
+    "verifier_stage.py",
+    "verifier_study.py",
+    "verifier_round.py",
+    "verifier_rehearse.py",
+    "verifier_launcher.py",
+    "verifier_harness.py",
+    "verifier_history.py",
+    "verifier_compile.py",
+    "verifier_interpret.py",
+    "prefill_compile.py",
+    "prefill_interpret.py",
+    "fusion_compile.py",
+    "fusion_interpret.py",
+    "fusion_reference.py",
     "prefill-hardware.sh",
     "mini-contract-check.py",
     "mi210/control.py",
@@ -87,7 +113,13 @@ SCRIPTS = (
 
 
 def inventory(root):
+    if (root / "cdna2/mini_width.py").is_file():
+        for name in ("conv_tail_stage", "conv_tail_study", "mini_extensions", "mini_width_study", "rotation_cpu"):
+            yield root / f"scripts/{name}.py"
+    if (root / "INTUIT-DSPARK.md").is_file():
+        yield root / "INTUIT-DSPARK.md"
     for name in (
+        "MINI-VERIFIER.md",
         ".gitattributes",
         "MANIFEST.in",
         "pyproject.toml",
@@ -114,7 +146,7 @@ def inventory(root):
             if name == "configs" and not path.name.endswith(".example.json"):
                 continue
             if name == "tests" and (
-                path.name.startswith(("test_dflash", "test_tiny_ergo"))
+                path.name.startswith(("test_dflash", "test_tiny_ergo", "test_ml4"))
                 or path.name in ("test_reference.py", "test_expert_paths.py")
                 or "small_model" in path.parts
             ):

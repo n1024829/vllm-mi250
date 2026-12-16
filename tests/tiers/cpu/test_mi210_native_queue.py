@@ -25,6 +25,36 @@ def fixed():
             for name in device.PREREQUISITES}
 
 
+def test_zero_job_is_serial_and_independent_of_native_gates():
+    gates = fixed()
+    for job in gates.values():
+        job["needs"] = []
+    gates["reasoning"].update(profile="mini-parity", seconds=1200, argv=[
+        "bash", "scripts/rocm-python.sh", "--mini-response-policy", "reserve64",
+        "tests/inkling_helpers/mini_probe.py", "--thinking-budgets"])
+    for fast in (False, True):
+        jobs = native.profile(gates, graph_only=True, fast_screen=fast, validate_best=fast)
+        before = deepcopy(jobs)
+        paired = native.with_zero(jobs)
+        assert list(paired).index(native.ZERO) == list(jobs).index("reasoning") + 1
+        zero = paired.pop(native.ZERO)
+        assert list(paired.values()) == list(before.values()) == list(jobs.values())
+        assert not any(native.ZERO in j["needs"] for j in paired.values())
+        assert zero == dict(name=native.ZERO, needs=["reasoning"], profile="mini-parity", seconds=1200,
+                            argv=["bash", "scripts/rocm-python.sh", "--mini-response-policy", "reserve64-zero",
+                                  "tests/inkling_helpers/mini_probe.py", "--thinking-budgets"])
+        with pytest.raises(ValueError):
+            native.with_zero(native.with_zero(jobs))
+    gates["reasoning"]["argv"].append("--decode-graph")
+    paired = native.with_zero(gates)
+    assert paired[native.ZERO]["argv"] == [*zero["argv"], "--decode-graph"]
+    with pytest.raises(ValueError):
+        native.with_zero(dict(gates, reasoning=dict(gates["reasoning"], argv=[*gates["reasoning"]["argv"], "--scores"])))
+    gates["reasoning"]["argv"][3] = "reserve64-zero"
+    with pytest.raises(ValueError):
+        native.with_zero(gates)
+
+
 def test_native_queue_preserves_fixed_jobs_and_chains_every_native_job():
     original = fixed()
     before = deepcopy(original)
@@ -134,18 +164,21 @@ def test_selection_binds_private_inputs_and_rejects_job_drift(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("action", ["watch", "queue"])
-@pytest.mark.parametrize("graph_only", [False, True])
-def test_services_refuse_a_different_reviewed_native_plan(tmp_path, monkeypatch, action, graph_only):
+@pytest.mark.parametrize("graph_only,intuit", [(False, False), (True, False), (True, True)])
+def test_services_refuse_a_different_reviewed_native_plan(tmp_path, monkeypatch, action, graph_only, intuit):
     # Mock the protection record and stop before any service can be installed.
-    reviewed = dict(native_plan="full" if graph_only else "graph-only", reasoning={}, reasoning_plan="proof")
+    reviewed = dict(native_plan="full" if graph_only and not intuit else "graph-only", reasoning={}, reasoning_plan="proof")
     r = NS(c=NS(protect=lambda run: reviewed))
     monkeypatch.setitem(sys.modules, "reasoning", r)
-    monkeypatch.setattr(sys, "argv", ["native.py", action, str(tmp_path)] + (["--graph-only"] if graph_only else []))
-    actual = dict(native_plan="graph-only" if graph_only else "full", fixed={}, reasoning_plan="proof")
+    flags = (["--graph-only"] if graph_only else []) + (["--intuit"] if intuit else [])
+    monkeypatch.setattr(sys, "argv", ["native.py", action, str(tmp_path), *flags])
+    actual = dict(native_plan="intuit" if intuit else "graph-only" if graph_only else "full",
+                  fixed={}, reasoning_plan="proof")
     with patch.object(native, "selection", return_value=actual) as select, patch.object(native, "install") as install:
         with pytest.raises(ValueError, match="Native plan drift"):
             native.main()
-        select.assert_called_once_with(r, tmp_path.resolve() / "inputs.private.json", graph_only=graph_only)
+        select.assert_called_once_with(r, tmp_path.resolve() / "inputs.private.json",
+                                       graph_only=graph_only, intuit=intuit)
         install.assert_not_called()
 
 

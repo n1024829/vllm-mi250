@@ -8,7 +8,8 @@ import torch.nn.functional as F
 from safetensors import safe_open
 
 from . import dspark, hf_reference
-from .dflash_cpu import CPUProjection, accepted_prefix
+from .dflash_cpu import CPUProjection
+from .draft_cpu import accepted_prefix
 from .io import save
 from .models import MINI, models, checkpoint_check
 from .numerics import visits
@@ -128,19 +129,27 @@ def reference(c, w, embed, head, taps, anchor):
     return draft, stages
 
 
-def decode(target_fn, propose, prompt, steps, eos=None):
+def decode(target_fn, propose, prompt, steps, eos=None, *, draft_width=7, verify_width=None):
+    """Verify a prefix of each draft. Widths count proposals, excluding the anchor."""
+    if verify_width is None:
+        verify_width = draft_width
+    if type(draft_width) is not int or type(verify_width) is not int or not 1 <= verify_width <= draft_width:
+        raise ValueError("Invalid draft or verification width")
     context = list(prompt)
     taps, greedy = target_fn(context)
     anchor, records = greedy[-1], []
     for _ in range(steps):
         if anchor == eos:
             break
-        draft, comparison = propose(taps, anchor)
+        produced, comparison = propose(taps, anchor)
+        if len(produced) != draft_width:
+            raise ValueError("Unexpected number of draft proposals")
+        draft = produced if verify_width == draft_width else produced[:verify_width]
         batch = context + [anchor] + draft
         states, scores = target_fn(batch)
         start = len(context)
         expected = scores[start:]
-        n = accepted_prefix(draft, expected[:-1])
+        n = accepted_prefix(draft, expected[:-1], width=verify_width)
         terminal = eos in draft[:n]
         if terminal:
             n = draft.index(eos) + 1
@@ -149,6 +158,7 @@ def decode(target_fn, propose, prompt, steps, eos=None):
                 prefix=start,
                 anchor=anchor,
                 draft=draft,
+                **({"generated_draft": produced} if verify_width != draft_width else {}),
                 accepted=n,
                 bonus=n == len(draft) and not terminal,
                 next_anchor=None if terminal else expected[n],
@@ -181,20 +191,36 @@ def decode(target_fn, propose, prompt, steps, eos=None):
         first_divergence=mismatch,
         parity=mismatch is None,
         accepted=sum(t["accepted"] for t in records),
-        proposed=7 * len(records),
+        proposed=sum(len(t["draft"]) for t in records),
         finish="eos" if anchor == eos else "step_limit",
     )
 
 
+def load_draft(mtp, site, embed, head):
+    """Load previously verified weights and independently check the Markov projection."""
+    from .dspark_emulate import CpuDraft
+
+    with safe_open(str(mtp / dspark.WEIGHT), framework="pt", device="cpu") as weights:
+        w = {k: weights.get_tensor(k) for k in weights.keys()}
+    if not all(t.isfinite().all() for t in w.values()):
+        raise ValueError("Non-finite MTP weights")
+    candidate = CpuDraft(site, dspark.profile(), w, embed, head)
+    proj, bias = (w["markov_head.hidden_out." + key].double() for key in ("weight", "bias"))
+    for key, matrix in (("fold_weight", proj), ("fold_bias", bias)):
+        w[key] = torch.cat([(rows.double() @ matrix).bfloat16() for rows in head.split(8192)])
+        if not torch.equal(w[key], getattr(candidate.draft.model.markov_head, key)):
+            raise ValueError(f"Incorrect Markov {key}")
+    return candidate, w
+
+
 @torch.inference_mode()
-def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None):
+def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None, variant="original"):
     import transformers
     from tokenizers import Tokenizer
-    from .dspark_emulate import CpuDraft
 
     if output.exists() or not 1 <= steps <= 12:
         raise ValueError("Choose a fresh directory and 1-12 steps")
-    lock = dspark.verify_draft(mtp)
+    lock = dspark.verify_draft(mtp, variant)
     if errors := checkpoint_check(checkpoint, hash_weights=True):
         raise ValueError(f"Mini verification failed: {errors}")
     hf_reference.check_rounding(torch, "cpu")
@@ -209,18 +235,9 @@ def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None
     with safe_open(str(checkpoint / name), framework="pt", device="cpu") as weights:
         target, _, source = hf_reference.load(torch, checkpoint, weights, "cpu", cpu_projection=CPUProjection())
         head = weights.get_tensor("model.llm.unembed.weight")
-    with safe_open(str(mtp / dspark.WEIGHT), framework="pt", device="cpu") as weights:
-        w = {k: weights.get_tensor(k) for k in weights.keys()}
-    if not all(t.isfinite().all() for t in w.values()):
-        raise ValueError("Non-finite MTP weights")
     c = dspark.profile()
     embed = target.model.language_model.embed_tokens
-    candidate = CpuDraft(site, c, w, embed, head)
-    # Derive the folded linear map independently of the candidate's tiled fold.
-    proj, bias = (w["markov_head.hidden_out." + key].double() for key in ("weight", "bias"))
-    for key, matrix in (("fold_weight", proj), ("fold_bias", bias)):
-        w[key] = torch.cat([(rows.double() @ matrix).bfloat16() for rows in head.split(8192)])
-        assert torch.equal(w[key], getattr(candidate.draft.model.markov_head, key))
+    candidate, w = load_draft(mtp, site, embed, head)
 
     def propose(taps, anchor):
         ids, trace = candidate(taps, anchor)
@@ -233,11 +250,12 @@ def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None
     for key, info in cases.items():
         ids = info["input_ids"]
         print(key, len(ids), flush=True)
-        if manifest and len(ids) + 1 + 8 * steps > 128:
+        if manifest and len(ids) + 1 + c["block_size"] * steps > 128:
             save(output / f"{key}.json", dict(**info, status="too_long", diagnostic=True))
             continue
         try:
-            result = decode(lambda ids: features(target, ids), propose, ids, steps, info.get("eos"))
+            result = decode(lambda ids: features(target, ids), propose, ids, steps, info.get("eos"),
+                            draft_width=c["block_size"] - 1)
         except Exception as exc:
             if not manifest:
                 raise
@@ -246,7 +264,7 @@ def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None
             continue
         replay = (
             f'python -m cdna2.dspark_cpu --checkpoint "{checkpoint}" --mtp "{mtp}" --site "{site}" '
-            f'--case {key} --steps {steps} --output "{output}-{key}-replay"'
+            f'--case {key} --steps {steps} --variant {variant} --output "{output}-{key}-replay"'
         )
         if manifest:
             replay += f' --manifest "{manifest}"'
@@ -277,6 +295,7 @@ if __name__ == "__main__":
     for key in ("checkpoint", "mtp", "site", "output"):
         p.add_argument("--" + key, type=Path, required=True)
     p.add_argument("--steps", type=int, default=2)
+    p.add_argument("--variant", choices=dspark.VARIANTS, default="original")
     p.add_argument("--case")
     p.add_argument("--manifest", type=Path)
     p.add_argument("--upstream", type=Path)

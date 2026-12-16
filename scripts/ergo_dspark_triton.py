@@ -4,26 +4,21 @@ import argparse
 import ast
 import os
 from pathlib import Path
-import re
 
 import numpy as np
 import triton
 import triton.language as tl
-from triton.backends.compiler import GPUTarget
-from triton.compiler import ASTSource
 
 from cdna2.compat import check_release
 from cdna2.cpu_drafts import spec
 from cdna2.io import save, sha
-from dspark_interpret import Buffer
+from dspark_interpret import Buffer, mixed_pages
+from dspark_triton import PREPARE, PREPARE_ARGS, compile_kernel, prepare_constants, save_object
 
 
 CONFIG = spec("ergo")["config"]
-PREPARE = "_prepare_dflash_inputs_kernel"
 FIRST = "_argmax_partial"
 FINAL = "_argmax_finish"
-LAUNCH = dict(SAMPLE_FROM_ANCHOR=True, PAD_SLOT_ID=-1, CP_SIZE=1, CP_INTERLEAVE=1,
-              BLOCK_SIZE=128, NUM_PAD_PROGRAMS=32)
 WIDTH = CONFIG["vocab_size"]
 SPLITS = WIDTH // 4096
 
@@ -46,69 +41,33 @@ def compile_all(ns, directory):
     i, j, f = "*i32", "*i64", "*fp32"
     rows = []
     for name, pointers, constants, warps in (
-        (PREPARE, [i, j, "*i1", i, i, j, j, j, j, j, j, f, j, j, i, i, i, i, i, i, f, j, i]
-         + ["i32"] * 11, LAUNCH, 4),
+        (PREPARE, PREPARE_ARGS, prepare_constants(sample_from_anchor=True), 4),
         (FIRST, ["*bf16", f, i], dict(N=WIDTH, SX=WIDTH, SPLITS=SPLITS, BLOCK=4096), 4),
         (FINAL, [f, i, j], dict(SPLITS=SPLITS, BLOCK=SPLITS), 1),
     ):
-        fn = ns[name]
-        sig = dict(zip((key for key in fn.arg_names if key not in constants), pointers, strict=True))
-        obj = triton.compile(ASTSource(fn, signature=sig, constexprs=constants),
-                             target=GPUTarget("hip", "gfx90a", 64), options=dict(num_warps=warps))
-        blob, asm = obj.asm["hsaco"], obj.asm["amdgcn"]
-        if not blob.startswith(b"\x7fELF") or "gfx90a" not in asm:
-            raise ValueError("Expected an AMD gfx90a ELF code object")
+        sig, blob, asm = compile_kernel(ns[name], pointers, constants, dict(num_warps=warps))
         path = directory / (name + ".hsaco")
-        path.write_bytes(blob)
-        stats = {field: int(re.search(r"\." + field + r":\s+(\d+)", asm)[1]) for field in
-                 ("vgpr_count", "sgpr_count", "sgpr_spill_count", "vgpr_spill_count")}
+        digest, stats = save_object(path, blob, asm)
         rows.append(dict(name=name, warps=warps, constants=constants, signature=sig,
-                         sha256=sha(path), **stats))
+                         sha256=digest, **stats))
     return dict(target="gfx90a", objects=rows)
 
 
 def interpret(ns):
-    # An anchor plus the preceding eight proposals produces nine target rows.
-    # Vary the rejected suffix from 0 to 8, reverse request states and poison padding.
-    def i32(*values):
-        return np.array(values, dtype=np.int32)
-
-    arrays = [np.full(32, 99, dtype=d) for d in
-              ["int32", "int64", "bool", "int32", "int32"] + ["int64"]*6 + ["float32", "int64"]]
     mask = CONFIG["dflash_config"]["mask_token_id"]
     cases = 0
     for page in (16, 64):
         span = 32768 // page + 3
         pages = np.random.default_rng(205).permutation(np.arange(1, 2*span+1, dtype="int32"))
-        starts = (32764, page-3)
-        positions = np.r_[32764:32773, page-3:page+6].astype("int64")
-        for rejected in range(9):
-            inputs = [positions, i32(0, 9, 18), i32(1, 0), i32(71, 23), i32(32, 48),
-                      i32(9-rejected, 1+rejected), i32(rejected, 8-rejected),
-                      np.zeros(2, "float32"), np.zeros(2, "int64"), pages]
-            ns[PREPARE][(34, 1)](*map(Buffer, arrays + inputs), span, mask, page, page,
-                                8, 8, 3, 24, CONFIG["max_position_embeddings"], 0, 2, **LAUNCH)
-            eq = np.testing.assert_array_equal
-            eq(arrays[0][:24], [23] + [mask]*7 + [71] + [mask]*7 + [0]*8)
-            eq(arrays[2][:24], [False]*16 + [True]*8)
-            eq(arrays[3][:4], [0, 8, 16, 16])
-            eq(arrays[8][:24], list(range(16)) + [0]*8)
-            eq(arrays[10][:24], [1]*8 + [0]*8 + [-1]*8)
-            eq(arrays[5][16:24], [-1]*8)
-            for r, n in enumerate((9-rejected, 1+rejected)):
-                start = starts[r]
-                end = start+n
-                a, b = slice(8*r, 8*r+8), slice(9*r, 9*r+9)
-
-                def slot(pos):
-                    return int(pages[r*span + pos//page]) * page + pos % page
-
-                eq(arrays[1][a], np.arange(end, end+8))
-                eq(arrays[4][r], end+8)
-                eq(arrays[5][a], [slot(p) for p in range(end, end+8)])
-                eq(arrays[6][b], list(range(start, end)) + [0]*(9-n))
-                eq(arrays[7][b], [slot(p) for p in range(start, end)] + [-1]*(9-n))
-                eq(arrays[9][a], np.arange(end+1, end+9))
+        for arrays, ends in mixed_pages(
+            ns[PREPARE], sample_from_anchor=True, steps=8, starts=(32764, page-3), page=page,
+            table=pages, anchors=(71, 23), prefill=(32, 48), mask=mask, max_len=CONFIG["max_position_embeddings"],
+        ):
+            # Ergo samples all eight queries, each predicting the next position.
+            np.testing.assert_array_equal(arrays[8][:24], list(range(16)) + [0]*8)
+            np.testing.assert_array_equal(arrays[10][:24], [1]*8 + [0]*8 + [-1]*8)
+            for req, end in enumerate(ends):
+                np.testing.assert_array_equal(arrays[9][req*8:req*8+8], np.arange(end+1, end+9))
             cases += 1
 
     # FP32 interpreter inputs with BF16-exact values. Maxima include split ties and NaNs.

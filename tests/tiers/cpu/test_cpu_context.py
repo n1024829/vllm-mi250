@@ -64,6 +64,43 @@ def test_profile_and_limits(manifest, monkeypatch):
             ctx.plan(fixture(), bad, "a"*64, "b"*64)
 
 
+@pytest.mark.parametrize("profiles", [("bf16-32", "bf16-32"), ("bf16-32", "int8-64"),
+                                      ("bf16-64", "bf16-32"), ("bf16-64", "bf16-64")])
+def test_per_site_cache_layout(profiles, evidence):
+    pair = ctx.plan(fixture(), 2048, "a"*64, "b"*64, profiles=profiles)
+    evidence["manifest_sha256"] = digest(pair)
+    for site, profile, cap in zip(ctx.SITES, profiles, evidence["captures"], strict=True):
+        arm = pair["sites"][site]
+        align = int(profile.split("-")[1])
+        cap["effective"] = arm["effective"].copy()
+        cap["cache"].update(cache_hit_alignment_tokens=align, block_size=32,
+                            effective_attention_block_size=align, int8_full_attention=profile == "int8-64")
+        expected = [0, 262144, 262144, 262624 if align == 32 else 262592, 0, 262144, 0]
+        assert [t["expected_hits"] for t in arm["turns"]] == expected
+        cap["turns"][3]["cached_tokens"] = expected[3]
+    assert ctx.compare(pair, evidence)["status"] == "scores_equal"
+    for cap in evidence["captures"]:
+        for key, value in (("cache_hit_alignment_tokens", 128), ("block_size", 64),
+                           ("effective_attention_block_size", 96-cap["effective"]["alignment"]),
+                           ("int8_full_attention", not cap["cache"]["int8_full_attention"])):
+            original = cap["cache"][key]
+            cap["cache"][key] = value
+            with pytest.raises(ValueError):
+                ctx.compare(pair, evidence)
+            cap["cache"][key] = original
+        cap["turns"][3]["cached_tokens"] = 262656
+        with pytest.raises(ValueError, match="hit count"):
+            ctx.compare(pair, evidence)
+        cap["turns"][3]["cached_tokens"] = 262656-cap["effective"]["alignment"]
+
+
+@pytest.mark.parametrize("bad", [("int8-64", "bf16-32"), ("bf16-64", "int8-64"),
+                                 ("bf16-32", "unknown"), ("bf16-32",)])
+def test_invalid_profile_pair(bad):
+    with pytest.raises(ValueError):
+        ctx.plan(fixture(), 2048, "a"*64, "b"*64, profiles=bad)
+
+
 @pytest.mark.parametrize("fault", ["duplicate", "length", "overlap", "vocab", "build", "eos", "targets"])
 def test_preflight(fault):
     data = fixture()

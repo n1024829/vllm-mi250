@@ -56,8 +56,8 @@ class Stub:
         self.callbacks.append("generate")
 
     def _prepare_graph_replay(self, batch):
-        if batch.num_tokens > batch.num_reqs * 8:
-            self._precompute_context_kv(batch.num_reqs * 8, batch.num_tokens)
+        if batch.num_tokens > batch.num_reqs * self.num_query_per_req:
+            self._precompute_context_kv(batch.num_reqs * self.num_query_per_req, batch.num_tokens)
 
     def run_fullgraph(self, desc):
         self.callbacks.append("replay")

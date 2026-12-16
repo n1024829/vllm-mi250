@@ -282,12 +282,49 @@ def verify_budgets(directory, data):
                  and row["raw_calls"] == row["parsed_calls"] == 0, "invalid budget completion")
 
 
-def probe(out, arms, scores, cutoffs=False, budgets=False):
+def graph_replays(directory, offset):
+    """Only count live ordinary FULL replays after launch and before server shutdown."""
+    end = (directory / "logs/server.log").stat().st_size
+    save(directory / "private/replay-window.json", [offset, end])
+    return checked_counts(directory)
+
+
+def checked_counts(directory):
+    start, end = read(directory / "private/replay-window.json")
+    log = (directory / "logs/server.log").read_bytes()
+    need(type(start) is type(end) is int and 0 <= start < end <= len(log), "invalid graph log window")
+    counts = serve.graph_counts(log[start:end].decode(errors="replace"))
+    need(counts.get("1", 0) >= 2, "missing ordinary graph replay")
+    return counts
+
+
+def check_mode(data, mode, directory=None):
+    need(mode in ("eager", "decode-graph") and data.get("mode", "eager") == mode
+         and data.get("prefix_cache", False) is False, "wrong reasoning profile")
+    if mode == "eager":
+        need(not data.get("full_graph_counts") and data.get("graph_replay_verified", False) is False,
+             "unexpected graph evidence")
+    if mode == "decode-graph":
+        counts = data.get("full_graph_counts", {})
+        need(data.get("prefix_cache") is False and data.get("graph_replay_verified") is True
+             and isinstance(counts, dict) and type(counts.get("1")) is int and counts["1"] >= 2,
+             "missing ordinary graph replay")
+        if directory is not None:
+            dispatch = read(directory / "dispatch.json")
+            need(dispatch["mode_requested"] == mode and dispatch["graph_replay_verified"] is True
+                 and dispatch["full_graph_counts"] == counts == checked_counts(directory),
+                 "changed graph replay evidence")
+
+
+def probe(out, arms, scores, cutoffs=False, budgets=False, *, decode_graph=False):
     from inkling_helpers.inkling_api_preflight import _tokenizer
+    need(not decode_graph or (budgets and not arms and not scores and not cutoffs), "wrong graph probe")
     bodies = fixtures()
     trial = dict(runtime="plugin", checkpoint="/model", shape=model_shape(models()[MINI]),
-                 tp=1, prefix_cache=False, api_validation=True, mode="eager")
+                 tp=1, prefix_cache=False, api_validation=True, mode="decode-graph" if decode_graph else "eager")
     results = dict(diagnostic=True, checks=[], scores=[])
+    if decode_graph:
+        results.update(mode=trial["mode"], prefix_cache=False)
     path = out / "receipt.json"
     tokens = {}
     tokenizer = _tokenizer("/model")
@@ -297,6 +334,8 @@ def probe(out, arms, scores, cutoffs=False, budgets=False):
              info["parallel_config"]["world_size"] == 1 and not info["cache_config"]["enable_prefix_caching"],
              "ordinary worker")
         save(out / "private/server-info.json", info)
+        if decode_graph:
+            offset = (out / "logs/server.log").stat().st_size
 
         def send(key, arm):
             body = bodies[key] if arm == "original" else candidate(bodies[key], arm)
@@ -366,6 +405,12 @@ def probe(out, arms, scores, cutoffs=False, budgets=False):
                 save(path, results)
             if scores:
                 replay_scores()
+        if decode_graph:
+            counts = graph_replays(out, offset)
+            for record in (dispatch, results):
+                record.update(full_graph_counts=counts, graph_replay_verified=True)
+            save(out / "dispatch.json", dispatch)
+            save(path, results)
     # Returning zero indicates measurement completed. Supervisor judges eligibility.
     return results
 
@@ -376,7 +421,8 @@ if __name__ == "__main__":
     parser.add_argument("--scores", action="store_true")
     parser.add_argument("--cutoffs", action="store_true")
     parser.add_argument("--thinking-budgets", action="store_true")
+    parser.add_argument("--decode-graph", action="store_true")
     args = parser.parse_args()
     target = Path("/results") / DIRECTORY
     target.mkdir()
-    probe(target, args.arm, args.scores, args.cutoffs, args.thinking_budgets)
+    probe(target, args.arm, args.scores, args.cutoffs, args.thinking_budgets, decode_graph=args.decode_graph)

@@ -357,7 +357,7 @@ Capture the exact image digest, source SHA, dirty diff, package versions, driver
 | Inkling 2 Mini | Q0–Q5 on the official mixed NVFP4/MXFP8 checkpoint. Test transitions between expert formats and repeated loop passes | End-to-end quality, isolation, latency, tokens/s and memory |
 | Inkling 2 Small | Q0–Q2 for native Small. Test its 40 NVFP4 and 8 MXFP8 expert layers using the published layouts. Include routed gate/up and down projections and combine | Error and latency per operation, routed rows/s and memory per shape |
 | Amazon Ergo | Q0–Q2 for MXFP4. Model 256 routed experts, 8 selected per token and one shared expert. Check routing weights, output RMS normalisation and merge order against the pinned implementation | Report per-stage and combined layer results only for the stages actually exercised |
-| Mistral Large 4 | Metadata watchlist outside the default queue | No performance verdict |
+| [Mistral Large 4](MISTRAL-LARGE-4.md) | Separate, opt-in ModelOpt NVFP4 component test. Compare sampled rows, full synthetic W13 and W2 banks and one 16-way slice against pinned emulation | BF16 mismatches, per-projection and combined routed-branch latency, peak memory. No serving verdict |
 
 Read pinned configs, tensor indexes and safetensors headers to construct each fixture. Keep only the required rows, blocks, scale tensors and matching expert IDs. Where authorised, fetch bounded byte ranges, verify range support before accepting the body and abort if a server sends a whole shard unexpectedly. Record source revision, offsets, shapes, byte counts and hashes. Enforce the cumulative transfer budget. Use separate fixture kinds for real weights and synthetic inputs. For synthetic routing preserve the full router dimension and distinguish sampled active experts from a complete layer. Never infer full-model accuracy, throughput or memory residency from a layer test.
 
@@ -401,7 +401,7 @@ Apply the full request matrix to Mini. Run the kernel rows for both expert forma
 | Primary | 1,024 input, 128 generated, concurrency 1, TP1 | Warm to stable replay, minimum 3 warm-ups and 5 timed runs per configuration |
 | Curve | Same lengths at concurrency 2, 4 and 16 within capacity | Screen with 3 trials per point, confirm interesting points with 5 or more |
 | Context | 128, 1,024 and 3,840 input, 128 generated, concurrency 1 and 4 | Fit within effective 4,096 context including special tokens. Count after templating |
-| [Mini KV precision](#mini-kv-precision) | BF16 diagnostics and planned INT8 storage at 4K, then cached conversations at 256K and 1M | Require 256K for production. Check MI210 memory separately for each 1M run |
+| [Mini KV precision](#mini-kv-precision) | BF16 and isolated INT8 storage at 4K, then cached conversations at 256K | Require 256K for production. Defer 1M pending a separate memory check |
 | Kernels | Actual layer dimensions and shard sizes, token rows 1, 2, 4, 8, 16, 32, 128, 512 | Warm JIT separately, synchronise device events and repeat until stable |
 | Confirmation | Matched baseline and best candidate, separate held-out prompts, same GPU | Aim for 10 or more paired trials across at least two fresh starts, interleaved AB/BA blocks |
 
@@ -422,7 +422,7 @@ This experimental profile uses TP1, BF16 KV, one sequence, chunked prefill, a 16
 
 ### Mini KV precision
 
-**Ordinary Inkling 2 Mini, TP1, one conversation at a time.** Keep the existing 4K tests and their thresholds. A production profile must handle at least 262,144 tokens of history plus the new turn. Use short and isolated tests for iteration, then confirm meaningful changes at 256K. Defer further 1M runs until prefill or cache optimisations warrant a new limit check. Report 1M support separately. The [BF16 checks](prompts/mi210-diagnostics.md#inkling-follow-ups) use a separate context limit and measure prefix reuse at the actual branch point. INT8 remains planned.
+**Ordinary Inkling 2 Mini, TP1, one conversation at a time.** Keep the existing 4K tests and their thresholds. A production profile must handle at least 262,144 tokens of history plus the new turn. Use short and isolated tests for iteration, then confirm meaningful changes at 256K. Defer further 1M runs until prefill or cache optimisations warrant a new limit check. Report 1M support separately. The [BF16 checks](prompts/mi210-diagnostics.md#inkling-follow-ups) use a separate context limit and measure prefix reuse at the actual branch point. The [isolated INT8 build](MINI-KV.md) has CPU component evidence and awaits the [MI210 checks](TASKS.md#fused-int8-kv-cache).
 
 Start with the [scheduler budget scan](prompts/mi210-diagnostics.md#prefill-budget-scan) on 1K and 8K prompts. Compare 512, 1,024, 2,048, 4,096 and 8,192 at fixed context capacity. Treat 2,048 as a candidate pending the results. For 256K use one sequence and explicitly pass a tested `--max-num-batched-tokens` greater than 512. This changes prefill scheduling only. The new user turn remains 512 tokens.
 

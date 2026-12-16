@@ -8,6 +8,7 @@ from safetensors import safe_open
 
 from . import hf_reference, reference
 from .dflash import MASK, TOKENS, VISITS, VOCAB, cap_edges, verify_draft
+from .draft_cpu import accepted_prefix as _accepted_prefix
 from .io import save
 from .models import MINI, checkpoint_check, models
 from .numerics import visits
@@ -155,9 +156,7 @@ def propose(w, target, features, anchor, *, normalise=True):
 
 
 def accepted_prefix(proposed, expected):
-    if len(proposed) != TOKENS or len(expected) != TOKENS:
-        raise ValueError("Expected a full seven-token window")
-    return next((i for i, (a, b) in enumerate(zip(proposed, expected)) if a != b), TOKENS)
+    return _accepted_prefix(proposed, expected, width=TOKENS)
 
 
 def decode(target, weights, ids, steps):

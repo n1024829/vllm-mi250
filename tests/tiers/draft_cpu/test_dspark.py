@@ -4,26 +4,53 @@ import pytest
 import torch
 from torch import nn
 
-from cdna2 import dspark, dspark_cpu as cpu, dspark_emulate as em
+from cdna2 import dflash_cpu, dspark, dspark_cpu as cpu, dspark_emulate as em
 from cdna2.numerics import visits
 from cdna2.models import MINI, models
 
 
-@pytest.mark.parametrize("accepted", range(8))
-def test_all_rejection_lengths(accepted):
+@pytest.mark.parametrize("produced,verified,accepted", [
+    (d, v, a) for d, v in [(7, 7), (7, 4), (4, 4), (8, 8)] for a in range(v + 1)
+])
+def test_all_rejection_lengths(produced, verified, accepted):
     def target(ids):
         return torch.tensor(ids)[:, None], list(range(1, len(ids) + 1))
 
     def propose(taps, anchor):
         assert taps[:, 0].tolist() == list(range(anchor))
-        result = list(range(anchor + 1, anchor + 8))
-        result[accepted:] = [999] * (7 - accepted)
-        return result, {}
+        draft = list(range(anchor + 1, anchor + accepted + 1)) + [999] * (verified - accepted)
+        return draft + [888] * (produced - verified), {}
 
-    report = cpu.decode(target, propose, [0], 2)
-    assert report["accepted"] == 2 * accepted and report["parity"]
-    assert report["generated"] == list(range(1, 4 + 2 * accepted))
-    assert [s["bonus"] for s in report["steps"]] == [accepted == 7] * 2
+    for eos in (None, *range(1, verified + 3)):
+        report = cpu.decode(target, propose, [0], 2, eos, draft_width=produced, verify_width=verified)
+        last = 3 + 2 * accepted
+        assert report["generated"] == list(range(1, min(eos or last, last) + 1))
+        assert report["parity"] and report["proposed"] == verified * len(report["steps"])
+        assert report["finish"] == ("eos" if eos and eos <= last else "step_limit")
+        if eos is None:
+            assert report["accepted"] == 2 * accepted
+            assert [s["bonus"] for s in report["steps"]] == [accepted == verified] * 2
+        for step in report["steps"]:
+            assert len(step["draft"]) == verified
+            if produced != verified:
+                assert step["generated_draft"] == step["draft"] + [888] * (produced - verified)
+            else:
+                assert "generated_draft" not in step
+
+
+def test_replay_rejects_wrong_lengths():
+    def target(ids):
+        return torch.tensor(ids), [1] * len(ids)
+
+    with pytest.raises(ValueError, match="verification width"):
+        cpu.decode(target, None, [0], 1, draft_width=4, verify_width=7)
+    with pytest.raises(ValueError, match="number of draft proposals"):
+        cpu.decode(target, lambda *_: ([1] * 4, {}), [0], 1, draft_width=7, verify_width=4)
+    for lengths in ((4, 3), (5, 4)):
+        with pytest.raises(ValueError):
+            cpu.accepted_prefix([1] * lengths[0], [1] * lengths[1], width=4)
+    with pytest.raises(ValueError):
+        dflash_cpu.accepted_prefix([1] * 8, [1] * 8)
 
 
 def test_first_divergence():

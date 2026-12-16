@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 import urllib.request
 
+from . import ergo_dspark
 from .dspark import SMALL, WEIGHT, check_header, profile, shapes
 from .io import read, sha
 from .models import DATA, git_blob_id
@@ -39,6 +40,8 @@ def verify(name, root):
         check(root / key, meta)
     if name == "small":
         check_header(root / WEIGHT, shapes(profile(SMALL)))
+    else:
+        check_header(root / "model.safetensors", ergo_dspark.shapes(pin["config"]))
     return {k: pin[k] for k in ("id", "revision", "files")}
 
 

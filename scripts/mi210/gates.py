@@ -51,11 +51,34 @@ CASES = {
 }
 
 
-def collected(path, name):
+MODEL_FILE = "tests/tiers/model/test_serving.py"
+APPLICATION_NODES = (
+    "TestMini::test_lower_effort_application",
+    "TestMini::test_application_prompts",
+    "TestMiniPrefixCache::test_lower_effort_application",
+)
+PARITY_NODES = (
+    "TestMini::test_cache_replay_suffix_and_reset",
+    "TestMiniPrefixCache::test_cache_replay_suffix_and_reset",
+    "TestMini::test_chat_tool_and_json",
+    *(f"TestMini::test_tool_choice[{choice}]" for choice in ("required", "named", "auto", "none")),
+    "TestMini::test_decode_matches_teacher_prefill_and_stream",
+    "TestMini::test_batch_isolation",
+    "TestMini::test_chunked_prefill_single_vs_batch",
+    "TestMini::test_checkpoint_tokenizer_payload_framing",
+)
+
+
+def collected(path, name, *, short_eager=False):
     # Match pytest's JUnit classname convention. Preserve punctuation in parameter IDs.
     cases = []
     files = set()
-    for item in read(path):
+    selected = read(path)
+    if short_eager:
+        need(name in ("model-eager", "model-decode-graph"), "unexpected short suite")
+        nodes = PARITY_NODES if name == "model-eager" else PARITY_NODES + APPLICATION_NODES
+        need(sorted(selected) == sorted(f"{MODEL_FILE}::{node}" for node in nodes), "wrong parity cases")
+    for item in selected:
         head, sep, params = item.partition("[")
         source, *classes, case = head.split("::")
         files.add(source)
@@ -66,7 +89,7 @@ def collected(path, name):
         "runtime_cpu": 226,
         "gpu": 17,
         "architecture": 367,
-        "model-eager": 14,
+        "model-eager": len(PARITY_NODES) if short_eager else 14,
         "model-decode-graph": 14,
         "witness": 10,
     }
@@ -74,7 +97,7 @@ def collected(path, name):
     return sorted(cases)
 
 
-def junit(path, name):
+def junit(path, name, *, short_eager=False):
     root = ET.parse(path)
     cases = root.findall(".//testcase")
     result = sorted([r.get("classname"), r.get("name")] for r in cases)
@@ -87,7 +110,7 @@ def junit(path, name):
     )
     need(all(r.find(k) is None for r in cases for k in ("failure", "skipped", "error")), "non-passing case")
     need(
-        result == collected(path.with_suffix(".collection.json"), name),
+        result == collected(path.with_suffix(".collection.json"), name, short_eager=short_eager),
         "incomplete or different collection",
     )
     if name == "witness":
@@ -234,7 +257,8 @@ def validate_choice(p, choice, entry):
         need(frame["visible_chars"] > 0 and frame["first_text"] is not None, "no visible answer")
 
 
-def model(dirs, mode, *, response_policy=None):
+def model(dirs, mode, *, response_policy=None, short_eager=False):
+    limited = short_eager and mode == "eager"
     need(len(dirs) == 2, "cache directories")
     for cache in (True, False):
         (p,) = [q for q in dirs if q.name.startswith("mini-tp1-cache" + str(int(cache)) + "-")]
@@ -247,8 +271,17 @@ def model(dirs, mode, *, response_policy=None):
             ),
             "cache",
         )
-        low = rows(p / "effort-none.jsonl")
-        need(len(low) == 11 and all(v["verdict"] == "pass" for v in low), "effort controls")
+        if limited:
+            need(not any(p.glob("effort-*.jsonl")), "unexpected application output")
+        else:
+            low = rows(p / "effort-none.jsonl")
+            need(len(low) == 11 and all(v["verdict"] == "pass" for v in low), "effort controls")
+    if not limited:
+        application(p)
+    return serving_parity(p, mode)
+
+
+def application(p):
     need(recall.check_suite(rows(p / "effort-low.jsonl")), "application")
     original = rows(p / "effort-low.jsonl")[6]
     frames = mini_frames.summary(read(p / "recall-private.json"))
@@ -263,6 +296,9 @@ def model(dirs, mode, *, response_policy=None):
         and frames["generated"] == original["completion_tokens"],
         "recall frame",
     )
+
+
+def serving_parity(p, mode):
     for choice in ("auto", "required", "named", "none"):
         entry = read(p / f"choice-{choice}-check.json")
         validate_choice(p, choice, entry)
@@ -388,10 +424,17 @@ def draft(base, name, log, *, draft_proof=1):
     return {"paired_ratio": None if smoke else rep["paired_decode_speedup"]}
 
 
-def check(name, base, newdirs, log, *, response_policy=None, draft_proof=1):
+def check(name, base, newdirs, log, *, response_policy=None, draft_proof=1, short_eager=False):
     if name in CASES or name == "witness":
-        count = junit(base / (name + ".xml"), name)
-        detail = model(newdirs, name[6:], response_policy=response_policy) if name.startswith("model-") else {}
+        if short_eager and name == "model-eager":
+            prior = read(base / "status.json")["model-decode-graph"]
+            need(prior["state"] == "pass" and type(prior["code"]) is int and prior["code"] == 0
+                 and prior["detail"]["count"] == 14
+                 and junit(base / "model-decode-graph.xml", "model-decode-graph", short_eager=True) == 14,
+                 "short eager requires the complete graph suite")
+        count = junit(base / (name + ".xml"), name, short_eager=short_eager)
+        detail = (model(newdirs, name[6:], response_policy=response_policy, short_eager=short_eager)
+                  if name.startswith("model-") else {})
         return dict(count=count, **detail)
     if name == "register":
         probes = []

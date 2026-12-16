@@ -35,7 +35,7 @@ def _int(x, lo, hi):
     return type(x) is int and lo <= x <= hi
 
 
-def _worker(call, worker, seq, start_id, mode, *, max_live_reqs=2):
+def _worker(call, worker, seq, start_id, mode, *, max_live_reqs=2, draft=7, verify=7):
     phase, slots = call["phase"], worker["slots"]
     n = len(slots)
     _need(1 <= n <= (16 if phase == "startup" else max_live_reqs), f"batch size at {seq}")
@@ -43,7 +43,7 @@ def _worker(call, worker, seq, start_id, mode, *, max_live_reqs=2):
           f"duplicate slot or owner at {seq}")
     for s in slots:
         _need(re.fullmatch("[a-f0-9]{64}", s["owner_sha256"]) and _int(s["slot"], 0, 15)
-              and _int(s["width"], 1, 512) and _int(s["incoming"], 0, 7)
+              and _int(s["width"], 1, 512) and _int(s["incoming"], 0, verify)
               and _int(s["computed"], 0, 4095) and _int(s["prompt_tokens"], 1, 4096),
               f"invalid worker slot at {seq}")
     sizes = [s["width"] for s in slots]
@@ -52,10 +52,11 @@ def _worker(call, worker, seq, start_id, mode, *, max_live_reqs=2):
           and "requested_steps" not in call,
           f"unexpected padding or diagnostic marker at {seq}")
     _match(call, f"worker identity or geometry at {seq}", start_id=start_id, seq=seq,
-           speculator=SPECULATOR, query_width=8, num_reqs=n, scheduled=sizes,
+           speculator=SPECULATOR, query_width=draft+1, num_reqs=n, scheduled=sizes,
            width=total, draft_tokens=sum(s["incoming"] for s in slots))
     k = worker.get("requested_steps")
-    _need(type(k) is int and k in (0, 7), f"missing or invalid requested K at {seq}")
+    _need(type(k) is int and (k in (0, verify) or (phase == "startup" and k == draft)),
+          f"missing or invalid requested K at {seq}")
     execution = call["execution"]
     _match(worker, f"worker phase or execution at {seq}", start_sha256=digest(start_id), phase=phase,
            seq=seq, execution=execution)
@@ -64,23 +65,23 @@ def _worker(call, worker, seq, start_id, mode, *, max_live_reqs=2):
     else:
         _need(execution in ("eager", "decode-graph") and (phase == "startup" or execution == mode),
               f"missing execution or fallback at {seq}")
-    # The stock graph stores the first eight context rows per captured request.
+    # The stock graph stores the first draft+1 context rows per captured request.
     # Only overflow has a Python storage callback. A preparation callback alone
     # never establishes that the graph manager successfully returned.
     graph = execution == "decode-graph"
     graph_reqs = n if graph else 0
     _need(not graph or n <= 2, f"uncaptured graph batch at {seq}")
-    offset = 8 * graph_reqs
+    offset = (draft + 1) * graph_reqs
     _match(worker, f"storage or execution callback at {seq}",
            generations=int(execution == "eager"), replays=int(graph), graph_reqs=graph_reqs,
            storage=[[offset, total]] if total > offset else [])
     try:
-        kind = draft_evidence.classify(call, mode, 8)
+        kind = draft_evidence.classify(call, mode, verify+1 if phase != 'startup' else draft+1)
     except ValueError as exc:
         if k != 0 or "missing execution" not in str(exc):
             raise
         return None
-    _need(k == 7, f"legacy classifier changed at {seq}")
+    _need(k == verify or (phase == "startup" and k == draft), f"legacy classifier changed at {seq}")
     return kind
 
 
@@ -97,6 +98,7 @@ class _Owner:
     previous_k: int = 0
     # seq -> number of speculative and sampled placeholders for this owner.
     holds: dict = field(default_factory=dict)
+    verify: int = 7
 
     def issue(self, seq, s, w, phase, k, *, concurrent=False):
         _need(not self.finished and self.phase == phase and self.slot == w["slot"],
@@ -110,7 +112,7 @@ class _Owner:
             if self.group == 1 or (phase != "recovery" and not concurrent):
                 _need(size == min(remaining, 512), f"changed serial chunk at {seq}")
         else:
-            _need(size == 8 and incoming == self.previous_k == 7,
+            _need(size == self.verify + 1 and incoming == self.previous_k == self.verify,
                   f"wrong verification width or missing prior proposal at {seq}")
         # Intermediate prefill emits nothing. Otherwise every sampling step
         # emits at least one token, even if all incoming drafts are rejected.
@@ -143,18 +145,18 @@ class _Owner:
         sampled = s["sampled"]
         _need(_int(sampled, int(capacity > 0), capacity), f"pre-trim sample count at {seq}")
         if w["incoming"]:
-            _match(s, f"unverified incoming block at {seq}", proposed=7, verified=7)
+            _match(s, f"unverified incoming block at {seq}", proposed=self.verify, verified=self.verify)
         elif has_incoming:
             # The runner counts the contents of each slot, even for the
             # prefill owner of a mixed batch. None of its drafts were verified.
-            _need(_int(s["proposed"], 0, 7) and s["proposed"] in (0, 7), f"mixed draft count at {seq}")
+            _need(_int(s["proposed"], 0, self.verify) and s["proposed"] in (0, self.verify), f"mixed draft count at {seq}")
             _match(s, f"mixed verification at {seq}", verified=0)
         else:
             _match(s, f"unexpected prefill drafts at {seq}", proposed=None, verified=None)
         if self.finished:
             # This work was already in flight when a previous return reached
             # the end. Its callback was required. It earns no counter credit.
-            _need(w["incoming"] == 7 and self.output == limit, f"unexplained late return at {seq}")
+            _need(w["incoming"] == self.verify and self.output == limit, f"unexplained late return at {seq}")
             if any(key in s for key in ("computed", "output_tokens", "finish")):
                 _match(s, f"late output at {seq}", computed=self.computed,
                        output_tokens=self.output, finish=reason)
@@ -175,9 +177,9 @@ RECOVERY = [(65, 16, 0), (1025, 16, 1), (65, 16, 2), (1025, 16, 2),
             (1025, 16, 3), (65, 16, 3), (65, 16, 4), (72, 9, 5)]
 
 
-def _issue(seq, event, worker, call, owners, expected, *, concurrent=False):
+def _issue(seq, event, worker, call, owners, expected, *, concurrent=False, verify=7, draft=7):
     phase, scheduled, k = event["phase"], event["slots"], worker["requested_steps"]
-    _match(event, f"invalid scheduling at {seq}", preempted=False, configured_steps=7, skip_drafts=k == 0)
+    _match(event, f"invalid scheduling at {seq}", preempted=False, configured_steps=verify, skip_drafts=k == 0)
     # Admission follows scheduler order, independently of vLLM's stable
     # verification-first worker order. Preserve AB and BA despite reordering.
     for s in scheduled:
@@ -191,8 +193,8 @@ def _issue(seq, event, worker, call, owners, expected, *, concurrent=False):
                   f"request order or phase overlap at {seq}")
             slot, = [w["slot"] for w in worker["slots"] if w["owner_sha256"] == name]
             _need(all(r.finished or r.slot != slot for r in owners.values()), f"stale slot reuse at {seq}")
-            owners[name] = _Owner(slot, prompt, cap, phase, group)
-    ordered = sorted(scheduled, key=lambda s: (not s["incoming"], s["width"] != 8, s["width"]))
+            owners[name] = _Owner(slot, prompt, cap, phase, group, verify=verify)
+    ordered = sorted(scheduled, key=lambda s: (not s["incoming"], s["width"] != draft+1, s["width"]))
     prefill, unused, eligible = [], [], True
     for s, w in zip(ordered, worker["slots"], strict=True):
         _need(s["owner_sha256"] == w["owner_sha256"], f"scheduler/worker order at {seq}")
@@ -205,13 +207,13 @@ def _issue(seq, event, worker, call, owners, expected, *, concurrent=False):
            has_prefill=any(prefill), decode_graph_eligible=eligible)
 
 
-def _counters(data, accepted, blocks, steps, *, allow_zero=False):
+def _counters(data, accepted, blocks, steps, *, allow_zero=False, verify=7, draft=7):
     _need(len(accepted) == steps > 0 and (allow_zero or sum(accepted) > 0),
           "missing measured verification or acceptance")
-    _match(data, "counter or per-position mismatch", steps=steps, proposed=7*steps, verified=7*steps,
+    _match(data, "counter or per-position mismatch", steps=steps, proposed=verify*steps, verified=verify*steps,
            accepted=sum(accepted), prefill_count=blocks, decode_count=blocks,
-           **{f"pos{i}": sum(x > i for x in accepted) for i in range(7)})
-    _need({k for k in data if k.startswith("pos")} == {f"pos{i}" for i in range(7)}
+           **{f"pos{i}": sum(x > i for x in accepted) for i in range(draft)})
+    _need({k for k in data if k.startswith("pos")} == {f"pos{i}" for i in range(draft)}
           and all(type(data[k]) in (float, int) and 0 < data[k] < math.inf
                   for k in ("prefill_sum", "decode_sum")), "invalid timing or positions")
 

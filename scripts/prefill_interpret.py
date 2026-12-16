@@ -90,7 +90,7 @@ def schedules(kernel, rng):
     return cases
 
 
-def weights(checkpoint, nv, projection):
+def weights(checkpoint, nv, projection, first_column=0):
     path, = checkpoint.glob("model-*.safetensors")
     with path.open("rb") as f:
         length, = struct.unpack("<Q", f.read(8))
@@ -104,9 +104,12 @@ def weights(checkpoint, nv, projection):
         assert np.prod(meta["shape"]) * np.dtype(dtype).itemsize == stop - start
         return np.memmap(path, dtype, mode="r", offset=start + length + 8, shape=tuple(meta["shape"]))
 
-    # All 128 expert IDs, first 32 columns and the entire K dimension.
-    w = tensor("")[:, :32].copy()
-    s = tensor("_scale")[:, :32].copy()
+    # All 128 expert IDs, one output tile and the entire K dimension.
+    if first_column % 32 or not 0 <= first_column <= 2304 - 32:
+        raise ValueError("Expected a complete Mini projection tile")
+    tile = slice(first_column, first_column + 32)
+    w = tensor("")[:, tile].copy()
+    s = tensor("_scale")[:, tile].copy()
     peaks = tensor("_amax").copy() if nv else np.ones(128, np.float32)
     den = tensor("_outer_scale_denominator").copy() if nv else np.ones(1, np.float32)
     return w, s, peaks, den

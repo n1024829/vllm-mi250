@@ -163,13 +163,13 @@ def probes(out):
     return [solo["token_ids"], other["token_ids"], suffix["token_ids"]]
 
 
-def verify_dispatch(directory, method):
+def verify_dispatch(directory, method, *, width_arm=None):
     if method == "none":
         if (directory / "draft.json").exists():
             raise ValueError("Unexpected control draft")
         return
     expected = (
-        dspark.expected_dispatch()
+        dspark.expected_dispatch(width_arm)
         if method == "dspark"
         else dict(
             speculator="MiniDFlashSpeculator",

@@ -6,6 +6,7 @@ import itertools
 from collections import namedtuple
 from pathlib import Path
 from types import SimpleNamespace as NS
+from typing import overload
 
 from cdna2.compat import check_release
 from cdna2.io import save, sha
@@ -19,8 +20,8 @@ class Group(namedtuple("CacheGroup", "config size group_ids")):
         return self.config.manager_cls
 
 
-def extract(root):
-    """Run just the checked methods with equal page/hash sizes and a fake block pool."""
+def extract(root, *, mixed_pages=False):
+    """Run the checked hybrid lookup with synthetic hashes and a fake block pool."""
     check_release(root)
     core = root / "vllm/v1/core"
     managers = core / "single_type_kv_cache_manager.py"
@@ -32,6 +33,16 @@ def extract(root):
         return hashes
 
     env = dict(cdiv=lambda x, n: (x+n-1)//n, resolve_block_hashes=resolve, itertools=itertools)
+    if mixed_pages:
+        env["overload"] = overload
+        path = core / "kv_cache_utils.py"
+        mod = ast.parse("from __future__ import annotations")
+        mod.body.extend(n for n in ast.parse(path.read_bytes()).body
+                        if isinstance(n, (ast.ClassDef, ast.FunctionDef))
+                        and n.name in ("BlockHashListWithBlockSize", "resolve_block_hashes"))
+        if len(mod.body) != 3:
+            raise ValueError("Missing hybrid hash resolver")
+        exec(compile(mod, str(path), "exec"), env)
 
     def take(path, owner, methods):
         tree = ast.parse(path.read_bytes())

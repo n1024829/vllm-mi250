@@ -16,6 +16,14 @@ def method(trial):
         name == "dspark"
     ):
         raise ValueError("Specify dspark with mtp, dflash2 with draft, or none without either")
+    from .mini_width import width
+    sizes = width(trial.get("width_arm"))
+    if "width_arm" in trial and (
+        name != "dspark" or trial["width_arm"] is None or "dspark_variant" in trial
+        or trial.get("max_seqs", 16) != 16 or trial.get("chunk_budget", 512) != 512
+        or trial.get("num_speculative_tokens") != sizes.draft
+    ):
+        raise ValueError("Expected an isolated Mini DSpark width trial")
     if name != "none" and (
         trial.get("model", MINI) != MINI
         or trial.get("runtime") != "plugin"
@@ -23,7 +31,7 @@ def method(trial):
         or trial.get("prefix_cache")
         or trial.get("temperature", 0) != 0
         or trial.get("mode", "eager") not in ("eager", "decode-graph")
-        or trial.get("num_speculative_tokens", 7) != 7
+        or trial.get("num_speculative_tokens", 7) != sizes.draft
         or trial.get("kv_cache_dtype", "auto") not in ("auto", "bfloat16")
     ):
         raise ValueError(
@@ -45,10 +53,13 @@ def spec_args(trial):
         raise ValueError("Expected a dedicated absolute Mini MTP path")
     # Explicit model avoids DSparkSpeculatorConfig.default_model inheriting
     # the target quantizer. Stock from_target strips the ModelOpt config.
+    from .mini_width import width
+    sizes = width(trial.get("width_arm"))
     return dict(
         method="dspark",
         model=str(path),
-        num_speculative_tokens=7,
+        num_speculative_tokens=sizes.draft,
+        **(dict(num_speculative_tokens_per_batch_size=sizes.schedule) if sizes.schedule else {}),
         draft_sample_method="greedy",
         kv_cache_dtype="bfloat16",
         attention_backend="TRITON_ATTN",

@@ -10,8 +10,50 @@ out=$(realpath -e "${CDNA2_RESULTS:-runs/hardware}")
 results="type=bind,src=$out,dst=/results"
 study=
 capture=
+verifier=
+tail_study=
+intuit=
 pythonpath=/workspace:/opt/cdna2
-if [[ ${1:-} == --native-study ]]; then
+if [[ ${1:-} == --conv-tail-study ]]; then
+    shift
+    [[ $# == 3 && "$*" == "-m scripts.conv_tail_study --execute" && -f $out/job.json &&
+       -n ${INKLING2_MINI_CHECKPOINT:-} ]] || exit 2
+    tail_study=1
+    pythonpath=/workspace:/workspace/tests:/opt/cdna2
+elif [[ ${1:-} == --verifier-study || ${1:-} == --mini-width-study ]]; then
+    module=scripts.verifier_study
+    if [[ $1 == --mini-width-study ]]; then module=scripts.mini_width_study; fi
+    shift
+    [[ $# == 3 && "$*" == "-m $module --execute" && -f $out/job.json ]] || exit 2
+    [[ -n ${INKLING2_DSPARK_CHECKPOINT:-} && -n ${INKLING2_MINI_CHECKPOINT:-} ]] || exit 2
+    verifier=$(realpath -e "${CDNA2_VERIFIER_CONTROLS:?missing fixed gates}")
+    baseline=$(realpath -e "${CDNA2_VERIFIER_BASE:?missing parity build}")
+    inputs=$(realpath -e "${CDNA2_NATIVE_INPUTS:?missing native inputs}")
+    [[ -f $inputs && -f $verifier/status.json && -f $baseline/build.json ]] || exit 2
+    pythonpath=/workspace:/workspace/tests:/opt/cdna2
+elif [[ ${1:-} == --intuit-study || ${1:-} == --mini-screen ]]; then
+    module=scripts.intuit_study
+    if [[ $1 == --mini-screen ]]; then
+        module=scripts.mini_screen
+        [[ ${MI_JOB:-} =~ ^mini-(screen|final-r[35]-c[12]|routes-c[12])$ ]] || exit 2
+        [[ -z ${INKLING2_INTUIT_CHECKPOINT:-} ]] || exit 2
+    else
+        [[ ${MI_JOB:-} =~ ^intuit-r[35]-c[12]$ ]] || exit 2
+    fi
+    shift
+    [[ $# == 5 && $1 == -m && $2 == "$module" && $3 == --job && $4 == "$MI_JOB" && $5 == --execute ]] || exit 2
+    [[ -n ${INKLING2_DSPARK_CHECKPOINT:-} && -n ${INKLING2_MINI_CHECKPOINT:-} ]] || exit 2
+    inputs=$(realpath -e "${CDNA2_NATIVE_INPUTS:?missing native inputs}")
+    [[ -f $inputs ]] || exit 2
+    if [[ $module == scripts.intuit_study ]]; then
+        intuit=$(realpath -e "${INKLING2_INTUIT_CHECKPOINT:?missing Intuit MTP}")
+        [[ -d $intuit && $intuit != "$(realpath -e "$INKLING2_DSPARK_CHECKPOINT")" ]] || exit 2
+    fi
+    study=$out/$MI_JOB
+    mkdir "$study"
+    results+=,readonly
+    pythonpath=/workspace:/workspace/tests:/opt/cdna2
+elif [[ ${1:-} == --native-study ]]; then
     shift
     [[ ${MI_JOB:-} =~ ^(native-r([35])-c([12]))-(eager|graph)$ ]] || exit 2
     study=$out/${BASH_REMATCH[1]}
@@ -64,18 +106,27 @@ args=(--rm --init --pull never --network none --shm-size 8g -w /workspace
       --mount "$results"
       -e "PYTHONPATH=$pythonpath" -e PYTHONDONTWRITEBYTECODE=1 -e CDNA2_TEST_RESULTS=/results
       -e HF_HUB_OFFLINE=1 -e VLLM_USE_RUST_FRONTEND=0 -e VLLM_NO_USAGE_STATS=1)
-if [[ -n $study || -n $capture ]]; then
+if [[ -n $study || -n $capture || -n $verifier || -n $tail_study ]]; then
     args+=(--mount "type=bind,src=$root/scripts,dst=/workspace/scripts,readonly")
+fi
+if [[ -n $verifier ]]; then
+    args+=(--mount "type=bind,src=$inputs,dst=/native-inputs.json,readonly"
+           --mount "type=bind,src=$verifier,dst=/controls,readonly"
+           --mount "type=bind,src=$baseline,dst=/control,readonly")
 fi
 if [[ -n $study ]]; then
     args+=(--mount "type=bind,src=$inputs,dst=/native-inputs.json,readonly"
            --mount "type=bind,src=$study,dst=/native")
-    if [[ $phase == graph && $graph_only == 0 ]]; then
+    if [[ -n $intuit ]]; then
+        args+=(--mount "type=bind,src=$intuit,dst=/intuit,readonly")
+    elif [[ ${module:-} == scripts.mini_screen ]]; then
+        args+=(--mount "type=bind,src=$root/configs/dspark-workloads.json,dst=/workspace/configs/dspark-workloads.json,readonly")
+    elif [[ $phase == graph && $graph_only == 0 ]]; then
         args+=(--mount "type=bind,src=$study/eager,dst=/native/eager,readonly")
     fi
 fi
 if [[ ${1:-} == --mini-response-policy ]]; then
-    [[ ${2:-} == reserve64 ]] || { echo 'Unsupported Mini response policy' >&2; exit 2; }
+    [[ ${2:-} == reserve64 || ${2:-} == reserve64-zero ]] || { echo 'Unsupported Mini response policy' >&2; exit 2; }
     args+=(-e "CDNA2_MINI_RESPONSE_POLICY=$2")
     shift 2
 fi

@@ -1,7 +1,22 @@
 """Offline metadata only. Ergo has no registered target backend in 0.35."""
 
+from .dspark import layer_shapes
 from .io import read
 from .models import DATA, models
+
+
+def shapes(c):
+    h, v, r = c["hidden_size"], c["vocab_size"], c["markov_rank"]
+    return {
+        "fc.weight": (h, h * len(c["dflash_config"]["target_layer_ids"])),
+        "hidden_norm.weight": (h,),
+        "norm.weight": (h,),
+        "markov_head.markov_w1.weight": (v, r),
+        "markov_head.markov_w2.weight": (v, r),
+        "confidence_head.proj.weight": (1, h + r),
+        "confidence_head.proj.bias": (1,),
+        **layer_shapes(c, separate_context=False),
+    }
 
 
 def configuration(lock=None):

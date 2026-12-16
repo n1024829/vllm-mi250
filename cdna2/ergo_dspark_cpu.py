@@ -8,36 +8,11 @@ import torch.nn.functional as F
 from safetensors import safe_open
 
 from .cpu_drafts import spec, verify
-from .ergo_dspark import configuration
+from .ergo_dspark import configuration, shapes
 from .io import digest, read, save
 
 LOCK = spec("ergo")
 BF = torch.bfloat16
-
-
-def shapes(c):
-    h, m, d = c["hidden_size"], c["intermediate_size"], c["head_dim"]
-    q, k = d * c["num_attention_heads"], d * c["num_key_value_heads"]
-    v, r = c["vocab_size"], c["markov_rank"]
-    expected = {
-        "fc.weight": (h, h * len(c["dflash_config"]["target_layer_ids"])),
-        "hidden_norm.weight": (h,),
-        "norm.weight": (h,),
-        "markov_head.markov_w1.weight": (v, r),
-        "markov_head.markov_w2.weight": (v, r),
-        "confidence_head.proj.weight": (1, h + r),
-        "confidence_head.proj.bias": (1,),
-    }
-    layer = {
-        "input_layernorm": (h,), "post_attention_layernorm": (h,),
-        "self_attn.q_norm": (d,), "self_attn.k_norm": (d,),
-        "self_attn.q_proj": (q, h), "self_attn.k_proj": (k, h),
-        "self_attn.v_proj": (k, h), "self_attn.o_proj": (h, q),
-        "mlp.gate_proj": (m, h), "mlp.up_proj": (m, h), "mlp.down_proj": (h, m),
-    }
-    for i in range(c["num_hidden_layers"]):
-        expected.update({f"layers.{i}.{name}.weight": shape for name, shape in layer.items()})
-    return expected
 
 
 def validate_layout(file, c):

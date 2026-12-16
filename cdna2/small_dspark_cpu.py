@@ -15,6 +15,7 @@ from safetensors.torch import load_file
 from . import dspark_cpu
 from .backend import stock_module
 from .cpu_drafts import verify
+from .draft_cpu import local_pair
 from .dspark import SMALL, WEIGHT, profile
 from .dspark_emulate import CpuDraft, cap, gate, rms, rotary
 from .io import save
@@ -49,15 +50,6 @@ def capture_markers(site, captures):
     if markers != [5, 11, 17, 23, 29, 35, 41, 777] or taps[-1] is not out:
         raise ValueError("Missing or overwritten raw capture")
     return markers
-
-
-def local_pair(logits, offset, valid):
-    """One FP32 score and one global int32 ID per row, before a rank gather."""
-    if not 0 < valid <= logits.size(1) or offset < 0 or offset + valid > 2**31:
-        raise ValueError("Invalid vocabulary shard")
-    x = logits[:, :valid].float()
-    score, index = x.masked_fill(x.isnan(), -torch.inf).max(1)
-    return score, (index + offset).int()
 
 
 def first_winner(scores, ids):

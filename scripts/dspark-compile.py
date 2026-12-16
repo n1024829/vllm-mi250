@@ -10,14 +10,13 @@ from pathlib import Path
 import triton
 import triton.language as tl
 import triton.language.extra.libdevice as tldevice
-from triton.backends.compiler import GPUTarget
-from triton.compiler import ASTSource
 
 from cdna2.backend import stock_module
 from cdna2.compat import check_release
 from cdna2.io import save, sha
 from cdna2.runtime import runtime, verified_site
 from cdna2.stage import check_tree
+from dspark_triton import PREPARE, PREPARE_ARGS, compile_kernel, prepare_constants
 
 
 def sources(tree, site, *, parity=False):
@@ -79,21 +78,12 @@ def compile_all(env):
 
     def emit(name, args, warps=4, stages=None, fusion=True, **constants):
         fn = env[name]
-        names = fn.arg_names
-        if name == "_split_combine_kernel" and "RAW" in names:
+        if name == "_split_combine_kernel" and "RAW" in fn.arg_names:
             constants["RAW"] = False
-        dynamic = [key for key in names if key not in constants]
-        if len(dynamic) != len(args) or not constants.keys() <= set(names):
-            raise ValueError(f"Check signature {name}: {names}")
-        sig = dict(zip(dynamic, args, strict=True))
         opts = dict(num_warps=warps, enable_fp_fusion=fusion)
         if stages is not None:
             opts["num_stages"] = stages
-        src = ASTSource(fn=fn, signature=sig, constexprs=constants)
-        obj = triton.compile(src, target=GPUTarget("hip", "gfx90a", 64), options=opts)
-        blob = obj.asm["hsaco"]
-        if not blob.startswith(b"\x7fELF") or "gfx90a" not in obj.asm["amdgcn"]:
-            raise ValueError("Expected gfx90a ELF")
+        sig, blob, _ = compile_kernel(fn, args, constants, opts)
         results.append(
             dict(
                 name=name,
@@ -181,16 +171,7 @@ def compile_all(env):
             GATED=False,
             BLOCK_S=size,
         )
-    emit(
-        "_prepare_dflash_inputs_kernel",
-        [i, j, "*i1", i, i, j, j, j, j, j, j, fp, j, j, i, i, i, i, i, i, fp, j, i] + ["i32"] * 11,
-        SAMPLE_FROM_ANCHOR=False,
-        PAD_SLOT_ID=-1,
-        CP_SIZE=1,
-        CP_INTERLEAVE=1,
-        BLOCK_SIZE=128,
-        NUM_PAD_PROGRAMS=32,
-    )
+    emit(PREPARE, PREPARE_ARGS, **prepare_constants(sample_from_anchor=False))
     return results
 
 

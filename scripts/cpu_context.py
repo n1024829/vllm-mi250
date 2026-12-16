@@ -15,6 +15,7 @@ from scripts.mi210 import long_cache, prefill_scan
 HISTORY, SUFFIX, ALIGN, INTERVAL = 262144, 512, 64, 16384
 FIRST = HISTORY + SUFFIX
 SITES = ("measured", "parity")
+PROFILES = {"bf16-32": (32, "bfloat16"), "bf16-64": (64, "bfloat16"), "int8-64": (64, "int8-full")}
 SCORE = dict(kind="teacher_forced", units="natural_log", normalization="full_unpadded_vocabulary",
              stage="after_softcap_before_sampling", logprobs_mode="raw_logprobs", dtype="float32",
              prompt_logprob_start=FIRST - 1,
@@ -70,7 +71,17 @@ def check_score(value, where):
     need(type(value) in (int, float) and math.isfinite(value) and value <= 0, where + " invalid target score")
 
 
-def plan(inputs, budget, measured, parity):
+def site_plan(effective, profile):
+    need(profile in PROFILES, "unknown 256K KV layout")
+    align, kv = PROFILES[profile]
+    # The final prompt row must be computed even when fixed targets are appended.
+    hits = dict(cold=0, reuse=HISTORY, repeat=(FIRST-1)//align*align)
+    turns = [dict(step=i, case=name, phase=phase, reset_required=phase == "cold", expected_hits=hits[phase])
+             for i, (name, phase) in enumerate(SCHEDULE)]
+    return dict(effective=dict(effective, alignment=align, kv=kv), turns=turns)
+
+
+def plan(inputs, budget, measured, parity, *, profiles=None):
     need(checksum(measured) and checksum(parity) and measured != parity, "expected two distinct builds")
     trial = dict(runtime="plugin", checkpoint="/model", tp=1, prefix_cache=True, api_validation=True,
                  mode="decode-graph", chunk_budget=budget, max_seqs=1)
@@ -93,25 +104,40 @@ def plan(inputs, budget, measured, parity):
     effective = dict(max_model_len=long_cache.CONTEXT, chunk_budget=budget, tp=1, max_seqs=1,
                      alignment=ALIGN, retention=INTERVAL, prefix_cache=True, kv="bfloat16", method="none",
                      mode=trial["mode"], command_sha256=digest(command), **oracle.recipe())
-    hits = dict(cold=0, reuse=HISTORY, repeat=(FIRST-1)//ALIGN*ALIGN)
-    turns = [dict(step=i, case=name, phase=phase, reset_required=phase == "cold", expected_hits=hits[phase])
-             for i, (name, phase) in enumerate(SCHEDULE)]
-    return dict(schema_version=1, diagnostic=True, execution_authorized=False, history_sha256=digest(history),
-                builds=dict(measured=measured, parity=parity), effective=effective, score=dict(SCORE, vocab=oracle.vocab_size()),
-                cases=cases, turns=turns)
+    result = dict(diagnostic=True, execution_authorized=False, history_sha256=digest(history),
+                  builds=dict(measured=measured, parity=parity), score=dict(SCORE, vocab=oracle.vocab_size()),
+                  cases=cases)
+    if profiles is None:
+        # Preserve historical BF16 manifest hashes and evidence.
+        return dict(result, schema_version=1, **site_plan(effective, "bf16-64"))
+    need(len(profiles) == 2 and profiles[0] in ("bf16-32", "bf16-64")
+         and (profiles[1] != "int8-64" or profiles[0] == "bf16-32"), "invalid 256K control pair")
+    return dict(result, schema_version=2, sites={
+        name:site_plan(effective, profile) for name,profile in zip(SITES, profiles, strict=True)})
 
 
 def validate_site(manifest, site, capture):
     need(capture["site"] == site and capture["build_sha256"] == manifest["builds"][site], site + " wrong build")
     need(checksum(capture["start_sha256"]), site + " invalid start")
     cache = capture["cache"]
-    need(digest(capture["effective"]) == digest(manifest["effective"])
+    arm = manifest["sites"][site] if manifest["schema_version"] == 2 else manifest
+    effective = arm["effective"]
+    need(digest(capture["effective"]) == digest(effective)
          and cache["enable_prefix_caching"] is True and cache["prefix_cache_retention_interval"] == INTERVAL
          and type(cache["kv_cache_size_tokens"]) is int and cache["kv_cache_size_tokens"] >= long_cache.CONTEXT
-         and serve.mini_cache_alignment(cache) == ALIGN, site + " wrong profile or cache alignment")
+         and serve.mini_cache_alignment(cache) == effective["alignment"], site + " wrong profile or cache alignment")
+    if manifest["schema_version"] == 2:
+        # Cross-check the live page sizes even when EngineCore reports an explicit hit boundary.
+        local, full = cache.get("block_size"), cache.get("effective_attention_block_size")
+        need(type(local) is int and local in (16, 32) and type(full) is int
+             and full == effective["alignment"] and local <= full, site + " wrong page geometry")
+        if effective["kv"] == "int8-full":
+            need(local == 32 and cache.get("int8_full_attention") is True, site + " missing INT8 dispatch")
+        else:
+            need(cache.get("int8_full_attention", False) is False, site + " unexpected INT8 dispatch")
     need(digest(capture["score"]) == digest(manifest["score"]), site + " score definition changed")
     observations = {}
-    for turn, got in zip(manifest["turns"], capture["turns"], strict=True):
+    for turn, got in zip(arm["turns"], capture["turns"], strict=True):
         case, phase = turn["case"], turn["phase"]
         where = f"{site} step {turn['step']}"
         expected = manifest["cases"][case]
@@ -212,6 +238,8 @@ def main(argv=None):
         parser.add_argument("--budget", type=int, required=True)
         parser.add_argument("--measured", required=True)
         parser.add_argument("--parity", required=True)
+        parser.add_argument("--profiles", nargs=2, choices=tuple(PROFILES),
+                            help="Measured and parity KV layouts, in that order. Omit for legacy BF16/64.")
         if action == "compare":
             parser.add_argument("--evidence", type=Path, required=True)
     args = cli.parse_args(argv)
@@ -223,7 +251,7 @@ def main(argv=None):
         if args.action == "history":
             result = historical(read(args.audit))
         else:
-            result = plan(read(args.inputs), args.budget, args.measured, args.parity)
+            result = plan(read(args.inputs), args.budget, args.measured, args.parity, profiles=args.profiles)
             if args.action == "compare":
                 result = compare(result, read(args.evidence))
     except ValueError as exc:

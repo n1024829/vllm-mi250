@@ -379,6 +379,7 @@ def queue(run, limit, mocks=None):
                     in (
                         "register",
                         "reasoning",
+                        "reasoning-zero",
                         "tiles",
                         "architecture",
                         "trace-unsplit-check",
@@ -387,6 +388,7 @@ def queue(run, limit, mocks=None):
                         *DRAFT,
                     )
                     or "decode_profile" in j
+                    or "expert_decode" in j
                     or outcome != "pass"
                 ):
                     dest = run / "exports" / (name + ".zip")

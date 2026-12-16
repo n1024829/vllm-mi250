@@ -17,6 +17,11 @@ REVISION = "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9"
 WEIGHT = "mtp.safetensors"
 LIMIT = 635801416
 ARCH = "Inkling2DSparkModel"
+VARIANTS = ("original", "intuit")
+INTUIT = "intuit/Inkling-2-Mini-dspark"
+INTUIT_REVISION = "35d4bae4291d95dda9170c02b970c7d999baea06"
+INTUIT_WEIGHT = dict(name=WEIGHT, size=635801416, git_blob="1d8e9f8f5a42c83c956787ccea41ab51c96f38db",
+                     sha256="fe7eefe52aff44f17af89ff9fd995f9e3973d997203a465e9b81d9f185618f6f")
 
 
 def profile(name=MINI):
@@ -84,8 +89,10 @@ def validate_spec(spec, capture):
             raise ValueError(f"Unexpected Mini DSpark {key}")
 
 
-def expected_dispatch():
+def expected_dispatch(width_arm=None):
+    from .mini_width import width
     c = profile()
+    size = width(width_arm)
     return dict(
         method="dspark",
         speculator="MiniDSparkSpeculator",
@@ -93,7 +100,9 @@ def expected_dispatch():
         module="cdna2_inkling.dspark",
         capture=c["target_layer_ids"],
         vocab=c["vocab_size"],
-        steps=c["block_size"] - 1,
+        steps=size.draft,
+        **(dict(width_arm=width_arm, verified_width=size.verify, draft_rows=size.draft+1)
+           if width_arm else {}),
         embedding_norm="Inkling2RMSNorm",
         shared=True,
         windows=[1024, None, 1024],
@@ -132,16 +141,43 @@ def bindings(target, draft, worker):
         kv=str(worker.dtype).removeprefix("torch."),
         non_causal=worker.requires_non_causal,
     )
-    if record != expected_dispatch():
+    from .mini_width import ENV, check_worker
+    arm = os.environ.get(ENV)
+    if arm is not None:
+        record.update(check_worker(worker, arm))
+    if record != expected_dispatch(arm):
         raise ValueError(f"Unexpected DSpark worker: {record}")
     return record
 
 
-def shapes(c):
+def layer_shapes(c, *, separate_context):
+    """BF16 decoder layers in checkpoint order, including Inkling's separate context path."""
     h, d, m = c["hidden_size"], c["head_dim"], c["intermediate_size"]
     q, k = c["num_attention_heads"] * d, c["num_key_value_heads"] * d
+    layer = {
+        **({"dflare_norm": (h,)} if separate_context else {}),
+        "input_layernorm": (h,),
+        "post_attention_layernorm": (h,),
+        "self_attn.q_norm": (d,),
+        "self_attn.k_norm": (d,),
+        **({"self_attn.k_norm_ctx": (d,)} if separate_context else {}),
+        "self_attn.q_proj": (q, h),
+        "self_attn.k_proj": (k, h),
+        "self_attn.v_proj": (k, h),
+        **({"self_attn.k_proj_ctx": (k, h), "self_attn.v_proj_ctx": (k, h)} if separate_context else {}),
+        "self_attn.o_proj": (h, q),
+        "mlp.gate_proj": (m, h),
+        "mlp.up_proj": (m, h),
+        "mlp.down_proj": (h, m),
+    }
+    return {f"layers.{i}.{key}.weight": shape
+            for i in range(c["num_hidden_layers"]) for key, shape in layer.items()}
+
+
+def shapes(c):
+    h = c["hidden_size"]
     r, n = c["markov_rank"], c["num_hidden_layers"]
-    result = {
+    return {
         "fuse_weight": (n + 1, len(c["target_layer_ids"])),
         "mask_embed": (h,),
         "norm.weight": (h,),
@@ -151,26 +187,8 @@ def shapes(c):
         "markov_head.rnn_proj.bias": (3 * r,),
         "markov_head.hidden_out.weight": (h, r),
         "markov_head.hidden_out.bias": (h,),
+        **layer_shapes(c, separate_context=True),
     }
-    layer = {
-        "dflare_norm": (h,),
-        "input_layernorm": (h,),
-        "post_attention_layernorm": (h,),
-        "self_attn.q_norm": (d,),
-        "self_attn.k_norm": (d,),
-        "self_attn.k_norm_ctx": (d,),
-        "self_attn.q_proj": (q, h),
-        "self_attn.k_proj": (k, h),
-        "self_attn.v_proj": (k, h),
-        "self_attn.k_proj_ctx": (k, h),
-        "self_attn.v_proj_ctx": (k, h),
-        "self_attn.o_proj": (h, q),
-        "mlp.gate_proj": (m, h),
-        "mlp.up_proj": (m, h),
-        "mlp.down_proj": (h, m),
-    }
-    result.update({f"layers.{i}.{key}.weight": shape for i in range(n) for key, shape in layer.items()})
-    return result
 
 
 def check_header(path, expected):
@@ -205,20 +223,36 @@ def assets():
     return files
 
 
-def verify_draft(directory):
+def draft_lock(variant="original"):
+    """Keep the original receipt byte-compatible with the fixed benchmark."""
+    weight = assets()[WEIGHT]
+    if variant == "intuit":
+        weight = dict(INTUIT_WEIGHT, draft_model=INTUIT, draft_revision=INTUIT_REVISION)
+    elif variant != "original":
+        raise ValueError("Unknown Mini DSpark variant")
+    return dict(target_revision=REVISION, tensors=len(shapes(profile())), **weight)
+
+
+def verify_draft(directory, variant="original"):
     root = Path(directory)
     files = assets()
+    lock = draft_lock(variant)
     if {p.name for p in root.iterdir()} != {"config.json", WEIGHT}:
         raise ValueError("Use a dedicated Mini config and MTP directory")
+    if any(p.is_symlink() or not p.is_file() for p in root.iterdir()):
+        raise ValueError("Expected regular staged Mini draft files")
     config = (root / "config.json").read_bytes()
     if git_blob_id(config) != files["config.json"]["git_blob"]:
         raise ValueError("Incorrect Mini config revision")
     path = root / WEIGHT
-    if path.stat().st_size != LIMIT or sha(path) != files[WEIGHT]["sha256"]:
+    if path.stat().st_size != lock["size"] or sha(path) != lock["sha256"]:
         raise ValueError("Mini DSpark size or SHA-256 mismatch")
-    expected = shapes(profile())
-    check_header(path, expected)
-    return dict(target_revision=REVISION, tensors=len(expected), **files[WEIGHT])
+    check_header(path, shapes(profile()))
+    return lock
+
+
+def runtime_draft(directory):
+    return verify_draft(directory, os.environ.get("CDNA2_DSPARK_VARIANT", "original"))
 
 
 def copy_exact(src, dst, size):
@@ -231,9 +265,11 @@ def copy_exact(src, dst, size):
             size -= len(chunk)
 
 
-def stage(checkpoint, output, local=None, cap_bytes=0):
+def stage(checkpoint, output, local=None, cap_bytes=0, variant="original"):
     """Publish both files together on the same filesystem after verification."""
     files = assets()
+    lock = draft_lock(variant)
+    size = lock["size"]
     if output.exists() or output.resolve().is_relative_to(checkpoint.resolve()):
         raise ValueError("Use a fresh directory outside the Mini snapshot")
     config = (checkpoint / "config.json").read_bytes()
@@ -241,26 +277,31 @@ def stage(checkpoint, output, local=None, cap_bytes=0):
         raise ValueError("Expected the locked Mini snapshot")
     if local is not None and not local.is_file():
         raise ValueError("Missing explicit local MTP file")
-    local = local or checkpoint / WEIGHT
+    # Intuit publishes the same parsed config. Always use the exact pinned
+    # target config, and never fall back to the target's bundled weights for Intuit.
+    if local is None and variant == "original":
+        local = checkpoint / WEIGHT
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         root = Path(tmp) / "draft"
         root.mkdir()
         (root / "config.json").write_bytes(config)
-        if local.is_file():
-            if local.stat().st_size != LIMIT:
+        if local is not None and local.is_file():
+            if local.stat().st_size != size:
                 raise ValueError("Invalid local MTP size")
             with local.open("rb") as src:
-                copy_exact(src, root / WEIGHT, LIMIT)
-        elif cap_bytes == LIMIT:
-            url = f"https://huggingface.co/{MINI}/resolve/{REVISION}/{WEIGHT}"
+                copy_exact(src, root / WEIGHT, size)
+        elif cap_bytes == size:
+            model = lock.get("draft_model", MINI)
+            revision = lock.get("draft_revision", REVISION)
+            url = f"https://huggingface.co/{model}/resolve/{revision}/{WEIGHT}"
             with urllib.request.urlopen(url, timeout=120) as src:
-                if src.status != 200 or int(src.headers.get("Content-Length", LIMIT)) != LIMIT:
+                if src.status != 200 or int(src.headers.get("Content-Length", size)) != size:
                     raise ValueError("Unexpected Mini draft response")
-                copy_exact(src, root / WEIGHT, LIMIT)
+                copy_exact(src, root / WEIGHT, size)
         else:
-            raise ValueError(f"Supply a local MTP or --cap-bytes {LIMIT}")
-        result = verify_draft(root)
+            raise ValueError(f"Supply a local MTP or --cap-bytes {size}")
+        result = verify_draft(root, variant)
         os.rename(root, output)
         return result
 
@@ -270,5 +311,6 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--local", type=Path)
+    parser.add_argument("--variant", choices=VARIANTS, default="original")
     parser.add_argument("--cap-bytes", type=int, default=0)
     print(json.dumps(stage(**vars(parser.parse_args())), indent=2))

@@ -65,6 +65,18 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             import torch
             rank = get_tensor_model_parallel_rank()
             spec = vllm_config.speculative_config
+            launches = getattr(ops, "verifier_launches", None)
+            if (Path(directory) / "verifier-enable.json").is_file():
+                if (launches is None or spec is None or spec.method != "dspark"
+                        or vllm_config.cache_config.enable_prefix_caching
+                        or vllm_config.parallel_config.tensor_parallel_size != 1
+                        or any(layer.mlp.experts.ep_size != 1 for layer in self.model.layers)):
+                    raise ValueError("Verifier launch plan requires an opt-in TP1 DSpark target")
+                from .dspark import validate_spec
+                from .dspark_config import get_eagle3_aux_layers_from_config
+                validate_spec(spec, get_eagle3_aux_layers_from_config(spec))
+                launches.enable(Path(directory))
+                self._verifier_launches = launches
             selected = "none" if spec is None else (spec.custom_method or spec.method)
             if selected == "cdna2_dflash2":
                 selected = "dflash2"

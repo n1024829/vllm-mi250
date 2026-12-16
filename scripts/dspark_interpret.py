@@ -40,6 +40,52 @@ class Buffer:
         assert other.data_ptr() == self.data_ptr()
 
 
+def mixed_pages(kernel, *, sample_from_anchor, steps, starts, page, table, anchors, prefill, mask, max_len):
+    """Check two reordered requests and a padded slot, reusing buffers across all rejection lengths."""
+    from dspark_triton import prepare_constants
+
+    def i32(*values):
+        return np.array(values, dtype=np.int32)
+
+    types = ["int32", "int64", "bool", "int32", "int32"] + ["int64"]*6 + ["float32", "int64"]
+    buffers = [np.full(32, 99, dtype=dtype) for dtype in types]
+    rows = steps + 1  # The previous target batch includes its anchor.
+    span = len(table) // 2
+    positions = np.concatenate([np.arange(start, start+rows, dtype=np.int64) for start in starts])
+    constants = prepare_constants(sample_from_anchor=sample_from_anchor)
+    eq = np.testing.assert_array_equal
+    for rejected in range(rows):
+        counts = (rows-rejected, 1+rejected)
+        inputs = [
+            positions, i32(0, rows, 2*rows), i32(1, 0), i32(*anchors), i32(*prefill),
+            i32(*counts), i32(rejected, steps-rejected), np.zeros(2, "float32"), np.zeros(2, "int64"), table,
+        ]
+        kernel[(34, 1)](*map(Buffer, buffers + inputs), span, mask, page, page, 8, steps, 3, 24,
+                        max_len, 0, 2, **constants)
+        eq(buffers[0][:24], [anchors[1]] + [mask]*7 + [anchors[0]] + [mask]*7 + [0]*8)
+        eq(buffers[2][:24], [False]*16 + [True]*8)
+        eq(buffers[3][:4], [0, 8, 16, 16])
+        eq(buffers[4][2], 0)
+        eq(buffers[5][16:24], [-1]*8)
+        ends = []
+        for req, count in enumerate(counts):
+            start = starts[req]
+            end = start + count
+            ends.append(end)
+            query = slice(8*req, 8*req+8)
+            context = slice(rows*req, rows*req+rows)
+
+            def slot(pos):
+                return int(table[req*span + pos//page]) * page + pos % page
+
+            eq(buffers[1][query], np.arange(end, end+8))
+            eq(buffers[4][req], end+8)
+            eq(buffers[5][query], [slot(p) for p in range(end, end+8)])
+            eq(buffers[6][context], list(range(start, end)) + [0]*(rows-count))
+            eq(buffers[7][context], [slot(p) for p in range(start, end)] + [-1]*(rows-count))
+        yield buffers, ends
+
+
 def interpret(env):
     def launch(name, grid, *args, **constants):
         env[name][grid](*(Buffer(a) if isinstance(a, np.ndarray) else a for a in args), **constants)
@@ -72,79 +118,17 @@ def interpret(env):
     np.testing.assert_allclose(out, expected, rtol=2e-6, atol=1e-6)
     result = dict(mix_fp32_max_abs=float(abs(out - expected).max()))
 
-    # Deliberately interleave two requests with different acceptance lengths,
-    # reorder the sampling slots, cross a page, then reuse the output buffers.
-    types = [
-        "int32",
-        "int64",
-        "bool",
-        "int32",
-        "int32",
-        "int64",
-        "int64",
-        "int64",
-        "int64",
-        "int64",
-        "int64",
-        "float32",
-        "int64",
-    ]
-    buffers = [np.full(32, 99, dtype=dtype) for dtype in types]
-    positions = np.r_[np.arange(12, 20), np.arange(8)].astype("int64")
-    table = i32(2, 4, 5, 6)
-    for a in range(8):
-        launch(
-            "_prepare_dflash_inputs_kernel",
-            (34, 1),
-            *buffers,
-            positions,
-            i32(0, 8, 16),
-            i32(1, 0),
-            i32(42, 49),
-            i32(22, 23),
-            i32(a + 1, 8 - a),
-            i32(7 - a, a),
-            np.zeros(2, "float32"),
-            np.zeros(2, "int64"),
-            table,
-            2,
-            0,
-            16,
-            16,
-            8,
-            7,
-            3,
-            24,
-            32,
-            0,
-            2,
-            SAMPLE_FROM_ANCHOR=False,
-            PAD_SLOT_ID=-1,
-            CP_SIZE=1,
-            CP_INTERLEAVE=1,
-            BLOCK_SIZE=128,
-            NUM_PAD_PROGRAMS=32,
-        )
-        np.testing.assert_array_equal(buffers[0][:24], [49] + [0] * 7 + [42] + [0] * 15)
-        np.testing.assert_array_equal(buffers[3][:4], [0, 8, 16, 16])
-        np.testing.assert_array_equal(buffers[4][:3], [21 + a, 16 - a, 0])
+    from dspark_triton import PREPARE
+
+    for buffers, ends in mixed_pages(
+        env[PREPARE], sample_from_anchor=False, steps=7, starts=(12, 0), page=16,
+        table=i32(2, 4, 5, 6), anchors=(42, 49), prefill=(22, 23), mask=0, max_len=32,
+    ):
+        # Inkling skips the anchor. Each mask predicts its own position.
         np.testing.assert_array_equal(buffers[8][:21], [*range(1, 8), *range(9, 16)] + [0] * 7)
         np.testing.assert_array_equal(buffers[10][:21], [1] * 7 + [0] * 7 + [-1] * 7)
-        for req, n in enumerate((a + 1, 8 - a)):
-            sl = slice(8 * req, 8 * req + 8)
-            first = int(positions[8 * req])
-
-            def slot(j):
-                return int(table[req * 2 + j // 16]) * 16 + j % 16
-
-            np.testing.assert_array_equal(
-                buffers[7][sl], [slot(j) for j in range(first, first + n)] + [-1] * (8 - n)
-            )
-            np.testing.assert_array_equal(buffers[5][sl], [slot(j) for j in range(first + n, first + n + 8)])
-            np.testing.assert_array_equal(
-                buffers[9][req * 7 : req * 7 + 7], np.arange(first + n + 1, first + n + 8)
-            )
-        np.testing.assert_array_equal(buffers[5][16:24], [-1] * 8)
+        for req, end in enumerate(ends):
+            np.testing.assert_array_equal(buffers[9][req*7:req*7+7], np.arange(end+1, end+8))
     result.update(mixed_acceptance_pairs=8, padding=True, rejected_slot_disposal=True)
 
     key = np.arange(3072, dtype="float32").reshape(3, 1024)

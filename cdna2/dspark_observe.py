@@ -298,6 +298,12 @@ def observe_worker(worker, directory):
         finally:
             active = None
         row.update(execution=worker._execution)
+        recorder = getattr(worker, "_route_recorder", None)
+        if recorder is not None:
+            recorder.record(row, batch)
+        launches = getattr(worker, "_verifier_launches", None)
+        if launches is not None:
+            launches.flush()
         _write(directory / WORKER, row)
         return result
 

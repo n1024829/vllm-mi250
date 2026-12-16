@@ -367,11 +367,16 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
     if trial.get("mode", "eager") == "eager":
         command.append("--enforce-eager")
     elif trial["mode"] == "decode-graph":
-        # Only the first Mini benchmark engine needs extra graphs for the load checks.
-        # Each speculative request spans eight target positions.
-        sizes = ({"decode_cudagraph_capture_request_sizes": [1, 2], "prefill_cudagraph_capture_token_sizes": []}
-                 if spec else {"cudagraph_capture_sizes": [1, 2, *trial.get("concurrent_users", [])]})
-        if max_model_len != 4096 and trial.get("max_seqs") == 1:
+        if spec:
+            # vLLM 0.35 limits draft graph shapes to the largest target graph.
+            # Trimmed four needs 16 draft rows for two requests. Two target
+            # requests give only 10 rows, so also capture four (20 rows).
+            requests = [1, 2, 4] if trial.get("width_arm") == "trim4" else [1, 2]
+            sizes = {"decode_cudagraph_capture_request_sizes": requests,
+                     "prefill_cudagraph_capture_token_sizes": []}
+        else:
+            sizes = {"cudagraph_capture_sizes": [1, 2, *trial.get("concurrent_users", [])]}
+        if (max_model_len != 4096 or trial.get("conv_tail_study")) and trial.get("max_seqs") == 1:
             sizes = {"cudagraph_capture_sizes": [1]}
         command.extend(["--cudagraph-metrics", "--compilation-config", json.dumps({
             "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", **sizes,
@@ -385,6 +390,13 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
         command.extend(["--model-impl", "vllm"])
     if spec:
         command.extend(["--speculative-config", json.dumps(spec)])
+    if trial.get("conv_tail_study"):
+        if (trial["conv_tail_study"] not in ("control", "tail") or spec or trial["runtime"] != "plugin"
+                or trial.get("tp") != 1 or trial.get("max_seqs") != 1 or trial.get("model", MINI) != MINI
+                or max_model_len not in (4096, MINI_256K) or trial.get("prefix_cache") != (max_model_len != 4096)):
+            raise ValueError("Unexpected convolution study profile")
+        command.extend(["--block-size", "32", "--enable-chunked-prefill",
+                        "--enable-hybrid-kv-cache-manager", "--kv-cache-dtype", "bfloat16"])
     if chat:
         command.extend([
             "--enable-chunked-prefill", "--enable-hybrid-kv-cache-manager", "--kv-cache-dtype", "bfloat16",
@@ -394,11 +406,12 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
     if retention:
         command.extend(["--prefix-cache-retention-interval", str(retention)])
     if response_policy is not None:
-        if (response_policy != "reserve64" or max_model_len != 4096 or budget != 512
+        if (response_policy not in ("reserve64", "reserve64-zero") or max_model_len != 4096 or budget != 512
                 or trial.get("api_validation") is not True or trial.get("runtime") != "plugin"
                 or trial.get("tp", 1) != 1 or trial.get("model", MINI) != MINI or spec):
             raise ValueError("Response policy requires ordinary Mini TP1 API validation at 4096/512")
-        command.extend(["--logits-processors", "cdna2.response_policy:MiniResponsePolicy"])
+        policy = "MiniZeroBudgetPolicy" if response_policy == "reserve64-zero" else "MiniResponsePolicy"
+        command.extend(["--logits-processors", f"cdna2.response_policy:{policy}"])
     return command
 
 
@@ -439,6 +452,18 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
     command = serve_command(trial, max_model_len=max_model_len, retention=retention,
                             response_policy=os.environ.get("CDNA2_MINI_RESPONSE_POLICY"))
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
+    env.pop("CDNA2_DSPARK_VARIANT", None)
+    env.pop("CDNA2_MINI_WIDTH", None)
+    env.pop("CDNA2_CONV_TAIL", None)
+    if trial.get("conv_tail_study") == "tail":
+        env["CDNA2_CONV_TAIL"] = "1"
+    if "width_arm" in trial:
+        env["CDNA2_MINI_WIDTH"] = trial["width_arm"]
+    if "dspark_variant" in trial:
+        from .dspark import VARIANTS
+        if method(trial) != "dspark" or trial["dspark_variant"] not in VARIANTS:
+            raise ValueError("Invalid DSpark checkpoint selection")
+        env["CDNA2_DSPARK_VARIANT"] = trial["dspark_variant"]
     for key in ("CDNA2_TRAFFIC", "CDNA2_SLOT_DIAGNOSTIC", "CDNA2_CHUNK_DIAGNOSTIC",
                 "CDNA2_LAYER_DIAGNOSTIC", "CDNA2_UNSPLIT_DIAGNOSTIC"):
         env.pop(key, None)

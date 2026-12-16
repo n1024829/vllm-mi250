@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from cdna2.io import digest, read
+from cdna2.mini_frames import END, MODEL, THINK
 from inkling_helpers import mini_probe as probe, mini_response as response
 from inkling_helpers.mini_cases import ANSWERS, ARMS, CONTROLS, MARKERS, fixtures
 from inkling_helpers.mini_probe import LOCKS, need
@@ -153,19 +154,31 @@ def check_budget(row, r, body, original, blocks):
          "invalid budget measurements")
     row.update(prefix_tokens=prefix, prefix_basis="original" if boundary is None else "before-intervention",
                elapsed=r["elapsed"], within_allowance=r["longest_block"] <= cap)
+    if cap == 0:
+        # Reopening alone is not a failure. Test the *entire* redacted output,
+        # including a partial final header, against the empty-frame sequence.
+        n = row["generated"]
+        loop = ([MODEL, THINK, END] * ((n + 2) // 3))[:n]
+        row["empty_thinking_loop"] = row["exhausted"] and r["generated_sha256"] == digest(loop)
+        if row["empty_thinking_loop"]:
+            need(not row["eos"] and not row["malformed"] and not row["complete"]
+                 and row["first_text"] is None and row["first_thinking_end"] == 2
+                 and row["thinking_blocks"] == loop.count(THINK)
+                 and row["state"] == ("between", "role", "thinking")[n % 3]
+                 and row["reasoning_count"] == row["visible_chars"] == row["raw_calls"] == row["parsed_calls"] == 0,
+                 "inconsistent empty thinking loop")
     if key == ANSWERS[0] and r["complete"]:
         row["content_ok"] = True
 
 
-def reasoning_rows(add, receipt, private):
+def reasoning_rows(add, receipt, private, mode="eager"):
     decision = "unavailable"
     checks, budgets = [], []
     if receipt is not None:
         checks = receipt["checks"]
         budgets = receipt.get("budgets", [])
         arms = ARMS if len(checks) > len(CONTROLS) else ()
-        need(receipt.get("mode", "eager") == "eager" and receipt.get("prefix_cache", False) is False,
-             "wrong reasoning profile")
+        probe.check_mode(receipt, mode, private)
         if "budgets" in receipt:
             need(isinstance(budgets, list) and not arms and receipt["scores"] == []
                  and "cutoffs" not in receipt, "mixed plans")
@@ -186,7 +199,7 @@ def reasoning_rows(add, receipt, private):
     plan.extend((key, arm) for arm in ARMS for key in ANSWERS)
     for i, (key, arm) in enumerate(plan):
         label = arm if arm == "original" else "probe-" + arm
-        row = add(key, label, LOCKS[key + "/" + arm]["budget"])
+        row = add(key, label, LOCKS[key + "/" + arm]["budget"], mode=mode)
         if i < len(checks):
             r = checks[i]
             observed(row, r)
@@ -205,7 +218,7 @@ def reasoning_rows(add, receipt, private):
     need(len(budgets) <= len(requests), "extra budget")
     for i, (key, body) in enumerate(requests):
         cap = body["thinking_token_budget"]
-        row = add(key, f"thinking-{cap}", body["max_tokens"], thinking_token_budget=cap)
+        row = add(key, f"thinking-{cap}", body["max_tokens"], mode=mode, thinking_token_budget=cap)
         if key in blocks:
             # First payload position beyond the allowance, computed on the original
             # alone. This is available even before the variant has been generated.
@@ -316,7 +329,8 @@ def suite_failures(add, suite):
             row["original_match"] = r["generated_sha256"] == probe.HISTORY[key]
 
 
-def compare(*, reasoning=None, responses=(), held=None, direct=None, suite=None, private=None):
+def compare(*, reasoning=None, responses=(), held=None, direct=None, suite=None, private=None,
+            reasoning_mode="eager"):
     """One ordered table. Missing series stay empty, including a short run's unobserved tail."""
     rows = []
 
@@ -328,7 +342,7 @@ def compare(*, reasoning=None, responses=(), held=None, direct=None, suite=None,
 
     for key, body in fixtures().items():
         need(digest(body) == LOCKS[key + "/original"]["request"], "fixture drift")
-    decision = reasoning_rows(add, reasoning, private)
+    decision = reasoning_rows(add, reasoning, private, reasoning_mode)
     followups(add, responses)
     held_rows(add, held, False)
     held_rows(add, direct, True)
@@ -345,6 +359,39 @@ def compare(*, reasoning=None, responses=(), held=None, direct=None, suite=None,
                     row["prefix"] = "match" if row["token_match"] else "changed"
         row["outcome"] = outcome(row)
     return dict(diagnostic=True, originals=decision, rows=rows)
+
+
+def compare_zero(control, candidate, *, mode="eager"):
+    """Compare matched receipts. The supervisor also checks both raw directories."""
+    for data in (control, candidate):
+        need(compare(reasoning=data, reasoning_mode=mode)["originals"] == "passed"
+             and len(data["budgets"]) == len(list(probe.budget_requests())), "Incomplete zero comparison")
+    positive = zeros = 0
+    for group in ("checks", "budgets"):
+        for old, new in zip(control[group], candidate[group], strict=True):
+            need(all(old[k] == new[k] for k in ("case", "request_sha256", "prompt_sha256", "prompt_tokens")),
+                 "Changed comparison input")
+            if new.get("thinking_token_budget") != 0:
+                need(old["complete"] and new["complete"] and all(old[k] == new[k] for k in (
+                    "generated_sha256", "generated", "raw_finish", "raw_calls", "parsed_calls",
+                    "reasoning_count", "visible_chars")) and old.get("symbol") == new.get("symbol"),
+                    "Unchanged request regressed")
+                positive += group == "budgets"
+                continue
+            # Suppressing THINK deliberately changes the prefix at offset 1.
+            # Do not require the old forced END at offset 2.
+            need(new["complete"] and new["first_text"] == 1 and new["first_thinking_end"] is None
+                 and new["thinking_blocks"] == new["reasoning_count"] == 0
+                 and new["ended_at_budget"] is not True
+                 and new["reasoning_agrees"] is True and new["state"] == "ended"
+                 and new["visible_chars"] > 0 and new["raw_calls"] == new["parsed_calls"] == 0,
+                 "Zero budget did not produce a complete direct answer")
+            zeros += 1
+    need((positive, zeros) == (7, 2), "Wrong zero comparison coverage")
+    tool, = [r for r in candidate["budgets"] if r["case"] == "tool/none" and r["thinking_token_budget"] == 0]
+    return dict(diagnostic=True, count=len(CONTROLS) + positive + zeros,
+                matched_controls=len(CONTROLS), matched_positive=positive, zero_completed=zeros,
+                symbol=tool["symbol"])
 
 
 def history(root):
@@ -395,7 +442,7 @@ def markdown(report):
     yield ""
     yield from table(("case intervention outcome state exhausted prefix_tokens prefix expected_boundary ended_at_budget "
                       "first_thinking_end first_text thinking_blocks reopened reasoning_count longest_block "
-                      "within_allowance elapsed").split(),
+                      "within_allowance empty_thinking_loop elapsed").split(),
                      (r for r in report["rows"] if "thinking_token_budget" in r or r["intervention"] == "original"))
 
 
@@ -403,6 +450,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--history", type=Path, help="13 December run directory with redacted audit summaries")
     parser.add_argument("--reasoning", type=Path, help="short or full mini_probe receipt.json")
+    parser.add_argument("--reasoning-mode", choices=("eager", "decode-graph"),
+                        help="Expected server mode for --reasoning (default eager)")
     parser.add_argument("--verify-private", action="store_true", help="recompute short budgets from sibling private/")
     parser.add_argument("--response", type=Path, action="append", default=[], help="one mini_response receipt per server")
     parser.add_argument("--held-out", type=Path, help="held_out receipt.json")
@@ -413,9 +462,12 @@ def main():
         parser.error("keep historical summaries and fresh receipts separate")
     if args.verify_private and not args.reasoning:
         parser.error("--verify-private needs --reasoning")
+    if args.reasoning_mode and not args.reasoning:
+        parser.error("--reasoning-mode needs --reasoning")
     try:
         report = history(args.history) if args.history else compare(
             reasoning=args.reasoning and read(args.reasoning), responses=[read(p) for p in args.response],
+            reasoning_mode=args.reasoning_mode or "eager",
             held=args.held_out and read(args.held_out), direct=args.direct and read(args.direct),
             private=args.reasoning.parent if args.verify_private else None)
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError):

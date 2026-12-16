@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from itertools import groupby
 
 from cdna2 import dspark_proof as fixed, spec_bench
+from cdna2.mini_width import width
 from cdna2.io import canonical, digest, read, rows, sha
 from scripts import dspark_pair as pair
 
@@ -65,7 +66,7 @@ def _admit(event, pending, streams, expected):
             raise ValueError(f"Unexpected prompt or request order in {phase}")
 
 
-def _workers(directory, start, mode, widths):
+def _workers(directory, start, mode, widths, sizes):
     calls = rows(directory / fixed.CALLS)
     workers = rows(directory / fixed.WORKER)
     seen = [name for name, _ in groupby(calls, key=lambda c: c["phase"])]
@@ -74,13 +75,23 @@ def _workers(directory, start, mode, widths):
     lifetime, live = set(), []
     for seq, (call, worker) in enumerate(zip(calls, workers, strict=True)):
         phase = call["phase"]
-        kind = fixed._worker(call, worker, seq, start, mode, max_live_reqs=widths.get(phase, 16))
-        if kind and call["num_reqs"] == 1 and call["width"] == 8:
+        # Trimmed Mini warms up with full draft blocks before the live
+        # scheduler requests four. A mixed startup may include context slots.
+        # Never grant the larger incoming width to recovery or measured work.
+        incoming_limit = sizes.verify
+        if (phase == "startup" and sizes.draft > sizes.verify
+                and worker.get("requested_steps") == sizes.draft
+                and all(s["incoming"] == 0 or (s["incoming"] == sizes.draft and s["width"] == sizes.draft+1)
+                        for s in worker["slots"])):
+            incoming_limit = sizes.draft
+        kind = fixed._worker(call, worker, seq, start, mode, max_live_reqs=widths.get(phase, 16),
+                             draft=sizes.draft, verify=incoming_limit)
+        if kind and call["num_reqs"] == 1 and call["width"] == sizes.verify+1:
             lifetime.add(call["execution"])
         if phase != "startup":
             live.append((call, worker, kind))
     pair.require(read(directory / fixed.LIFETIME) == dict(speculator=fixed.SPECULATOR,
-                 modes=sorted(lifetime), width=8), "Wrong native lifetime execution")
+                 modes=sorted(lifetime), width=sizes.draft+1), "Wrong native lifetime execution")
     return live
 
 
@@ -135,7 +146,8 @@ def _verify(directory, start_id, plan, groups, counters, evidence):
                  and read(directory / fixed.PHASE) == dict(start_id=start_id, phase=phases[-1]),
                  "Missing or stale native proof marker")
     pending = _streams(directory, plan, groups, evidence)
-    live = _workers(directory, start_id, plan["mode"], widths)
+    sizes = width(plan.get("width_arm"))
+    live = _workers(directory, start_id, plan["mode"], widths, sizes)
     counts = {p: Counter() for p in widths}
     accepted = {p: [] for p in widths}
     owners, streams, expected, paired = {}, {}, [], set()
@@ -156,7 +168,8 @@ def _verify(directory, start_id, plan, groups, counters, evidence):
         if issued and live[seq-1][0]["phase"] != phase:
             pair.require(issued == completed, "Undrained native phase")
         _admit(event, pending, streams, expected)
-        fixed._issue(seq, event, worker, call, owners, expected, concurrent=widths[phase] > 1)
+        fixed._issue(seq, event, worker, call, owners, expected, concurrent=widths[phase] > 1,
+                     draft=sizes.draft, verify=sizes.verify)
         if phase == "recovery" and call["num_reqs"] == 2:
             paired.update(owners[s["owner_sha256"]].group for s in worker["slots"])
         issued += 1
@@ -167,7 +180,8 @@ def _verify(directory, start_id, plan, groups, counters, evidence):
     for phase, data in zip(phases, counters, strict=True):
         pair.require(counts[phase]["max_live_batch"] == widths[phase],
                      f"Missing full live verification in {phase}")
-        fixed._counters(data, accepted[phase], widths[phase], len(accepted[phase]), allow_zero=True)
+        fixed._counters(data, accepted[phase], widths[phase], len(accepted[phase]), allow_zero=True,
+                        draft=sizes.draft, verify=sizes.verify)
         counts[phase]["verified_steps"] = len(accepted[phase])
         counts[phase]["accepted"] = sum(accepted[phase])
     files = (fixed.MARKER, fixed.PHASE, fixed.SCHEDULE, fixed.CALLS, fixed.WORKER, fixed.LIFETIME,

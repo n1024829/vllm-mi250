@@ -166,9 +166,13 @@ def changes(builds):
 
 def payload(builds):
     """Preserve all unmodified wheel members, rebuilding just the RECORD digests."""
-    changed = changes(builds)
-    control = builds / "control"
+    return wheel_payload(builds / "control", changes(builds))
+
+
+def wheel_payload(control, changed):
     with ZipFile(control / read(control / "build.json")["wheel"]) as z:
+        if not changed.keys() <= set(z.namelist()):
+            raise ValueError("Unknown wheel member")
         files = {name: changed.get(name, z.read(name)) for name in z.namelist()}
     record, = [name for name in files if name.endswith(".dist-info/RECORD")]
     lines = []
@@ -198,17 +202,19 @@ def verify(builds):
 
 
 def build(builds):
-    files = payload(builds)
-    control = read(builds / "control/build.json")
-    dest = builds / "pair"
+    write_wheel(builds / "control", builds / "pair", payload(builds), prefill="pair")
+
+
+def write_wheel(base, dest, files, **metadata):
+    control = read(base / "build.json")
     dest.mkdir()
     wheel = dest / control["wheel"]
-    with ZipFile(builds / "control" / wheel.name) as src, ZipFile(wheel, "x") as out:
+    with ZipFile(base / wheel.name) as src, ZipFile(wheel, "x") as out:
         for info in src.infolist():
             out.writestr(info, files[info.filename])
     with ZipFile(wheel) as z:
         z.extractall(dest / "site")
-    save(dest / "build.json", dict(control, prefill="pair", site_hash=site_hash(dest / "site"),
+    save(dest / "build.json", dict(control, **metadata, site_hash=site_hash(dest / "site"),
                                    wheel_sha256=sha(wheel)))
 
 

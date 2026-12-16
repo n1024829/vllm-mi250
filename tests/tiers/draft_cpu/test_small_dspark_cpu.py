@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from cdna2 import dspark_cpu as reference
+from cdna2 import dspark_emulate
 from cdna2 import small_dspark_cpu as small
 from cdna2 import small_dspark_numerics as numeric
 from cdna2.dspark import SMALL, profile
@@ -30,7 +31,15 @@ def test_padding_softcap_and_nan():
     x[3, 27:29] = torch.tensor([120, 200], dtype=x.dtype)
     xs = x.chunk(8, 1)
     bias = torch.zeros_like(x).chunk(8, 1)
-    assert small.choose(xs, bias, 30, 30).tolist() == [3, 29, 0, 27]
+    expected = small.choose(xs, bias, 30, 30)
+    assert expected.tolist() == [3, 29, 0, 27]
+    result = dspark_emulate.dspark_argmax(x, torch.zeros_like(x), 30, 30)
+    assert result.dtype == torch.int64 and torch.equal(result, expected)
+    x[1, 12] = torch.inf
+    scores, ids = small.local_pair(x, 10, 30)
+    assert scores.dtype == torch.float32 and ids.dtype == torch.int32
+    assert scores[2] == -torch.inf and ids[2] == 10 and scores[1] == torch.inf
+    assert x[1, 0].isnan()
     with pytest.raises(ValueError):
         small.choose(xs, bias, 28, 30)
     with pytest.raises(ValueError):

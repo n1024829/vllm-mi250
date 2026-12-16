@@ -157,11 +157,15 @@ python -m scripts.dspark_device --mode decode-graph --graph-only --concurrency 2
 
 For the full comparison, follow the [paired build instructions](prompts/mi210-parity.md#prepare-offline) and [offline queue preparation](prompts/dspark-handoff.md#offline-queue-preparation). The 24 jobs cover 18 fixed checks, four application tests and two separate profiling runs. The `--graph-only` flag applies to the application tests. The fixed comparison still runs both eager and graph decode.
 
+The [Intuit DSpark comparison](INTUIT-DSPARK.md) stages a second, separately verified checkpoint. Its opt-in MI210 plan compares both drafts on the same 12 prompts with one and two clients. The bundled draft remains the default for DSpark. Hardware results for Intuit are pending.
+
+In a [CPU replay of ten development prompts](DSPARK-POLICY.md), Intuit needed 237 verification rounds and the bundled draft needed 282 for the same 884 output tokens. The study also compares branching and confidence-based proposal lengths.
+
 ## Scope and evidence
 
 - [Inkling 2 Small](SMALL-256K.md) has passed synthetic component checks on MI210. The [ordered CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals and every recorded stage on synthetic target inputs. The [TP8 expert fusion](SMALL-FUSION.md) and two-replica MI250 layout still need hardware validation.
 - [Tiny Ergo](TINY-ERGO.md) diverged on MI210. The [corrected CPU arithmetic](ERGO-CPU.md) and [Triton interpreter](ERGO-EXACT.md) matched eager results on the tested cases. [Compensated Ergo DSpark attention](ERGO-DSPARK.md#numerical-investigation) matched the rounded FP64 reference on two synthetic inputs. Amazon Ergo serving remains disabled.
-- [Mistral Large 4](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4) is tracked for metadata only.
+- [Mistral Large 4](MISTRAL-LARGE-4.md) exercises ModelOpt NVFP4 routed experts through the shared CDNA2 projection. Sampled checkpoint rows and synthetic full-width checks passed on CPU. MI210 validation is opt-in and serving remains disabled.
 
 ## Runtime and patch policy
 
