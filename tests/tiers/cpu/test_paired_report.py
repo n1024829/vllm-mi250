@@ -237,3 +237,129 @@ def test_paired_ratio_is_not_ratio_of_medians(run):
     bind(run)
     summary = report.raw(run, SITE)
     assert all(x["paired_decode_speedup"] == ratio for x in summary["modes"].values())
+
+
+def observed_stream(mode="decode-graph", blocks=5):
+    """Small post-verifier fixtures. Raw eligibility and owner lifecycle have separate coverage."""
+    calls, workers, schedule, legacy = [], [], [], []
+    groups, accepted = {}, []
+    phases = ["recovery"] + ([] if blocks == 1 else ["warmup-3", "warmup-2", "warmup-1"])
+    phases += [f"measured-{i}" for i in range(blocks)]
+    fingerprint = digest("start")
+    calls.append(dict(phase="startup", seq=0, query_width=8, execution="eager"))
+    workers.append(dict(phase="startup", seq=0, start_sha256=fingerprint, execution="eager"))
+    for phase in phases:
+        serial = 0
+        # K=0 prefill, K=7 prefill, one live verification plus a K=0 terminal or retired tail.
+        for step in range(4):
+            seq = len(calls)
+            width = 512 if step < 2 else 8
+            inc = 7 if step >= 2 else 0
+            retired = step == 3 and phase != "measured-0"
+            k = 0 if step == 0 or (step == 3 and not retired) else 7
+            if k == 0:
+                legacy.append(seq)
+            execution = mode if k else None
+            graph = execution == "decode-graph"
+            counts = dict(width=width, incoming=inc, computed=512*step, prompt_tokens=1024,
+                          owner_sha256=digest(phase))
+            calls.append(dict(seq=seq, phase=phase, query_width=8, width=width, execution=execution,
+                              scheduled=[width], num_reqs=1, draft_tokens=inc, has_prefill=inc == 0,
+                              decode_graph_eligible=inc > 0))
+            offset = 8 if graph else 0
+            workers.append(dict(seq=seq, start_sha256=fingerprint, phase=phase, execution=execution,
+                                generations=int(execution == "eager"), graph_reqs=int(graph), replays=int(graph),
+                                slots=[counts], requested_steps=k, storage=[[offset, width]] if width > offset else []))
+            before = dict(counts, unused=k == 0, intermediate=step == 0, cap_guaranteed=step == 3 and not retired)
+            identity = dict(seq=seq-1, start_sha256=fingerprint, phase=phase)
+            schedule.append(dict(identity, returned=False, slots=[before], preempted=False, configured_steps=7,
+                                 skip_drafts=k == 0))
+            sampled = (2 if step == 2 else 8) if inc else int(step == 1)
+            after = dict(owner_sha256=counts["owner_sha256"], sampled=sampled, proposed=inc, verified=inc,
+                         retired=retired, finish="length" if step == 3 else None)
+            schedule.append(dict(identity, returned=True, slots=[after]))
+            if inc and not retired:
+                serial += int(k == 7)
+                if phase.startswith("measured-"):
+                    accepted.append(sampled-1)
+        groups[phase] = {"serial/" + mode: serial}
+    stats = dict(steps=len(accepted), proposed=7*len(accepted), verified=7*len(accepted), accepted=sum(accepted),
+                 **{f"pos{i}": sum(n > i for n in accepted) for i in range(7)})
+    receipt = dict(version=2, steps=len(accepted), mode=mode, proof_sha256=digest("verified"), measured_serial=blocks,
+                   measured_terminal=1, legacy_refusals=legacy, by_phase=groups)
+    return receipt, calls, workers, schedule, mode, blocks, stats
+
+
+@pytest.mark.parametrize("mode,blocks", [("eager", 1), ("eager", 5), ("decode-graph", 5)])
+def test_v2_terminal_context_and_retired_are_distinct(mode, blocks):
+    proof = observed_stream(mode, blocks)
+    summary = report.observed_counts(*proof)
+    assert summary["evidence_version"] == 2
+    assert summary["live_serial_calls"]["measured-0"] == summary["terminal_verifications"]["measured-0"] == 1
+    assert summary["legacy_refusals"] == summary["context_only"] + 1
+    assert summary["retired_only"] == summary["retired_slots"] == (1 if blocks == 1 else 8)
+    assert summary["measured_target_submissions"] == 2*blocks
+    if mode == "decode-graph":
+        for count in (2*blocks - 1, 2*blocks + 1, 2*blocks):
+            graph = dict(full_counts={"8": count}, minimum=proof[-1]["steps"], target_width=8)
+            dispatch = dict(graph_replay_verified=True, full_graph_counts=graph["full_counts"])
+            if count == 2*blocks:
+                report.target_replay(graph, dispatch, summary, True, blocks, proof[-1])
+                assert summary["exact_target_count"] and summary["full_count"] == count
+            else:
+                with pytest.raises(report.Refusal, match="measured FULL"):
+                    report.target_replay(graph, dispatch, summary, True, blocks, proof[-1])
+
+
+@pytest.mark.parametrize("fault", ["undrained", "late", "callback", "fallback", "unearned", "terminal", "counter",
+                                   "legacy", "phase", "geometry", "storage", "retired", "zero", "unversioned"])
+def test_v2_rejects_incomplete_or_misattributed_work(fault):
+    proof = observed_stream()
+    receipt, calls, workers, schedule, mode, blocks, counters = proof
+    if fault == "undrained":
+        schedule.pop()
+    elif fault == "late":
+        schedule[-1]["phase"] = "measured-0"
+    elif fault == "callback":
+        workers[-2]["replays"] = 0
+    elif fault == "fallback":
+        calls[-2]["execution"] = workers[-2]["execution"] = "eager"
+        workers[-2].update(replays=0, graph_reqs=0, generations=1, storage=[[0, 8]])
+    elif fault == "unearned":
+        receipt["measured_serial"] += 1
+    elif fault == "terminal":
+        receipt["measured_terminal"] = 0
+    elif fault == "counter":
+        counters["pos6"] = 0
+    elif fault == "legacy":
+        receipt["legacy_refusals"].pop()
+    elif fault == "phase":
+        calls[-2]["phase"] = "recovery"
+    elif fault == "geometry":
+        workers[-2]["slots"][0]["incoming"] = 0
+    elif fault == "storage":
+        workers[-4]["storage"] = []
+    elif fault == "retired":
+        schedule[-1]["slots"][0]["retired"] = False
+    elif fault == "zero":
+        schedule[-8]["slots"][0]["unused"] = False
+    elif fault == "unversioned":
+        with pytest.raises(report.Refusal, match="unversioned"):
+            report.draft_counts(receipt, calls, mode, blocks, counters["steps"])
+        return
+    with pytest.raises(report.Refusal):
+        report.observed_counts(*proof)
+
+
+def test_stock_post_drain_full_rows(tmp_path):
+    previous = b"| 1 | 1 | 0 | FULL | 88 |\n"
+    post = b"| 8 | 8 | 0 | FULL | 10 |\n| 8 | 8 | 0 | CUDAGraphMode.FULL | 7 |\n"
+    (tmp_path / "logs").mkdir()
+    log = tmp_path / "logs/server.log"
+    log.write_bytes(previous + post)
+    save(tmp_path / "graphs.json", dict(log_offset=len(previous), full_counts={"8": 17}))
+    report.verify_graph_log(tmp_path, 8)
+    for bad in (post.replace(b" 7 ", b" 6 "), post.replace(b" 8 | 0 ", b" 16 | 8 "), previous + post, b""):
+        log.write_bytes(previous + bad)
+        with pytest.raises(report.Refusal):
+            report.verify_graph_log(tmp_path, 8)

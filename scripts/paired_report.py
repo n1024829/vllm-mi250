@@ -89,6 +89,8 @@ def verify_private(run, build):
                  and cmd[cmd.index("--max-model-len")+1] == "4096"
                  and cmd[cmd.index("--max-num-batched-tokens")+1] == "512"
                  and "--no-enable-prefix-caching" in cmd, "worker, launch or scheduler changed")
+            if job == "graph":
+                verify_graph_log(path, 8 if arm == "dspark" else 1)
             seen.add(dispatch["start_id"])
             current = spec_bench.checked_recovery(path)
             if recovery is None:
@@ -116,6 +118,7 @@ def draft_counts(receipt, calls, mode, blocks, steps):
     observed = []
     for seq, call in enumerate(calls):
         phase = call["phase"]
+        need(call["execution"] in ("eager", "decode-graph"), "missing unversioned draft execution")
         need(call["seq"] == seq and call["query_width"] == 8, "missing or reordered draft calls")
         if not observed or observed[-1] != phase:
             observed.append(phase)
@@ -134,6 +137,141 @@ def draft_counts(receipt, calls, mode, blocks, steps):
     need(sum(serial[f"measured-{i}"] for i in range(blocks)) == receipt["measured_serial"] >= max(steps, blocks),
          "insufficient measured draft calls")
     return serial
+
+
+def observed_counts(receipt, calls, workers, schedule, mode, blocks, counters):
+    """Recount v2 events. The raw verifier separately proves ownership, rollback and eligibility."""
+    phases = ["recovery"] + ([] if blocks == 1 else ["warmup-3", "warmup-2", "warmup-1"])
+    measured = [f"measured-{i}" for i in range(blocks)]
+    phases.extend(measured)
+    submitted, returned = [], []
+    for row in schedule:
+        events = returned if row["returned"] else submitted
+        need(type(row["returned"]) is bool and row["seq"] == len(events)
+             and (not row["returned"] or len(returned) < len(submitted)), "scheduler sequence")
+        if events is submitted and submitted and submitted[-1]["phase"] != row["phase"]:
+            need(len(returned) == len(submitted), "undrained phase boundary")
+        events.append(row)
+    startup = sum(row["phase"] == "startup" for row in calls)
+    need(len(submitted) == len(returned) == len(calls) - startup and len(workers) == len(calls),
+         "incomplete worker or scheduler drain")
+    need(len({r["start_sha256"] for r in schedule + workers}) == 1
+         and checksum(workers[0]["start_sha256"]), "mixed draft starts")
+    observed, accepted, legacy = [], [], []
+    serial = dict.fromkeys(phases, 0)
+    terminal = dict.fromkeys(phases, 0)
+    context = retired = retired_slots = target = proposed = verified = 0
+    for seq, (call, worker) in enumerate(zip(calls, workers, strict=True)):
+        phase = call["phase"]
+        execution = call["execution"]
+        need(call["seq"] == worker["seq"] == seq and call["query_width"] == 8
+             and phase == worker["phase"] and execution == worker["execution"], "worker or phase mismatch")
+        if seq < startup:
+            need(phase == "startup" and execution in ("eager", "decode-graph"), "unexpected startup event")
+            continue
+        before, after = submitted[seq-startup], returned[seq-startup]
+        need(before["phase"] == after["phase"] == phase and phase in serial
+             and before["preempted"] is False and before["configured_steps"] == 7, "invalid scheduler event")
+        if not observed or observed[-1] != phase:
+            observed.append(phase)
+        slots = worker["slots"]
+        need(len(slots) == len(before["slots"]) == len(after["slots"]) == call["num_reqs"]
+             and [s["width"] for s in slots] == call["scheduled"] and sum(call["scheduled"]) == call["width"]
+             and sum(s["incoming"] for s in slots) == call["draft_tokens"], "slot geometry mismatch")
+        # Scheduler admission order can differ from worker order during AB/BA recovery.
+        by_owner = {s["owner_sha256"]: s for s in before["slots"]}
+        for w, outcome in zip(slots, after["slots"], strict=True):
+            source = by_owner.pop(w["owner_sha256"])
+            need(w["owner_sha256"] == outcome["owner_sha256"] and type(outcome["retired"]) is bool
+                 and all(source[k] == w[k] for k in ("computed", "width", "incoming", "prompt_tokens")),
+                 "draft owner or input changed")
+            retired_slots += int(outcome["retired"])
+        k = worker["requested_steps"]
+        graph = execution == "decode-graph"
+        n = len(slots) if graph else 0
+        span = [[8*n, call["width"]]] if call["width"] > 8*n else []
+        need(type(k) is int and k in (0, 7) and before["skip_drafts"] is (k == 0)
+             and worker["generations"] == int(execution == "eager") and worker["replays"] == int(graph)
+             and worker["graph_reqs"] == n and worker["storage"] == span, "draft callback evidence mismatch")
+        if k == 0:
+            need(execution is None and all(s["unused"] and (s["intermediate"] or s["cap_guaranteed"])
+                                           for s in before["slots"]), "unproven zero-proposal call")
+            legacy.append(seq)
+            if all(s["intermediate"] for s in before["slots"]):
+                context += 1
+        else:
+            need(execution == mode, "missing live callback or fallback")
+        if phase != "recovery":
+            need(len(slots) == 1 and (call["width"], call["draft_tokens"]) in ((512, 0), (8, 7)),
+                 "nonserial stream or unexpected target geometry")
+        # FULL statistics count target execution, even if the response has already reached its cap.
+        if phase in measured and call["width"] == 8:
+            target += 1
+        if all(s["retired"] for s in after["slots"]):
+            retired += 1
+            continue
+        if len(slots) == 1 and slots[0]["incoming"] == 7:
+            need(call["width"] == 8 and not call["has_prefill"] and call["decode_graph_eligible"],
+                 "invalid verification geometry")
+            outcome = after["slots"][0]
+            if k == 7:
+                serial[phase] += 1
+            else:
+                need(outcome["finish"] == "length", "nonterminal verification without proposals")
+                terminal[phase] += 1
+            if phase in measured:
+                need(1 <= outcome["sampled"] <= 8 and outcome["verified"] == outcome["proposed"] == 7,
+                     "invalid measured verification")
+                proposed += outcome["proposed"]
+                verified += outcome["verified"]
+                # The scheduler can trim sampled tokens at the cap. Its counters are pre-trim.
+                accepted.append(outcome["sampled"] - 1)
+    groups = receipt["by_phase"]
+    need(observed == phases and min(serial.values()) > 0
+         and set(groups) - {"recovery", "startup"} == set(phases[1:])
+         and all(groups[p]["serial/" + mode] == serial[p] for p in phases if p in groups),
+         "missing live phase or incorrect replay credit")
+    need(sum(serial[p] for p in measured) == receipt["measured_serial"]
+         and sum(terminal[p] for p in measured) == receipt["measured_terminal"]
+         and receipt["measured_serial"] + receipt["measured_terminal"] == receipt["steps"]
+         and receipt["mode"] == mode and receipt["legacy_refusals"] == legacy
+         and checksum(receipt["proof_sha256"]), "wrong v2 rollup")
+    need(len(accepted) == counters["steps"] == receipt["steps"] and proposed == counters["proposed"]
+         and verified == counters["verified"] and sum(accepted) == counters["accepted"]
+         and all(sum(n > i for n in accepted) == counters[f"pos{i}"] for i in range(7)),
+         "scheduler and acceptance counters differ")
+    return dict(evidence_version=2, live_serial_calls=serial, terminal_verifications=terminal,
+                context_only=context, retired_only=retired, retired_slots=retired_slots,
+                measured_target_submissions=target, legacy_refusals=len(legacy), proof_sha256=receipt["proof_sha256"])
+
+
+def verify_graph_log(path, width):
+    """Independently recount stock FULL rows from the raw post-drain log segment."""
+    receipt = read(path / "graphs.json")
+    data = (path / "logs/server.log").read_bytes()
+    offset = receipt["log_offset"]
+    need(type(offset) is int and 0 <= offset < len(data), "missing raw graph segment")
+    pattern = rb"\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(?:CUDAGraphMode\.)?FULL\s*\|\s*(\d+)\s*\|"
+    count = 0
+    for row in re.findall(pattern, data[offset:]):
+        raw, padded, extra, n = map(int, row)
+        need(raw == padded == width and extra == 0 and n > 0, "unexpected FULL graph geometry")
+        count += n
+    need(count > 0 and receipt["full_counts"] == {str(width): count}, "FULL log disagrees with receipt")
+
+
+def target_replay(graph, dispatch, replay, spec, blocks, counters):
+    width, minimum = (8, counters["steps"]) if spec else (1, blocks*127)
+    count = graph["full_counts"][str(width)]
+    need(dispatch["graph_replay_verified"] is True and dispatch["full_graph_counts"] == graph["full_counts"]
+         and graph["target_width"] == width and graph["minimum"] == minimum
+         and type(count) is int and count >= minimum and graph["full_counts"] == {str(width): count},
+         "missing target replay")
+    # Only v2 has scheduler evidence separating asynchronous tails from completed steps.
+    expected = replay.get("measured_target_submissions") if spec else None
+    if expected is not None:
+        need(count == expected, "measured FULL count disagrees with target work")
+    replay.update(full_width=width, full_count=count, minimum=minimum, exact_target_count=expected is not None)
 
 
 def metrics(measured, counters, peaks, spec):
@@ -213,19 +351,22 @@ def aggregate(load, original_hash, build):
             need(start["peak_hbm_bytes"] == peak and start["counters"] == counters, "start summary changed")
             data["counters"].append(counters)
             replay = {}
-            if graph:
-                g = get(path + "graphs.json")
-                width, minimum = (8, max(blocks, counters["steps"])) if spec else (1, blocks*127)
-                count = g["full_counts"][str(width)]
-                need(dispatch["graph_replay_verified"] is True and dispatch["full_graph_counts"] == g["full_counts"]
-                     and g["target_width"] == width and g["minimum"] == minimum
-                     and type(count) is int and count >= minimum, "missing target replay")
-                replay.update(full_width=width, full_count=count, minimum=minimum)
             if spec:
                 verify = get(path + "draft-verification.json")
                 calls = path + "draft-calls.jsonl"
                 need(verify["calls_sha256"] == original_hash(calls), "draft call evidence changed")
-                replay["live_serial_calls"] = draft_counts(verify, get(calls), mode, blocks, counters["steps"])
+                if verify.get("version") == 2:
+                    workers = path + "draft-worker.jsonl"
+                    schedule = path + "draft-schedule.jsonl"
+                    need(verify["worker_sha256"] == original_hash(workers)
+                         and verify["schedule_sha256"] == original_hash(schedule), "draft observer changed")
+                    replay.update(observed_counts(verify, get(calls), get(workers), get(schedule), mode,
+                                                  blocks, counters))
+                else:
+                    need("version" not in verify, "unknown evidence version")
+                    replay["live_serial_calls"] = draft_counts(verify, get(calls), mode, blocks, counters["steps"])
+            if graph:
+                target_replay(get(path + "graphs.json"), dispatch, replay, spec, blocks, counters)
             data["replay"].append(replay)
             timed = get(path + "requests.jsonl")
             warmups = [] if smoke else get(path + "warmups.jsonl")
@@ -245,8 +386,7 @@ def aggregate(load, original_hash, build):
         if smoke:
             need(report["paired_decode_speedup"] is None and task["detail"]["paired_ratio"] is None,
                  "smoke cannot claim speed")
-            result["smoke"] = dict(greedy_parity=True, recovery=True,
-                                   live_serial_calls=arms["dspark"]["replay"][0]["live_serial_calls"])
+            result["smoke"] = dict(greedy_parity=True, recovery=True, **arms["dspark"]["replay"][0])
             continue
         ratios = [a["tpot_s"]/b["tpot_s"] for a, b in zip(arms["none"]["measured"],
                                                           arms["dspark"]["measured"], strict=True)]
