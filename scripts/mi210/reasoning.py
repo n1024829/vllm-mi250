@@ -18,9 +18,10 @@ from cdna2.io import read, sha
 NAME = "reasoning"
 BASE = dict(c.JOBS)
 SHORT = dict(arms=[], scores=False, full=True, budgets=True)
+CANDIDATE = dict(SHORT, response_policy="reserve64")
 
 
-def profile(arms, scores, full, budgets=False):
+def profile(arms, scores, full, budgets=False, response_policy=None):
     g.need(type(scores) is type(full) is type(budgets) is bool and isinstance(arms, list)
            and len(set(arms)) == len(arms) and set(arms) <= set(probe.ARMS), "invalid profile")
     command = ["bash", "scripts/rocm-python.sh", "tests/inkling_helpers/mini_probe.py"]
@@ -37,11 +38,18 @@ def profile(arms, scores, full, budgets=False):
         for name, job in BASE.items():
             if name not in jobs:
                 jobs[name] = dict(job, needs=job["needs"] + [NAME])
+    if response_policy is not None:
+        g.need(dict(arms=arms, scores=scores, full=full, budgets=budgets,
+                    response_policy=response_policy) == CANDIDATE, "invalid response policy plan")
+        for name in (NAME, "model-eager", "model-decode-graph"):
+            argv = jobs[name]["argv"]
+            g.need(argv[:2] == ["bash", "scripts/rocm-python.sh"], "unexpected API launcher")
+            jobs[name]["argv"] = [*argv[:2], "--mini-response-policy", response_policy, *argv[2:]]
     return jobs
 
 
-def install(arms, scores, full, budgets=False):
-    jobs = profile(arms, scores, full, budgets)
+def install(arms, scores, full, budgets=False, response_policy=None):
+    jobs = profile(arms, scores, full, budgets, response_policy)
     c.JOBS = jobs
     # The base packer exports receipt.json but drops unknown fields. Extend
     # its allowlist only in this process. Unknown values remain hashed.
@@ -62,10 +70,12 @@ def install(arms, scores, full, budgets=False):
 
     def check(name, base, newdirs, log):
         if name != NAME:
+            if response_policy is not None and name in ("model-eager", "model-decode-graph"):
+                return g.check(name, base, newdirs, log, response_policy=response_policy)
             return g.check(name, base, newdirs, log)
         directory = base / probe.DIRECTORY
         g.need(newdirs == {directory}, "wrong diagnostic server")
-        g.worker(directory, "eager")
+        g.worker(directory, "eager", response_policy=response_policy)
         data = read(directory / "receipt.json")
         if budgets:
             probe.verify_budgets(directory, data)
@@ -109,7 +119,8 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["plan"]:
-        settings = SHORT if sys.argv[2] == "short" else json.loads(sys.argv[2])
+        profiles = {"short": SHORT, "reserve64": CANDIDATE}
+        settings = profiles[sys.argv[2]] if sys.argv[2] in profiles else json.loads(sys.argv[2])
         plan = list(profile(**settings).values())
         print(json.dumps(dict(execution_authorized=False, reasoning=settings,
                               reasoning_plan=g.digest(plan), jobs=plan), indent=2))

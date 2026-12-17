@@ -127,7 +127,7 @@ def junit(path, name):
     return len(result)
 
 
-def worker(p, mode, cache=False, method="none"):
+def worker(p, mode, cache=False, method="none", *, response_policy=None):
     d = read(p / "dispatch.json")
     (w,) = d["workers"]
     need(
@@ -161,7 +161,8 @@ def worker(p, mode, cache=False, method="none"):
                 mode=mode,
                 prefix_cache=cache,
                 api_validation=p.name.startswith("mini-tp1-cache"),
-            )
+            ),
+            response_policy=response_policy,
         )
         need(read(p / "server-command.json") == expected, "changed server command")
     if mode == "decode-graph":
@@ -233,11 +234,11 @@ def validate_choice(p, choice, entry):
         need(frame["visible_chars"] > 0 and frame["first_text"] is not None, "no visible answer")
 
 
-def model(dirs, mode):
+def model(dirs, mode, *, response_policy=None):
     need(len(dirs) == 2, "cache directories")
     for cache in (True, False):
         (p,) = [q for q in dirs if q.name.startswith("mini-tp1-cache" + str(int(cache)) + "-")]
-        worker(p, mode, cache)
+        worker(p, mode, cache, response_policy=response_policy)
         need(
             [r["length"] for r in rows(p / "components.jsonl")] == [130, 1023, 1024, 1025]
             and all(
@@ -384,10 +385,10 @@ def draft(base, name, log):
     return {"paired_ratio": None if smoke else rep["paired_decode_speedup"]}
 
 
-def check(name, base, newdirs, log):
+def check(name, base, newdirs, log, *, response_policy=None):
     if name in CASES or name == "witness":
         count = junit(base / (name + ".xml"), name)
-        detail = model(newdirs, name[6:]) if name.startswith("model-") else {}
+        detail = model(newdirs, name[6:], response_policy=response_policy) if name.startswith("model-") else {}
         return dict(count=count, **detail)
     if name == "register":
         probes = []

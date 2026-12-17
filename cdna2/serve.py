@@ -325,7 +325,7 @@ MINI_SCAN_LENGTHS = (8192 + 128, 16384 + 128)
 MINI_SCAN_BUDGETS = (512, 1024, 2048, 4096, 8192, 16384)
 
 
-def serve_command(trial, *, max_model_len=4096, retention=0):
+def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=None):
     """Keep long-context diagnostics separate from ordinary 4K trial configs."""
     spec = spec_args(trial)
     if type(max_model_len) is not int or max_model_len not in (
@@ -393,6 +393,12 @@ def serve_command(trial, *, max_model_len=4096, retention=0):
         ])
     if retention:
         command.extend(["--prefix-cache-retention-interval", str(retention)])
+    if response_policy is not None:
+        if (response_policy != "reserve64" or max_model_len != 4096 or budget != 512
+                or trial.get("api_validation") is not True or trial.get("runtime") != "plugin"
+                or trial.get("tp", 1) != 1 or trial.get("model", MINI) != MINI or spec):
+            raise ValueError("Response policy requires ordinary Mini TP1 API validation at 4096/512")
+        command.extend(["--logits-processors", "cdna2.response_policy:MiniResponsePolicy"])
     return command
 
 
@@ -430,7 +436,8 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         port_check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         port_check.bind(("127.0.0.1", 18080))
     (output / "logs").mkdir(parents=True, exist_ok=True)
-    command = serve_command(trial, max_model_len=max_model_len, retention=retention)
+    command = serve_command(trial, max_model_len=max_model_len, retention=retention,
+                            response_policy=os.environ.get("CDNA2_MINI_RESPONSE_POLICY"))
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
     for key in ("CDNA2_TRAFFIC", "CDNA2_SLOT_DIAGNOSTIC", "CDNA2_CHUNK_DIAGNOSTIC",
                 "CDNA2_LAYER_DIAGNOSTIC", "CDNA2_UNSPLIT_DIAGNOSTIC"):

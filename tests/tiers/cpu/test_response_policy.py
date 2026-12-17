@@ -13,6 +13,25 @@ from cdna2.io import digest
 from inkling_helpers import mini_probe
 
 
+@pytest.mark.parametrize("mode", ["eager", "decode-graph"])
+@pytest.mark.parametrize("cache", [True, False])
+def test_server_policy_only_changes_native_processor(mode, cache):
+    from cdna2.serve import serve_command
+
+    trial = dict(runtime="plugin", api_validation=True, mode=mode, tp=1, prefix_cache=cache)
+    plain = serve_command(trial)
+    assert "--logits-processors" not in plain
+    assert serve_command(trial, response_policy="reserve64") == [
+        *plain, "--logits-processors", "cdna2.response_policy:MiniResponsePolicy"
+    ]
+    assert serve_command(trial) == plain
+    for change in (dict(tp=2), dict(chunk_budget=1024), dict(api_validation=False), dict(runtime="stock")):
+        with pytest.raises(ValueError, match="Response policy"):
+            serve_command({**trial, **change}, response_policy="reserve64")
+    with pytest.raises(ValueError, match="Response policy"):
+        serve_command(trial, response_policy="unknown")
+
+
 class BudgetState:
     """Record the native dispatch boundary. No generated tokens or scores."""
 

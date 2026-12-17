@@ -15,6 +15,11 @@ args=(--rm --init --pull never --network none --shm-size 8g -w /workspace
       --mount "type=bind,src=$out,dst=/results"
       -e PYTHONPATH=/workspace:/opt/cdna2 -e PYTHONDONTWRITEBYTECODE=1 -e CDNA2_TEST_RESULTS=/results
       -e HF_HUB_OFFLINE=1 -e VLLM_USE_RUST_FRONTEND=0 -e VLLM_NO_USAGE_STATS=1)
+if [[ ${1:-} == --mini-response-policy ]]; then
+    [[ ${2:-} == reserve64 ]] || { echo 'Unsupported Mini response policy' >&2; exit 2; }
+    args+=(-e "CDNA2_MINI_RESPONSE_POLICY=$2")
+    shift 2
+fi
 if [[ ${1:-} == --cpu ]]; then
     shift
 else
