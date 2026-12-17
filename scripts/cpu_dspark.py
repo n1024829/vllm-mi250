@@ -7,8 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
-from cdna2 import draft_evidence, serve, spec_bench
-from cdna2.io import read, rows, save, save_rows
+from cdna2 import draft_evidence, dspark_observe, serve, spec_bench
+from cdna2.io import canonical, digest, read, rows, save, save_rows
 from scripts import dspark_pair as pair
 from scripts.dspark_pair import require
 
@@ -386,6 +386,171 @@ def smoke_calls(out, case, backend=None):
     return verdict(draft_evidence.verify_calls, out, trace["start"], "eager", 1, 0, delta["steps"], 8)
 
 
+def inspect_worker(call, worker, seq, identity, redacted):
+    """Observe the eager smoke without turning the observation into a gate."""
+    if not redacted:
+        require(digest(call["start_id"]) == identity and call["speculator"] == "MiniDSparkSpeculator",
+                "Wrong worker start or speculator")
+    slots = worker["slots"]
+    require(worker["start_sha256"] == identity and worker["seq"] == seq == call["seq"]
+            and worker["phase"] == call["phase"], "Worker phase, sequence or start changed")
+    require(call["query_width"] == 8 and len(slots) == call["num_reqs"] > 0
+            and call["scheduled"] == [s["width"] for s in slots]
+            and 0 < sum(call["scheduled"]) == call["width"] <= min(512, call["padded"])
+            and call["draft_tokens"] == sum(s["incoming"] for s in slots),
+            "Worker geometry or incoming drafts changed")
+    requested = worker.get("requested_steps")
+    require(type(requested) is int and requested in (0, 7), "Invalid requested proposal count")
+    execution = "eager" if requested == 7 else None
+    require(worker["execution"] == call["execution"] == execution
+            and type(worker["generations"]) is int and worker["generations"] == int(requested > 0)
+            and worker["storage"] == [[0, call["width"]]], "Inconsistent storage or execution")
+    if requested:
+        draft_evidence.classify(call, "eager", 8)
+    else:
+        refusal = verdict(draft_evidence.classify, call, "eager", 8)
+        require(isinstance(refusal, dict) and "missing execution" in refusal["refused"],
+                "Unexplained change to fixed classifier")
+    return requested
+
+
+def inspect_schedule(event, worker, call, states):
+    """Reconstruct the pre-step lower bound, including outstanding async work."""
+    k = worker["requested_steps"]
+    scheduled = event["slots"]
+    require(not event["preempted"] and event["configured_steps"] == 7
+            and event["skip_drafts"] is (k == 0) and all(s["unused"] for s in scheduled) == (k == 0),
+            "Unexpected preemption or scheduler K")
+    ordered = sorted(scheduled, key=lambda s: (not s["incoming"], s["width"] != 8, s["width"]))
+    require(len({s["owner_sha256"] for s in scheduled}) == len(scheduled)
+            and len({s["slot"] for s in worker["slots"]}) == len(scheduled), "Duplicate owner or slot")
+    prefill = []
+    for s, w in zip(ordered, worker["slots"], strict=True):
+        require(all(s[key] == w[key] for key in ("owner_sha256", "prompt_tokens", "width", "incoming", "computed")),
+                "Worker order or progress differs from scheduler")
+        owner, size = s["owner_sha256"], s["width"]
+        if s["admitted"]:
+            require(owner not in states and w["slot"] >= 0 and all(
+                r.slot != w["slot"] or r.finished for r in states.values()), "Stale or overlapping owner")
+            states[owner] = NS(slot=w["slot"], prompt=s["prompt_tokens"], cap=s["max_tokens"],
+                               phase=event["phase"], output=0, computed=0, holds={}, pending=0, finished=False)
+        state = states[owner]
+        require((state.phase, state.slot, state.prompt, state.cap, state.output, state.computed)
+                == (event["phase"], w["slot"], s["prompt_tokens"], s["max_tokens"],
+                    s["output_tokens"], s["computed"]) and not state.finished, "Stale slot or output progress")
+        remaining = state.prompt - state.computed
+        prefill.append(remaining > 0)
+        if remaining > 0:
+            require(0 < size <= remaining and s["incoming"] == 0, "Unsupported prefill geometry")
+        else:
+            require(size == 8 and state.pending == s["incoming"] == 7, "Missing incoming proposal")
+        intermediate = size < remaining
+        minimum = len(state.holds)
+        terminal = state.output + minimum + 1 >= state.cap
+        require(s["intermediate"] is intermediate and s["cap_guaranteed"] is terminal
+                and s["unused"] is (intermediate or terminal)
+                and s["minimum"] == s["pending_steps"] == minimum
+                and s["placeholders"] == sum(state.holds.values()), "Unproven skip or terminal claim")
+        state.computed += size
+        state.pending = 0 if intermediate else k
+        if not intermediate:
+            state.holds[event["seq"]] = s["incoming"] + 1
+    require(call["is_prefilling"] == prefill and call["has_prefill"] is any(prefill)
+            and call["decode_graph_eligible"] is graph_eligible(prefill, ordered), "Wrong prefill or eligibility")
+
+
+def inspect_return(event, worker, states, accepted):
+    for w, s in zip(worker["slots"], event["slots"], strict=True):
+        require(s["owner_sha256"] == w["owner_sha256"], "Changed worker return order")
+        state = states[s["owner_sha256"]]
+        scheduled = state.holds.pop(event["seq"], 0)
+        require(s["retired"] is state.finished, "Unexplained retired owner")
+        if state.finished:
+            # A step issued before an earlier return finished this owner. It
+            # still needed its worker callback, but cannot earn counter credit.
+            continue
+        n = s["sampled"]
+        require(type(n) is int and (1 <= n <= scheduled if scheduled else n == 0), "Wrong sample count")
+        if w["incoming"]:
+            require(s["proposed"] == s["verified"] == 7, "Unverified incoming proposals")
+            if state.phase == "measured-0":
+                accepted.append(n - 1)
+        emitted = min(n, state.cap - state.output)
+        state.computed -= scheduled - emitted
+        state.output += emitted
+        state.finished = state.output == state.cap
+        require((state.computed, state.output, "length" if state.finished else None)
+                == (s["computed"], s["output_tokens"], s["finish"]), "Wrong rollback, progress or finish")
+
+
+def inspect_smoke(out, redacted=False):
+    """Audit the observation sidecars only. Never grant speculation or replay credit."""
+    calls = rows(out / "draft-calls.jsonl")
+    workers = rows(out / dspark_observe.WORKER)
+    schedule = rows(out / dspark_observe.SCHEDULE)
+    require(bool(workers) and bool(schedule), "Missing smoke observations")
+    identity = workers[0]["start_sha256"]
+    if not redacted:
+        start = read(out / "dispatch.json")["start_id"]
+        require(digest(start) == identity and read(out / "draft-phase.json")
+                == dict(start_id=start, phase="measured-0"), "Stale dispatch or marker")
+    phases, context = [], []
+    startup = 0
+    for seq, (call, worker) in enumerate(zip(calls, workers, strict=True)):
+        k = inspect_worker(call, worker, seq, identity, redacted)
+        phase = worker["phase"]
+        if not phases or phase != phases[-1]:
+            phases.append(phase)
+        if phase == "startup":
+            # Stock warmup builds SchedulerOutputs in the worker process.
+            # These calls have no scheduler counterpart and no live credit.
+            require(k == 7, "Unexplained startup skip")
+            startup += 1
+        elif k == 0:
+            context.append(seq)
+    require(phases in (["startup", "recovery", "measured-0"], ["recovery", "measured-0"]),
+            "Missing or reordered smoke phases")
+    states, accepted = {}, []
+    issued = completed = 0
+    for event in schedule:
+        seq = event["seq"]
+        require(type(seq) is int and 0 <= seq < len(workers) - startup, "Invalid scheduler sequence")
+        worker = workers[startup + seq]
+        require(event["start_sha256"] == identity and event["phase"] == worker["phase"], "Stale scheduler")
+        if event["returned"]:
+            require(seq == completed < issued, "Missing or reordered completion")
+            inspect_return(event, worker, states, accepted)
+            completed += 1
+        else:
+            require(seq == issued, "Missing or reordered scheduler call")
+            inspect_schedule(event, worker, calls[startup + seq], states)
+            issued += 1
+    require(issued == completed == len(workers) - startup and all(
+        r.finished and not r.holds for r in states.values()), "Missing call, finish or scheduler return")
+    recovery = [(r.prompt, r.cap) for r in states.values() if r.phase == "recovery"]
+    measured = [(r.prompt, r.cap) for r in states.values() if r.phase == "measured-0"]
+    require(recovery[:2] == [(65, 16), (1025, 16)] and recovery[-2:] == [(65, 16), (72, 9)]
+            and sorted(recovery[2:-2]) == [(65, 16)] * 2 + [(1025, 16)] * 2
+            and measured == [(1024, 128)], "Missing recovery or wrong request shape")
+    actual = read(out / "counters.json")
+    expected = counters([NS(accepts=accepted)])
+    require(accepted and all(actual[key] == value for key, value in expected.items() if not key.endswith("_sum")),
+            "Counters differ from worker and scheduler")
+    def witness(prompt):
+        owner = next(name for name, r in states.items() if r.prompt == prompt)
+        return [dspark_observe.summary(w) for w in workers if w["phase"] != "startup"
+                and any(s["owner_sha256"] == owner for s in w["slots"])][:3]
+
+    b, serial = witness(1025), witness(1024)
+    for block, expected in ((b, [(512, 0), (512, 0), (1, 7)]), (serial, [(512, 0), (512, 7), (8, 7)])):
+        observed = [(w["slots"][0]["width"], w["requested_steps"]) for w in block]
+        require(all(len(w["slots"]) == 1 for w in block) and observed == expected,
+                f"Unexpected serial geometry or K: {observed}")
+    return dict(diagnostic=True, redacted=redacted, startup_calls=startup, serving_calls=issued,
+                fixed_null_refusals=context, recovery_b_witness=b, serial_witness=serial,
+                steps=len(accepted), accepted=sum(accepted))
+
+
 def rehearse(root, source=None):
     root.mkdir(parents=True)
     backend = pinned(source) if source else None
@@ -415,7 +580,14 @@ def rehearse(root, source=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--source", type=Path, help="Optional pinned vLLM source tree (requires NumPy)")
+    parser.add_argument("--inspect-smoke", type=Path, help="DSpark smoke start directory, diagnostic only")
+    parser.add_argument("--redacted", action="store_true", help="Inspect checksummed export instead of raw files")
     args = parser.parse_args()
-    rehearse(args.output, args.source)
+    if args.inspect_smoke and not (args.output or args.source):
+        print(canonical(inspect_smoke(args.inspect_smoke, args.redacted)))
+    elif args.output and not (args.inspect_smoke or args.redacted):
+        rehearse(args.output, args.source)
+    else:
+        parser.error("Use OUTPUT [--source SOURCE] or --inspect-smoke DIRECTORY [--redacted]")

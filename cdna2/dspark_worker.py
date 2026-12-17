@@ -7,6 +7,7 @@ from vllm.models.inkling2.speculator import Inkling2DSparkSpeculator
 
 from .draft_evidence import DraftExecution
 from .dspark import bindings, verify_draft
+from .dspark_observe import observe_worker
 from .io import save
 
 
@@ -18,4 +19,5 @@ class MiniDSparkSpeculator(DraftExecution, Inkling2DSparkSpeculator):
         directory = os.environ.get("CDNA2_EVIDENCE_DIR")
         if directory:
             save(Path(directory) / "draft.json", record)
+            observe_worker(self, directory)
         return draft
