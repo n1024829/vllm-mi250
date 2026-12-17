@@ -2,7 +2,7 @@
 
 15 December 2026 · Inkling 2 Mini kernel reuse · vLLM 0.35.0 and ROCm 10.1
 
-**Follow-up.** The [component implementation and CPU results](MISTRAL-LARGE-4.md) now include sampled checkpoint rows. This review records the earlier header-only investigation.
+**Historical NVFP4 review.** The [current component implementation and CPU results](MISTRAL-LARGE-4.md) use AMD Quark MXFP4 by default and keep NVFP4 for comparison. The storage figures and recommendations below describe the earlier header-only investigation of Mistral’s NVFP4 checkpoint.
 
 **Include Mistral Large 4 as a second model family for NVFP4 expert tests. Defer full serving.** Keep [Inkling 2 Small](SMALL-256K.md) first for combined NVFP4 and MXFP8 work. Small exercises both formats with Mini’s activation rules. Mistral tests whether the same low-level code works with ModelOpt scaling, different routing and wider matrices. That distinction matters for future models.
 

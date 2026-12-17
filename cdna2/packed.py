@@ -16,7 +16,7 @@ class Projection:
     repeat: int
 
     def __post_init__(self):
-        if self.fmt not in ("nvfp4", "modelopt_nvfp4", "mxfp8", "mxfp4"):
+        if self.fmt not in ("nvfp4", "modelopt_nvfp4", "mxfp8", "mxfp4", "quark_mxfp4"):
             raise ValueError("Unsupported packed weight format")
         if any(type(i) is not int or not 0 < i < 2**31 for i in (self.experts, self.n, self.k, self.repeat)):
             raise ValueError("Expected positive integer projection dimensions")
@@ -109,14 +109,16 @@ def _validate(p, x, weight, scales, routing, row_max, weight_max, denominator, *
     byte, fp8 = torch.uint8, torch.float8_e4m3fn
     check(weight, p.weight_shape, (byte, fp8) if p.fmt == "mxfp8" else byte)
     check(scales, p.scale_shape, (byte, fp8) if p.group == 16 else byte)
-    if p.fmt == "modelopt_nvfp4":
-        # These two optional pointers carry slot gains and global weight
-        # scales for ModelOpt. Never use Inkling's outer-scale epilogue.
+    if p.fmt in ("modelopt_nvfp4", "quark_mxfp4"):
+        # Both Mistral paths use FP32 slot gains. Only ModelOpt has globals.
         if quantize or denominator is not None or (row_max is not None and p.repeat != 1):
-            raise ValueError("Expected prepared ModelOpt inputs and gains only on W2")
+            raise ValueError("Expected prepared inputs and gains only on W2")
         if row_max is not None:
             check(row_max, (len(x),), torch.float32)
-        check(weight_max, (p.experts,), torch.float32)
+        if p.fmt == "modelopt_nvfp4":
+            check(weight_max, (p.experts,), torch.float32)
+        elif weight_max is not None:
+            raise ValueError("Quark MXFP4 has no global scale")
     elif nv:
         if not quantize:
             check(row_max, (len(x),), torch.float32)
@@ -146,6 +148,8 @@ def project(p, x, weight, scales, routing, *, row_max=None, weight_max=None, den
         raise ValueError("Expected a Projection")
     if p.fmt == "modelopt_nvfp4":
         raise ValueError("Use cdna2.modelopt for calibrated ModelOpt projections")
+    if p.fmt == "quark_mxfp4":
+        raise ValueError("Use cdna2.quark for dynamic MXFP4 projections")
     _check_input(x, weight)
     _validate(p, x, weight, scales, routing, row_max, weight_max, denominator)
     return _apply(p, x, weight, scales, routing, row_max, weight_max, denominator, variant)

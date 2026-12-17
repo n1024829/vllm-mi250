@@ -1,82 +1,94 @@
 # Mistral Large 4 component tests on CDNA2
 
-**Ready for a single MI210 correctness run.** The [ModelOpt adapter](cdna2/modelopt.py) runs calibrated W4A4 routed experts through the [shared projection](cdna2/packed.py). The CPU checks and offline gfx90a build passed. No hardware timing, full-model accuracy or serving result is available. The plugin and default queue keep their existing behaviour.
+**AMD Quark MXFP4 is the default for Mistral Large 4.** Select `--format nvfp4` to compare with Mistral’s original ModelOpt checkpoint. Both use the [shared CDNA2 projection](PACKED-EXPERTS.md). These are desktop component tests. The plugin, serving defaults and Mini device queue are unchanged. There is no Mistral GPU timing or full-model accuracy result.
 
-## Reuse across model families
+## Checkpoints and scope
 
-The [kernel](cdna2/packed_ops.py) reuses Mini's packed loads, low-nibble-first E2M1 decoding, E4M3 conversion, 64-bit expert offsets, alignment checks and slot-order writes. Three schedules are available. Direct arithmetic uses K tiles of 64. Lookup uses Mini's nibble table and exponent adjustment. Packed expands each byte into two FP16 lanes and depends on FP16 subnormal handling. Lookup and packed use K tiles of 128. Incomplete tiles or unaligned buffers fall back to direct.
+| | [AMD Quark MXFP4](https://huggingface.co/amd/Mistral-Large-4-1T-A52B-Quark-MXFP4/tree/e38443c119ce7dbbd98c7d5a5857fc5f283a59c2) | [Mistral ModelOpt NVFP4](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4/tree/b8897f6fc5e86fadd6ebd0bddf08fe99591790db) |
+|---|---:|---:|
+| All shard files, including headers | 538.19 GiB | 568.15 GiB |
+| Routed expert tensors | 509.20 GiB | 539.16 GiB |
+| One routed layer | 7.17 GiB | 7.59 GiB |
+| Scale per output row | E8M0 per 32 | E4M3FN per 16 plus FP32 global weight and input scales |
+| Activation quantisation | Dynamic MXFP4 | Calibrated NVFP4 |
+| [AMD sample lock](cdna2/data/ml4-mxfp4.lock.json) and [Mistral sample lock](cdna2/data/ml4.lock.json) | 24 ranges, 1,253,376 bytes | 26 ranges, 1,333,248 bytes |
 
-Use the adapter for another checkpoint only after verifying these properties.
+The files differ by **29.96 GiB**. An ideal 16-die split saves 1.87 GiB per die. Even the smaller checkpoint exceeds eight 64 GiB dies before runtime allocations. AMD’s [published results](https://huggingface.co/amd/Mistral-Large-4-1T-A52B-Quark-MXFP4#evaluation) compare with the base model on newer hardware. Neither the size reduction nor those results establish a CDNA2 speed or quality advantage.
 
-- A `Bank` takes contiguous U8 weights `[E,N,K/2]`, E4M3FN scales `[E,N,K/16]` as bytes or native FP8, FP32 `weight_scale_2` per expert and FP32 `input_scale` from the checkpoint. Keep these buffers immutable. Build once before graph capture. Reject nonfinite, negative or invalid scales, mismatched gate/up factors and varying input calibration within a bank.
-- `Bank.gate_up(gate, up)` combines separate W1 and W3 in contiguous gate then up order. A fused bank may supply matching pairs of global scales. For each weight, form `BF16(E2M1 × (E4M3 × weight_scale_2))` before the dot. Inkling keeps its own activation recipe and post-dot scaling.
-- `prepare` applies calibrated activation quantisation and dequantisation in blocks of 16 using the inverse input scale. On ROCm it calls the pinned vLLM emulation function. `project` accepts BF16 activation rows or the output of `prepare` with `prepared=True`. The route consists of sorted int32 slots, expert IDs per 16 slots and the padded count. Use a trusted aligner and unique live slots.
-- `routed` computes W13, SiLU times up, W2, FP32 route gains before BF16 slot storage, then a local FP32 sum rounded to BF16. The caller supplies routing and owns shared experts, collectives and any model-specific merge. The test excludes attention, KV, DSpark and the separate block FP8 layers. Mistral supplies no MXFP8 fixture. See the [architecture review](MISTRAL-LARGE-4-REVIEW.md).
+On 16 December 2026 the 54 AMD shard headers (6,201,528 bytes) reconciled with 56,563 index entries and file sizes. All 27,264 routed matrices have U8 weights [6144, 3072] and U8 scales [6144, 192]. The [pinned configuration](https://huggingface.co/amd/Mistral-Large-4-1T-A52B-Quark-MXFP4/blob/e38443c119ce7dbbd98c7d5a5857fc5f283a59c2/params.json) specifies group size 32, E8M0, even scale calculation and half-even rounding. Both samples cover the first 32 complete rows of W1, W3 and W2 for experts 0 and 127 in layers 1 and 71. The locks verify repeat reads of those ranges only. No whole shard was downloaded or authenticated.
 
-## Desktop evidence
+## What the implementations share
 
-The [pinned checkpoint](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4/tree/b8897f6fc5e86fadd6ebd0bddf08fe99591790db) contributed 26 ranges totalling **1,333,248 bytes**. The [sample lock](cdna2/data/ml4.lock.json) records the revision, source shard sizes, offsets, lengths and SHA-256 hashes from the first capture. These hashes verify repeat reads. They do not authenticate whole shards.
+Both [adapters](cdna2/ml4.py) concatenate gate and up, apply SiLU times up, prepare activations again before W2, multiply FP32 W2 sums by the route probabilities, store BF16 slots and sum locally in FP32 before returning BF16. The benchmark generates top-four softmax routes among 128 experts. The caller owns shared experts and collectives.
 
-**All 9,088 routed experts passed the scale compatibility checks.** The [optional calibration audit](cdna2/data/ml4-calibration.lock.json) checked the remaining 69 layers with 211,968 additional bytes. Across all 71 layers, the 54,528 FP32 scalars were finite and positive. Gate and up factors matched within each expert. Each projection had a common input calibration across its 128 experts. The row tests cover layers 1 and 71 only. They use the first 32 complete rows of W1, W3 and W2 with all block scales from experts 0 and 127 in both layers.
+- [Quark](cdna2/quark.py) uses Ergo’s low-nibble-first E2M1 decoder, E8M0 scale handling and 64-bit expert addressing. The [activation kernel](cdna2/quark_ops.py) selects a power-of-two scale independently for every 32 values. A block peak of 7 changes the scale from 1 to 2. Round scaled values to nearest E2M1 with ties to even, then rescale into BF16. The implementation follows the [Quark 0.14](https://pypi.org/project/amd-quark/0.14/) HIP rounding rules. Ergo continues to consume unquantised BF16 inputs. Quark supports direct and lookup schedules.
+- [ModelOpt](cdna2/modelopt.py) keeps the checkpoint input calibration and folds the global weight scale into the block scale before rounding weights to BF16. Its packed FP16 schedule remains available alongside direct and lookup. The [separate audit](cdna2/data/ml4-calibration.lock.json) checked all 54,528 positive finite scalars across 9,088 experts. Gate/up factors matched and each projection had common input calibration across experts. See the [original review](MISTRAL-LARGE-4-REVIEW.md) for layout, numerical controls and attention constraints.
 
-| Check | Result |
-|---|---|
-| PyTorch CPU | 384 sampled rows, 6,144 output words including inactive slots and 983,040 activation words matched independent references. All 65,024 nibble results matched for 256 packed bytes × 127 permitted scale bytes. |
-| Synthetic full width | 202,752 BF16 outputs matched on four logical experts packed into four local slots per projection. The geometry table gives full widths. |
-| Triton CPU interpreter | Direct, lookup, packed and the pinned stock kernel matched the same reference on real rows with synthetic dense activations. Each shared variant checked 2,359,296 BF16 weight operands and 1,536 live results across the four sampled projections. Additional cases cover all byte pairs, skew, empty and stale tiles, remote experts, tails and expert 127 beyond 4 GiB in a sparse virtual bank. |
-| Offline gfx90a | 32 shared projection builds emitted matrix instructions with zero register spills and zero scratch operations. Seven stock control builds and four activation widths also compiled. The 46 existing shared Inkling and Ergo projection builds and their offline replays passed. |
+Construct each bank once with contiguous immutable buffers before capture. Use the matching adapter’s `prepare` and `project`. Only set `prepared=True` for inputs already prepared for that projection. Supply unique live slots, one expert ID per 16 sorted slots and the padded length. The branch excludes attention, KV, block FP8 layers, shared experts, DSpark and vision. The sparse attention and multi-die serving questions remain open.
 
-Triton 3.9's host interpreter mishandled E4M3 rounding at values including 126 and 168. The replay emulates E4M3 and BF16 nearest-even rounding and uses an ordered FP32 sum. Separate tables check the conversion. The MI210 probe uses the actual device conversion and matrix instructions. It compares BF16 words, including zero signs, and rejects nonfinite outputs.
+## Desktop verification
 
-| Single-rank geometry | W13 output × input | W2 output × input |
-|---|---|---|
-| Full | 12,288 × 6,144 | 6,144 × 6,144 |
-| One intermediate slice of 16 | 768 × 6,144 | 6,144 × 384 |
+Each checkpoint is compared with its own numerical reference. Different quantisations can legitimately produce different outputs.
 
-The full synthetic 128-expert layer takes about 7.59 GiB for weights and scales. A slice exercises local dimensions only. There is no multi-rank communication.
+| Check | Quark MXFP4 | ModelOpt NVFP4 |
+|---|---:|---:|
+| Sampled rows / BF16 output words including inactive slots | 384 / 6,144 | 384 / 6,144 |
+| Activation values checked against independent tables | 983,040 | 983,040 |
+| Synthetic full-width and sliced output words | 202,752 | 202,752 |
+| Isolated nibble results in the CPU probe | 128,512 | 65,024 |
+| Sampled dense weight operands / live results per Triton schedule | 2,359,296 / 1,536 | 2,359,296 / 1,536 |
+| Offline gfx90a projection builds | 25 | 32 |
 
-## Reproduce on CPU from the checkout
+All listed checks passed. The CPU probe uses four compacted logical experts for the full-width synthetic cases. W13 and W2 have output × input dimensions 12,288 × 6,144 and 6,144 × 6,144. One intermediate slice of 16 uses 768 × 6,144 and 6,144 × 384. No communication is simulated.
 
-The first command explicitly enables bounded reads. Skip it when the sample is already staged. Further commands work offline. Use fresh report paths. Use a CPU PyTorch environment for the probe and the `draft_cpu` tier.
+The MXFP4 CPU dot check pairs all packed bytes with scale bytes 2 through 252 to keep nonzero operands normal and finite. The Triton interpreter also checks every byte against all 256 scale bytes before the dot, including subnormals, overflow and reserved NaN encodings. The interpreter emulates BF16 nearest-even conversion and an ordered FP32 sum. Both formats test skew, stale tiles, remote slots, tails and expert 127 above 4 GiB. The offline projection builds emitted matrix instructions with no spills or scratch operations. The dynamic MXFP4 activation kernel also compiled without spills or scratch. The 46 shared Inkling and Ergo builds and their replay passed.
+
+## Reproduce on CPU
+
+Use separate sample directories and fresh report paths. Only the fetch commands enable network reads. Skip them for staged samples. Run the probes and the `draft_cpu` tests with CPU PyTorch.
 
 ```bash
-rows=staging/ml4-rows-b8897f6
-python -B -m cdna2.ml4 "$rows" --fetch-cap-bytes 1333248
-python -B -m cdna2.ml4 "$rows"
-python -B -m cdna2.ml4_probe runs/ml4/cpu.json --samples "$rows"
+mx=staging/ml4-mxfp4-e38443c
+nv=staging/ml4-rows-b8897f6
+python -B -m cdna2.ml4 "$mx" --fetch-cap-bytes 1253376
+python -B -m cdna2.ml4 "$nv" --format nvfp4 --fetch-cap-bytes 1333248
+python -B -m cdna2.ml4_probe runs/ml4/mx.json --samples "$mx"
+python -B -m cdna2.ml4_probe runs/ml4/nv.json --samples "$nv" --format nvfp4
 python -B -m pytest --tier cpu -q tests/tiers/cpu/test_ml4.py
-python -B -m pytest --tier draft_cpu -q tests/tiers/draft_cpu/test_modelopt.py
+python -B -m pytest --tier draft_cpu -q tests/tiers/draft_cpu/test_ml4_quark.py tests/tiers/draft_cpu/test_modelopt.py
 ```
 
-To reproduce the optional all-layer scalar audit, use the existing row sample and a separate directory. Omit the fetch option for offline verification. The MI210 probe requires only the row sample.
+For the optional NVFP4 scalar audit, omit the fetch flag when the additional ranges are staged.
 
 ```bash
-python -B -m cdna2.ml4 staging/ml4-rows-b8897f6 \
+python -B -m cdna2.ml4 "$nv" --format nvfp4 \
   --extra-calibration staging/ml4-calibration-b8897f6 --fetch-extra-cap-bytes 211968
 ```
 
-For Linux or WSL, stage the pinned vLLM 0.35.0 sources in `staging/vllm-0.35.0/vllm`. The [offline checker](scripts/modelopt_check.py) verifies the three upstream source files before extracting the Triton functions. The following commands assume the packages are cached in uv.
+Run the offline checks in Linux or WSL with cached packages. Stage the pinned vLLM 0.35.0 sources under `staging/vllm-0.35.0/vllm`. Both checkers verify upstream source hashes before extracting kernels. The [Quark checker](scripts/quark_check.py) compares sampled projections against independent NumPy tables and vLLM’s routed dequantiser and BF16 multiply. It needs no Quark installation. The [ModelOpt checker](scripts/modelopt_check.py) retains its calibrated vLLM emulation control.
 
 ```bash
 export PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 export TRITON_CACHE_DIR="$PWD/runs/ml4/cache"
-check=(uv run --offline --no-project --with triton==3.9.0 --with numpy python -B scripts/modelopt_check.py)
-TRITON_INTERPRET=0 "${check[@]}" compile runs/ml4/compile.json
-TRITON_INTERPRET=1 "${check[@]}" interpret runs/ml4/interpret.json --samples staging/ml4-rows-b8897f6
+py=(uv run --offline --no-project --python 3.11 --with triton==3.9.0 --with numpy==2.4.6 python -B)
+TRITON_INTERPRET=0 "${py[@]}" scripts/quark_check.py compile runs/ml4/mx-build.json
+TRITON_INTERPRET=1 "${py[@]}" scripts/quark_check.py interpret runs/ml4/mx-replay.json --samples "$mx"
+TRITON_INTERPRET=0 "${py[@]}" scripts/modelopt_check.py compile runs/ml4/nv-build.json
+TRITON_INTERPRET=1 "${py[@]}" scripts/modelopt_check.py interpret runs/ml4/nv-replay.json --samples "$nv"
 ```
 
-## Run on one MI210
+## Deferred single-device comparison
 
-Use the checkout or build a source-only transfer with `python -B scripts/ml4_bundle.py runs/ml4-mi210.tar.gz`. Transfer the archive and its `.sha256` file together. On the target run `sha256sum -c ml4-mi210.tar.gz.sha256` and `tar -xzf ml4-mi210.tar.gz`, then change to `ml4-mi210`. The bundle contains the runtime probe, locks, launcher and notices. The desktop checks require the full checkout. Copy the private row directory separately or use the bounded fetch command. Pre-stage the [stock image](cdna2/data/runtime.lock.json) by digest. The launcher disables network access and image pulls, mounts inputs read-only and needs a fresh result directory.
+The [current queue](TASKS.md) excludes Mistral. The following commands only build a source archive and print plans. The archive includes both probes, locks and notices. Keep the private row samples separate.
 
 ```bash
-export ROCR_VISIBLE_DEVICES=0
-rows=staging/ml4-rows-b8897f6
-bash scripts/ml4-mi210.sh "$rows" runs/ml4-check
-bash scripts/ml4-mi210.sh "$rows" runs/ml4-check --execute
-bash scripts/ml4-mi210.sh "$rows" runs/ml4-timed --benchmark --execute
+python -B scripts/ml4_bundle.py runs/ml4-mi210.tar.gz
+bash scripts/ml4-mi210.sh "$mx" runs/ml4-mx-check
+bash scripts/ml4-mi210.sh "$nv" runs/ml4-nv-check --format nvfp4
 ```
 
-The first command verifies samples and prints the Docker invocation. The second compares stock and all three schedules on every byte pair, sampled rows and all four geometries with full 128-expert storage. The timed run repeats correctness, then uses synthetic 128-way logits and dense banks for 1, 4, 16 and 512 tokens. The 16-token case concentrates traffic on three experts. Each case compares eager results and graph replays, including changed routes for the combined branch.
+For a separately authorised MI210 run, verify the archive with `sha256sum -c ml4-mi210.tar.gz.sha256`, extract it and work from `ml4-mi210`. Set the sample paths, expose one die via `ROCR_VISIBLE_DEVICES` and pre-stage the [stock image](cdna2/data/runtime.lock.json). The launcher disables pulls and networking. Add `--execute` to check correctness and use fresh result directories with `--benchmark --execute` for timed checks.
 
-Inspect `report.json`. Require `status` equal to `passed`, `device_execution` true, one gfx90a device and eight complete cases for a timed run. Each case reports 12 rotating GPU-event samples and medians for prepared W13, prepared W2 and the combined branch including top-four selection, softmax, alignment, activation preparation, SiLU and reduction. The comparator is the pinned vLLM emulation kernel with a fixed 16 × 32 × 128 tile. It measures a component baseline. It excludes router-logit generation, shared experts and serving overhead. Check repeatability and Mini/Small regressions on hardware before changing any dispatch default.
+Compare the same schedule, shape, token count and routing pattern across reports. MXFP4 uses the pinned vLLM routed weight dequantiser followed by BF16 MoE as its device control. The control and candidates share the independently checked Quark activation kernel. NVFP4 keeps the pinned fused ModelOpt emulation control. Compare absolute timings across formats since the controls do different work.
+
+A complete timed report needs `status=passed`, `device_execution=true` and eight cases on one gfx90a device. Each case checks eager outputs and graph replays, including changed routes in the combined branch. It records 12 rotating event samples for prepared W13, prepared W2 and the combined branch. Synthetic cases use 1, 4, 16 and 512 tokens with concentrated routing at 16. The combined timing includes top-four selection, softmax, alignment, both activation preparations, SiLU and reduction. It excludes router-logit generation and serving overhead.

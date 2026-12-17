@@ -126,4 +126,4 @@ def test_one_hot_synthetic_sample():
 
 
 def test_all_valid_byte_pairs():
-    assert ml4_probe.byte_pairs("cpu") == 2 * 256 * 127
+    assert ml4_probe.byte_pairs("cpu", "nvfp4") == 2 * 256 * 127

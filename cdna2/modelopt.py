@@ -7,7 +7,8 @@ by the caller. No vLLM model or quantisation registration happens here.
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from . import packed
+from . import ml4, packed
+from .ml4 import activate as activate
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -126,28 +127,5 @@ def project(x, bank, routing, repeat=1, *, gains=None, variant="lookup", prepare
     return packed._apply(p, a, bank.weight, bank.weight_scale, routing, gains, bank.weight_scale_2, None, variant)
 
 
-def activate(pairs):
-    """Contiguous gate then up. Keep the device control's SiLU implementation."""
-    import torch
-
-    if pairs.is_cuda:
-        from vllm.model_executor.layers.fused_moe.activation import MoEActivation, apply_moe_activation
-        y = pairs.new_empty((len(pairs), pairs.shape[1] // 2))
-        apply_moe_activation(MoEActivation.SILU, y, pairs)
-        return y
-    gate, up = pairs.chunk(2, dim=-1)
-    return (torch.nn.functional.silu(gate.float()) * up.float()).bfloat16()
-
-
 def routed(x, w13, w2, routing, gains, *, variant="lookup"):
-    """Return the summed local routed branch only. Caller owns shared experts and collectives."""
-    import torch
-
-    if (not isinstance(gains, torch.Tensor) or gains.ndim != 2 or gains.shape[0] != len(x)
-            or gains.device != x.device or gains.dtype != torch.float32 or not gains.is_contiguous()
-            or not 0 < gains.shape[1] or w13.weight.shape[0] != w2.weight.shape[0]
-            or w13.weight.shape[1] != w2.weight.shape[2] * 4 or w2.weight.shape[1] != x.shape[1]):
-        raise ValueError("Incompatible routed expert banks or gains")
-    pairs = project(x, w13, routing, gains.shape[1], variant=variant)
-    down = project(activate(pairs), w2, routing, gains=gains.flatten(), variant=variant)
-    return down.view(len(x), gains.shape[1], -1).sum(1, dtype=torch.float32).bfloat16()
+    return ml4.routed(project, x, w13, w2, routing, gains, variant=variant)

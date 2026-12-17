@@ -60,7 +60,7 @@ def reference(p, x, weight, scales, routing, row_max, weight_max, denominator):
                 result = values @ w.float().T
             if p.fmt == "nvfp4":
                 result *= outer[:, None]
-            elif p.fmt == "modelopt_nvfp4" and row_max is not None:
+            elif p.fmt in ("modelopt_nvfp4", "quark_mxfp4") and row_max is not None:
                 result *= row_max[ids, None]
             out[ids, cols] = result.bfloat16()
     return out

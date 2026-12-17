@@ -25,25 +25,41 @@ def test_source_handoff(tmp_path):
             assert member.isfile() and member.name.startswith("ml4-mi210/")
             assert member.name.endswith((".py", ".sh", ".json", ".txt", ".md"))
         for path in ("scripts/ml4-mi210.sh", "scripts/runtime.sh", "cdna2/ml4_probe.py",
+                     "cdna2/quark.py", "cdna2/quark_ops.py", "cdna2/data/ml4-mxfp4.lock.json",
                      "cdna2/packed_ops.py", "cdna2/modelopt.py", "cdna2/data/ml4.lock.json"):
             assert "ml4-mi210/" + path in names
 
 
-def test_mistral_component_scope():
-    plan = list(ml4.plan())
-    assert len(plan) == 26
-    assert sum(e["length"] for _, e, _, _ in plan) == ml4.TOTAL
+def test_default_is_amd():
+    assert ml4.MODEL == "amd/Mistral-Large-4-1T-A52B-Quark-MXFP4"
+    assert ml4.MODELS[ml4.DEFAULT] == ml4.MODEL
+    assert list(ml4.plan()) == list(ml4.plan("mxfp4"))
+    assert list(ml4.shapes()) == list(ml4.shapes("mxfp4"))
+    assert {n for n, *_ in ml4.plan()} == {n for n, *_ in ml4.plan("nvfp4") if not n.endswith(".scalars")}
+
+
+@pytest.mark.parametrize("fmt", ["mxfp4", "nvfp4"])
+def test_mistral_component_scope(fmt):
+    nv = fmt == "nvfp4"
+    plan = list(ml4.plan(fmt))
+    assert len(plan) == (26 if nv else 24)
+    assert sum(e["length"] for _, e, _, _ in plan) == (1_333_248 if nv else 1_253_376)
     for name, e, url, size in plan:
-        assert models()[ml4.MODEL]["revision"] in url
+        assert ml4.MODELS[fmt] in url and models()[ml4.MODELS[fmt]]["revision"] in url
         assert len(bytes.fromhex(e["sha256"])) == 32
         assert e["offset"] + e["length"] <= size
-        assert e["length"] in (3072, 12288, 98304)
-    shapes = list(ml4.shapes())
+        assert e["length"] in ((3072, 12288, 98304) if nv else (6144, 98304))
+    shapes = list(ml4.shapes(fmt))
     assert [(t, name, p.n, p.k, p.repeat) for t, name, p in shapes] == [
         (1, "w13", 12288, 6144, 4), (1, "w2", 6144, 6144, 1),
         (16, "w13", 768, 6144, 4), (16, "w2", 6144, 384, 1)]
     for _, _, p in shapes:
-        assert p.group == 16 and p.pack == 2
+        assert p.group == (16 if nv else 32) and p.pack == 2
+        if not nv:
+            assert p.schedule()["FMT"] == "quark_mxfp4"
+            with pytest.raises(ValueError, match="NVFP4"):
+                p.schedule("packed")
+            continue
         assert p.schedule()["FMT"] == "modelopt_nvfp4"
         assert p.schedule("packed")["VARIANT"] == "packed"
         assert p.schedule("packed", aligned=False)["VARIANT"] == "direct"
@@ -63,7 +79,7 @@ def test_reject_before_fetch(tmp_path, monkeypatch):
 def test_replay_lock(tmp_path, monkeypatch):
     data = b"test"
     record = dict(length=4, offset=900, sha256=hashlib.sha256(data).hexdigest())
-    monkeypatch.setattr(ml4, "plan", lambda: iter([("sample", record, "unused", 1000)]))
+    monkeypatch.setattr(ml4, "plan", lambda fmt: iter([("sample", record, "unused", 1000)]))
     calls = []
 
     def mock(url, first, last, size, budget):
@@ -90,12 +106,14 @@ def test_all_calibration(tmp_path, monkeypatch):
     assert len(jobs) == 69
     assert sum(e["length"] for _, e, _, _ in jobs) == ml4.EXTRA_TOTAL
     monkeypatch.setattr(ml4, "read_range", lambda *a: pytest.fail("unexpected read"))
+    with pytest.raises(ValueError, match="NVFP4"):
+        ml4.fetch(tmp_path, ml4.EXTRA_TOTAL, extra=True)
     with pytest.raises(ValueError, match="budget"):
-        ml4.fetch(tmp_path, ml4.EXTRA_TOTAL-1, extra=True)
+        ml4.fetch(tmp_path, ml4.EXTRA_TOTAL-1, fmt="nvfp4", extra=True)
     payload = struct.pack("<768f", *([1.] * 768))
     digest = hashlib.sha256(payload).hexdigest()
-    primary = [job for job in ml4.plan() if job[0].endswith(".scalars")]
-    monkeypatch.setattr(ml4, "plan", lambda: iter(primary))
+    primary = [job for job in ml4.plan("nvfp4") if job[0].endswith(".scalars")]
+    monkeypatch.setattr(ml4, "plan", lambda fmt: iter(primary))
     monkeypatch.setattr(ml4, "calibration_plan", lambda: iter(jobs))
     for name, entry, _, _ in primary + jobs:
         entry["sha256"] = digest

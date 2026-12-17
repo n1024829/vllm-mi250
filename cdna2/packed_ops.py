@@ -77,7 +77,8 @@ def grouped_mm(A, W, S, RowMax, WeightMax, Den, Sorted, Experts, Padded, Out, R,
                FMT: tl.constexpr, E: tl.constexpr, K: tl.constexpr, N: tl.constexpr,
                REPEAT: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
                VARIANT: tl.constexpr):
-    tl.static_assert(FMT == "nvfp4" or FMT == "modelopt_nvfp4" or FMT == "mxfp4" or FMT == "mxfp8")
+    tl.static_assert(FMT == "nvfp4" or FMT == "modelopt_nvfp4" or FMT == "mxfp4"
+                     or FMT == "mxfp8" or FMT == "quark_mxfp4")
     tl.static_assert(VARIANT == "lookup" or VARIANT == "direct" or VARIANT == "packed")
     group: tl.constexpr = 16 if FMT == "nvfp4" or FMT == "modelopt_nvfp4" else 32
     pack: tl.constexpr = 1 if FMT == "mxfp8" else 2
@@ -94,8 +95,8 @@ def grouped_mm(A, W, S, RowMax, WeightMax, Den, Sorted, Experts, Padded, Out, R,
     n = tl.program_id(1) * BN + tl.arange(0, BN)
     # Widen before forming the bank offset. Each full Ergo bank is 4 GiB.
     row = expert * N + n[:, None]
-    # ModelOpt uses WeightMax for weight_scale_2 and RowMax for optional
-    # FP32 route gains. Inkling uses both pointers only after the dot.
+    # Mistral uses RowMax for optional FP32 route gains and ModelOpt also
+    # uses WeightMax for weight_scale_2. Inkling scales after the dot.
     if FMT == "modelopt_nvfp4":
         global_scale = tl.load(WeightMax + expert)
     else:
@@ -121,7 +122,7 @@ def grouped_mm(A, W, S, RowMax, WeightMax, Den, Sorted, Experts, Padded, Out, R,
         peak = tl.load(RowMax + src, valid, other=0)
         outer = (peak * tl.load(WeightMax + expert)) * tl.div_rn(1., 1536. * tl.load(Den))
         acc = acc * outer[:, None]
-    elif FMT == "modelopt_nvfp4" and RowMax is not None:
+    elif (FMT == "modelopt_nvfp4" or FMT == "quark_mxfp4") and RowMax is not None:
         gain = tl.load(RowMax + slot, valid, other=0.)
         acc = acc * gain[:, None]
     tl.store(Out + slot[:, None] * N + n[None, :], acc.to(tl.bfloat16), valid[:, None] & (n[None, :] < N))

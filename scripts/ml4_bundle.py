@@ -11,11 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "MISTRAL-LARGE-4.md", "PROVENANCE.md", "licenses/LICENSE-2.0.txt", "licenses/NOTICE.txt",
     "scripts/ml4-mi210.sh", "scripts/runtime.sh",
-    "cdna2/data/ml4.lock.json", "cdna2/data/ml4-calibration.lock.json",
+    "cdna2/data/ml4-mxfp4.lock.json", "cdna2/data/ml4.lock.json", "cdna2/data/ml4-calibration.lock.json",
     "cdna2/data/models.lock.json", "cdna2/data/runtime.lock.json",
     *(f"cdna2/{name}.py" for name in (
         "__init__", "components", "io", "ml4", "ml4_probe", "modelopt", "models", "numerics",
-        "packed", "packed_cpu", "packed_ops", "plugin", "reference", "runtime", "samples",
+        "packed", "packed_cpu", "packed_ops", "plugin", "quark", "quark_ops", "reference", "runtime", "samples",
     )),
 )
 

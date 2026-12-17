@@ -1,6 +1,7 @@
 """Offline gfx90a compilation and CPU interpreter checks for ModelOpt NVFP4."""
 import argparse
 import ast
+from functools import partial
 import os
 from pathlib import Path
 import tempfile
@@ -37,7 +38,12 @@ def pinned_kernels(upstream):
          "c7068ff662eeba5f39b6bb638237a2e30b8a14748c4d7eefa2f458d1fb1460ee",
          ("fused_moe_nvfp4_emulation_kernel",)),
     ]
-    ns = dict(__name__="offline_modelopt", triton=triton, tl=tl)
+    ns = extract_kernels(root, sources)
+    return ns["_nvfp4_quant_dequant_kernel"], ns["fused_moe_nvfp4_emulation_kernel"]
+
+
+def extract_kernels(root, sources):
+    ns = dict(__name__="offline_ml4", triton=triton, tl=tl)
     for name, digest, functions in sources:
         path = root/name
         if sha(path) != digest:
@@ -45,7 +51,7 @@ def pinned_kernels(upstream):
         tree = ast.parse(path.read_text(encoding="utf8"))
         tree.body = [f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in functions]
         exec(compile(tree, str(path.resolve()), "exec"), ns)
-    return ns["_nvfp4_quant_dequant_kernel"], ns["fused_moe_nvfp4_emulation_kernel"]
+    return ns
 
 
 def activation_args(k):
@@ -74,8 +80,8 @@ def compile_stock(fn, p, gains):
 def compile_all(quantizer, stock):
     import hashlib
 
-    cases, activations = [], []
-    shapes = [p for _, _, p in ml4.shapes()]
+    activations = []
+    shapes = [p for _, _, p in ml4.shapes("nvfp4")]
     shapes += [packed.Projection("modelopt_nvfp4", 3, 45, 80, r) for r in (1, 4)]
     shapes += [packed.Projection("modelopt_nvfp4", 2, n, 6144, r) for n, r in ((64, 4), (32, 1))]
     pairs = packed.Projection("modelopt_nvfp4", 1, 127*256, 128, 1)
@@ -86,11 +92,18 @@ def compile_all(quantizer, stock):
         sig = dict(zip(quantizer.arg_names[:3], ("*bf16", "*bf16", "*fp32"), strict=True))
         obj = triton.compile(ASTSource(quantizer, signature=sig, constexprs=args), target=TARGET)
         activations.append(dict(k=k, text_sha256=hashlib.sha256(text_section(obj.asm["hsaco"])).hexdigest()))
+    cases = compile_projections(shapes, pairs, VARIANTS)
+    return dict(projections=cases, activations=activations, controls=controls)
+
+
+def compile_projections(shapes, pairs, variants):
+    """Shared Mistral W4A4 builds with the corresponding adapter's pointer signature."""
     fn = packed_ops.grouped_mm
+    cases = []
     for p in shapes:
         for aligned in (True, False):
             seen = []
-            for variant in VARIANTS:
+            for variant in variants:
                 params = p.schedule(variant, aligned=aligned)
                 if params["VARIANT"] in seen:
                     continue
@@ -98,7 +111,9 @@ def compile_all(quantizer, stock):
                 params["Den"] = None
                 if p.repeat != 1 or p == pairs:
                     params["RowMax"] = None
-                types = ["*bf16", "*u8", "*u8"] + ["*fp32"] * (1 if "RowMax" in params else 2)
+                if p.fmt == "quark_mxfp4":
+                    params["WeightMax"] = None
+                types = ["*bf16", "*u8", "*u8"] + ["*fp32" for a in ("RowMax", "WeightMax") if a not in params]
                 types.extend(["*i32", "*i32", "*i32", "*bf16", "i32"])
                 sig = dict(zip((a for a in fn.arg_names if a not in params), types, strict=True))
                 attrs = {(i,): [["tt.divisibility", 16]] for i, a in enumerate(fn.arg_names)
@@ -106,13 +121,13 @@ def compile_all(quantizer, stock):
                 obj = triton.compile(ASTSource(fn, signature=sig, constexprs=params, attrs=attrs),
                                      target=TARGET, options=dict(num_warps=2, num_stages=1, enable_fp_fusion=False))
                 with tempfile.TemporaryDirectory() as temp:
-                    stats = inspect(obj, Path(temp)/"modelopt", fn.fn.__name__)
+                    stats = inspect(obj, Path(temp)/p.fmt, fn.fn.__name__)
                 assert "v_mfma_" in obj.asm["amdgcn"]
                 if any(stats[key] != 0 for key in ("vgpr_spill_count", "sgpr_spill_count", "scratch_ops")):
                     raise ValueError(f"Review register spills in {params}: {stats}")
                 cases.append(dict(params=params, aligned=aligned, stats=stats))
                 print(p.n, p.k, aligned, params["VARIANT"], stats["vgpr_count"], stats["scratch_ops"], flush=True)
-    return dict(projections=cases, activations=activations, controls=controls)
+    return cases
 
 
 def inputs(quantizer, rng, rows, k, calibration):
@@ -139,10 +154,15 @@ def inputs(quantizer, rng, rows, k, calibration):
 
 
 def check(quantizer, rng, p, w, s, global_scale, calibration, ids, label, stock=None):
+    act = inputs(quantizer, rng, len(ids)//p.repeat, p.k, calibration)
+    launch = None if stock is None else partial(ml4_probe.launch_stock, stock, tl)
+    return check_projection(p, act, w, s, ids, label, VARIANTS, global_scale, launch)
+
+
+def check_projection(p, act, w, s, ids, label, schedules, global_scale=None, stock=None):
     from fusion_interpret import buf, ti
     from prefill_interpret import dot
 
-    act = inputs(quantizer, rng, len(ids)//p.repeat, p.k, calibration)
     gain = np.linspace(.05, .95, len(ids), dtype=np.float32) if p.repeat == 1 else None
     slots, owners, end = packed.align(ids.tolist(), 0, p.experts)
     # One remote tile followed by a stale tile beyond the live boundary.
@@ -151,8 +171,12 @@ def check(quantizer, rng, p, w, s, global_scale, calibration, ids, label, stock=
     end[0] += 16
     route = [buf(np.array(v, np.int32)) for v in (slots, owners, end)]
     codes = np.stack((w % 16, w // 16), axis=-1).reshape(p.experts, p.n, p.k)
-    scale = np.array([e4m3fn(i) for i in range(127)], np.float32)[s] * global_scale[:, None, None]
-    want = bf(np.array([e2m1(i) for i in range(16)], np.float32)[codes] * scale.repeat(16, axis=2))
+    if p.fmt == "quark_mxfp4":
+        assert global_scale is None and np.all(s != 255)
+        scale = np.exp2(s.astype(np.float32) - 127)
+    else:
+        scale = np.array([e4m3fn(i) for i in range(127)], np.float32)[s] * global_scale[:, None, None]
+    want = bf(np.array([e2m1(i) for i in range(16)], np.float32)[codes] * scale.repeat(p.group, axis=2))
     expected = np.full((len(ids)+1, p.n), 0x7fc0, np.uint16)
     # Compare in original slot order, independently of block padding and sorting.
     for slot, e in enumerate(ids):
@@ -163,14 +187,14 @@ def check(quantizer, rng, p, w, s, global_scale, calibration, ids, label, stock=
                 total *= gain[slot]
             expected[slot] = bf(total)
     if stock is not None:
-        # Use the exact device launch with the compact aligner's live tiles.
+        # Supply only the compact aligner's live tiles to the pinned control.
         live = [buf(np.array(v, np.int32)) for v in (slots[:-32], owners[:-2], [end[0]-16])]
         control = buf(np.full_like(expected, 0x7fc0), True)
-        ml4_probe.launch_stock(stock, tl, p, buf(act, True), buf(w), buf(s), buf(global_scale),
-                               None if gain is None else buf(gain), live, control, len(ids), len(owners)-2)
+        stock(p, buf(act, True), buf(w), buf(s), None if global_scale is None else buf(global_scale),
+              None if gain is None else buf(gain), live, control, len(ids), len(owners)-2)
         np.testing.assert_array_equal(control.a, expected)
     variants = []
-    for variant in VARIANTS:
+    for variant in schedules:
         params = p.schedule(variant)
         if params["VARIANT"] in variants:
             continue
@@ -186,7 +210,8 @@ def check(quantizer, rng, p, w, s, global_scale, calibration, ids, label, stock=
         grid = (len(owners), triton.cdiv(p.n, 32))
         with patch.object(ti.InterpreterBuilder, "create_dot", capture):
             packed_ops.grouped_mm[grid](buf(act, True), buf(w), buf(s), None if gain is None else buf(gain),
-                                         buf(global_scale), None, *route, out, len(ids), **params)
+                                         None if global_scale is None else buf(global_scale), None,
+                                         *route, out, len(ids), **params)
         np.testing.assert_array_equal(out.a, expected)
         if seen:
             bk = params["BK"]
@@ -200,26 +225,27 @@ def check(quantizer, rng, p, w, s, global_scale, calibration, ids, label, stock=
                 activations=act.size, outputs=int((ids >= 0).sum())*p.n)
 
 
-def offset():
+def offset(fmt="nvfp4"):
     """Use sparse virtual storage to address the end of the unsplit W13 bank."""
     import mmap
     from fusion_interpret import buf
-    p = next(ml4.shapes())[2]
+    p = next(ml4.shapes(fmt))[2]
+    mx = fmt == "mxfp4"
     size = p.experts*p.n*p.k//2
     weight = np.ndarray(p.weight_shape, np.uint8, buffer=mmap.mmap(-1, size))
     scales = np.zeros(p.scale_shape, np.uint8)
     weight[-1, :32, -1] = 0xa0
-    scales[-1, :32, -1] = 56
+    scales[-1, :32, -1] = 126 if mx else 56
     g = np.ones(p.experts, np.float32)
     g[-1] = .375
     route = [buf(np.array(v, np.int32)) for v in packed.align([-1, -1, -1, 127], 0, 128)]
     x = np.zeros((1, p.k), np.uint16)
     x[0, -1] = 0x3f80
-    for variant in VARIANTS:
+    for variant in ml4_probe.VARIANTS[ml4_probe.ADAPTERS[fmt]]:
         out = buf(np.full((4, p.n), 0x7fc0, np.uint16), True)
-        packed_ops.grouped_mm[(1, 1)](buf(x, True), buf(weight), buf(scales), None, buf(g), None,
+        packed_ops.grouped_mm[(1, 1)](buf(x, True), buf(weight), buf(scales), None, None if mx else buf(g), None,
                                       *route, out, 4, **p.schedule(variant))
-        assert (out.a[3, :32] == bf([-.375])[0]).all()
+        assert (out.a[3, :32] == bf([-.5 if mx else -.375])[0]).all()
         assert (out.a[:3] == 0x7fc0).all() and (out.a[:, 32:] == 0x7fc0).all()
     return dict(expert=127, bytes=size, last_read=size-(p.n-32)*(p.k//2)-1)
 
@@ -265,7 +291,7 @@ def interpret(quantizer, stock, directory):
         cases.append(check(quantizer, rng, p, raw, scales, np.array([.00015371], np.float32),
                            .002, np.array([0]), "all-valid-byte-pairs", stock))
         if directory:
-            for row in ml4.samples(directory):
+            for row in ml4.samples(directory, "nvfp4"):
                 p = row["projection"]
                 cases.append(check(quantizer, rng, p, np.frombuffer(row["weight"], np.uint8).copy().reshape(p.weight_shape),
                                    np.frombuffer(row["scales"], np.uint8).copy().reshape(p.scale_shape),
