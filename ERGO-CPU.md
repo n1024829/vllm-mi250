@@ -1,5 +1,7 @@
 # Ergo CPU arithmetic and fusion study
 
+The [16 December trained-layer study](ERGO-LAYER.md) extends these checks to two full-width inputs, eight real MXFP4 experts and the complete shared branch of Ergo's first MoE.
+
 ## Exact CPU replay on 14 December
 
 The [new Tiny Ergo replay](cdna2/tiny_ergo_exact.py) matches the original eager CPU results at every checked stage. All three MoE layers ran from actual hidden states and checkpoint weights, with no reference intermediates provided to their forward pass. Two fresh runs gave byte-identical reports and row archives. The original MI210 discrepancy remains an open hardware check. See the [separate exact-order Triton diagnostics](ERGO-EXACT.md).
