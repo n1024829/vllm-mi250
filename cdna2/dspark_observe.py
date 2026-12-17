@@ -1,9 +1,11 @@
-"""Private observation of DSpark smoke. No model, scheduling or gate changes."""
+"""Opt-in DSpark receipts from the scheduler and successful worker returns."""
 
+import json
 from pathlib import Path
 import re
+import time
 
-from .io import canonical, digest, read, save
+from .io import canonical, digest, read, rows, save
 
 MARKER = "draft-observe.json"
 SCHEDULE = "draft-schedule.jsonl"
@@ -27,9 +29,10 @@ def summary(row):
             raise ValueError("Invalid observation digest")
         return value
 
-    if row["phase"] not in ("startup", "recovery", "measured-0"):
-        raise ValueError("Unexpected smoke phase")
-    record = scalar_fields(row, "seq returned preempted skip_drafts configured_steps requested_steps generations")
+    if not re.fullmatch("startup|recovery|warmup-[1-3]|measured-[0-4]", row["phase"]):
+        raise ValueError("Unexpected draft phase")
+    record = scalar_fields(row, "seq returned preempted skip_drafts configured_steps requested_steps "
+                                "generations replays graph_reqs")
     record.update(start_sha256=fingerprint(row["start_sha256"]), phase=row["phase"], slots=[])
     if "execution" in row:
         if row["execution"] not in (None, "eager", "decode-graph"):
@@ -53,8 +56,12 @@ def summary(row):
 
 
 def arm(directory, start_id):
-    """Independent of the fixed recorder's phase marker. Only arm on smoke."""
+    """Legacy smoke diagnostic."""
     save(directory / MARKER, dict(version=1, start_id=start_id, smoke=True))
+
+
+def arm_v2(directory, start_id, smoke):
+    save(directory / MARKER, dict(version=2, start_id=start_id, smoke=smoke))
 
 
 def _start(directory):
@@ -63,9 +70,51 @@ def _start(directory):
         return None
     marker = read(path)
     start = marker["start_id"]
-    if not start or marker != dict(version=1, start_id=start, smoke=True):
+    if (not start or type(marker["version"]) is not int or type(marker["smoke"]) is not bool
+            or set(marker) != {"version", "start_id", "smoke"}
+            or marker["version"] not in ((1, 2) if marker["smoke"] else (2,))):
         raise ValueError("Invalid DSpark observation marker")
     return start
+
+
+def _drained(directory, phase):
+    # A response can finish while an already-issued lookahead is still in
+    # flight. Its update is written even if every owner has since retired.
+    schedule = rows(directory / SCHEDULE)
+    issued = [s for s in schedule if not s["returned"]]
+    returned = [s for s in schedule if s["returned"]]
+    if not issued or issued[-1]["phase"] != phase or len(issued) != len(returned):
+        return False
+    for stream in (issued, returned):
+        if [s["seq"] for s in stream] != list(range(len(stream))):
+            raise ValueError("Missing or reordered DSpark schedule")
+    admitted = {x["owner_sha256"] for s in issued if s["phase"] == phase for x in s["slots"] if x["admitted"]}
+    ended = {x["owner_sha256"] for s in returned if s["phase"] == phase for x in s["slots"]
+             if not x["retired"] and x.get("finish") == "length"}
+    if admitted != ended or len(ended) != (8 if phase == "recovery" else 1):
+        return False
+    workers, calls = rows(directory / WORKER), rows(directory / "draft-calls.jsonl")
+    phases = [s["phase"] for s in issued]
+    for stream in (workers, calls):
+        if [s["seq"] for s in stream] != list(range(len(stream))):
+            raise ValueError("Missing or reordered DSpark call")
+        if [s["phase"] for s in stream if s["phase"] != "startup"] != phases:
+            return False
+    return len(workers) == len(calls)
+
+
+def wait_for_returns(directory, phase, timeout=15):
+    """Outside stream timings, before moving the phase marker or stopping."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if _drained(directory, phase):
+                return
+        except json.JSONDecodeError:
+            pass  # Writer may still be appending the final line.
+        if time.monotonic() >= deadline:
+            raise ValueError(f"Incomplete DSpark returns in {phase}")
+        time.sleep(0.01)
 
 
 def _write(path, record):
@@ -157,7 +206,7 @@ def _instrument_scheduler(cls, directory, start):
 
 
 def observe_worker(worker, directory):
-    """Wrap just this smoke instance. Preserve the fixed call stream byte for byte."""
+    """Wrap one instance. Preserve the fixed call stream byte for byte."""
     directory = Path(directory)
     start = _start(directory)
     if not start:
@@ -166,6 +215,24 @@ def observe_worker(worker, directory):
     store = worker._precompute_context_kv
     generate = worker._generate_draft
     active = None
+    v2 = read(directory / MARKER)["version"] == 2
+    wrapped = None
+
+    def instrument_replay(manager):
+        original = manager.run_fullgraph
+
+        def replay(batch_desc):
+            result = original(batch_desc)
+            if active is not None:
+                n = int(batch_desc.num_reqs)
+                if (batch_desc.cg_mode.name != "FULL" or n < 1
+                        or int(batch_desc.num_tokens) != n * worker.num_query_per_req):
+                    raise ValueError("Unexpected live draft graph descriptor")
+                active["replays"] += 1
+                active["graph_reqs"] = n
+            return result
+
+        manager.run_fullgraph = replay
 
     def storage(start, end, dummy_run=False):
         result = store(start, end, dummy_run)
@@ -180,7 +247,7 @@ def observe_worker(worker, directory):
         return result
 
     def observed(*args, **kwargs):
-        nonlocal active
+        nonlocal active, wrapped
         if kwargs.get("dummy_run") or kwargs.get("is_profile"):
             return propose(*args, **kwargs)
         row = _identity(directory, start, worker._call_seq)
@@ -194,6 +261,14 @@ def observe_worker(worker, directory):
         ]
         row.update(slots=slots, requested_steps=kwargs.get("num_speculative_tokens"),
                    storage=[], generations=0)
+        if v2:
+            # vLLM creates the query manager after loading the MTP. Instrument
+            # it lazily, counting only successful replay during real proposals.
+            manager = getattr(worker, "query_cudagraph_manager", None)
+            if manager is not None and manager is not wrapped:
+                instrument_replay(manager)
+                wrapped = manager
+            row.update(replays=0, graph_reqs=0)
         active = row
         try:
             result = propose(*args, **kwargs)

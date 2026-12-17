@@ -234,6 +234,15 @@ for name, job in short.items():
         assert candidate[name] == job
 refused(lambda: reasoning.profile(**dict(reasoning.CANDIDATE, budgets=False)))
 refused(lambda: reasoning.profile(**dict(reasoning.CANDIDATE, response_policy="unknown")))
+proof = reasoning.profile(**reasoning.PROOF)
+assert g.digest(list(proof.values())) != g.digest(list(candidate.values()))
+assert list(proof) == list(candidate)
+for name, job in candidate.items():
+    expected = [*job["argv"], "--proof-v2"] if name in ("smoke", "eager", "graph") else job["argv"]
+    assert proof[name] == dict(job, argv=expected)
+refused(lambda: reasoning.profile(**dict(reasoning.PROOF, response_policy=None)))
+refused(lambda: reasoning.profile(**dict(reasoning.PROOF, draft_proof=True)))
+refused(lambda: reasoning.profile(**dict(reasoning.PROOF, draft_proof=3)))
 assert list(short) == ["runtime_cpu", "register", "reasoning", *list(c.JOBS)[2:]]
 assert short["reasoning"]["argv"][-1] == "--thinking-budgets"
 for name, job in list(short.items())[3:]:

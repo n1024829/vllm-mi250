@@ -19,9 +19,10 @@ NAME = "reasoning"
 BASE = dict(c.JOBS)
 SHORT = dict(arms=[], scores=False, full=True, budgets=True)
 CANDIDATE = dict(SHORT, response_policy="reserve64")
+PROOF = dict(CANDIDATE, draft_proof=2)
 
 
-def profile(arms, scores, full, budgets=False, response_policy=None):
+def profile(arms, scores, full, budgets=False, response_policy=None, draft_proof=1):
     g.need(type(scores) is type(full) is type(budgets) is bool and isinstance(arms, list)
            and len(set(arms)) == len(arms) and set(arms) <= set(probe.ARMS), "invalid profile")
     command = ["bash", "scripts/rocm-python.sh", "tests/inkling_helpers/mini_probe.py"]
@@ -45,11 +46,18 @@ def profile(arms, scores, full, budgets=False, response_policy=None):
             argv = jobs[name]["argv"]
             g.need(argv[:2] == ["bash", "scripts/rocm-python.sh"], "unexpected API launcher")
             jobs[name]["argv"] = [*argv[:2], "--mini-response-policy", response_policy, *argv[2:]]
+    g.need(type(draft_proof) is int and draft_proof in (1, 2), "invalid draft proof")
+    if draft_proof == 2:
+        g.need(response_policy == "reserve64", "v2 requires the complete candidate plan")
+        for name in ("smoke", "eager", "graph"):
+            argv = jobs[name]["argv"]
+            g.need(argv[2:6] == ["-m", "cdna2.spec_bench", "--method", "dspark"], "wrong draft job")
+            jobs[name]["argv"] = [*argv, "--proof-v2"]
     return jobs
 
 
-def install(arms, scores, full, budgets=False, response_policy=None):
-    jobs = profile(arms, scores, full, budgets, response_policy)
+def install(arms, scores, full, budgets=False, response_policy=None, draft_proof=1):
+    jobs = profile(arms, scores, full, budgets, response_policy, draft_proof)
     c.JOBS = jobs
     # The base packer exports receipt.json but drops unknown fields. Extend
     # its allowlist only in this process. Unknown values remain hashed.
@@ -70,6 +78,8 @@ def install(arms, scores, full, budgets=False, response_policy=None):
 
     def check(name, base, newdirs, log):
         if name != NAME:
+            if draft_proof == 2 and name in ("smoke", "eager", "graph"):
+                return g.check(name, base, newdirs, log, draft_proof=draft_proof)
             if response_policy is not None and name in ("model-eager", "model-decode-graph"):
                 return g.check(name, base, newdirs, log, response_policy=response_policy)
             return g.check(name, base, newdirs, log)
@@ -119,7 +129,7 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["plan"]:
-        profiles = {"short": SHORT, "reserve64": CANDIDATE}
+        profiles = {"short": SHORT, "reserve64": CANDIDATE, "proof-v2": PROOF}
         settings = profiles[sys.argv[2]] if sys.argv[2] in profiles else json.loads(sys.argv[2])
         plan = list(profile(**settings).values())
         print(json.dumps(dict(execution_authorized=False, reasoning=settings,

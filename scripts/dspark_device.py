@@ -42,6 +42,7 @@ def verify_smoke(path, report):
         trial = read(out / "trial.json")
         dispatch = read(out / "dispatch.json")
         require(dispatch["method"] == trial["method"] == arm and trial["tp"] == 1
+                and trial.get("draft_evidence_version", 1) == plan.get("draft_evidence_version", 1)
                 and trial["build_sha256"] == dispatch["build_sha256"] == plan["build"]
                 and dispatch["workers"] == [read(out / "worker-0.json")]
                 and trial["mode"] == dispatch["mode_requested"] == "eager"
@@ -57,7 +58,8 @@ def verify_smoke(path, report):
         counters = spec_bench.delta(before, after, 1, spec)
         require(counters == read(out / "counters.json") == report[arm]["counters"], "Smoke counters")
         if spec:
-            check = draft_evidence.verify_calls(out, dispatch["start_id"], "eager", 1, 0, counters["steps"], 8)
+            check = draft_evidence.verify_versioned(out, dispatch["start_id"], "eager", 1, 0, counters["steps"], 8,
+                                                    version=plan.get("draft_evidence_version", 1))
             require(check == read(out / "draft-verification.json"), "Smoke draft dispatch")
 
 

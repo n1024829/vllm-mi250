@@ -255,3 +255,100 @@ def test_no_marker_or_failed_storage(tmp_path):
         with pytest.raises(RuntimeError, match="storage"):
             worker.propose(batch, num_speculative_tokens=0)
     assert not rows(tmp_path / obs.WORKER) and not rows(tmp_path / "draft-calls.jsonl")
+
+
+def test_phase_waits_for_final_retired_return(tmp_path):
+    out = tmp_path / "late"
+    simulate(out, asynchronous=True, late_return=True)
+    schedule = rows(out / obs.SCHEDULE)
+    assert schedule[-1]["slots"][0]["retired"]
+    save_rows(out / obs.SCHEDULE, schedule[:-1])
+    with pytest.raises(ValueError, match="Incomplete DSpark returns"):
+        obs.wait_for_returns(out, "measured-0", timeout=0)
+    with patch.object(obs.time, "sleep", side_effect=lambda _: save_rows(out / obs.SCHEDULE, schedule)) as wait:
+        obs.wait_for_returns(out, "measured-0")
+    wait.assert_called_once()
+    # No success if the last pre-measurement worker callback crossed the marker.
+    workers = rows(out / obs.WORKER)
+    last = [w for w in workers if w["phase"] == "recovery"][-1]
+    last["phase"] = "measured-0"
+    save_rows(out / obs.WORKER, workers)
+    with pytest.raises(ValueError, match="Incomplete DSpark returns"):
+        obs.wait_for_returns(out, "measured-0", timeout=0)
+
+
+@pytest.mark.parametrize("mutation", ["return", "worker", "call", "finish", "phase"])
+def test_drain_needs_all_eight_recovery_owners(tmp_path, mutation):
+    out = tmp_path / "probe"
+    simulate(out, asynchronous=True)
+    for file in (obs.SCHEDULE, obs.WORKER, "draft-calls.jsonl"):
+        save_rows(out / file, [s for s in rows(out / file) if s["phase"] != "measured-0"])
+    obs.wait_for_returns(out, "recovery", timeout=0)
+    file = {"worker": obs.WORKER, "call": "draft-calls.jsonl"}.get(mutation, obs.SCHEDULE)
+    events = rows(out / file)
+    if mutation == "finish":
+        next(s for e in events for s in e["slots"] if s.get("finish"))["finish"] = None
+    elif mutation == "phase":
+        events[0]["phase"] = "startup"
+    else:
+        events.pop()
+    save_rows(out / file, events)
+    with pytest.raises(ValueError, match="Incomplete DSpark returns"):
+        obs.wait_for_returns(out, "recovery", timeout=0)
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_v2_replay_bound_to_returning_manager(tmp_path, failed):
+    class Manager:
+        runs = 0
+
+        def run_fullgraph(self, descriptor):
+            self.runs += 1
+            if failed:
+                raise RuntimeError("replay failed")
+            return "unchanged"
+
+    class Worker:
+        _call_seq = 0
+        num_query_per_req = 8
+
+        def _precompute_context_kv(self, *args):
+            pass
+
+        def _generate_draft(self):
+            raise AssertionError("eager")
+
+        def propose(self, batch, **kwargs):
+            self._execution = "decode-graph"
+            desc = NS(cg_mode=NS(name="FULL"), num_reqs=1, num_tokens=8)
+            self._precompute_context_kv(8, 512)
+            self._call_seq += 1
+            return self.query_cudagraph_manager.run_fullgraph(desc)
+
+    worker = Worker()
+    obs.arm_v2(tmp_path, "start", False)
+    obs.observe_worker(worker, tmp_path)
+    worker.query_cudagraph_manager = Manager()  # Installed by vLLM after MTP load.
+    batch = NS(req_ids=["private"], idx_mapping_np=[1], num_computed_tokens_np=[512],
+               prefill_len_np=[1024], num_scheduled_tokens=[512], num_draft_tokens_per_req=None)
+    for phase in ("warmup-3", "measured-4"):
+        draft_evidence.mark(tmp_path, "start", phase)
+        if failed:
+            with pytest.raises(RuntimeError, match="replay failed"):
+                worker.propose(batch, num_speculative_tokens=7)
+            assert not rows(tmp_path / obs.WORKER)
+        else:
+            assert worker.propose(batch, num_speculative_tokens=7) == "unchanged"
+            record = obs.summary(rows(tmp_path / obs.WORKER)[-1])
+            assert (record["phase"], record["replays"], record["graph_reqs"]) == (phase, 1, 1)
+            assert record["storage"] == [[8, 512]] and record["generations"] == 0
+    assert worker.query_cudagraph_manager.runs == 2
+
+
+@pytest.mark.parametrize("version", [1, True, 2.0, 3, None])
+def test_versioned_marker_never_downgrades(tmp_path, version):
+    obs.arm_v2(tmp_path, "id", True)
+    with pytest.raises(ValueError, match="version|marker"):
+        draft_evidence.verify_versioned(tmp_path, "id", "eager", 1, 0, 21, 8, version=version)
+    with pytest.raises(ValueError, match="marker"):
+        draft_evidence.verify_versioned(tmp_path, "other", "eager", 1, 0, 21, 8, version=2)
