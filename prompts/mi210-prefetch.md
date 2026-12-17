@@ -1,6 +1,10 @@
 # MI210 grouped expert decode and loop controller queue
 
-**Use the [seven-hour plan](../runs/mi210-seven-1216/final/seven.json) for the next authorised Mini run.** Select `--reserve64-zero --short-eager --seven-hour` throughout. Allow up to seven hours on one MI210, including setup and shutdown. Expect about 5 h 18 min with all eight extras. Close as soon as useful work ends. This handoff grants no authority to launch, transfer or spend.
+**Historical handoff.** The [16–17 December session](../MI210-RESULTS-1216.md) is closed. The original 35-job package and later targeted repairs have distinct evidence. The original archive includes known failures. Follow the [next-session guidance](mi210-next.md) before preparing a replacement. No permission to launch, transfer or spend carries forward.
+
+## Original scope
+
+The [seven-hour plan](../runs/mi210-seven-1216/final/seven.json) used `--reserve64-zero --short-eager --seven-hour` throughout. Its original forecast was 5 h 18 min with all eight extras. The following procedure records that plan.
 
 Keep bundled DSpark at **seven proposals**. Park direct four, trimmed four, the width screen, finalist runs and 5/10-row projection tests. Revisit width at higher concurrency in a separate capacity-tested study with matched requests and sustained simultaneous decodes. The 8/16-row tests below both run seven proposals, with one/two clients respectively. Keep Small, Ergo, Mistral, Intuit, DFlash2 and multi-GPU work outside this session.
 

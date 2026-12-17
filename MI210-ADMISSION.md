@@ -1,6 +1,16 @@
 # Reducing Mini admission and repeat time on one MI210
 
-16 December 2026 · [Current plan](MI210-PLAN-1216.md) · [Offline replay](runs/admission-1216/final/summary.json)
+## Measured on 16–17 December
+
+The original package completed the 18 mandatory jobs in **5,208.1 seconds**. With 1,515.4 seconds of setup, 214.5 seconds for the separate failed zero diagnostic and 5.7 seconds of gaps, graph admission finished at **T+1:55:44**, 22 min 23 s before forecast. The response repair used 587.6 seconds for three fresh prerequisites and 222.7 seconds for its own comparison. It closed during the subsequent architecture repeat. Later diagnostics authenticated the original raw inputs and used fresh timed controls. They cannot certify a merged build.
+
+Across 19 original admission server starts, readiness accounted for 2,374.9 seconds. Adding two route captures gives 3,123.2 seconds across 21 starts. Readiness overlaps JUnit and job wall clocks. The host pilot measured a 17.920 s whole-shard median and a 3.815 s eight-reader median after an authenticated 33.544 s index. Two repeats cover that premium at the observed rates. Keep initial SHA verification, snapshot binding and corruption rejection. Actual session savings from the pilot were zero.
+
+See the [time breakdown and limitations](MI210-RESULTS-1216.md#time-and-shutdown) and [private timing analysis](runs/wiline-mi210-20261216T195200Z-seven/overhead/OVERHEAD.md).
+
+## Original CPU forecast
+
+16 December 2026 · [Original plan](MI210-PLAN-1216.md) · [Offline replay](runs/admission-1216/final/summary.json)
 
 **Keep every core comparison and use one admission for the [seven-hour run](runs/mi210-seven-1216/final/seven.json).** The first 27 jobs and their deadlines stay unchanged. Two host checks now measure readiness and the cost of verifying the same bytes on the rented machine. Both run outside application measurements. No new GPU measurements were made.
 

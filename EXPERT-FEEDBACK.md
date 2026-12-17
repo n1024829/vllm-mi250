@@ -116,6 +116,14 @@ All 28 main objects compiled without spills or scratch. Default 32- and 64-row s
 
 The CPU study decoded two authenticated expert-zero MXFP4 prefixes, 16 up rows at K=8,192 and 32 down rows at K=4,096. Twice each E2M1 value fits an integer exactly. INT8 activation rounding per group of 32 introduces a separate loss. With 16 test inputs per projection, the integer calculation changed **0/768** BF16 outputs on unit impulses, **555/768** on seeded dense inputs and **644/768** with an outlier per group. Rounding only the activations and retaining the reference sum gave the same mismatch counts. Keep the native BF16 path. These are component differences on synthetic inputs, with no inferred model score or performance.
 
+### When to revisit INT8 for Ergo
+
+**Defer implementation until full-size Ergo runs correctly with BF16 activations and has a reproducible end-to-end benchmark.** The [grouped MXFP4 projection](PACKED-EXPERTS.md) and [Tiny Ergo replay](ERGO-EXACT.md) provide component evidence. The full-model baseline still needs device validation, quality scores, prefill and decode timings, and the fraction of each spent in routed up and down projections. Inkling 2 Mini and Small use NVFP4 and MXFP8, so this proposal stays outside their queues.
+
+Treat 1.5–2.5× faster kernels and 15–25% higher throughput as hypotheses. For example, if the affected projections run twice as fast, they must account for about 26–40% of baseline time to deliver that throughput range, assuming all other costs stay fixed. Measure the share separately for prefill and decode.
+
+If the profile supports a trial, keep weights packed as MXFP4 and unpack E2M1 to signed twice-values inside the kernel. Include activation quantisation, integer dots and per-group rescaling in the measured cost. Compare against BF16 on the same checkpoint, hardware and workloads. Report held-out quality, first-token latency and sustained decode throughput alongside kernel time. Retain BF16 as the reference and fallback.
+
 ## Reproduce offline
 
 Use fresh destinations and run outside any CPU timing window. The private inputs and generated results stay under ignored directories. The layout and trade-off commands use NumPy. The activation replay additionally uses the local PyTorch environment, its validated AVX2 library and the archived trajectory settings (seven workers).

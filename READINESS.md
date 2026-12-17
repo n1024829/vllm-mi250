@@ -1,6 +1,6 @@
 # MI210 readiness and first run
 
-**Production serving remains unqualified.** Start with the [new MI210 prompt](prompts/mi210-next.md) and [Mini parity procedure](prompts/mi210-parity.md). The scope is one MI210, ordinary Mini and DSpark.
+**Production serving remains unqualified.** The [16–17 December Mini report](MI210-RESULTS-1216.md) records 18 mandatory passes on the original build and separate paired diagnostics on the same MI210. WiLine confirmed Stopped. See [next work](prompts/mi210-next.md) and the [Mini parity procedure](prompts/mi210-parity.md).
 
 ## Mini and DSpark on 13 December
 

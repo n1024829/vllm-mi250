@@ -2,7 +2,7 @@
 
 16 December 2026 · CPU study against `3b3cbe8` · gfx90a, BF16, TP1
 
-**Compare `pipe128`, `lanes256` and `ahead128` together.** All three matched the CPU reference across the 48 controller matrices. The first two avoided shared memory in the offline compiler. Device rounding, graph replay and latency remain open. The [MI210 queue](prompts/mi210-prefetch.md) runs this component at job 27, after both grouped expert loaders. Serving dispatch stays unchanged.
+**Device follow-up on 16–17 December.** The [16-case study](MI210-RESULTS-1216.md#component-results-and-regressions) confirmed exact BF16, changed and restored graphs, guards and dispatch. `ahead128` reached 2.436× against deployed control and 1.826× against the tuned reference. Application decode improved 3.40% at C1 and 2.88% at C2. The interaction with packed experts remains open. Serving defaults remain unchanged.
 
 ## Why this projection
 

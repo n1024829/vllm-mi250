@@ -43,6 +43,36 @@ The [replay](scripts/mini_kv_replay.py) compares the original wheel's cold 32-to
 - **Reads.** FP32 partials, log masses and 101,376 gated BF16 outputs matched explicit decoding bit for bit. The alternate token-major layout, nonzero head slice and swapped-scale negative control exercise scale addressing. The raw prefill test uses 17 and one query in both request orders, query tiles 4 and 16, and an untouched padding row.
 - **Loss against uncompressed BF16.** 81,303 of those gated elements changed, with maximum absolute difference 0.015625. The eight checkpoint-weight cases changed 58,393 of 73,728 elements with maximum 0.013671875. Only forced model scores, retrieval and continuation checks can establish whether this is acceptable.
 
+## CPU findings for GPU tests
+
+**16 December 2026. Test BF16 against fused INT8 keys and values first.** These are the two staged GPU configurations. INT8 offers the largest practical capacity saving among them. If key quantisation hurts retrieval, the first follow-up to implement is BF16 keys with INT8 values. That combination changed the fewest successful synthetic lookups, though page padding erased its projected saving at 256K. Keep BF16 as the serving default pending the [MI210 checks](TASKS.md#fused-int8-kv-cache).
+
+### Long synthetic retrieval and projected capacity
+
+At each length, 64 fresh seeds supplied 4,096 difficult and 4,096 easy lookups on one synthetic 128-dimensional head. Every policy passed the easy set. BF16 solved 3,030 difficult cases at 262,144 rows and 2,166 at 524,288. **Lost / gained** counts BF16 successes that became failures and BF16 failures that became successes on the same queries. No policy showed a clear net change at both lengths. These tests omit model routing, relative bias, gates and downstream layers. Full-model accuracy at both lengths remains unmeasured.
+
+| Keys / values | 256K lost / gained | 512K lost / gained | 256K cache GiB | 512K cache GiB |
+|---|---:|---:|---:|---:|
+| BF16 / BF16 | 0 / 0 | 0 / 0 | 11.82 | 19.82 |
+| BF16 / INT8 | 1 / 1 | 1 / 2 | 11.84 | 17.90 |
+| INT8 / INT8 | 18 / 20 | 29 / 43 | 8.05 | 12.18 |
+| BF16 / grouped INT4 | 7 / 8 | 19 / 17 | 10.25 | 15.50 |
+| BF16 / grouped INT4 with four BF16 outliers | 5 / 7 | 17 / 12 | 10.62 | 16.05 |
+| INT8 / grouped INT4 | 19 / 23 | 32 / 43 | 7.81 | 11.81 |
+
+Cache figures project single-request admission with a 512-token turn, 256 output tokens, a 4,096-token scheduler budget, sliding and convolution groups, padding and one null block. Full pages hold 32 tokens for BF16 and 64 for compressed formats. Measure actual HBM and usable capacity separately. With INT8 keys, switching values from INT8 to grouped INT4 saved only 0.24 / 0.37 GiB after padding.
+
+### What to check on the GPU
+
+- **Layer sensitivity.** On 78 fixed positions from three short Mini texts, quantising only one full visit's values to grouped INT4 changed target log probabilities most at layer 5 and the first pass of layer 11 (mean absolute change 0.0607 and 0.0473 nats). Layer 23 was least sensitive (0.0093). Inspect these zero-based visits first if scores diverge. Grouped INT4 uses an FP16 minimum and step per 32 channels per token and head.
+- **Short answer regression.** On 15 separate fixed-prefix completions, BF16 and BF16 keys with INT8 values each matched 10 expected spans. With BF16 keys, grouped INT4 values matched 9. Keeping INT8 values at the two sensitive visits restored 10, but the widest visit set the page size, eliminating any extra saving over uniform INT8 values. Every compressed variant tested had some answer score gaps above 0.10 nats. All-INT8 was absent from this set. Apply the [quality gates](TESTING.md#test-levels) to the staged pair.
+- **Replay this raw prompt** with no added special tokens, interpreting `\n` as a newline. `Choose the first colour only. Blue, red, gold.\nAnswer:` BF16 began with ` Blue` and answered “Blue.” With BF16 keys and grouped INT4 values, Mini began a new line and continued “Choose the second colour only.”
+- **Defer extra formats.** Preserving four outliers per 128 values cut relative L2 error from 8.94% to 6.18% on 4,992 real vectors. Keeping the latest 16K values in INT8 and converting older ones to INT4 lost 13 and gained 13 at 512K. Neither result established a retrieval advantage. In a separate per-vector scaling test, INT8 gave lower attention score RMSE than FP8 E4M3FN (0.0239 versus 0.0580).
+
+For the [paired GPU run](TESTING.md#mini-kv-precision), start at 4K, then test 256K with matched cold and warm prefixes, early, middle and late targets, plausible distractors and corrections. Record losses and gains separately alongside forced scores and the first greedy divergence. Consider 512K only after 256K passes and capacity is verified.
+
+Local evidence under `runs/kv-cpu-pilot/` includes `README.md`, `INT4.md`, `FIVE.md`, `policy_confirm.json`, `policy_layout.json` and `policy_verify.py`. These files are outside version control.
+
 ## Offline gfx90a compilation
 
 The [compiler harness](scripts/mini_kv_fused.py) emitted 13 wave64 objects for the staged candidate and eight for the original control with Triton 3.9.0. The eight comparable BF16 machine-code sections matched exactly, including the sliding path. All three candidate prologue variants report 54 vector registers, no spills and estimated occupancy 6. Both attention matrix products still use BF16. These are compiler estimates for the tested specialisations.

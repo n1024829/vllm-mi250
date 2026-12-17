@@ -1,6 +1,6 @@
 # Mini DSpark verifier on gfx90a
 
-**Test the packed NVFP4 loader first among the new kernel candidates.** It eliminated the 40 static conversion instructions counted in each control projection and used one fewer vector register. The path for experts with only one or two rows increased register use, particularly for NVFP4. Only a device run can establish whether either change saves time. The [next queue](prompts/mi210-prefetch.md) tests grouped decode first. Keep [Fusion A](MINI-FUSION.md#combined-dspark-diagnostic) separate.
+**Device follow-up on 16–17 December.** The [paired application results](MI210-RESULTS-1216.md#application-results) favour packing both NVFP4 expert projections. Decode improved 23.11% at C1 and 28.45% at C2 with seven proposals. The shared planner and thin tiles regressed. Keep MXFP8 on control and [Fusion A](MINI-FUSION.md#combined-dspark-diagnostic) separate. The original CPU study follows.
 
 The [Strata v0.2.31 Inkling HIP implementation](https://github.com/Niko1221/Strata/blob/v0.2.31/engine/src/inkling2/hip/ink_hip_r9700_v2.hip.h#L12390-L12423) handles experts differently by row count. Here one full verification covers the anchor plus seven proposals per request. At one or two requests the target handles 8 or 16 rows, each selecting eight distinct experts. Any one expert therefore needs at most one 16-row matrix tile. With all experts different the tile utilisation is 1/16. At maximum sharing it reaches 8/16 or 16/16. This bounds the padding, without predicting a speedup.
 

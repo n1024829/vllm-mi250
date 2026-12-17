@@ -8,27 +8,27 @@ See the [16 December CPU audit and ranked optimisation list](CPU-AUDIT.md) for c
 - [x] Check CPU inference, compact planning, causal prefetch costs, BF16 forced scores, edit divergence and all-route calibration. Keep selective reuse experimental for longer CPU prompts only.
 - [ ] Obtain independent scores and blind review. Larger caps, simulated cold/warm scores and local teacher rows cannot clear those gates.
 
-## Next fresh MI210 run · grouped expert decode first
+## Mini MI210 results · 16–17 December 2026
 
-- [ ] **On failure, reproduce and repair on the desktop CPU.** Follow the [repair and retest procedure](prompts/mi210-prefetch.md#cpu-repair-and-gpu-retest). Keep useful independent GPU work running. Give a verified fix priority over repeats when it can reach the failed check on the same boot. Preserve the failure, repeat all applicable checks on the new build and leave the original cutoff and shutdown reserve intact.
-- [x] **Prepare the [seven-hour queue](runs/mi210-seven-1216/final/seven.json).** Select `scripts/mi210/decode_queue.py` with `--reserve64-zero --short-eager --seven-hour` on one MI210. Follow the [verified handoff](prompts/mi210-prefetch.md#sealed-package) for all commands. The previous run is closed. This plan requires new authorisation.
-- [x] **Investigate admission cost.** The [audit](MI210-ADMISSION.md) reconstructs three previous runs and compares parallel verification on the real Mini shard. All timed controls and original hashes remain in place.
-- [ ] **Jobs 1–19.** Require all 14 model tests on graphs before the 11 [eager parity checks](prompts/mi210-prefetch.md#eager-and-graph-coverage). Run the 33 long responses once on graphs. Retain the smoke check, traces, chunking and full fixed DSpark eager reference. All 12-task timing comparisons use graphs.
-- [ ] **Run the paired response diagnostic at jobs 3–4.** Require fresh decode-graph servers for both arms and verify live FULL replays. Follow the [response checks](prompts/mi210-reserve64-zero.md#results-to-review) with the new plan hash. Record actual times for jobs 3, 4, 10 and 16 to check the projected saving.
-- [ ] **Report the comparison independently.** Require all five controls and seven positive-budget outputs to match, then check both zero-budget answers, JSON correctness, symbol, natural stops and no calls. Retain the original admission results and serving defaults. Allow a further 20-minute job timeout plus the normal 90-second admission margin within the existing work limit.
+**Closed at 04:58 UTC on 17 December.** WiLine confirmed Stopped on the retained instance after one start. See the [session report](MI210-RESULTS-1216.md), [private evidence](runs/wiline-mi210-20261216T195200Z-seven/REPORT.md) and [job list](runs/wiline-mi210-20261216T195200Z-seven/TESTS.md). The estimated project balance is 16 h 51 min pending billing. Keep Mini GPU work paused for several weeks. No further start is authorised.
 
-- [ ] **Jobs 20–22.** Capture fresh routing at one and two clients. Compare the [verifier kernels](MINI-VERIFIER.md#cpu-results) at 8 and 16 rows, including packed W13 and W2 independently, the shared planner and both sparse tile sizes. Check changed and restored routes.
-- [ ] **Jobs 23–24.** Use seven bundled proposals throughout. Time only eligible expert dispatch choices against fresh seven-proposal controls across all twelve tasks. Check 72 paired requests per concurrency, native proof, output and stop equality, graph replays and identical acceptance counters. Report zero requests explicitly when no choice qualifies.
-- [ ] **Jobs 25–26.** Run the [CPU-tested grouped loaders](runs/mini-decode-cpu-1215/A/REPORT.md), `packed16` and `exact16`, as independent component jobs. Check both projections, all 28 cases, exact FP16 unpacking and BF16 outputs, fallback controls and actual dispatch. Report kernel time separately from application decode throughput.
-- [ ] **Job 27.** Run the [loop controller down benchmark](MINI-LOOP.md#queued-device-comparison) after the grouped experts. Check exact BF16, guards, changed and restored graphs, launch identity and all 16 cases. Report per-launch microseconds and both orders against each control. Check for an eligible CPU repair before proceeding.
-- [ ] **Job 28.** Compare per-job server readiness with elapsed time using existing private receipts. Review JUnit durations offline where available.
-- [ ] **Jobs 29–32.** Check 96 sensitivity cases separately from the five selector patterns. Collect per-shape wins at 8, 16 and 1 rows under both weight regimes.
-- [ ] **Jobs 33–34.** Start 512/256 prefill only with more than 33 minutes of work time left for both. Keep both sizes and all paired samples.
-- [ ] **Job 35.** Run the host checkpoint pilot last. Check every byte against the locked reference and compare both scan orders including index cost.
+- [x] **Jobs 1–19.** The original build passed all 18 mandatory checks. The separate zero-budget diagnostic failed on a raw CALL. The isolated repair passed both 14-request arms, including five controls, seven positive budgets and both zeros.
+- [x] **Jobs 20–24.** Captured both route sets, repaired stock compiler checks and measured eligible grouped experts against fresh seven-proposal controls. Packing W13 and W2 together improved paired decode 23.11% at C1 and 28.45% at C2.
+- [x] **Jobs 25–27.** Both standalone loaders passed 28 cases each. The controller passed 16. Its `ahead128` variant improved application decode 3.40% and 2.88%.
+- [x] **All eight diagnostics.** Measured startup and checkpoint checks, compared 96 sensitivity fixtures, rotated weights at 8, 16 and 1 rows and verified both prefill sizes.
+- [x] **Same-boot follow-up.** Tested both packed projections together, BF16 alone with a targeted C2 repair, the controller alone, C1 packing plus BF16 and 80 further loader comparisons. C2 packing plus BF16 missed the strict admission cutoff.
+- [x] Verified 53 incremental and final ZIPs and retained the original failures. The repeated admission closed after the response checkpoint during architecture. Subsequent diagnostics used the original authenticated gates as external inputs. No single build passed all 35 jobs.
 
-**Defer** repeat profiles, predictive W13 application trials, five-repeat confirmation and four versus seven. Keep linear-only dispatch, fusion, new predictors, larger responses and BF16 long-context work in [separate plans](MI210-PLAN-1216.md#cpu-findings-and-deferred-work).
+### Mini work before another GPU booking
 
-**Allow up to seven hours and finish early.** The [replay](runs/mi210-seven-1216/final/schedule.json) puts admission at 2:18:07, the expert decision at 3:51:43, both loaders at 4:11:43 and the controller at 4:16:43. With cleanup, planning finishes 35 jobs at **5:18:29** and slower finishes 29 at **5:45:44**. Protect the final 75 minutes. Require the entire timeout and 90 seconds strictly before T+5:45 for each start. Skip unaffordable extras, never trim samples, and close when the last useful job finishes. Follow the [job ledger](MI210-PLAN-1216.md) and [fresh retest rules](prompts/mi210-prefetch.md#cpu-repair-and-gpu-retest).
+- [ ] Port packed W13 and W2 to a reviewable opt-in build. Keep defaults unchanged. Check compiler identity before long jobs and add the recorded launcher, marker and explicit-zero failures to CPU regressions.
+- [ ] Generate projection keys from actual K/V topology. Investigate the BF16 first-token penalty before reconsidering the combined C2 trial.
+- [ ] Measure cold and corrupted checkpoint reads, startup phases and safe graph-log completion. See the [admission findings](MI210-ADMISSION.md).
+- [ ] After fresh authorisation, admit a frozen build and compare packing alone directly with packing plus `ahead128` at C1 and C2. Confirm latency tails, memory, independent quality and real-prompt prefill before promotion. Keep seven proposals.
+
+### Original package for reproduction only
+
+The [plan](MI210-PLAN-1216.md) used `--reserve64-zero --short-eager --seven-hour`. The [repair history](MI210-RESULTS-1216.md#failures-repairs-and-limits) explains why the original package alone also reproduces the initial failures.
 
 | Verified package or plan | SHA-256 |
 |---|---|
@@ -171,12 +171,14 @@ For every application comparison check warmups, exact greedy IDs and stops, live
 
 ### Fused INT8 KV cache
 
-Use the [isolated wheel pair and CPU results](MINI-KV.md) on one authorised MI210. Keep speculation off, use one conversation and leave the serving default at BF16.
+Use the [isolated wheel pair](MINI-KV.md) on one authorised MI210. Review the [CPU findings, capacity estimates and regression prompt](MINI-KV.md#cpu-findings-for-gpu-tests) before comparing BF16 with fused INT8 keys and values. Keep speculation off, use one conversation and leave the serving default at BF16.
 
 - [ ] **4K correctness first.** Verify both installed sites and worker records, actual dispatch and page shapes. Check all eight full visits, 40 BF16 sliding visits and 48 BF16 convolution states. Compare stored bytes and scales to the reference and attention to explicit dequantisation. Exercise masked slots, page boundaries, reused slots, sliced prefill and changed-input graph replay after eager. Check guard regions and changed batch order in the component test.
 - [ ] **4K quality and cost.** At budget 512 with prefix caching off, run the existing accuracy suite, forced scores, greedy IDs and stops. Profile fused store and attention separately, including register spills, occupancy and 4/8 warps at query tiles 4/16 against matched BF16. Time the ordinary 1,024/128 case without tracing.
 - [ ] **256K after 4K passes.** Use the same tested budget above 512 and retention 16,384 on both sites. Measure allocation and live capacity. Verify 262,144 history hits for changed 512-token branches. On an exact repeat of the 262,656-token prompt expect 262,624 hits for BF16 and 262,592 for INT8. Test eviction, reuse and reset. Check identical forced prefixes cold and warm, retrieval and the first greedy divergence.
 - [ ] **Paired report.** Follow the [Mini precision rules](TESTING.md#mini-kv-precision) in both launch orders. Report cold prefill, warm time to first token, 256-token decode, peak HBM and usable capacity separately. Stop on silent fallback, corruption or failed quality gates. Keep 1M deferred.
+
+<a name="overnight-mini-decode-tests"></a>
 
 ### Separate fusion trials and loader references
 
@@ -242,5 +244,6 @@ The first four positions account for 9,888 of 11,696 accepted proposals (84.5%).
 | P2 · P07 stock TP2 | Two verified dies | Old PCIe IPC failure. No 10.1 reproduction | [Verify transport](REVIEW-RUNBOOK.md#two-dies-and-mi250), both rank sums and actual startup. P22 fusion closed for non-adjacency |
 | P2 · P18 MI250 | P07, package inventory | Synthetic same-card fixtures only | [Compare two replicas with TP2](REVIEW-RUNBOOK.md#two-dies-and-mi250) on the same dies with parity, capacity and aggregate results |
 | P2 · P19 Small TP8 · CPU only | Device work deferred | [Draft-aware sizing](SMALL-DSPARK.md) leaves 8.71 GiB per die within a 92% budget for four total users at synchronous 512, before runtime costs | Keep [rank and collective validation](REVIEW-RUNBOOK.md#small-and-ergo) for a separate hardware request. No Small probes overnight |
+| P2 · P20 Ergo MXFP4 with INT8 activations · deferred | Working full-size Ergo with BF16 activations and a complete quality and performance baseline | [CPU precision study](EXPERT-FEEDBACK.md#ergo-activation-precision) found changes from activation rounding. Model quality and speed are unknown. | Profile routed up and down projections in prefill and decode first. Revisit an opt-in INT8 comparison only if their share of runtime warrants it. Keep Mini and Small out of this experiment. |
 | Mistral Large 4 · CPU only | Device work deferred | [Quark MXFP4 component checks](MISTRAL-LARGE-4.md) | Keep decoder, activation and single-token routing experiments on the desktop. Exclude all Mistral launches |
 | P2 · A6 dense and legacy options | Supported operation, explicit scope and rights | Earlier single-row and packed variants include negative results. No grouped Petit claim | [Use the ranked queue](README.md#candidate-queue-to-prepare-in-a6). Require matched parity and fallback before adoption. |

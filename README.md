@@ -8,9 +8,20 @@ Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on 
 
 ## MI210 results
 
-On [12 application prompts](configs/dspark-workloads.json), bundled DSpark delivered a median end-to-end speedup of **1.594× with one client** and **1.563× with two** in the five-repeat test. Across the three- and five-repeat tests, both decoders returned identical token IDs and stopped at the same point in all 384 paired requests. In 128 pairs, both reached the output limit.
+### Packed experts with DSpark
+
+In the [16–17 December 2026 run](MI210-RESULTS-1216.md#application-results), packing both NVFP4 expert projections (W13 and W2) improved decode speed by **23–28%**. Each test used the same [12 application prompts](configs/dspark-workloads.json) and a fresh DSpark control. Both builds used graph decode and seven proposals.
+
+| Clients | Paired batches | Median decode (tokens/s), control → packed | Paired decode gain | Throughput gain |
+|---:|---:|---:|---:|---:|
+| 1 | 72 | 63.32 → 77.93 | **23.11%** | 18.26% |
+| 2 | 36 | 50.34 → 66.42 | **28.45%** | 23.57% |
+
+The percentages are medians of the changes within matched batches. Output IDs and stops matched in all 144 paired requests. Decode improved in both launch orders, while first-token latency varied by order. Packing used a separate experimental build. The installation below keeps the existing serving defaults.
 
 ### Application prompts
+
+In the earlier comparison with ordinary decoding, bundled DSpark delivered a median end-to-end speedup of **1.594× with one client** and **1.563× with two** in the five-repeat test. Across the three- and five-repeat tests, both decoders returned identical token IDs and stopped at the same point in all 384 paired requests. In 128 pairs, both reached the output limit.
 
 The [15–16 December 2026 run](prompts/mi210-overnight-dspark.md) used one MI210, the `mini-parity` profile, a 4,096-token context, BF16 KV cache and graph decode. Prefix caching, expert fusion and the response reserve were off. Each [comparison](scripts/mini_screen.py) used two fresh starts per decoder in opposite orders. Arrows show ordinary decoding → DSpark with seven proposals.
 
@@ -46,9 +57,9 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 
 ## Next MI210 run
 
-Grouped expert projections accounted for [44.16% of DSpark kernel time](CPU-AUDIT.md#why-these-come-first) in a separate fixed-prompt trace. The [next run](MI210-PLAN-1216.md) will capture fresh routing data and compare eligible expert kernels against the current seven-proposal baseline on the same 12 prompts. It will also test two weight loaders and the [Mini loop controller](MINI-LOOP.md) separately. Serving defaults remain unchanged.
+The [35-job queue](MI210-PLAN-1216.md) is closed. The original package passed all 18 mandatory checks and 25 jobs overall. Seven jobs failed and three were blocked. [Separate diagnostics](MI210-RESULTS-1216.md#failures-repairs-and-limits) recovered those ten objectives across several builds.
 
-The [seven-hour queue](prompts/mi210-prefetch.md#sealed-package) has 27 core jobs and up to eight optional diagnostics, including [server startup and checkpoint verification](MI210-ADMISSION.md). The CPU rehearsal used simulated engines. It forecasts **5 h 18 min** for all 35 jobs including setup and cleanup. The schedule reserves the final 75 minutes for collection and shutdown. Reproducing the rehearsal requires local archives and inputs under `runs/`, which Git excludes.
+The [next step](TASKS.md#mini-work-before-another-gpu-booking) is to prepare an opt-in build with both packed projections. A future MI210 run will compare packing alone with packing plus the [`ahead128` loop controller](MINI-LOOP.md) at both client counts.
 
 <a name="quick-start"></a>
 
@@ -172,7 +183,7 @@ In a [CPU replay of ten development prompts](DSPARK-POLICY.md), Intuit needed 23
 ## Scope and evidence
 
 - [Inkling 2 Small](SMALL-256K.md) has passed synthetic component checks on MI210. The [ordered CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals and every recorded stage on synthetic target inputs. The [TP8 expert fusion](SMALL-FUSION.md) and two-replica MI250 layout still need hardware validation.
-- [Tiny Ergo](TINY-ERGO.md) diverged on MI210. The [corrected CPU arithmetic](ERGO-CPU.md) and [Triton interpreter](ERGO-EXACT.md) matched eager results on the tested cases. [Compensated Ergo DSpark attention](ERGO-DSPARK.md#numerical-investigation) matched the rounded FP64 reference on two synthetic inputs. Amazon Ergo serving remains disabled.
+- [Amazon Ergo](ERGO-CPU.md) matched eager Transformers across all 256 experts in the [layer 1 CPU test](ERGO-FULL.md) with synthetic inputs. The [offline kernel study](ERGO-KERNELS.md) traced most of the numerical drift to the shared branch. The earlier [Tiny Ergo discrepancy on MI210](TINY-ERGO.md) remains unresolved, and serving is disabled. See also the [Triton reference](ERGO-EXACT.md) and [DSpark attention checks](ERGO-DSPARK.md#numerical-investigation).
 - [Mistral Large 4](MISTRAL-LARGE-4.md) uses AMD Quark MXFP4 for desktop expert tests. The packed decoder, fused activation and one-token routing experiments are opt-in. Device tests and serving remain deferred.
 
 ## Runtime and patch policy

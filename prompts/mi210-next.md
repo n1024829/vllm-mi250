@@ -1,10 +1,10 @@
-# Next GPU session · Inkling 2 Mini on one MI210
+# Mini GPU follow-up · after 17 December 2026
 
-For any failure, start the [CPU repair and GPU retest procedure](mi210-prefetch.md#cpu-repair-and-gpu-retest) while independent work continues. Keep the first failure and the new attempt separate.
+**The previous session is closed.** Read the [measured results](../MI210-RESULTS-1216.md), [remaining CPU work](../TASKS.md#mini-work-before-another-gpu-booking) and latest private ledger before proposing another run. Leave Mini GPU work paused for several weeks. No start, extension or fallback exception carries forward.
 
-**Next fresh session.** Use the [seven-hour queue](mi210-prefetch.md) with `scripts/mi210/decode_queue.py` and `--reserve64-zero --short-eager --seven-hour`. Expect 5 h 18 min including setup and cleanup. Preserve the 18 gates, both response probes, all 14 graph and 11 eager model checks, and the fixed DSpark reference. Capture routes, verify kernels and compare eligible experts at one and two clients with seven bundled proposals. Run `packed16`, `exact16`, then **`loop-down` at job 27**.
+For the next separately authorised comparison, prepare one frozen build. Complete fresh admission, then compare packed NVFP4 W13 and W2 directly against the same implementation with `ahead128`. Retain seven bundled proposals, paired controls, both orders, identical output and acceptance counters, graph proof and recovery. Measure first-token tails, memory and uncapped responses. Keep the combined BF16 C2 result open until the latency issue is understood.
 
-Use the [remaining budget](../MI210-PLAN-1216.md#decisions-while-running) for the startup audit, route sensitivity, projection wins, paired prefill sizes and the host checksum pilot. Protect 75 minutes for shutdown and close early. Defer predictive application comparisons, repeat profiles, four-proposal trials and confirmation runs. Follow the [sealed package instructions](mi210-prefetch.md#sealed-package) for planning, rehearsal, supervision and reporting. New authorisation is required.
+The [16 December package](mi210-prefetch.md) is historical. Its stock compiler check, response policy and prefill launcher need the documented repairs. Use a new reviewed plan, verify identity and allowance, arrange shutdown protection and leave the final 75 minutes for collection and shutdown. Preserve any failures and use the [CPU repair procedure](mi210-prefetch.md#cpu-repair-and-gpu-retest) during independent work.
 
 ## Historical 13 December procedure
 

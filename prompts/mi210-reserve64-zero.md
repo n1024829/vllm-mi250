@@ -1,6 +1,8 @@
-# Next MI210 run · Mini zero-budget comparison
+# Mini zero-budget comparison
 
-Use the [current grouped decode handoff](mi210-prefetch.md) with `--reserve64-zero --short-eager` for the next run. Both routine profiles keep jobs 3 and 4 together on decode graphs. The commands and hashes below describe the earlier 33-job package only.
+**Completed on 16 December 2026.** The original explicit-zero no-call case emitted a raw CALL at offset 1 despite zero parsed calls. The isolated repair passed two fresh 14-request graph arms. Both zeros reached TEXT at offset 1, stopped naturally and passed JSON and symbol checks. The symbol answer included extra words. Preserve the [failure and repair evidence](../MI210-RESULTS-1216.md#failures-repairs-and-limits). No default changed.
+
+The [grouped decode handoff](mi210-prefetch.md) used `--reserve64-zero --short-eager --seven-hour`. The commands and hashes below describe the earlier 33-job package only.
 
 **Job 4 compares `reserve64-zero` against job 3's `reserve64` server.** The [original queue](../runs/next-mi210-zero-1215/next.json) is retained for comparison. The 15–16 December session has closed. This handoff grants no launch or spending authority.
 

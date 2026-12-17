@@ -2,7 +2,7 @@
 
 15 December 2026 · CPU experiments for the locked Mini parity build · gfx90a offline target
 
-**After the grouped decode jobs**, the [full MI210 queue](prompts/mi210-prefetch.md) tests the 512-token paired NVFP4 projections with packed integer decoding, with and without explicit lookahead. Include one planning pass for both W13 and W2 in each arm. Repeat at 256 tokens and on MXFP8. Keep the current GPU queue and deployment unchanged. Nothing here has been run on a GPU.
+**Device follow-up on 17 December.** The [two sizes passed](MI210-RESULTS-1216.md#component-results-and-regressions) after isolated compiler and JIT specialisation repairs. The best NVFP4 component times fell 49.19% at 512 tokens and 45.02% at 256 tokens. Extra lookahead on the paired kernel regressed both formats. Real-prompt end-to-end prefill remains open. The original CPU study follows.
 
 ## 1. Double-buffered expert reads
 

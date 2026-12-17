@@ -2,7 +2,7 @@
 
 Desktop work uses [AMD Quark MXFP4](https://huggingface.co/amd/Mistral-Large-4-1T-A52B-Quark-MXFP4/tree/e38443c119ce7dbbd98c7d5a5857fc5f283a59c2). The [device queue](TASKS.md) excludes Mistral. There are no GPU timings or full-model accuracy results. Serving defaults are unchanged.
 
-Git commit `be302e9c5bf3b6d8ef32a60bba6c53d15eff302a` preserves the retired Mistral NVFP4 adapter, calibration audit, comparison tools and review. Use `git show be302e9:MISTRAL-LARGE-4.md` to inspect the previous workflow. The [shared Inkling NVFP4 path](PACKED-EXPERTS.md) remains active.
+The [archived comparison](https://github.com/n1024829/vllm-mi250/blob/76c187242374e94c7695825ee9843ffd0806d67c/MISTRAL-LARGE-4.md) preserves the retired Mistral NVFP4 adapter, calibration audit, comparison tools and review. Use `git show 76c1872:MISTRAL-LARGE-4.md` to inspect the previous workflow. The [shared Inkling NVFP4 path](PACKED-EXPERTS.md) remains active.
 
 ## Checkpoint and scope
 
