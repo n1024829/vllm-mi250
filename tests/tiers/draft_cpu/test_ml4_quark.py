@@ -60,7 +60,26 @@ def test_top4_both_activations_and_gain_order():
         expected.append(torch.stack(slots).float().sum(0).bfloat16())
     y = quark.routed(x, first, down, routing, gains)
     ml4_probe.equal("top four", y, torch.stack(expected))
+    ml4_probe.equal("fused control", quark.routed(x, first, down, routing, gains, variant="packed", fuse=True), y)
     assert y.any()
+
+
+def test_down_rounds_before_dynamic_scale():
+    b = bank(k=128)
+    pairs = torch.zeros((3, 256), dtype=torch.bfloat16)
+    pairs[0, 0] = 1.
+    pairs[0, 128] = 9.5625
+    pairs[1, :128] = 16.
+    pairs[1, 128::32] = torch.tensor([6.96875, 7., 7.03125, -7.]) / 16
+    gate, up = pairs.float().chunk(2, -1)
+    product = torch.nn.functional.silu(gate) * up
+    assert product[0, 0] < 7 and product.bfloat16()[0, 0] == 7
+    q = quark.prepare_down(pairs, b)
+    ml4_probe.equal("round before QDQ", q, ml4_probe.activation_reference(product.bfloat16()))
+    assert q[0, 0] == 8 and q[1, ::32].tolist() == [6., 8., 8., -8.]
+    for invalid in (pairs[:, :128].contiguous(), pairs.float(), pairs[:0], pairs.t()):
+        with pytest.raises(ValueError):
+            quark.prepare_down(invalid, b)
 
 
 def test_remote_and_prepared():
@@ -83,6 +102,23 @@ def test_remote_and_prepared():
     assert not quark.project(x, b, ml4_probe.route([-1]*4, 4, "cpu")).any()
 
 
+def test_compact_routes():
+    w13, w2 = bank(n=256, k=128), bank(n=128, k=128, seed=45)
+    gains = torch.tensor([[.1, .2, .3, .4]])
+    x = torch.linspace(-1., 1., 128).view(1, -1).bfloat16()
+    for ids in ([3, 0, 2, 1], [2, -1, 0, 2], [-1]*4):
+        aligned = ml4_probe.route(ids, 4, "cpu")
+        expected = quark.routed(x, w13, w2, aligned, gains)
+        compact = torch.tensor(ids, dtype=torch.int32)
+        actual = quark.routed(x, w13, w2, compact, gains, variant="packed", fuse=True)
+        ml4_probe.equal("compact", actual, expected)
+    for invalid in (compact.long(), compact[:3], compact.view(1, 4), compact.repeat(2)[::2]):
+        with pytest.raises(ValueError):
+            quark.routed(x, w13, w2, invalid, gains)
+    with pytest.raises(ValueError, match="one token"):
+        quark.routed(x.repeat(2, 1), w13, w2, compact, gains.repeat(2, 1))
+
+
 def test_reject_wrong_format():
     b = bank()
     x = torch.zeros((1, 64), dtype=torch.bfloat16)
@@ -98,7 +134,7 @@ def test_reject_wrong_format():
     with pytest.raises(ValueError):
         quark.project(x, b, route, 4, gains=torch.ones(4))
     with pytest.raises(ValueError):
-        quark.project(x, b, route, variant="packed")
+        quark.project(x, b, route, variant="unknown")
     with pytest.raises(ValueError):
         packed.project(b.projection(1), x, b.weight, b.weight_scale, route)
     with pytest.raises(ValueError):

@@ -74,17 +74,62 @@ def prepare(x, bank):
     return result
 
 
+def prepare_down(pairs, bank):
+    """Fuse SiLU, multiplication and dynamic W2 quantisation. CPU provides the two-step control."""
+    import torch
+
+    if not isinstance(bank, Bank):
+        raise ValueError("Expected a Quark W2 bank")
+    packed._check_input(pairs, bank.weight)
+    k = bank.weight.shape[2] * 2
+    if (pairs.dtype != torch.bfloat16 or pairs.device != bank.weight.device or not pairs.is_contiguous()
+            or pairs.shape[1] != 2*k or not 0 < pairs.numel() < 2**31):
+        raise ValueError("Invalid Quark gate/up matrix")
+    if not pairs.is_cuda:
+        return prepare(ml4.activate(pairs), bank)
+    from .quark_ops import silu_qdq
+    with torch.cuda.device(pairs.device):
+        out = pairs.new_empty((len(pairs), k))
+        silu_qdq[(len(pairs), (k+255)//256)](pairs, out, K=k, BLOCK=8, num_warps=2, enable_fp_fusion=False)
+        return out
+
+
 def project(x, bank, routing, repeat=1, *, gains=None, variant="lookup", prepared=False):
-    """Only pass prepared=True for the result of this adapter's prepare()."""
+    """Accept an aligned route or a flat int32 tensor of four local IDs for one token.
+
+    Use prepared=True only with the output of prepare() or prepare_down().
+    """
+    import torch
+
     if not isinstance(bank, Bank) or type(prepared) is not bool:
         raise ValueError("Expected a Quark bank and boolean prepared flag")
     p = bank.projection(repeat)
     p.schedule(variant)
     packed._check_input(x, bank.weight)
+    if isinstance(routing, torch.Tensor):
+        routing = (None, routing, None)
     packed._validate(p, x, bank.weight, bank.weight_scale, routing, gains, None, None)
+    if routing[0] is None and not x.is_cuda:
+        # CPU reference keeps its independent sorted-slot implementation.
+        ids = [i if 0 <= i < p.experts else -1 for i in routing[1].tolist()]
+        routing = tuple(torch.tensor(v, dtype=torch.int32) for v in packed.align(ids, 0, p.experts))
     a = x if prepared else prepare(x, bank)
     return packed._apply(p, a, bank.weight, bank.weight_scale, routing, gains, None, None, variant)
 
 
-def routed(x, w13, w2, routing, gains, *, variant="lookup"):
-    return ml4.routed(project, x, w13, w2, routing, gains, variant=variant)
+def routed(x, w13, w2, routing, gains, *, variant="lookup", fuse=False):
+    """Return the summed local routed branch only. Caller owns shared experts and collectives."""
+    import torch
+
+    if (type(fuse) is not bool or not isinstance(w13, Bank) or not isinstance(w2, Bank)
+            or not isinstance(gains, torch.Tensor) or gains.ndim != 2 or gains.shape[0] != len(x)
+            or gains.device != x.device or gains.dtype != torch.float32 or not gains.is_contiguous()
+            or not 0 < gains.shape[1] or w13.weight.shape[0] != w2.weight.shape[0]
+            or w13.weight.shape[1] != w2.weight.shape[2] * 4 or w2.weight.shape[1] != x.shape[1]):
+        raise ValueError("Incompatible routed expert banks or gains")
+    if isinstance(routing, torch.Tensor) and gains.shape != (1, 4):
+        raise ValueError("Compact routing needs one token with four slots")
+    pairs = project(x, w13, routing, gains.shape[1], variant=variant)
+    act = prepare_down(pairs, w2) if fuse else prepare(ml4.activate(pairs), w2)
+    down = project(act, w2, routing, gains=gains.flatten(), variant=variant, prepared=True)
+    return down.view(len(x), gains.shape[1], -1).sum(1, dtype=torch.float32).bfloat16()

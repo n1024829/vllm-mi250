@@ -2,7 +2,7 @@
 import torch
 
 
-def decode(p, raw, scale, global_scale=None):
+def decode(p, raw, scale):
     """Decode a slice of one expert bank using PyTorch's FP8 conversion."""
     if p.fmt == "mxfp8":
         q = raw.view(torch.float8_e4m3fn).float()
@@ -11,10 +11,7 @@ def decode(p, raw, scale, global_scale=None):
         codes = torch.stack((raw & 15, raw >> 4), dim=-1).flatten(-2)
         q = torch.cat((positive, -positive))[codes.long()]
     q = q.reshape(len(raw), -1, p.group)
-    if p.fmt == "modelopt_nvfp4":
-        block = scale.view(torch.float8_e4m3fn).float() * global_scale
-        result = (q * block.unsqueeze(-1)).bfloat16()
-    elif p.fmt == "nvfp4":
+    if p.fmt == "nvfp4":
         result = (q * scale.view(torch.float8_e4m3fn).float().unsqueeze(-1)).half()
     else:
         result = torch.ldexp(q.double(), scale.int().unsqueeze(-1) - 127)
@@ -50,8 +47,7 @@ def reference(p, x, weight, scales, routing, row_max, weight_max, denominator):
             outer = (row_max[source] * weight_max[e]) * (1536 * denominator).reciprocal()
         for first in range(0, p.n, 256):
             cols = slice(first, first + 256)
-            global_scale = weight_max[e] if p.fmt == "modelopt_nvfp4" else None
-            w = decode(p, weight[e, cols], scales[e, cols], global_scale)
+            w = decode(p, weight[e, cols], scales[e, cols])
             if p.fmt == "mxfp4":
                 # Follow the eager routed BF16 matrix-vector operation. A
                 # multi-row FP32 GEMM changes the reduction order on this CPU.
@@ -60,7 +56,7 @@ def reference(p, x, weight, scales, routing, row_max, weight_max, denominator):
                 result = values @ w.float().T
             if p.fmt == "nvfp4":
                 result *= outer[:, None]
-            elif p.fmt in ("modelopt_nvfp4", "quark_mxfp4") and row_max is not None:
+            elif p.fmt == "quark_mxfp4" and row_max is not None:
                 result *= row_max[ids, None]
             out[ids, cols] = result.bfloat16()
     return out

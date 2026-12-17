@@ -1052,13 +1052,6 @@
       "license": "other",
       "gated": false,
       "weight_bytes": 577874517752
-    },
-    {
-      "id": "mistralai/Mistral-Large-4-1T-A52B-NVFP4",
-      "revision": "b8897f6fc5e86fadd6ebd0bddf08fe99591790db",
-      "license": "other",
-      "gated": false,
-      "weight_bytes": 610042251312
     }
   ],
   "schema_version": 1

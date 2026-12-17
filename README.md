@@ -173,7 +173,7 @@ In a [CPU replay of ten development prompts](DSPARK-POLICY.md), Intuit needed 23
 
 - [Inkling 2 Small](SMALL-256K.md) has passed synthetic component checks on MI210. The [ordered CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals and every recorded stage on synthetic target inputs. The [TP8 expert fusion](SMALL-FUSION.md) and two-replica MI250 layout still need hardware validation.
 - [Tiny Ergo](TINY-ERGO.md) diverged on MI210. The [corrected CPU arithmetic](ERGO-CPU.md) and [Triton interpreter](ERGO-EXACT.md) matched eager results on the tested cases. [Compensated Ergo DSpark attention](ERGO-DSPARK.md#numerical-investigation) matched the rounded FP64 reference on two synthetic inputs. Amazon Ergo serving remains disabled.
-- [Mistral Large 4](MISTRAL-LARGE-4.md) defaults to AMD Quark MXFP4 for routed expert tests. Use `--format nvfp4` for Mistral’s ModelOpt comparison. Both passed the desktop CPU checks and offline gfx90a builds. Device tests and serving remain deferred.
+- [Mistral Large 4](MISTRAL-LARGE-4.md) uses AMD Quark MXFP4 for desktop expert tests. The packed decoder, fused activation and one-token routing experiments are opt-in. Device tests and serving remain deferred.
 
 ## Runtime and patch policy
 
