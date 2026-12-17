@@ -9,6 +9,7 @@ from pathlib import Path
 
 from gates import PLAN, S, need
 
+from cdna2 import dspark_observe
 from cdna2.io import read, sha
 
 FILES = set(
@@ -17,7 +18,7 @@ short.json first.json teacher-isolation.jsonl greedy-isolation.jsonl recall-fram
 choice-auto-frames.json choice-none-frames.json choice-required-frames.json choice-named-frames.json chunked.json chunked-prefill.json parity.json split-differences.json
 split5-differences.json effort-none.jsonl effort-low.jsonl components.jsonl counters.json graphs.json
 result.json requests.jsonl warmups.jsonl hbm.jsonl draft.json draft-execution.json draft-verification.json
-draft-calls.jsonl isolation.json choice-required-check.json choice-auto-check.json choice-named-check.json
+draft-calls.jsonl draft-schedule.jsonl draft-worker.jsonl isolation.json choice-required-check.json choice-auto-check.json choice-named-check.json
 choice-none-check.json choice-auto.json choice-none.json choice-required.json choice-named.json""".split()
 )
 XML = {j["name"] + ".xml" for j in PLAN["jobs"] if "pytest" in j["argv"]}
@@ -84,6 +85,8 @@ def scrub(v):
 
 
 def summarize(f):
+    if f.name in (dspark_observe.SCHEDULE, dspark_observe.WORKER):
+        return b"".join(encode(dspark_observe.summary(json.loads(b))) for b in f.open("rb") if b.strip())
     if f.name in XML:
         return encode(
             [

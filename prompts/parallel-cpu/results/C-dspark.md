@@ -72,3 +72,28 @@ git diff --cached --check
 **122 tests passed**, including 37 new tests. Both rehearsals completed and both diff checks passed. Compare `summary.json` results and smoke checks, plus each mode and case's `classifications.jsonl`. The pinned-method flag differs by design.
 
 **For H**, add `cpu_dspark.py` to `SCRIPTS` in `scripts/parity-handoff.py`. The inventory already picks up the new CPU test. Include `dspark_skip.py` only if the optional pinned witness should also run from the bundle. No new queue work is needed.
+
+## Overnight follow-up on the merged build
+
+Branch `codex/overnight-dspark` starts at `7bc84f4e9345101fa63c91c0a40cd38fed1e9cb2`. The [smoke observer](../../../cdna2/dspark_observe.py) activates only for a private DSpark smoke marker. The original call stream, classifier, gates, requests and timed runs retain their existing semantics. A successful storage callback proves that the Python hook returned. It cannot prove device memory contents or replay.
+
+The worker records K directly from the argument, host slot and progress, incoming drafts, storage ranges and successful generation count. The scheduler independently records its actual batch skip flag, the pinned per-owner predicate re-evaluated before progress advances, minimum in-flight outputs, pre-trim samples, committed progress and finish. Request identities are hashed per start. Stock worker startup warmups build their own scheduler outputs. They remain in the call sequence and receive no serving credit.
+
+Run the diagnostic on the **private** `smoke/dspark-0` directory after the server exits. Use the corresponding directory in the verified export for the second command. The raw check also binds the original worker and dispatch start. The redacted version can only cross-check the per-start hashes, phase and sequence.
+
+```sh
+PYTHONPATH=.:tests PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.cpu_dspark --inspect-smoke "$raw"
+PYTHONPATH=.:tests PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.cpu_dspark --inspect-smoke "$summary" --redacted
+```
+
+The [synthetic smoke tests](../../../tests/tiers/cpu/test_dspark_observe.py) cover synchronous and asynchronous returns, rollback, mixed owners, lost callbacks, forged K, resequencing, redaction and cap trimming. The pinned proposer fixture used one synthetic startup and 44 serving calls. The solo 1,025-token recovery request used widths 512, 512, 1 and K values 0, 0, 7. The 1,024-token serial request used widths 512, 512, 8 and K values 0, 7, 7. The fixed classifier still refused all six null executions. These are CPU simulations only. No observation admits a timed pair.
+
+All 206 focused CPU tests passed, including 30 new tests. The paired rehearsal blocked its injected mismatch and created an observer marker only for smoke. Repeat with the controller environment above and fresh output directories.
+
+```powershell
+& $cpu -m pytest --tier cpu -q tests/tiers/cpu/test_dspark_observe.py tests/tiers/cpu/test_cpu_dspark.py tests/tiers/cpu/test_dspark_desktop.py tests/tiers/cpu/test_mini_parity.py tests/tiers/cpu/test_dspark.py tests/tiers/cpu/test_dflash.py
+& $cpu scripts/dspark-rehearse.py "$run/rehearsal" --method dspark
+& $optional -m scripts.cpu_dspark "$run/pinned" --source $source
+& $optional -c "import sys,runpy; from pathlib import Path; from scripts import cpu_dspark as c; runpy.run_path('tests/tiers/cpu/test_dspark_observe.py')['simulate'](Path(sys.argv[2]),backend=c.pinned(Path(sys.argv[1])))" $source "$run/pinned-smoke"
+& $cpu -m scripts.cpu_dspark --inspect-smoke "$run/pinned-smoke"
+```

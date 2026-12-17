@@ -34,6 +34,9 @@ def register():
 @cache
 def _register():
     check_version()
+    if directory := os.getenv("CDNA2_EVIDENCE_DIR"):
+        from .dspark_observe import observe_scheduler
+        observe_scheduler(directory)
     if os.getenv("CDNA2_TRAFFIC") == "1":
         from .traffic import instrument
         instrument()

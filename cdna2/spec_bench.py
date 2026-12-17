@@ -199,6 +199,9 @@ def measure(trial, directory, index, blocks, smoke):
     start_id = uuid.uuid4().hex
     if method == "dspark":
         draft_evidence.mark(directory, start_id, "startup")
+        if smoke:
+            from .dspark_observe import arm
+            arm(directory, start_id)
     save(directory / "trial.json", trial)
     log = directory / "logs/server.log"
     with memory(directory), serve.serving(trial, directory, engine=index) as dispatch:
