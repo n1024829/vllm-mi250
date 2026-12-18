@@ -1,0 +1,136 @@
+{
+  "13": {
+    "url": "https://github.com/mistral/Mistral5-NemoChonk-Preview/pull/13",
+    "repository": "bradAGI/Mistral5-NemoChonk-Preview",
+    "revision": "6a8840df20a9417bd0591cbf0ad2cbbef284ea4d",
+    "base": "16916ca8d880553d3fa46e40715654c1b6d2f2c3",
+    "files": {
+      "vllm/_aiter_ops.py": {
+        "blob": "0ba4fe7b91417f45a26529ab7ecae55a882fbaed"
+      },
+      "vllm/model_executor/layers/fused_moe/activation.py": {
+        "blob": "bcdffcae2f323113fb724f00496010059ae8f044"
+      },
+      "vllm/model_executor/layers/fused_moe/experts/mxfp4_fused_triton_moe.py": {
+        "blob": "085f91a457ebf30406cad04da66676eb3c55bcdd"
+      },
+      "vllm/model_executor/layers/fused_moe/experts/ocp_mx_emulation_moe.py": {
+        "blob": "fa7a5665674808fa316b250c568a62ff2a13a097"
+      },
+      "vllm/model_executor/layers/sparse_attn_indexer.py": {
+        "blob": "96ec4755da85bde4468b3abf29c73252d96e7943"
+      },
+      "vllm/models/mistral/mistral_large5/nvidia/indexer.py": {
+        "blob": "426e1c4cc0fb4d41b763aefc3c5982f6b6e7fc0c"
+      },
+      "vllm/models/mistral/mistral_large5/nvidia/mtp.py": {
+        "blob": "a95eeee172f7cff154452cefda67f0e2305748f5"
+      },
+      "vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py": {
+        "blob": "a6bfb21583d9448f31ad5c5cb1ef019a0960c650"
+      },
+      "vllm/models/mistral/mistral_large5/nvidia/sp_residual.py": {
+        "blob": "d8e81ec11520025c26ca1b58b12a4fed71e8c64b"
+      },
+      "vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py": {
+        "blob": "02b6701f6fb2026eaa8d9539f374e416e3c548f3"
+      },
+      "vllm/platforms/rocm.py": {
+        "blob": "8357df0491381d279635527e5fca8c10a50c1041"
+      },
+      "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py": {
+        "blob": "8a2c026ff1d934266e5ed3de532ad26313ef02aa"
+      }
+    }
+  },
+  "75400": {
+    "url": "https://github.com/vllm-project/vllm/pull/75400",
+    "repository": "jamesETsmith/vllm",
+    "revision": "3632bb0ef57e58e2e689071e0ecd6cd102584327",
+    "base": "9500aa3438fdbb1131604cc51126b50d0fa5a442",
+    "files": {
+      "tests/models/mistral/test_mistral_large5_amd.py": {
+        "blob": "a0657d4bfc13235c163fe89cb6cd4c25796d468c",
+        "cases": [
+          "test_rocm_entry_points_do_not_import_nvidia",
+          "test_wide_residual_writes_each_stream",
+          "test_mtp_embeddings_are_resolved_before_rank_local_projection"
+        ]
+      },
+      "tests/models/mistral/test_mistral_large5_amd_gdp.py": {
+        "blob": "b84a23e6899e3e6eb7d16a6485c983275198caac",
+        "cases": [
+          "test_log_decay_fp32",
+          "test_state_shape_with_mtp_history",
+          "test_prefill_packed_householder",
+          "test_decode_updates_padded_pool"
+        ]
+      },
+      "tests/models/mistral/test_mistral_large5_amd_moe.py": {
+        "blob": "c232f0da23df232a69c222030cc200d93b5f7a18",
+        "cases": [
+          "test_tanh_clamped_squared_relu",
+          "test_router_bias_selects_but_does_not_weight",
+          "test_packed_tp_slices_keep_weight_and_scale_aligned",
+          "test_mxfp4_rejects_mismatched_scale_blocks",
+          "test_shared_mlp_tp_shard_outputs_sum_to_dense",
+          "test_packed_loader_keeps_e8m0_codes_and_rejects_short_scale",
+          "test_native_mxfp4_gfx950_matches_tp_sharded_reference"
+        ]
+      },
+      "tests/models/mistral/test_mistral_large5_amd_sparse.py": {
+        "blob": "f5671e098312056d6ba49459b4701e542459c2fd",
+        "cases": [
+          "test_fp8_indexer_decode_uses_wide_logits_offsets",
+          "test_sparse_mqa_packed_rows",
+          "test_fp8_indexer_block_flat_q_weight_scale_and_padding",
+          "test_bf16_indexer_per_query_causal_lengths",
+          "test_fp8_indexer_paged_logits_consume_packed_cache",
+          "test_fp8_sparse_decode_replay_reads_updated_slots_and_indices"
+        ]
+      },
+      "vllm/models/mistral/mistral_large5/amd/__init__.py": {
+        "blob": "5e37562cc8704f4016700a6b0efc32480ebd3fce"
+      },
+      "vllm/models/mistral/mistral_large5/amd/fp8_scales.py": {
+        "blob": "d5b33d645e539606fe26864daf30eaa75e751017"
+      },
+      "vllm/models/mistral/mistral_large5/amd/gdp.py": {
+        "blob": "67a2923c22330cd598f8e76cfe256e568abbb224"
+      },
+      "vllm/models/mistral/mistral_large5/amd/indexer.py": {
+        "blob": "37ff69c227f4731bb8f506819eec0bf7111e82ce"
+      },
+      "vllm/models/mistral/mistral_large5/amd/mlp.py": {
+        "blob": "9773afbbd211b77bf6a4c738d44f2293301e4766"
+      },
+      "vllm/models/mistral/mistral_large5/amd/model.py": {
+        "blob": "c1d7a4804a4fdbcaa469c17437e7256ac36a2596"
+      },
+      "vllm/models/mistral/mistral_large5/amd/moe.py": {
+        "blob": "ee740f7410e726246444c5ac17a8cc05e7485950"
+      },
+      "vllm/models/mistral/mistral_large5/amd/mtp.py": {
+        "blob": "a34a02b532697b02196802e10c513dedf5bc0b15"
+      },
+      "vllm/models/mistral/mistral_large5/amd/mxfp4_routed_experts.py": {
+        "blob": "7eda3a22207d2e8b330c0fb15b1783ff89199bc6"
+      },
+      "vllm/models/mistral/mistral_large5/amd/sparse_mqa.py": {
+        "blob": "026ff998ce4d6755d5204c9e6ae278eba55046f5"
+      },
+      "vllm/models/mistral/mistral_large5/amd/sparse_mqa_fp8_cache.py": {
+        "blob": "9ee017fb2dbd50483480a1a3586ccf1798bb8dd8"
+      },
+      "vllm/models/mistral/mistral_large5/amd/sparse_mqa_triton.py": {
+        "blob": "b7fbefbcd8e8592ad5b523e68f9c94b554fe34fa"
+      },
+      "vllm/models/mistral/mistral_large5/amd/wide_residual.py": {
+        "blob": "3167da8e948e2340f3dc1c83be357b62adfd0d42"
+      },
+      "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py": {
+        "blob": "be87b2de7b78d6d81b33e227cfb8e5c36ae65b6a"
+      }
+    }
+  }
+}
