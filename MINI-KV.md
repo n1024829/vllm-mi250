@@ -1,10 +1,10 @@
 # Mini fused INT8 KV cache on CDNA 2
 
-**An isolated ordinary Mini TP1 wheel now writes and reads INT8 full-attention pages.** The CPU checks cover the staged kernels, physical page views and prefix lookup. [MI210 validation](TASKS.md#fused-int8-kv-cache) is still required for actual allocation, model quality and speed. The normal [cache adapter](cdna2/cache.py), DSpark queue and serving defaults remain unchanged.
+**Mixed KV now works in an isolated packed DSpark build on CPU.** The [combined checks](#packed-dspark-and-sampled-decoding) cover greedy and probabilistic proposals, BF16 draft KV, rejection recovery and simulated prefix reuse. [MI210 validation](TASKS.md#fused-int8-kv-cache) is still required for live allocation, graph replay, model quality and speed. The normal [cache adapter](cdna2/cache.py), sealed DSpark queue and serving defaults remain unchanged.
 
 ## How it works
 
-The [builder](scripts/mini_kv_stage.py) derives a second wheel from a verified `mini-parity` control. The [admission check](cdna2/mini_kv.py) requires an explicit `CDNA2_MINI_INT8_KV=1`, the Mini loop geometry, BF16 model, TP1, a 32-token base block and hybrid cache management. Speculation, cache transfer and per-layer precision overrides are excluded.
+The [ordinary builder](scripts/mini_kv_stage.py) derives a second wheel from a verified `mini-parity` control. Its [admission check](cdna2/mini_kv.py) requires an explicit `CDNA2_MINI_INT8_KV=1`, the Mini loop geometry, BF16 model, TP1, a 32-token base block and hybrid cache management. The ordinary pair excludes speculation, cache transfer and per-layer precision overrides.
 
 - **Write.** The K/V programs in the existing convolution prologue clip keys and normalise values, then round to BF16 at the original store boundary. For each token, head and side, compute `max(absmax / 127, 1e-6)` in FP32. Multiply by its reciprocal, round halfway cases away from zero and clamp to [−127, 127]. Skip both data and scale stores for negative slots.
 - **Store.** Every 264-byte cell contains 128 signed key bytes, 128 signed value bytes and two aligned FP32 scales at offsets 256 and 260. Page ownership covers both scales. The eight full visits are layers 5 and 23 once each and layers 11 and 17 on each of three passes. All 40 sliding visits and 48 convolution states remain BF16.
@@ -62,10 +62,22 @@ At each length, 64 fresh seeds supplied 4,096 difficult and 4,096 easy lookups o
 
 Cache figures project single-request admission with a 512-token turn, 256 output tokens, a 4,096-token scheduler budget, sliding and convolution groups, padding and one null block. Full pages hold 32 tokens for BF16 and 64 for compressed formats. Measure actual HBM and usable capacity separately. With INT8 keys, switching values from INT8 to grouped INT4 saved only 0.24 / 0.37 GiB after padding.
 
+### Short model follow-up · 17 December 2026
+
+The [new CPU comparison](runs/mini-sampling-1217/cache_scores.json) fills the missing INT8 keys and values row in the [15-case study](runs/kv-cpu-pilot/FIVE.md#5-expanded-real-mini-score-test). It emulates the staged format by rounding new keys and values at each full visit and decoding them to BF16. It uses the real Mini weights and a fixed continuation per example. The new BF16 run reproduced all 230 previous position records and the same answer margins.
+
+| Full-attention KV | Exact spans | Correct answer tokens | Changed top choices on answer tokens | Mean answer NLL change | Answer score differences above 0.10 nats |
+|---|---:|---:|---:|---:|---:|
+| BF16 | 10/15 | 34/39 | 0 | — | — |
+| BF16 keys, INT8 values, earlier simulation | 10/15 | 34/39 | 0 | +0.02794 | 9 |
+| INT8 keys and values, new simulation | 10/15 | 34/39 | 0 | +0.01540 | 7 |
+
+**The staged format preserved every answer choice in this sample.** Seven answer scores moved by more than 0.10 nats, with a maximum absolute gap of 0.5874. Recheck the label, day and room corrections, JSON object and ID cases on the GPU. Across all 230 positions, mean NLL fell by 0.01464 nats per token. Twelve top choices changed outside the answer spans, including five with BF16 margins above 0.10. The short answers alone do not establish free generation quality, GPU parity or long retrieval.
+
 ### What to check on the GPU
 
 - **Layer sensitivity.** On 78 fixed positions from three short Mini texts, quantising only one full visit's values to grouped INT4 changed target log probabilities most at layer 5 and the first pass of layer 11 (mean absolute change 0.0607 and 0.0473 nats). Layer 23 was least sensitive (0.0093). Inspect these zero-based visits first if scores diverge. Grouped INT4 uses an FP16 minimum and step per 32 channels per token and head.
-- **Short answer regression.** On 15 separate fixed-prefix completions, BF16 and BF16 keys with INT8 values each matched 10 expected spans. With BF16 keys, grouped INT4 values matched 9. Keeping INT8 values at the two sensitive visits restored 10, but the widest visit set the page size, eliminating any extra saving over uniform INT8 values. Every compressed variant tested had some answer score gaps above 0.10 nats. All-INT8 was absent from this set. Apply the [quality gates](TESTING.md#test-levels) to the staged pair.
+- **Short answer regression.** Repeat the 15 fixed-prefix completions above on both GPU sites and inspect all flagged rows under the [quality rules](TESTING.md#test-levels). The earlier grouped INT4 values experiment matched nine expected spans. Keeping INT8 values at the two sensitive visits restored ten, but the widest visit set the page size, eliminating any extra saving over uniform INT8 values.
 - **Replay this raw prompt** with no added special tokens, interpreting `\n` as a newline. `Choose the first colour only. Blue, red, gold.\nAnswer:` BF16 began with ` Blue` and answered “Blue.” With BF16 keys and grouped INT4 values, Mini began a new line and continued “Choose the second colour only.”
 - **Defer extra formats.** Preserving four outliers per 128 values cut relative L2 error from 8.94% to 6.18% on 4,992 real vectors. Keeping the latest 16K values in INT8 and converting older ones to INT4 lost 13 and gained 13 at 512K. Neither result established a retrieval advantage. In a separate per-vector scaling test, INT8 gave lower attention score RMSE than FP8 E4M3FN (0.0239 versus 0.0580).
 
@@ -120,11 +132,74 @@ b=runs/mini-kv-1215/fused
 python -B -m scripts.mini_kv_stage "$b" --review "$b/compile2" "$b/weights2" "$b/layout2.json"
 ```
 
-## Next MI210 run
+## Packed DSpark and sampled decoding
 
-Use the [ordered checklist](TASKS.md#fused-int8-kv-cache) and [quality and timing rules](TESTING.md#mini-kv-precision). The [plan tool](scripts/mini_kv_plan.py) prints paired server arguments and environments without starting a server. The 256K phase requires an explicit tested scheduler budget.
+**17 December 2026.** The [joint builder](scripts/mini_dspark_stage.py) creates a BF16 reference and a mixed target from one fresh parity wheel. Both use the packed NVFP4 W13 and W2 projections for full DSpark decode graphs. Capture 8, 16, 24 and 32 verifier rows so that a group of four can shrink. Time only one and four clients. MXFP8 and prefill keep their original dispatch.
+
+The [worker checks](cdna2/mini_kv_dspark.py) require the bundled seven-token draft, standard rejection and the requested sampler. In the mixed wheel only the eight full target visits use INT8. The draft's two sliding caches and one full cache remain BF16. The global KV setting stays BF16 for both wheels. With probabilistic proposals, vLLM allocates a separate BF16 buffer of shape `[4, 7, 200058]` for pre-temperature draft logits. Greedy proposals use no such buffer. Both sample the target at temperature 1 with unrestricted top-p and top-k.
+
+### CPU evidence
+
+The [real-weight replay](scripts/mini_dspark_cpu.py) exercised counting, prose, code and a 61-token prefix straddling both page boundaries. Each cell below covers four 24-token continuations with seed 1217, including the first target sample in each. Counts include only proposals reached by the serial verifier. A rejection contributes a recovered token. A fully accepted block can contribute one bonus token.
+
+| Target KV | Draft sampler | Accepted | Recovered | Bonus | Emitted |
+|---|---|---:|---:|---:|---:|
+| BF16 | Greedy | 60 | 29 | 3 | 96 |
+| Mixed | Greedy | 67 | 22 | 3 | 96 |
+| BF16 | Probabilistic | 71 | 17 | 4 | 96 |
+| Mixed | Probabilistic | 72 | 16 | 4 | 96 |
+
+Two of four probabilistic continuations changed between caches. This small sample cannot establish accuracy or speed. The CPU target emulates quantisation at each full KV write and stores the restored BF16 vectors. The staged draft uses vLLM's pinned sequential Markov and logit sampling methods with a PyTorch Gumbel draw. An independent verifier checks the full acceptance-plus-residual distribution and advances only committed state. At each initial anchor, all seven proposals matched between one and four lanes. Reordering the four lanes and changing the other anchors preserved the selected lane exactly.
+
+- The [Triton sampling check](scripts/mini_dspark_sample.py) separately exercised the pinned Gumbel cache writer, rejection and resampling kernels on a 29-token vocabulary. Four reordered slots covered 28 forced recoveries and four bonuses at all depths. The CPU interpreter normalises binary memory masks and uses `log(1+x)` for the HIP `log1p` call on widely separated logits. This checks indexing and control flow. Real device random draws and close probability ratios still need validation.
+- The [layout probe](scripts/mini_dspark_layout.py) constructed 99 owner views in both layer-major orders. At 256K the full target and draft history including padding took **9 GiB BF16 or 5.15625 GiB mixed**. The latter includes 4.125 GiB for the target and 1.03125 GiB for the padded draft. The mixed planner produced **99 groups versus 12**, since the draft alone needs 32-token full pages. Measure scheduling overhead and total HBM separately. Synthetic lookups hit 262,144 tokens, dropped to 245,760 after a lost local page, and reset to zero. Another 32 input-kernel cases checked slot remapping, rejection masks, positions and seeds. No 256K model forward ran on CPU.
+- The [offline compiler and replay](scripts/mini_dspark_kernels.py) produced 23 gfx90a objects with Triton 3.9.0. Both packed projections compiled without spills. All eight corresponding BF16 cache code sections matched. INT8 readers still showed register spills. Twelve CPU replay cases checked the actual staged cache kernels, including projection weights from all eight full visits. All 4,960 scale words and 101,376 gated BF16 output words agreed with explicit encoding and dequantisation.
+
+### Reproduce the combined checks
+
+Use a fresh build directory. Run the first three commands in the controller environment, then the layout and weight checks in the CPU draft environment. The local replay used the optional verified AVX2 library at `runs/dspark-policy-1215/projection.dll` via `--library`. Omit it for the slower portable reference.
 
 ```bash
+b=runs/mini-dspark-check
+python -B -m cdna2.stage --offline --profile mini-parity --output "$b/control"
+python -B -m scripts.mini_dspark_stage "$b" --create
+python -B -m scripts.mini_dspark_bench "$b" int8 probabilistic --length 262912
+python -B -m scripts.mini_dspark_layout "$b" "$b/pages.json"
+python -B -m scripts.mini_dspark_cpu "$b" "$b/replay.json" --tokens 24 --seed 1217
+```
+
+On Linux with cached Triton 3.9.0 and NumPy, run the following from the repository root. These checks neither start a server nor open a GPU.
+
+```bash
+export PYTHONPATH=. OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+TRITON_INTERPRET=0 uv run --offline --no-project --with triton==3.9.0 --with numpy \
+  python -B scripts/mini_dspark_kernels.py "$b" "$b/compile"
+TRITON_INTERPRET=1 uv run --offline --no-project --with triton==3.9.0 --with numpy \
+  python -B scripts/mini_dspark_kernels.py "$b" "$b/weights" --checkpoint staging/mini-fcd43a4
+TRITON_INTERPRET=1 uv run --offline --no-project --with triton==3.9.0 --with numpy \
+  python -B scripts/mini_dspark_sample.py "$b/sampling.json"
+```
+
+The [benchmark adapter](scripts/mini_dspark_bench.py) prints one verified configuration per invocation. Select `bf16` or `int8`, then `greedy` or `probabilistic`, with length 4096 or 262912. For a separately authorised start, use `--initialize DIR` to create fresh evidence markers. Mount that directory at `/results`, the chosen site at `/opt/cdna2`, Mini at `/model` and the dedicated bundled draft at `/mtp`. Keep all three inputs read-only. Use the printed environment and command. The checkout must stay off the server import path.
+
+The [sampled controller](MINI-STUDY.md) calls `cohorts` and `measure` to bind native streams to observed scheduler phases. Its separate probes cover recovery, shrinking graph batches, target FULL counts, cold and reused scores, TTFT and memory. The BF16-only package verifies its own packed site without opening the mixed build. Both packages have CPU rehearsal evidence only.
+
+## Next MI210 run
+
+**Keep the ordinary 4K safety check first.** The packed DSpark candidate is ready for device validation. If the combined site fails admission, proceed with BF16 under the [performance study](TASKS.md#mini-work-before-another-gpu-booking). Preview the ordinary pair offline.
+
+```bash
+python -B -m scripts.mini_kv_plan runs/mini-kv-1215/fused 4k-graph
+```
+
+Check both sites on the [15 fixed prefixes](#short-model-follow-up--17-december-2026) and verify the live pages, reads, writes and graph replay. A passing mixed cache can challenge BF16 on packed Mini with greedy drafting. Compare samplers only on the short winner. At 256K, compare valid formats directly with the selected sampler on packed DSpark. Use one fresh prefill per format, then reuse it across single and shared turns. Report usable capacity separately from speed.
+
+### Individual phases and release checks
+
+Use the [ordered checklist](TASKS.md#fused-int8-kv-cache) and [quality and timing rules](TESTING.md#mini-kv-precision). The [plan tool](scripts/mini_kv_plan.py) prints paired server arguments and environments without starting a server. Its `early` preview covers the separate ordinary 4K and 256K comparison. Reserve that longer path for diagnosis or qualification. The 256K phase requires an explicit tested scheduler budget.
+
+```bash
+python -B -m scripts.mini_kv_plan "$b" early --budget "${TESTED_BUDGET:?}"
 python -B -m scripts.mini_kv_plan "$b" 4k-eager
 python -B -m scripts.mini_kv_plan "$b" 4k-graph
 python -B -m scripts.mini_kv_plan "$b" 256k --budget "${TESTED_BUDGET:?}"

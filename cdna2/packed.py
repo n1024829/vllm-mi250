@@ -16,7 +16,7 @@ class Projection:
     repeat: int
 
     def __post_init__(self):
-        if self.fmt not in ("nvfp4", "mxfp8", "mxfp4", "quark_mxfp4"):
+        if self.fmt not in ("nvfp4", "mxfp8", "mxfp4"):
             raise ValueError("Unsupported packed weight format")
         if any(type(i) is not int or not 0 < i < 2**31 for i in (self.experts, self.n, self.k, self.repeat)):
             raise ValueError("Expected positive integer projection dimensions")
@@ -42,13 +42,13 @@ class Projection:
     def schedule(self, variant="lookup", *, aligned=True):
         """Use direct arithmetic for incomplete tiles and unaligned data.
 
-        Packed FP16 rebias for Inkling NVFP4 and Quark MXFP4 requires
+        Packed FP16 rebias for NVFP4 and MXFP4 requires
         preserved FP16 subnormals and must be requested explicitly.
         """
         if variant not in ("direct", "lookup", "packed") or type(aligned) is not bool:
             raise ValueError("Unknown packed projection schedule")
-        if variant == "packed" and self.fmt not in ("nvfp4", "quark_mxfp4"):
-            raise ValueError("Packed FP16 rebias requires Inkling NVFP4 or Quark MXFP4")
+        if variant == "packed" and self.fmt not in ("nvfp4", "mxfp4"):
+            raise ValueError("Packed FP16 rebias requires NVFP4 or MXFP4")
         bk = 128 if variant == "packed" or (self.group == 16 and variant == "lookup") else 64
         if self.k % bk or self.n % 32 or not aligned:
             # Avoid scalar register spills in the generic MXFP8 specialization.
@@ -109,14 +109,7 @@ def _validate(p, x, weight, scales, routing, row_max, weight_max, denominator, *
     byte, fp8 = torch.uint8, torch.float8_e4m3fn
     check(weight, p.weight_shape, (byte, fp8) if p.fmt == "mxfp8" else byte)
     check(scales, p.scale_shape, (byte, fp8) if p.group == 16 else byte)
-    if p.fmt == "quark_mxfp4":
-        if quantize or denominator is not None or (row_max is not None and p.repeat != 1):
-            raise ValueError("Expected prepared inputs and gains only on W2")
-        if row_max is not None:
-            check(row_max, (len(x),), torch.float32)
-        if weight_max is not None:
-            raise ValueError("Quark MXFP4 has no global scale")
-    elif nv:
+    if nv:
         if not quantize:
             check(row_max, (len(x),), torch.float32)
         check(weight_max, (p.experts,), torch.float32)
@@ -126,11 +119,6 @@ def _validate(p, x, weight, scales, routing, row_max, weight_max, denominator, *
     if not isinstance(routing, (tuple, list)) or len(routing) != 3 or not isinstance(routing[1], torch.Tensor):
         raise ValueError("Expected sorted slots, expert indices and padded count")
     slots, owners, padded = routing
-    if p.fmt == "quark_mxfp4" and slots is None and padded is None:
-        if len(x) * p.repeat != 4 or p.repeat not in (1, 4):
-            raise ValueError("Compact routing needs one token with four slots")
-        check(owners, (4,), torch.int32)
-        return
     check(owners, (owners.numel(),), torch.int32)
     check(slots, (16 * owners.numel(),), torch.int32)
     check(padded, (1,), torch.int32)
@@ -148,8 +136,6 @@ def project(p, x, weight, scales, routing, *, row_max=None, weight_max=None, den
     """
     if not isinstance(p, Projection):
         raise ValueError("Expected a Projection")
-    if p.fmt == "quark_mxfp4":
-        raise ValueError("Use cdna2.quark for dynamic MXFP4 projections")
     _check_input(x, weight)
     _validate(p, x, weight, scales, routing, row_max, weight_max, denominator)
     return _apply(p, x, weight, scales, routing, row_max, weight_max, denominator, variant)

@@ -1,8 +1,14 @@
-# Mini GPU follow-up · after 17 December 2026
+# Mini GPU follow-up with Small, Ergo and Nano checks · 18 December 2026
 
-**The previous session is closed.** Read the [measured results](../MI210-RESULTS-1216.md), [remaining CPU work](../TASKS.md#mini-work-before-another-gpu-booking) and latest private ledger before proposing another run. Leave Mini GPU work paused for several weeks. No start, extension or fallback exception carries forward.
+**The previous session is closed.** Read the [measured results](../MI210-RESULTS-1216.md), [CPU handoff](../MINI-STUDY.md), [study plan](../TASKS.md#mini-work-before-another-gpu-booking) and latest private ledger before proposing another run. Leave Mini GPU work paused for several weeks. No start, extension or fallback exception carries forward.
 
-For the next separately authorised comparison, prepare one frozen build. Complete fresh admission, then compare packed NVFP4 W13 and W2 directly against the same implementation with `ahead128`. Retain seven bundled proposals, paired controls, both orders, identical output and acceptance counters, graph proof and recovery. Measure first-token tails, memory and uncapped responses. Keep the combined BF16 C2 result open until the latency issue is understood.
+For the next separately authorised study, follow the [staged selection plan](../TASKS.md#mini-work-before-another-gpu-booking). Freeze eligible builds, workload groups, seeds, decision margins and deadlines before booking. Rehearse all branches offline. Start with packed NVFP4 W13 and W2, seven bundled proposals and BF16 draft KV. Skip mixed KV if it cannot run on packed DSpark. Keep `ahead128`, BF16 projection tuning and unpacked comparisons parked.
+
+Require fresh checks on each build. Carry the winning short cache into the sampler comparison and the winning sampler into 256K. Keep one and four clients on the same server per configuration. Verify actual sampling, graph replay, overlap, cache hits and recovery. Record the choice and skipped work at every stage. Allow a single disputed short comparison in reverse order. Report absolute finalist measurements separately from screening. Stop early when no remaining test can affect the decision. Leave release qualification and defaults unchanged.
+
+After the completed Mini study passes its evidence audit including BF16 256K and all servers exit, run the [Small and Ergo component checks](mi210-components.md) in a separate container on the same MI210. Budget 35 minutes including setup. Keep Mini's timing and decisions independent.
+
+Once that container exits, use a fresh container for the [Mistral 5 Nano checks](mi210-nano.md). Allow 30 minutes from the first transfer for MXFP8, experts, recurrent state and the full vocabulary. Require more than 105 minutes remaining at Nano start, including the protected 75 minutes. Skip work that cannot fit, record omissions and keep the original deadline. Full Small TP8, Ergo serving, the full Nano target and Flash remain outside this run.
 
 The [16 December package](mi210-prefetch.md) is historical. Its stock compiler check, response policy and prefill launcher need the documented repairs. Use a new reviewed plan, verify identity and allowance, arrange shutdown protection and leave the final 75 minutes for collection and shutdown. Preserve any failures and use the [CPU repair procedure](mi210-prefetch.md#cpu-repair-and-gpu-retest) during independent work.
 

@@ -14,8 +14,11 @@ class MiniDSparkConfig(Inkling2DSparkSpeculatorConfig):
         super().apply_options(spec)
         import os
         from .mini_width import ENV, configure
+        from . import mini_kv_dspark as joint
         capture = get_eagle3_aux_layers_from_config(spec)
-        if ENV in os.environ:
+        if joint.ARM is not None:
+            joint.validate_draft(spec, capture)
+        elif ENV in os.environ:
             configure(spec, os.environ[ENV], capture)
         else:
             validate_spec(spec, capture)

@@ -39,13 +39,46 @@ def plan(builds, phase, budget=None):
     return dict(device_execution=False, image=runtime()["stock_image"], phase=phase, argv=argv, sites=sites)
 
 
-def check_worker(record, kind, identity, formats):
+def early_plan(builds, budget):
+    """Preview the cache comparison before sampler timing. Both sites are ordinary Mini."""
+    short = plan(builds, "4k-graph")
+    long = plan(builds, "256k", budget)
+    if short["sites"] != long["sites"] or short["image"] != long["image"]:
+        raise ValueError("Changed cache comparison builds")
+    return dict(
+        device_execution=False, image=short["image"], sites=short["sites"],
+        phases=[
+            dict(phase=short["phase"], argv=short["argv"], order=["control", "int8"],
+                 checks=["worker_and_page_layout", "store_and_read", "fixed_prefix_scores",
+                         "answer_choices_and_stops", "graph_replay"],
+                 fixed_prefixes=dict(cases=15, scored_tokens=230, answer_tokens=39,
+                                     review=["conflict/label", "correction/day", "correction/room",
+                                             "json/object", "numbers/id"]),
+                 timing=dict(temperature=1.0, input_tokens=1024, output_tokens=128)),
+            dict(phase=long["phase"], argv=long["argv"], order=["control", "int8"],
+                 requires="4k_quality_pass", history_tokens=262144, expected_branch_hits=262144,
+                 checks=["worker_and_page_layout", "cold_and_warm_scores", "early_middle_late_retrieval",
+                         "graph_replay", "usable_capacity", "peak_hbm"],
+                 timing=dict(temperature=1.0, new_input_tokens=512, output_tokens=256)),
+        ],
+        selection=dict(
+            default="control", candidate="int8", require_quality=["4k-graph", "256k"],
+            stop_on_invalid_control=True, repeat_in_reverse_order_if_inconclusive=True,
+            require_benefit="repeatable_speed_or_usable_capacity_without_material_latency_regression",
+            dspark_requires="separate_packed_build_and_live_target_and_draft_cache_checks",
+            draft_kv="bfloat16", downstream_clients=[1, 4]),
+    )
+
+
+def check_worker(record, kind, identity, formats, *, method="none"):
+    if method not in ("none", "dspark"):
+        raise ValueError("Unexpected Mini KV method")
     cfg = models()[MINI]["config"]["text_config"]
     counts = [0] * cfg["num_hidden_layers"]
     for layer, _ in visits(cfg):
         counts[layer] += 1
     expected = dict(site_sha256=identity, model="cdna2.mini", experts="cdna2_inkling.moe", rank=0,
-                    visits=counts, loop_passes=3, method="none", formats=list(formats),
+                    visits=counts, loop_passes=3, method=method, formats=list(formats),
                     activation="nvfp4/mxfp8", mini_fusion=None, fusion_enabled=False)
     if kind == "int8":
         expected.update(kv="int8_full_bf16_sliding", kv_scale="fp32_per_token_head")
@@ -62,12 +95,17 @@ def check_worker(record, kind, identity, formats):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("builds", type=Path)
-    parser.add_argument("phase", choices=["4k-eager", "4k-graph", "256k"])
+    parser.add_argument("phase", choices=["4k-eager", "4k-graph", "256k", "early"])
     parser.add_argument("--budget", type=int)
     parser.add_argument("--worker", type=Path)
     parser.add_argument("--kind", choices=["control", "int8"])
     parser.add_argument("--checkpoint", type=Path)
     args = parser.parse_args()
+    if args.phase == "early":
+        if args.worker or args.kind or args.checkpoint:
+            parser.error("Check each worker against its individual phase")
+        print(json.dumps(early_plan(args.builds, args.budget), indent=2))
+        parser.exit()
     settings = plan(args.builds, args.phase, args.budget)
     if args.worker or args.kind or args.checkpoint:
         if not (args.worker and args.kind and args.checkpoint) or checkpoint_check(args.checkpoint):

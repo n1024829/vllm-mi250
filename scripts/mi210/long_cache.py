@@ -48,6 +48,11 @@ def build(tokenizer, length):
     from vllm.renderers.inkling_encoding import render_inkling2_messages
 
     enc = _HfBackedTmlTokenizer(tokenizer, split_special_tokens=True)
+    return build_encoded(enc, render_inkling2_messages, length)
+
+
+def build_encoded(enc, render_inkling2_messages, length):
+    """Allow the pinned desktop renderer to prepare identical private token IDs."""
 
     def render(text):
         return render_inkling2_messages([dict(role="user", content=text)], enc, reasoning_effort=.2)

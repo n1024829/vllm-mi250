@@ -50,7 +50,7 @@ def profile(name=MINI):
     )
 
 
-def validate_spec(spec, capture):
+def validate_spec(spec, capture, *, sampler="greedy"):
     from .plugin import METHOD
 
     c = profile()
@@ -66,7 +66,8 @@ def validate_spec(spec, capture):
         or spec.draft_tensor_parallel_size != 1
         or spec.num_speculative_tokens != c["block_size"] - 1
         or spec.method != "dspark"
-        or spec.draft_sample_method != "greedy"
+        or sampler not in ("greedy", "probabilistic")
+        or spec.draft_sample_method != sampler
         or spec.rejection_sample_method != "standard"
         or spec.enable_adaptive_verification
         or spec.prefill_context_kv_only

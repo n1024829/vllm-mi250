@@ -123,11 +123,11 @@ def oracle(p, ids, a, peak, bank):
     return bf(result)
 
 
-def check_case(rng, quantizer, p, ids, bank, *, misalign=False):
+def check_case(rng, quantizer, p, ids, bank, *, misalign=False, schedules=None, mx_activations=False):
     from fusion_interpret import buf
     nv = p.fmt == "nvfp4"
     x = bf(rng.standard_normal((ids.size // p.repeat, p.k), dtype=np.float32))
-    if quantizer is None or p.fmt == "mxfp4":
+    if quantizer is None or (p.fmt == "mxfp4" and not mx_activations):
         act, peak = x, None
     else:
         expected, maximum = quantize(unpack(x), nv)
@@ -155,7 +155,7 @@ def check_case(rng, quantizer, p, ids, bank, *, misalign=False):
     route = [buf(np.array(a, np.int32)) for a in (slots, owners, end)]
     factors = (buf(peak), buf(weight_max), buf(den)) if nv else (None, None, None)
     tested = []
-    for variant in variants(p.fmt):
+    for variant in schedules or variants(p.fmt):
         params = p.schedule(variant, aligned=not misalign)
         if params["VARIANT"] in tested:
             continue

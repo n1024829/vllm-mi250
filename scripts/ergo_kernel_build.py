@@ -12,10 +12,28 @@ from triton.compiler import ASTSource
 from cdna2 import ergo_fusion as base, ergo_kernel_ops as ops, packed, packed_ops
 from cdna2.io import save, sha
 from fusion_compile import text_section
-from quark_check import loop_counts
 
 
 TARGET = GPUTarget("hip", "gfx90a", 64)
+
+
+def loop_counts(asm, bk):
+    """Normalise emitted vector instructions for a two-wave 16x32 tile.
+
+    LLVM may lay out loop blocks before the header. Count the entire span,
+    excluding prologue and epilogue, and verify the amount of matrix work.
+    """
+    body = asm.split(".Lfunc_end0:")[0].splitlines()
+    marks = [i for i, line in enumerate(body) if "in Loop:" in line or "This Inner Loop Header" in line]
+    if not marks:
+        raise ValueError("Review the gfx90a loop layout")
+    end = next(i for i in range(marks[-1]+1, len(body)) if body[i].startswith(".LBB"))
+    ops = [line.strip().split()[0] for line in body[marks[0]:end] if line.lstrip().startswith("v_")]
+    factor = 128 // bk
+    mfma = sum(op.startswith("v_mfma_f32_16x16x16bf16") for op in ops) * factor
+    if 128 % bk or mfma != 8:
+        raise ValueError("Unexpected BF16 matrix instruction count")
+    return dict(vector_ops_per_128=len(ops)*factor, bf16_mfma_per_128=mfma)
 
 
 def vector_loop(asm, rows, warps):

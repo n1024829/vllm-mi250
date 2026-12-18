@@ -21,10 +21,90 @@ See the [16 December CPU audit and ranked optimisation list](CPU-AUDIT.md) for c
 
 ### Mini work before another GPU booking
 
-- [ ] Port packed W13 and W2 to a reviewable opt-in build. Keep defaults unchanged. Check compiler identity before long jobs and add the recorded launcher, marker and explicit-zero failures to CPU regressions.
-- [ ] Generate projection keys from actual K/V topology. Investigate the BF16 first-token penalty before reconsidering the combined C2 trial.
-- [ ] Measure cold and corrupted checkpoint reads, startup phases and safe graph-log completion. See the [admission findings](MI210-ADMISSION.md).
-- [ ] After fresh authorisation, admit a frozen build and compare packing alone directly with packing plus `ahead128` at C1 and C2. Confirm latency tails, memory, independent quality and real-prompt prefill before promotion. Keep seven proposals.
+**17 December CPU handoff.** The [sampled study](MINI-STUDY.md) is packaged for a future single-MI210 comparison. Start with [packed NVFP4 W13 and W2](MI210-RESULTS-1216.md#application-results), graph decode, TP1, seven bundled DSpark proposals and BF16 draft KV. Each challenger faces the current winner. Spend the full application run on the finalist. Leave the sealed queue and serving defaults unchanged. No hardware start is authorised.
+
+| Stage | GPU work | What advances |
+|---|---|---|
+| 0 · Before booking | None. Rehearse the sampled runner and check whether the packed target can use mixed KV with DSpark. | If unsupported, skip **all** mixed KV work, including the ordinary pair. Proceed on BF16. |
+| 1 · Cache safety, conditional | [Ordinary Mini at 4K](#fused-int8-kv-cache), one client. Check BF16 then mixed KV against fixed answers and scores. | Only a clean mixed result earns a packed trial. Stop on an invalid reference. |
+| 2 · Short cache choice | At 4K, screen packed BF16 with greedy drafting. If eligible, challenge it with packed mixed KV and the same draft. | Keep one short cache. A cache that passes quality but loses on short speed can still win at 256K. |
+| 3 · Short sampler choice | Reuse the winning greedy measurements. Run **one** new configuration with probabilistic drafting on that cache. | Take one sampler into the final tests. Skip the other cache × sampler combination. |
+| 4 · Measure the finalist | Run all 12 prompts with two fresh seeds at one and four clients on the selected configuration. | Report absolute performance, completion and memory separately at each load. Keep screening samples separate. |
+| 5 · Long cache choice | Use the selected sampler on packed DSpark at 256K. Fill BF16 once, then mixed once only if eligible. Measure one reader and four sharing that history before unloading each server. | Select the long cache on measured warm performance. Reuse these timings as the long result. No ordinary 256K timing pair or repeat of the short sampler search. |
+| 6 · Small and Ergo components | After Mini finishes, use the [separate stock build](prompts/mi210-components.md) on the same MI210. Allow 35 minutes including setup. | Record independent correctness results. Preserve Mini's 256K slots and the final 75 minutes. |
+| 7 · Mistral 5 Nano components | After stage 6, allow 30 minutes including transfer and setup on the same MI210. Follow the [Nano handoff](prompts/mi210-nano.md). | Check MXFP8, routed experts, recurrent updates and full-vocabulary winners. Record separate results and leave the final 75 minutes intact. |
+
+#### Short screen and stopping rules
+
+Use one four-sequence server per configuration. Run one client (C1) and four simultaneous clients (C4) on that same start, with prefix caching off. Keep target temperature **1.0**, top-p 1, top-k disabled, standard rejection, seeds, reasoning effort and output limits fixed across competitors. Use one seed and two groups from the [workload manifest](configs/dspark-workloads.json) for screening. Run their eight prompts individually at C1 and in these groups at C4.
+
+| Group | Prompts |
+|---|---|
+| A | `lake`, `square`, `race`, `temperature` |
+| B | `edit`, `product`, `boxes`, `time` |
+| Finalist also gets C | `sql`, `discount`, `followup`, `lookup` |
+
+- **Rank the application.** At C1 minimise time to a completed answer on prompts both finished naturally. At C4 maximise aggregate output tokens divided by elapsed batch time, counting each group once. Use medians of matched ratios. Report per-user latency, completion counts and time to first token (TTFT). Separate capped answers. Acceptance and kernel timings explain results but cannot win a stage.
+- **Proposed decision margin.** Require at least as many completed answers and no more than 5% worse median TTFT at each load. Advance a challenger that passes these checks, improves either primary metric by at least 5% and loses at most 5% on the other. Keep the incumbent on a small difference. An empty matched sample, missing overlap or failed evidence invalidates the affected comparison.
+- **Resolve a split once.** If the two loads favour different settings by more than 5%, or the two groups disagree on a material win, repeat just that pair in reverse order with a new seed. Budget one such repeat across the short stages. If the split persists among eligible settings, report both leaders and carry the setting with the smaller worst slowdown across loads (C1 time divided by best time, C4 best throughput divided by observed throughput). Keep the incumbent on a tie, unresolved noise or a second dispute. Never relax quality, completion or TTFT limits.
+- **Finish on the winner.** Keep the winning server warm if still live. Otherwise reload only the winner. Report per-user decode, aggregate tokens/s, TTFT, total latency, completed and capped counts, peak HBM, emitted tokens per verifier step and acceptance by position. If the finalist fails validation, withdraw it and check the last valid configuration. Keep an unexplained reversal provisional. A winner-only run measures absolute performance and cannot establish a paired percentage gain.
+
+#### Test budget
+
+The previous short comparison used 2 samplers × 2 loads × 12 prompts × 3 seeds = **144 timed requests**. Each configuration now costs 16 screening requests. The finalist gets 48 more.
+
+| Path | Short requests | With one tie-break | 256K cold fills | Server starts without tie-break |
+|---|---:|---:|---:|---:|
+| BF16 only from the outset | 80 | 112 | 1 | 3–4 |
+| Mixed fails ordinary safety checks | 80 | 112 | 1 | 5–6 |
+| Both formats pass | 96 | 128 | 2 | 7–8 |
+
+Starts include the two ordinary safety servers when needed, one per short configuration, a possible finalist reload and one per long cache. A tie-break adds up to two starts. Request counts exclude safety checks, warmups and long turns. Budget profiling and recovery separately. [Readiness took about 40 minutes across 19 starts](MI210-ADMISSION.md#measured-on-1617-december), so the request savings alone cannot predict rental savings.
+
+This search can miss a sampler that works best only with the discarded cache or at long context. Reopen that combination only if the finalist shows a reproducible regression or the winning sampler fails on a long branch.
+
+#### Long context and evidence
+
+Long attention can change the cache ranking. Give a working mixed cache one direct long comparison even if it lost on short speed. Use the same recorded history, 4,096-token scheduler budget once verified, 262,912-token window and 16,384-token retention interval. Verify target and draft reuse on short branches first. Each format needs its own cold fill. Check cold and reused scores, early/middle/late retrieval and exactly 262,144 cached tokens on changed branches.
+
+Time a 512-token C1 turn and separate matched C1 and C4 turns with distinct 32-token suffixes, each generating 256 tokens. Check scheduled rows against the [multi-request limit](plugin/profiles/mini_parity/ops/attention.py#L290). Rank warm C1 decode tokens/s and C4 aggregate tokens/s with the same 5% margin and TTFT guard. Use fresh suffixes while resident to check consistency. Keep BF16 if inconclusive. Report cold TTFT and usable capacity separately. With perfect sharing, four readers need 9 GiB of BF16 full-attention history. Four independent histories would use 36 GiB before other allocations. This test establishes shared performance only.
+
+- [x] **Integrate mixed KV with packed DSpark on CPU.** The [isolated pair](MINI-KV.md#packed-dspark-and-sampled-decoding) passed real-weight greedy and probabilistic replay, cache and rejection kernel checks, 256K page simulation and offline compilation. The [sampled adapter](scripts/mini_dspark_bench.py) admits C1 and C4 on the same start. Watch the mixed planner's 99 groups versus 12 on BF16.
+- [x] **Rehearse the supervised runner before booking.** The [controller](scripts/mini_study.py) and [offline rehearsal](scripts/mini_study_dry.py) cover selection, deadline refusal, interrupted jobs, recovery, 32/24/16/8-row replay, a 16K reuse check and shared 256K branches. The fixtures inject missing replay, preemption, recovery errors, missed hits, excess scheduled rows and failed retrieval. All timings and hardware receipts in this rehearsal are synthetic.
+- [x] **Freeze two separate packages.** The [dual-cache bundle](runs/mini-study-1217/dual/mini-study.zip) includes both ordinary safety sites. The [BF16 fallback](runs/mini-study-1217/bf16/mini-study.zip) excludes all INT8 and ordinary sites. Keep the [private inputs](runs/mini-study-1217/inputs.private.json) separate. Use the [handoff](MINI-STUDY.md) for checksums, plans and rehearsal commands.
+- [ ] **Protect each measurement.** Verify build, weights, actual KV pages, worker, replay, recovery and an untimed known answer. Check sampled framing and stops without requiring identical text. Reject errors, preemption, fallback, missed hits and serialised C4 runs. Keep failure records. Skip C2, unpacked baselines, controller and kernel sweeps, alternate drafts, eager traces and duplicate model suites. Independent quality review, isolation and sustained load remain separate release work.
+- [ ] **Profile only to choose the next optimisation.** Trace the winning short C1 and warm shared C4 paths outside timing if useful. The [44.16% expert share](runs/wiline-mi210-20261215T203532Z-overnight/REPORT.md#shared-backend-profile) predates packing. Measure expert, attention, draft, sampling, rejection and host time per emitted token. Stop when no remaining test can change a decision.
+
+#### Verified offline packages · 17 December
+
+Both releases reproduced byte for byte. The [Windows](runs/mini-study-1217/check-dual/evidence/rehearsal.json) and [Ubuntu](runs/mini-study-1217/check-dual-linux/evidence/rehearsal.json) dual-cache rehearsals agreed on 96 short requests, seven simulated starts and 15 additional decision scenarios. The independent [BF16 rehearsal](runs/mini-study-1217/check-bf16/evidence/rehearsal.json) used 80 short requests, three starts and seven scenarios. All three rejected the seven injected evidence failures. The [CPU suite](runs/mini-study-1217/cpu.log) passed 1,366 tests and three subtests. The [draft CPU suite](runs/mini-study-1217/draft.log) passed 285 tests.
+
+| Release | SHA-256 of mini-study.zip | SHA-256 of SHA256SUMS |
+|---|---|---|
+| Dual cache | `90ee34ea237acf71e7702530849dcc27298083884819b05a50bc53c36828c94f` | `9d9618848bdc60a41a0298ec679b561e7a98ff2edf118d7c9cc98dba458725bb` |
+| BF16 only | `3d777242c3f1904d4697bc48a193ea8abe80fb894d71e67beeef1ab24147429b` | `049c4c326bbba411aa42ac3d32b8f8c8e7c7aa8450510ecf1aa5ef09581fe05a` |
+
+The mixed screen requires all 39 answer choices to match live BF16 and all answer score gaps to stay below 0.10 nats. [Seven gaps crossed this threshold on the desktop](MINI-KV.md#short-model-follow-up--17-december-2026). A recurrence skips the mixed timing jobs and retains the failed evidence. No synthetic rate or winner is device evidence.
+
+#### Small and Ergo after Mini
+
+**18 December addition to the next session.** Use the [component handoff](prompts/mi210-components.md) after auditing the completed Mini device study. Both frozen Mini packages stay unchanged. These jobs need separate results and the same external shutdown protection. No extension or additional GPU is planned.
+
+- [x] Freeze and rehearse the [companion package](runs/initial-components-1218/release/components.zip). The [CPU rehearsal](runs/initial-components-1218/release/rehearsal/summary.json) verified 174 checkpoint rows, 491,520 synthetic projection outputs and 676,096 Tiny Ergo BF16 values.
+- [ ] **Inkling 2 Small.** Check NVFP4 and MXFP8 separately. Run the existing grouped controls, then check real expert-zero samples and compare both full-width sparse projections against the independent reference.
+- [ ] **Amazon Ergo.** Check native MXFP4 routing, projections, activation, shared branch and merge. Separately replay the corrected Tiny Ergo arithmetic on 55 historical and 84 held-out rows. Preserve the first difference at each stage.
+
+These results cover components only. Full Small TP8, Ergo serving, end-to-end throughput and model quality remain open.
+
+#### Nano after Small and Ergo
+
+Require an audited Mini device result including BF16 256K. The [18 December run](runs/wiline-mi210-20261218T001300Z-study/collected/mini/summary.json) stopped before completing that check. Wait for all previous containers to exit and confirm the same MI210 is healthy and idle. The two component stages together need 65 minutes plus the 75-minute reserve. Skip Nano if 105 minutes or less remain before its first transfer. Never extend the session for these checks.
+
+- [x] Freeze the [Nano package](runs/nano-mi210/final/nano.zip) and [rehearse from a clean extraction](runs/nano-mi210/final/rehearsal/summary.json). All four CPU controls matched exactly, including the three greedy IDs across 262,144 vocabulary rows.
+- [ ] Compare Mini's signed MXFP8 decoder with lookup on Nano's draft projection. Check the ten selected experts at 1, 2, 4, 16 and 256 rows.
+- [ ] Verify every recurrent state and output at widths 1, 2 and 4. Check full-vocabulary scores for the three winners. Audit all four [device results](prompts/mi210-nano.md#device-procedure) and report timings and peak allocation separately.
+
+Keep Flash on CPU. [Genuine acceptance](prompts/mi210-nano.md#future-target-and-acceptance-study) needs a separate run with the full Nano target. Stage 7 grants no serving or release qualification.
 
 ### Original package for reproduction only
 
@@ -51,7 +131,7 @@ Regenerate offline with `python3 -B -m scripts.decode_package "$parent" "$out"` 
 
 **Optimise the shared Mini backend with bundled DSpark first.** Use the [overnight instructions](prompts/mi210-overnight-dspark.md) and `--graph-only --fast-screen --validate-best` on one separately authorised MI210. Keep the draft weights fixed. Screen the standard seven proposals, trimming seven to four before verification, and directly producing four. Use the [width measurements](MINI-EXTENSIONS.md#1-compare-four-proposals-with-seven), kernel profiles and actual expert routing to decide where to optimise. Defer Intuit until the shared implementation is stable. No second draft is required or allowed in this queue.
 
-**GPU scope is Inkling 2 Mini only.** Exclude Inkling 2 Small, Ergo (including Tiny Ergo) and Mistral (including Large 4) from all device jobs, including shared component probes, profiling, retries and spare-time work. Keep their [numerical reviews](SMALL-ERGO-REVIEW.md), [packed experts](PACKED-EXPERTS.md) and [Mistral checks](MISTRAL-LARGE-4.md) on desktop CPU only. Leave DFlash2, 1M context, other engines and multi-GPU work paused. No default changes.
+**The 15–16 December GPU session covered Inkling 2 Mini only.** Small, Ergo (including Tiny Ergo) and Mistral 5 stayed on desktop CPU for [numerical reviews](SMALL-ERGO-REVIEW.md), [packed experts](PACKED-EXPERTS.md) and [Mistral checks](MISTRAL-5.md). DFlash2, 1M context, other engines and multi-GPU work remained paused. See the [current plan](#mini-work-before-another-gpu-booking) for subsequent component checks.
 
 ### First eight hours
 
@@ -138,12 +218,12 @@ An earlier extracted Mini package passed 895 CPU tests and three subtests. Its i
 
 - [ ] **Desktop first.** Allow 30–60 minutes outside paid time for CPU regressions, archive and site verification, input checks, replay of the selected plan, and watchdog and export rehearsal. Allow another 30–60 minutes offline after shutdown for analysis. Count any preparation after the execution request against its deadline. Record exact hashes, including the uncommitted sources in any rebuilt package.
 - [ ] **Check the [independent reference](prompts/parallel-cpu/results/B-reference.md).** No reviewed bundle was found at the documented local paths on 15 December. The four prompts need 19 full-vocabulary teacher rows, exact continuations, a separate greedy trace and authenticated producer, reviewer, calibration and score hashes. This blocks full fusion and paired prefill trials and release qualification. The fixed Mini and draft diagnostics can proceed on their own gates.
-- [ ] **Choose one control before starting.** Use the [grouped decode package](prompts/mi210-prefetch.md#sealed-package) and the exact selected plan. The earlier width screen, separate fusion studies and KV experiments have their own controls. Never mix sites, stale proofs or synthetic results.
+- [ ] **Freeze the [new performance plan](#mini-work-before-another-gpu-booking) before starting.** Bind the allowed builds, inputs, decision rules and deadlines. The [grouped decode package](prompts/mi210-prefetch.md#sealed-package) is historical. Never mix sites, stale proofs or synthetic results.
 - [ ] **Protect the session.** Follow the [run instructions](prompts/mi210-overnight-dspark.md#control-the-one-paid-session) for fresh authorisation, shutdown, deadlines and byte limits. Use one serial GPU job at a time. Each add-on needs its own supervised deadline and cleanup. Dry plans do not provide these.
 
 ### Parked width study · historical device order
 
-For the next session use the [grouped expert queue](prompts/mi210-prefetch.md). The earlier procedure below records how the original one-client screen worked. A future higher-concurrency comparison needs a fresh plan.
+The earlier procedure below records how the original one-client screen worked. A future higher-concurrency comparison needs a fresh plan.
 
 1. **Screen only after the nine prerequisites.** Use the [same flags throughout](prompts/mi210-overnight-dspark.md#fast-screen-and-full-validation). Keep `reserve64` exclusive to the three ordinary validation jobs. Keep speculative prefix caching and fusion off. Require greedy parity and native evidence on all 12 cases. Rank by the smaller of the two median paired latency speedups against the bracketing bundled controls on the ten development prompts. Keep bundled seven unless a candidate beats both. C1 screening can miss a C2-only win.
 2. **Complete the original admission.** Require five original responses, both 14/14 model suites, all ordinary gates and `proof-v2` smoke → eager → graph on this build. A diagnostic cannot clear a failed gate.
@@ -171,7 +251,11 @@ For every application comparison check warmups, exact greedy IDs and stops, live
 
 ### Fused INT8 KV cache
 
-Use the [isolated wheel pair](MINI-KV.md) on one authorised MI210. Review the [CPU findings, capacity estimates and regression prompt](MINI-KV.md#cpu-findings-for-gpu-tests) before comparing BF16 with fused INT8 keys and values. Keep speculation off, use one conversation and leave the serving default at BF16.
+**Conditional entry to the [performance study](#mini-work-before-another-gpu-booking).** The [ordinary wheel](cdna2/mini_kv.py) excludes speculation. The [separate packed DSpark builds](MINI-KV.md#packed-dspark-and-sampled-decoding) are staged for validation. Start with the [ordinary 4K check](MINI-KV.md#next-mi210-run) on both sites with one client, no draft, budget 512 and graph replay. Verify stores and reads, all 15 fixed prefixes (230 scores, 39 answer tokens), answer choices and stops. Review the [CPU flags](MINI-KV.md#short-model-follow-up--17-december-2026) before advancing.
+
+Apply the [quality rules](TESTING.md#test-levels) at each length. Unresolved score drift, high-margin changes, new answer failures or retrieval losses block mixed KV. Stop on an invalid BF16 reference. On the packed build verify INT8 full pages, BF16 local and draft pages, alignment, cached branches, rollback and live graphs. Only measured application speed can displace BF16 in this study. Record capacity separately.
+
+**Separate ordinary release checklist.** Reserve the full isolated comparison, eager investigation, eviction stress and kernel sweeps below for fault isolation or release review.
 
 - [ ] **4K correctness first.** Verify both installed sites and worker records, actual dispatch and page shapes. Check all eight full visits, 40 BF16 sliding visits and 48 BF16 convolution states. Compare stored bytes and scales to the reference and attention to explicit dequantisation. Exercise masked slots, page boundaries, reused slots, sliced prefill and changed-input graph replay after eager. Check guard regions and changed batch order in the component test.
 - [ ] **4K quality and cost.** At budget 512 with prefix caching off, run the existing accuracy suite, forced scores, greedy IDs and stops. Profile fused store and attention separately, including register spills, occupancy and 4/8 warps at query tiles 4/16 against matched BF16. Time the ordinary 1,024/128 case without tracing.
@@ -234,7 +318,8 @@ The first four positions account for 9,888 of 11,696 accepted proposals (84.5%).
 | P1 · P16 prefill | Parity control and paired wheel, MI210 | [Offline checks](MINI-PREFILL.md) found weight reuse and increased register use | Check 511/512/513 boundaries and require at least 5% paired TTFT gain at 1,024 and 3,840 with no median decode loss |
 | P1 · P17 attention | P01, P03, E and counters | Historical 6.25% summed time. Traffic bottleneck unproven | [Verify references](REVIEW-RUNBOOK.md#traffic-and-profiling) then measure page costs and end-to-end headroom before tuning |
 | P1 · Mini KV storage | Ordinary Mini with separate per-token, per-head K and V scales | [Fused writer, reader and layout](MINI-KV.md) passed CPU component checks. The isolated candidate halves full-page count at 256K. Default serving remains BF16 | Run the [4K and 256K device checklist](#fused-int8-kv-cache). Keep [1M](REVIEW-RUNBOOK.md#mini-kv-capacity) deferred |
-| P20 Ergo components · CPU only | Device work deferred | [CPU controls](ERGO-CPU.md) implicate shared-up accumulation and routed RMS rounding | Retain [ordered kernels](ERGO-EXACT.md) and [draft attention](ERGO-DSPARK.md) evidence offline. Exclude all Ergo kernels and fixtures from the overnight GPU run |
+| P20 Ergo components | One MI210 after Mini | [CPU controls](ERGO-CPU.md) implicate shared-up accumulation and routed RMS rounding | Run the [MXFP4 and Tiny Ergo checks](#small-and-ergo-after-mini). Keep [draft attention](ERGO-DSPARK.md) offline |
+| P1 · Mistral 5 Nano components | Same MI210 after Mini, Small and Ergo | [CPU rehearsal](runs/nano-mi210/final/rehearsal/summary.json) matched the pinned projection, expert, recurrent and vocabulary controls | Run [stage 7](#nano-after-small-and-ergo). Require all four device checks before considering a target study |
 | P1 · P21 tool contract | Installed parser and Mini | Four choices passed with the opt-in reserve. Held-out replies made zero calls, with 15 symbol omissions | Use the [blinded review rubric](prompts/parallel-cpu/results/A-responses.md#replay-and-review). Keep answer quality separate from call compliance |
 
 ## Optional scope
@@ -243,7 +328,7 @@ The first four positions account for 9,888 of 11,696 accepted proposals (84.5%).
 |---|---|---|---|
 | P2 · P07 stock TP2 | Two verified dies | Old PCIe IPC failure. No 10.1 reproduction | [Verify transport](REVIEW-RUNBOOK.md#two-dies-and-mi250), both rank sums and actual startup. P22 fusion closed for non-adjacency |
 | P2 · P18 MI250 | P07, package inventory | Synthetic same-card fixtures only | [Compare two replicas with TP2](REVIEW-RUNBOOK.md#two-dies-and-mi250) on the same dies with parity, capacity and aggregate results |
-| P2 · P19 Small TP8 · CPU only | Device work deferred | [Draft-aware sizing](SMALL-DSPARK.md) leaves 8.71 GiB per die within a 92% budget for four total users at synchronous 512, before runtime costs | Keep [rank and collective validation](REVIEW-RUNBOOK.md#small-and-ergo) for a separate hardware request. No Small probes overnight |
+| P2 · P19 Small TP8 | Full TP8 deferred | [Draft-aware sizing](SMALL-DSPARK.md) leaves 8.71 GiB per die within a 92% budget for four total users at synchronous 512, before runtime costs | Run the [single-device component checks](#small-and-ergo-after-mini). Keep [rank and collective validation](REVIEW-RUNBOOK.md#small-and-ergo) for a separate hardware request |
 | P2 · P20 Ergo MXFP4 with INT8 activations · deferred | Working full-size Ergo with BF16 activations and a complete quality and performance baseline | [CPU precision study](EXPERT-FEEDBACK.md#ergo-activation-precision) found changes from activation rounding. Model quality and speed are unknown. | Profile routed up and down projections in prefill and decode first. Revisit an opt-in INT8 comparison only if their share of runtime warrants it. Keep Mini and Small out of this experiment. |
-| Mistral Large 4 · CPU only | Device work deferred | [Quark MXFP4 component checks](MISTRAL-LARGE-4.md) | Keep decoder, activation and single-token routing experiments on the desktop. Exclude all Mistral launches |
+| Mistral 5 Nano target and Flash | Full-model device work deferred | [Pinned component and draft replays](MISTRAL-5.md) | Check Nano target parity and memory before measuring acceptance. Keep Flash on CPU |
 | P2 · A6 dense and legacy options | Supported operation, explicit scope and rights | Earlier single-row and packed variants include negative results. No grouped Petit claim | [Use the ranked queue](README.md#candidate-queue-to-prepare-in-a6). Require matched parity and fallback before adoption. |

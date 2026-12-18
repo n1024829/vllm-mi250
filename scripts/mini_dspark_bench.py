@@ -1,0 +1,247 @@
+"""Opt-in Mini benchmark adapter. CLI prints or checks one site, never starts hardware."""
+import argparse
+import json
+import time
+import urllib.request
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+
+from cdna2 import dspark, dspark_observe, mini_kv_dspark as joint, serve
+from cdna2.io import canonical, digest, read, rows, save
+from cdna2.models import ROOT, checkpoint_check
+from cdna2.precision import expert_formats
+from cdna2.runtime import runtime
+from scripts import dspark_device, dspark_pair
+from scripts.dspark_pair import require
+from scripts.mini_dspark_stage import prepare
+from scripts.mini_kv_plan import check_worker
+
+GROUPS = (("lake", "square", "race", "temperature"), ("edit", "product", "boxes", "time"),
+          ("sql", "discount", "followup", "lookup"))
+SAMPLING = dict(temperature=1.0, top_p=1.0, top_k=-1, min_p=0.0, repetition_penalty=1.0,
+                presence_penalty=0.0, frequency_penalty=0.0)
+
+
+def plan(builds, arm, sampler, length):
+    sites = prepare(builds, bf16_only=arm == "bf16")
+    return settings_for(builds, sites, arm, sampler, length)
+
+
+def settings_for(builds, sites, arm, sampler, length):
+    """Reuse the independently verified identities when freezing all configurations."""
+    argv = serve.mini_dspark_command(sampler, length)
+    require(arm in sites, "Unknown Mini KV site")
+    env = dict(PYTHONPATH="/opt/cdna2", PYTHONDONTWRITEBYTECODE="1", CDNA2_INKLING="1",
+               VLLM_PLUGINS="cdna2", VLLM_ROCM_USE_AITER="0", VLLM_USE_RUST_FRONTEND="0",
+               VLLM_SERVER_DEV_MODE="1", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1",
+               CDNA2_EVIDENCE_DIR="/results", CDNA2_MINI_KV_DSPARK=sampler)
+    if arm == "int8":
+        env["CDNA2_MINI_INT8_KV"] = "1"
+    return dict(image=runtime()["stock_image"], site=str(builds/arm/"site"), site_sha256=sites[arm],
+                argv=argv, env=env, target=arm, sampler=sampler, length=length, sampling=SAMPLING,
+                clients=[1, 4], history_tokens=262144 if length == joint.LONG else 0)
+
+
+def initialize(directory, settings):
+    directory.mkdir(parents=True)
+    start = uuid.uuid4().hex
+    save(directory / "mini-dspark.json", settings)
+    save(directory / "verifier-enable.json", dict(table=digest(joint.TABLE)))
+    save(directory / dspark_observe.MARKER, dict(version=3, start_id=start, smoke=False))
+    dspark_pair.mark(directory, start, "startup")
+
+
+def check(directory, settings, formats):
+    arm, sampler = settings["target"], settings["sampler"]
+    require(canonical(read(directory / "mini-dspark.json")) == canonical(settings), "Different launch")
+    check_worker(read(directory / "worker-0.json"), "control" if arm == "bf16" else arm,
+                 settings["site_sha256"], formats, method="dspark")
+    require(read(directory / "draft.json") == dspark.expected_dispatch(), "Different draft")
+    expected = dict(target=arm, sampler=sampler, rejection="standard", layout=joint.layout(arm),
+                    bound=dict(full=8, local=40, conv=48, draft=3),
+                    logits_shape=[4, 7, 200058] if sampler == "probabilistic" else None)
+    require(canonical(read(directory / "joint.json")) == canonical(expected), "Wrong KV or sampler")
+    require(read(directory / "verifier-dispatch.json") ==
+            dict(table=digest(joint.TABLE), keys=sorted("expert/"+k for k in joint.TABLE["expert"])),
+            "Missing packed verifier dispatch")
+
+
+def request(item, seed, *, fixed=False):
+    require(type(seed) is int and 0 <= seed < 2**31, "Invalid sampling seed")
+    return dict(dspark_device.request(item["input_ids"], item["max_tokens"]), **SAMPLING, seed=seed,
+                stream=True, stream_options={"include_usage": True}, ignore_eos=fixed)
+
+
+def cohorts(cases, *, finalist=False):
+    """Reuse the locked native inputs. Each prompt runs solo and once in its group."""
+    require(digest(cases) == dspark_pair.CASES_SHA and set(cases) == set(sum(GROUPS, ())),
+            "Expected the 12 pinned Mini application cases")
+    groups = GROUPS if finalist else GROUPS[:2]
+    for group in groups:
+        for name in group:
+            yield [cases[name]]
+    for group in groups:
+        yield [cases[name] for name in group]
+
+
+def batch(items, seed, *, hits=None, probe=False, boundary=False):
+    """Run a single C1/C4 cohort on a previously admitted loopback server."""
+    n = len(items)
+    require(n in (1, 4), "Only C1 and C4 are benchmark loads")
+    if boundary:
+        require(n == 1 and hits is None and not probe and items[0]["max_tokens"] == 256
+                and len(items[0]["input_ids"]) in (3824, 3840), "Wrong boundary probe")
+    elif probe:
+        require([x["max_tokens"] for x in items] == [32, 96, 160, 256] and hits in (None, 0),
+                "Wrong shrinking batch")
+    elif hits is not None:
+        require(type(hits) is int and hits in (0, 16384, 262144), "Invalid history")
+        require(n == 1 or hits > 0, "Cold fills must be serial")
+        require(all(x["max_tokens"] == 256 and len(x["input_ids"]) + 256 <= joint.LONG for x in items),
+                "Wrong long request limit")
+        if hits:
+            require(all(x["input_ids"][:hits] == items[0]["input_ids"][:hits] and
+                        len(x["input_ids"])-hits in ((32,) if n == 4 else (32, 512)) for x in items)
+                    and len({x["input_ids"][hits] for x in items}) == n, "Invalid shared suffixes")
+    barrier = Barrier(n, timeout=30)
+
+    def query(item):
+        body = request(item, seed, fixed=probe or boundary or hits is not None)
+        req = urllib.request.Request(serve.ADDRESS+"/v1/completions", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        barrier.wait()
+        start = time.perf_counter()
+        with urllib.request.urlopen(req, timeout=6600 if hits == 0 else 300) as response:
+            row = dspark_device.parse(response, start, report_cache=hits is not None)
+        if hits is None and not probe and not boundary:
+            dspark_pair.stream(item, row)
+        else:
+            require(row.get("cached_tokens") == hits and row["finish"] == "length"
+                    and row["prompt_token_ids"] == item["input_ids"]
+                    and row["prompt_tokens"] == len(item["input_ids"])
+                    and row["completion_tokens"] == len(row["output_token_ids"]) == item["max_tokens"]
+                    and all(type(t) is int and 0 <= t < 200058 for t in row["output_token_ids"])
+                    and row["first_event_tokens"] == 1 and row["last"] > row["first"], "Invalid long turn")
+        return row
+
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        result = list(pool.map(query, items))
+    require(max(r["first"] for r in result) < min(r["last"] for r in result), "Missing decode overlap")
+    return result
+
+
+def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=False):
+    """Bind a cohort to the observed scheduler phase. Return timing and hashes only."""
+    settings = read(directory / "mini-dspark.json")
+    require((settings["length"] == joint.LONG) == (hits is not None), "Unexpected cache policy")
+    phase = f"measured-{index}"
+    start = read(directory / dspark_observe.MARKER)["start_id"]
+    require(type(index) is int and index >= 0 and
+            all(row["phase"] != phase for row in rows(directory/dspark_observe.SCHEDULE)),
+            "Expected a fresh measurement phase")
+    dspark_pair.mark(directory, start, phase)
+    result = batch(items, seed, hits=hits, probe=probe, **({"boundary": True} if boundary else {}))
+    dspark_observe.wait_for_returns(directory, phase, native_size=len(items))
+    def records(file):
+        data = [r for r in rows(directory/file) if r["phase"] == phase]
+        require(data and all(r["start_sha256"] == digest(start) for r in data), "Stale DSpark phase")
+        return data
+    events = records(dspark_observe.SCHEDULE)
+    schedule = [r for r in events if not r["returned"]]
+    returns = [r for r in events if r["returned"]]
+    admitted = [x for r in schedule for x in r["slots"] if x["admitted"]]
+    require(sorted(x["prompt_sha256"] for x in admitted) == sorted(digest(x["input_ids"]) for x in items)
+            and all(x["computed"] == (hits or 0) for x in admitted)
+            and all(not r["preempted"] for r in schedule), "Wrong admissions, prefix or preemption")
+    streams = {digest(r["prompt_token_ids"]): r for r in result}
+    owners = {s["owner_sha256"]: streams[s["prompt_sha256"]] for s in admitted}
+    require(len(owners) == len(streams) == len(items), "Duplicate prompt or owner")
+    positions = dict.fromkeys(owners, 0)
+    calls = [r for r in rows(directory/"draft-calls.jsonl") if r["phase"] == phase]
+    live, target, assigned = [], [], {}
+    for issue, ret, call, worker in zip(schedule, returns, calls, records(dspark_observe.WORKER), strict=True):
+        slots = worker["slots"]
+        require(call["start_id"] == start and issue["seq"] == ret["seq"]
+                and issue["configured_steps"] == 7
+                and issue["skip_drafts"] is (call["requested_steps"] == 0)
+                and call["speculator"] == "MiniDSparkSpeculator" and call["query_width"] == 8
+                and call["seq"] == worker["seq"] and call["execution"] == worker["execution"]
+                and call["scheduled"] == [s["width"] for s in slots]
+                and call["draft_tokens"] == sum(s["incoming"] for s in slots)
+                and call["requested_steps"] == worker["requested_steps"], "Different draft observations")
+        scheduled = {s["owner_sha256"]: (s["width"], s["incoming"]) for s in issue["slots"]}
+        require(len(scheduled) == len(issue["slots"]) == len(slots) == len({s["slot"] for s in slots})
+                and all(0 <= s["slot"] < 4 for s in slots)
+                and scheduled == {s["owner_sha256"]: (s["width"], s["incoming"]) for s in slots},
+                "Changed scheduler owners or slots")
+        if hits and len(slots) > 1:
+            require(call["padded"] <= 168, "Multi-reader row limit")
+        for s, returned in zip(slots, ret["slots"], strict=True):
+            owner = s["owner_sha256"]
+            require(owner in owners and owner == returned["owner_sha256"], "Unknown request owner")
+            require(assigned.setdefault(owner, s["slot"]) == s["slot"], "Stale request slot")
+            row = owners[owner]
+            if returned["retired"]:
+                require(positions[owner] == row["completion_tokens"], "Premature retirement")
+                continue
+            end = returned["output_tokens"]
+            require(positions[owner] <= end <= row["completion_tokens"]
+                    and end - positions[owner] <= returned["sampled"] <= 1+s["incoming"]
+                    and returned["emitted_sha256"] == digest(row["output_token_ids"][positions[owner]:end])
+                    and returned["finish"] == (row["finish"] if end == row["completion_tokens"] else None),
+                    "Different committed stream")
+            positions[owner] = end
+        kind = dspark_pair.kind_of(call, "decode-graph")
+        for slot, prefill in zip(slots, call["is_prefilling"], strict=True):
+            require((slot["incoming"] == 0 if prefill else
+                     (slot["width"], slot["incoming"]) == (8, 7)), "Incomplete lane")
+        if kind in ("context", "terminal"):
+            require(worker["replays"] == worker["graph_reqs"] == worker["generations"] == 0
+                    and worker["storage"] == [[0, call["width"]]], "Invalid context-only store")
+        if kind in ("serial", "batched", "terminal"):
+            require(call["padded"] == call["width"] == 8*len(slots), "Wrong target width")
+            target.append(call["width"])
+        if kind in ("serial", "batched", "mixed"):
+            require(worker["execution"] == "decode-graph" and worker["replays"] == 1
+                    and worker["graph_reqs"] == len(slots) == call["num_reqs"],
+                    "Draft fallback or padding")
+        # On the last verification the scheduler may request zero *new*
+        # proposals. That is a context store, not a graph fallback.
+        if kind in ("serial", "batched"):
+            live.append(worker["graph_reqs"])
+    require(live and max(live) == len(items) and all(positions[k] == v["completion_tokens"]
+            for k, v in owners.items()), "No joint verification or incomplete stream")
+    if probe:
+        drain = live[live.index(4):]
+        require(set(drain) == {4, 3, 2, 1} and drain == sorted(drain, reverse=True),
+                "Missing shrinking replay")
+    duration = max(r["end"] for r in result)-min(r["start"] for r in result)
+    return dict(phase=phase, seed=seed, clients=len(items), expected_hits=hits,
+                draft_widths=[8*n for n in live], target_widths=target,
+                aggregate_tps=sum(r["completion_tokens"] for r in result)/duration,
+                requests=[dict(prompt=digest(r["prompt_token_ids"]), output=digest(r["output_token_ids"]),
+                               tokens=r["completion_tokens"], finish=r["finish"], ttft=r["first"]-r["start"],
+                               elapsed=r["end"]-r["start"],
+                               decode_tps=(r["completion_tokens"]-1)/(r["last"]-r["first"])) for r in result])
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("builds", type=Path)
+    cli.add_argument("arm", choices=["bf16", "int8"])
+    cli.add_argument("sampler", choices=joint.SAMPLERS)
+    cli.add_argument("--length", type=int, default=4096, choices=[4096, joint.LONG])
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--initialize", type=Path)
+    mode.add_argument("--check", type=Path)
+    cli.add_argument("--checkpoint", type=Path, default=ROOT/"staging/mini-fcd43a4")
+    args = cli.parse_args()
+    settings = plan(args.builds, args.arm, args.sampler, args.length)
+    if args.initialize:
+        initialize(args.initialize, settings)
+    if args.check:
+        require(not checkpoint_check(args.checkpoint), "Expected Mini checkpoint")
+        check(args.check, settings, expert_formats(read(args.checkpoint/"hf_quant_config.json"), 24))
+    print(json.dumps(settings, indent=2))

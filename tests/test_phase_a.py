@@ -87,7 +87,8 @@ class SampleTests(unittest.TestCase):
     def test_publisher_shapes_and_scope(self):
         known = models()
         self.assertEqual(set(known), {MINI, "thinkingmachines/Inkling-2-Small", "Amazon-FMR/Ergo",
-                                      "amd/Mistral-Large-4-1T-A52B-Quark-MXFP4"})
+                                      "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+                                      "mistralai/NemoChonk-Flash-422B-A24B-Preview"})
         self.assertEqual(model_shape(known[MINI])["loop_passes"], 3)
         self.assertEqual(model_shape(known["thinkingmachines/Inkling-2-Small"])["experts"], 384)
         self.assertEqual(model_shape(known["Amazon-FMR/Ergo"])["experts"], 256)

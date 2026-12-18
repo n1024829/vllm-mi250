@@ -27,9 +27,14 @@ def variants(table):
     return result
 
 
-def adapt(control, base, table):
+def adapt(control, base, table, *, joint=False):
     """No external code is interpolated. Only whitelisted launch tuples and keys."""
-    table = json.loads(canonical(validate(table)))
+    if joint:
+        from cdna2.mini_kv_dspark import TABLE
+        require(base == "control" and table == TABLE, "Expected fixed packed Mini DSpark plan")
+    else:
+        validate(table)
+    table = json.loads(canonical(table))
     src = control.copy()
     if base == "A":
         src.update(fusion.adapt(control, "A"))
@@ -74,6 +79,9 @@ def adapt(control, base, table):
         if base == "A":
             moe = replace(moe, "1, prepared=maxima,", "1, prepared=maxima, choice=choice,")
         src["moe.py"] = moe
+        if joint:
+            op = replace(op, 'choice == ("packed_w13" if repeat == 8 else "packed_w2")',
+                         'choice == "packed_both"')
 
     if table["linear"]:
         line = "    out = torch.empty(\n        (groups if split else 1, tokens, n),"
@@ -87,6 +95,8 @@ def adapt(control, base, table):
 """ + line)
     src[OPS] = (op + "\n\nfrom cdna2 import verifier_dispatch as dispatch\n"
                 + f"verifier_launches = dispatch.Dispatch({table!r})\n")
+    if joint:
+        src[OPS] += "from cdna2.mini_kv_dspark import WIDTHS\nverifier_launches.widths = WIDTHS\n"
     src["loop.py"] = loop
     stage.check_router(src["model.py"], src["moe.py"])
     for name, source in src.items():

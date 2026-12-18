@@ -104,6 +104,31 @@ def test_paired_launch_settings(tmp_path, monkeypatch):
             study.plan(tmp_path, phase, budget)
 
 
+def test_early_cache_comparison(tmp_path, monkeypatch):
+    monkeypatch.setattr(study, "prepare", lambda root: dict(control="a", int8="b"))
+    screen = study.early_plan(tmp_path, 4096)
+    assert screen["device_execution"] is False
+    short, long = screen["phases"]
+    assert [short["phase"], long["phase"]] == ["4k-graph", "256k"]
+    assert short["fixed_prefixes"]["cases"] == 15
+    assert short["fixed_prefixes"]["answer_tokens"] == 39
+    assert long["requires"] == "4k_quality_pass"
+    assert long["expected_branch_hits"] == long["history_tokens"] == 262144
+    for phase in (short, long):
+        assert phase["order"] == ["control", "int8"] and phase["timing"]["temperature"] == 1.0
+        assert "--speculative-config" not in phase["argv"]
+        assert phase["argv"][phase["argv"].index("--max-num-seqs")+1] == "1"
+    assert screen["selection"]["default"] == "control"
+    assert screen["selection"]["downstream_clients"] == [1, 4]
+    assert screen["selection"]["require_quality"] == ["4k-graph", "256k"]
+    with pytest.raises(ValueError, match="budget"):
+        study.early_plan(tmp_path, 512)
+    builds = iter([dict(control="a", int8="b"), dict(control="a", int8="c")])
+    monkeypatch.setattr(study, "prepare", lambda root: next(builds))
+    with pytest.raises(ValueError, match="Changed"):
+        study.early_plan(tmp_path, 4096)
+
+
 def test_reject_fallback_or_mixed_worker():
     formats = ["nvfp4"] * 20 + ["mxfp8"] * 4
     record = dict(site_sha256="a", model="cdna2.mini", experts="cdna2_inkling.moe", rank=0,

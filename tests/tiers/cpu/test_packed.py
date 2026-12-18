@@ -27,7 +27,7 @@ def test_pinned_banks(name, tp, fmt):
         assert p.schedule()["VARIANT"] == "lookup"
         assert p.schedule(aligned=False)["VARIANT"] == "direct"
         assert p.schedule(aligned=False)["BK"] == (32 if fmt == "mxfp8" else 64)
-        if fmt == "nvfp4":
+        if fmt in ("nvfp4", "mxfp4"):
             assert p.schedule("packed")["VARIANT"] == "packed"
             assert p.schedule("packed", aligned=False)["VARIANT"] == "direct"
         else:

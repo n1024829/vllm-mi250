@@ -8,8 +8,8 @@ from .verifier import PLANNED
 _active = ContextVar("mini_verifier", default=0)
 
 
-def eligible(ctx, tokens):
-    if (tokens not in (8, 16) or getattr(getattr(ctx, "cudagraph_runtime_mode", None), "name", None) != "FULL"
+def eligible(ctx, tokens, widths=(8, 16)):
+    if (tokens not in widths or getattr(getattr(ctx, "cudagraph_runtime_mode", None), "name", None) != "FULL"
             or getattr(ctx, "ubatch_slices", None) is not None or getattr(ctx, "dp_metadata", None) is not None):
         return False
     metadata = getattr(ctx, "attn_metadata", None)
@@ -36,6 +36,8 @@ def eligible(ctx, tokens):
 
 
 class Dispatch:
+    widths = (8, 16)
+
     def __init__(self, table):
         self.table = table
         self.directory = None
@@ -50,8 +52,8 @@ class Dispatch:
     @contextmanager
     def target(self, tokens):
         from vllm.forward_context import get_forward_context, is_forward_context_available
-        enabled = (self.directory is not None and tokens in (8, 16) and is_forward_context_available()
-                   and eligible(get_forward_context(), tokens))
+        enabled = (self.directory is not None and tokens in self.widths and is_forward_context_available()
+                   and eligible(get_forward_context(), tokens, self.widths))
         reset = _active.set(tokens if enabled else 0)
         try:
             yield

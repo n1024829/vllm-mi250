@@ -39,6 +39,9 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         if not isinstance(quant, Inkling2QuantConfig):
             raise ValueError("CDNA 2 Mini requires the plugin quantisation method")
         validate_loop_config(vllm_config.model_config.hf_config.text_config)
+        from . import mini_kv_dspark as joint
+        if joint.ARM is not None:
+            joint.validate_target(vllm_config)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
         if not all(isinstance(layer.mlp, Cdna2MoE) for layer in self.model.layers):
             raise RuntimeError("Unexpected expert implementation for CDNA 2 Mini")
@@ -68,15 +71,18 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             launches = getattr(ops, "verifier_launches", None)
             if (Path(directory) / "verifier-enable.json").is_file():
                 if (launches is None or spec is None or spec.method != "dspark"
-                        or vllm_config.cache_config.enable_prefix_caching
+                        or (vllm_config.cache_config.enable_prefix_caching and joint.ARM is None)
                         or vllm_config.parallel_config.tensor_parallel_size != 1
                         or any(layer.mlp.experts.ep_size != 1 for layer in self.model.layers)):
                     raise ValueError("Verifier launch plan requires an opt-in TP1 DSpark target")
                 from .dspark import validate_spec
                 from .dspark_config import get_eagle3_aux_layers_from_config
-                validate_spec(spec, get_eagle3_aux_layers_from_config(spec))
+                validate = validate_spec if joint.ARM is None else joint.validate_draft
+                validate(spec, get_eagle3_aux_layers_from_config(spec))
                 launches.enable(Path(directory))
                 self._verifier_launches = launches
+            elif joint.ARM is not None:
+                raise ValueError("Missing packed DSpark launch plan")
             selected = "none" if spec is None else (spec.custom_method or spec.method)
             if selected == "cdna2_dflash2":
                 selected = "dflash2"

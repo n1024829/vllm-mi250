@@ -9,9 +9,25 @@ from .draft_evidence import DraftExecution
 from .dspark import bindings, runtime_draft
 from .dspark_observe import observe_worker
 from .io import save
+from . import mini_kv_dspark as joint
 
 
 class MiniDSparkSpeculator(DraftExecution, Inkling2DSparkSpeculator):
+    def load_model(self, target_model):
+        super().load_model(target_model)
+        if joint.ARM is not None:
+            # vLLM creates the logits buffer after load_draft_model returns.
+            self._joint_sampler = joint.sampler_record(self)
+            self._joint_layers = target_model.get_language_model().model.layers
+
+    def propose(self, *args, **kwargs):
+        result = super().propose(*args, **kwargs)
+        if (joint.ARM is not None and not kwargs.get("dummy_run") and not kwargs.get("is_profile")
+                and hasattr(self, "_joint_layers")):
+            joint.record_caches(self, self._joint_layers)
+            del self._joint_layers
+        return result
+
     def load_draft_model(self, target_model, target_attn_layer_names):
         lock = runtime_draft(self.draft_model_config.model)
         draft = super().load_draft_model(target_model, target_attn_layer_names)

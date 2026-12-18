@@ -3,7 +3,7 @@
 Copy the following into a coding session opened in this repository.
 
 ~~~text
-Implement Phase A in README.md and the test and analysis system in TESTING.md. Work through A1–A8 autonomously, including writing and testing the code. Do not rent compute, incur charges, start remote GPU jobs or download complete checkpoints in this phase. Prepare the official Inkling 2 Mini mixed checkpoint, native Inkling 2 Small NVFP4 checkpoint and Amazon Ergo MXFP4 checkpoint. Include MXFP8 only for layers that use it within Mini and native Small. Keep Mistral Large 4 on the metadata watchlist only. Fetch public metadata, pin revisions and check access without logging credentials.
+Implement Phase A in README.md and the test and analysis system in TESTING.md. Work through A1–A8 autonomously, including writing and testing the code. Do not rent compute, incur charges, start remote GPU jobs or download complete checkpoints in this phase. Prepare the official Inkling 2 Mini mixed checkpoint, native Inkling 2 Small NVFP4 checkpoint and Amazon Ergo MXFP4 checkpoint. Include MXFP8 only for layers that use it within Mini and native Small. Keep Mistral 5 Nano and Flash on desktop CPU only. Fetch public metadata, pin revisions and check access without logging credentials.
 
 First inspect the checkout and available Linux, container and CPU build tools. Preserve existing work. Create a persistent checklist with task IDs and acceptance evidence so you can resume across interruptions. Work in small, tested increments. Keep the controller and offline analyser usable on Windows and Linux. Put hardware-dependent code behind optional imports.
 

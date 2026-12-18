@@ -146,7 +146,7 @@ def inventory(root):
             if name == "configs" and not path.name.endswith(".example.json"):
                 continue
             if name == "tests" and (
-                path.name.startswith(("test_dflash", "test_tiny_ergo", "test_ml4"))
+                path.name.startswith(("test_dflash", "test_tiny_ergo", "test_mistral5"))
                 or path.name in ("test_reference.py", "test_expert_paths.py")
                 or "small_model" in path.parts
             ):

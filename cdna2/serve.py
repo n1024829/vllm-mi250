@@ -356,6 +356,29 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
             raise ValueError("History boundary falls between checkpoints")
     elif retention:
         raise ValueError("Periodic retention is restricted to the long-context diagnostic")
+    return _serve_args(trial, spec, max_model_len, retention, response_policy)
+
+
+def mini_dspark_command(sampler, length):
+    """Fixed container paths for the isolated packed DSpark benchmark wheels."""
+    from .mini_kv_dspark import SAMPLERS, WIDTHS
+    if sampler not in SAMPLERS or type(length) is not int or length not in (4096, MINI_256K):
+        raise ValueError("Expected a Mini DSpark sampler and supported context")
+    long = length == MINI_256K
+    trial = dict(runtime="plugin", mode="decode-graph", prefix_cache=long, tp=1,
+                 chunk_budget=4096 if long else 512, max_seqs=4, api_validation=True)
+    spec = dict(method="dspark", model="/mtp", num_speculative_tokens=7,
+                draft_sample_method=sampler, rejection_sample_method="standard",
+                use_local_argmax_reduction=False, kv_cache_dtype="bfloat16", attention_backend="TRITON_ATTN")
+    command = _serve_args(trial, spec, length, 16384 if long else 0, None,
+                          capture_requests=[width // 8 for width in WIDTHS])
+    return command + ["--block-size", "32", "--enable-chunked-prefill",
+                      "--enable-hybrid-kv-cache-manager", "--kv-cache-dtype", "bfloat16"]
+
+
+def _serve_args(trial, spec, max_model_len, retention, response_policy, *, capture_requests=None):
+    chat = max_model_len == MINI_CHAT_LEN
+    budget = trial.get("chunk_budget", 512)
     command = ["vllm", "serve", str(trial.get("checkpoint", "/model")), "--served-model-name", MODEL,
                "--host", "127.0.0.1", "--port", "18080", "--tokenizer-mode", "inkling",
                "--reasoning-parser", "inkling", "--tool-call-parser", "inkling",
@@ -372,7 +395,7 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
             # Trimmed four needs 16 draft rows for two requests. Two target
             # requests give only 10 rows, so also capture four (20 rows).
             requests = [1, 2, 4] if trial.get("width_arm") == "trim4" else [1, 2]
-            sizes = {"decode_cudagraph_capture_request_sizes": requests,
+            sizes = {"decode_cudagraph_capture_request_sizes": capture_requests or requests,
                      "prefill_cudagraph_capture_token_sizes": []}
         else:
             sizes = {"cudagraph_capture_sizes": [1, 2, *trial.get("concurrent_users", [])]}

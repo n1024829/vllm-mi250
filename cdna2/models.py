@@ -6,6 +6,10 @@ from .io import digest, read, sha
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(__file__).resolve().parent / "data"
 MINI = "thinkingmachines/Inkling-2-Mini"
+MISTRAL5 = {
+    "nano": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "flash": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+}
 
 
 def models():
@@ -14,6 +18,12 @@ def models():
 
 def model_shape(item):
     config = item["config"].get("text_config", item["config"])
+    if item.get("id") in MISTRAL5.values():
+        moe = config["moe"]
+        return dict(hidden=config["dim"], latent=moe["expert_latent_dim"],
+                    intermediate=moe["expert_hidden_dim"], experts=moe["num_experts"],
+                    topk=moe["num_experts_per_tok"], loop_passes=1,
+                    shared_intermediate=moe["num_shared_experts"] * moe["expert_hidden_dim"])
     return {
         "hidden": config["hidden_size"],
         "intermediate": config.get("moe_intermediate_size", config["intermediate_size"]),
