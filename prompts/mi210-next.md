@@ -1,4 +1,6 @@
-# Next MI210 session · 256K, graph memory and wave64
+# Completed MI210 session · 256K, graph memory and wave64
+
+**Archived on 18 December 2026.** The session is closed. The [private report](../runs/mi210-combined/REPORT.md) includes the corrected wave64 runtime check and the additional prefill comparison. Use the [current checklist](../TASKS.md) and [decision audit](project-decision-audit.md) to plan follow-up work. The commands below document the original plan. Its booking and shutdown exception have expired.
 
 **Use one boot with an 11-hour ceiling. Stop as soon as the eligible tests finish.** The [combined queue](../scripts/mi210/combined_next.py) runs the BF16 256K diagnostic first. The [memory probes](../GRAPH-MEMORY.md) share its deadline. After collection and review, switch to the separately sealed [wave64 benchmark](../MINI-WAVE64.md). The two experiments share a supervisor lock, clock, transfer and disk limits and one shutdown reserve. Each job needs a separate launch. This plan grants no permission to start hardware or change serving defaults.
 
