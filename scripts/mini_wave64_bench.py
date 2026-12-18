@@ -1,5 +1,6 @@
 """Same-stream MI210 router experiment, using the actual staged gate projection."""
 import importlib.util
+from importlib.metadata import version
 from itertools import permutations
 import math
 from statistics import median
@@ -12,6 +13,14 @@ SCOPES = ("selection", "router")
 VISITS = 48
 REPEATS = 4
 ORDERS = list(permutations(ARMS)) * 3
+# The pinned ROCm image ships its own Triton. The offline compiler is separate.
+TRITON_RUNTIME = "3.8.0"
+TRITON_BUILD = "3.8.0+git669b31ac.rocm10.1.0"
+
+
+def check_compiler(triton):
+    require(triton.__version__ == TRITON_RUNTIME and version("triton") == TRITON_BUILD,
+            "Unexpected Triton build in pinned ROCm image")
 
 
 def summarize(samples):
@@ -32,7 +41,8 @@ def summarize(samples):
 def audit(result, manifest):
     require(result["manifest"] == manifest and result["status"] == "complete"
             and result["device_execution"] is True and result["device"]["arch"] == "gfx90a"
-            and "MI210" in result["device"]["name"] and result["device"]["triton"] == "3.9.0"
+            and "MI210" in result["device"]["name"] and result["device"]["triton"] == TRITON_RUNTIME
+            and result["device"].get("triton_build") == TRITON_BUILD
             and result["tie_rows"] == 128 and result["visits"] == VISITS and result["repeats"] == REPEATS,
             "Wrong benchmark or device")
     require(set(result["cases"]) == {f"{scope}/{n}" for n in ROWS for scope in SCOPES},
@@ -120,11 +130,13 @@ def measure(torch, stream, run, change):
 def bench(manifest, site):
     import torch
     import triton
-    require(torch.version.hip and torch.cuda.device_count() == 1 and triton.__version__ == "3.9.0",
+    check_compiler(triton)
+    require(torch.version.hip and torch.cuda.device_count() == 1,
             "Expected pinned single-GPU ROCm runtime")
     prop = torch.cuda.get_device_properties(0)
     device = dict(name=prop.name, arch=prop.gcnArchName.split(":")[0],
-                  torch=str(torch.__version__), hip=torch.version.hip, triton=triton.__version__)
+                  torch=str(torch.__version__), hip=torch.version.hip, triton=triton.__version__,
+                  triton_build=version("triton"))
     require("MI210" in prop.name and device["arch"] == "gfx90a", "Expected MI210")
     # Load the exact control projection without installing a plugin or starting vLLM.
     spec = importlib.util.spec_from_file_location("wave64_linear", site/"cdna2_inkling/ops/linear.py")

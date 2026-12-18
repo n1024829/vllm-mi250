@@ -37,10 +37,14 @@ def test_balanced_timings_and_gate():
     assert stats["packed"]["median_paired_speedup"] == .5
     case = dict(stats=stats, samples=samples(), parity=["eager", "graph", "changed", "restored"])
     result = dict(manifest="test", status="complete", device_execution=True,
-                  device=dict(name="MI210", arch="gfx90a", triton="3.9.0"),
+                  device=dict(name="MI210", arch="gfx90a", triton="3.8.0",
+                              triton_build="3.8.0+git669b31ac.rocm10.1.0"),
                   visits=48, repeats=4, tie_rows=128, cases={
                       f"{scope}/{n}": deepcopy(case) for scope in bench.SCOPES for n in bench.ROWS})
     bench.audit(result, "test")
+    for bad in (dict(triton="3.9.0"), dict(triton_build="3.8.0")):
+        with pytest.raises(ValueError):
+            bench.audit(dict(result, device=dict(result["device"], **bad)), "test")
     with pytest.raises(ValueError):
         bench.audit(result, "other")
     for key, value in (("device_execution", False), ("tie_rows", 0), ("status", "failed")):
@@ -54,6 +58,17 @@ def test_balanced_timings_and_gate():
     del result["cases"]["router/24"]
     with pytest.raises(ValueError):
         bench.audit(result, "test")
+
+
+def test_device_compiler_is_distinct_from_desktop(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(bench, "version", lambda name: "3.8.0+git669b31ac.rocm10.1.0")
+    bench.check_compiler(SimpleNamespace(__version__="3.8.0"))
+    with pytest.raises(ValueError):
+        bench.check_compiler(SimpleNamespace(__version__="3.9.0"))
+    monkeypatch.setattr(bench, "version", lambda name: "3.8.0")
+    with pytest.raises(ValueError):
+        bench.check_compiler(SimpleNamespace(__version__="3.8.0"))
 
 
 def test_unbalanced_or_invalid_event_times():

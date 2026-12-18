@@ -2,6 +2,10 @@
 
 The [combined MI210 queue](prompts/mi210-next.md) runs this standalone 4K experiment on the same boot after the 256K and graph review. Use the [combined launcher](runs/mi210-combined/HANDOFF.md) for that session. It supplies the same hard end to both packages, checks each prerequisite and gives each job a fresh container. The standalone commands below describe the equivalent device steps. Never repeat them alongside the supervisor.
 
+## Compiler versions
+
+The offline gfx90a checks use Triton 3.9.0. The pinned ROCm image reports Triton 3.8.0 and package build `3.8.0+git669b31ac.rocm10.1.0`. The device check requires both identifiers before timing or serving, and the microbenchmark records both for review. The original archive checked the desktop version on the GPU and stopped before timing. Use a freshly verified package with the corrected runtime check. Keep the original archive and its checksums for the failed attempt.
+
 ## What changes
 
 | Arm | How eight experts are selected from 128 |

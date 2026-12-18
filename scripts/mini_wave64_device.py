@@ -49,6 +49,8 @@ def supervised(out, *, end, manifest, arm, order=None, inputs=None, timing=None)
         cutoff = deadline(end, now)
     plan = verify(manifest)
     check_version()
+    import triton
+    micro.check_compiler(triton)
     require(time.time() < cutoff, "Expired preflight")
     try:
         if arm == "micro":
