@@ -82,9 +82,9 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 
 ## Next MI210 run
 
-**The [next MI210 run](prompts/mi210-next.md) schedules the BF16 256K diagnostic first and the [wave64 router benchmark](MINI-WAVE64.md) second.** The two ZIPs have separate manifests, containers and results. The [offline queue check](scripts/mi210/mini_next.py) verifies both packages without starting hardware. GPU testing needs separate authorisation.
+**The [next MI210 run](prompts/mi210-next.md) tests one BF16 256K cache fix.** The [offline queue check](scripts/mi210/mini_next.py) verifies the private launcher, deployment payload and both study archives. The [wave64 router benchmark](MINI-WAVE64.md) follows under separate supervision. GPU testing needs fresh authorisation.
 
-In the [latest diagnostic](runs/wiline-mi210-20261218T122100Z-long/REPORT.md), 16 extra positions allowed the 512-token warm request to pass. The next 32-token branch reused 245,760 of the required 262,144 tokens. The next test records the cache lookup for each group. Warm 256K throughput remains unverified. After closing that diagnostic, compare the current router with both wave64 selectors at 4K. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
+In the [latest diagnostic](runs/wiline-mi210-20261218T122100Z-long/REPORT.md), 16 extra positions allowed the 512-token warm request to pass. The next 32-token branch reused 245,760 of the required 262,144 tokens. A CPU replay reproduced that miss without eviction. Keeping draft cache pages at the shared boundary restored all ten simulated branches. The [diagnostic](scripts/mini_headroom.py) tests this explanation on device and records per-group hits on any miss. Warm 256K throughput remains unverified. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
 
 The separate [load and prefill experiment](MINI-LOAD.md) compares one, two and four users on the same packed build. It measures the effect of replacing finished requests immediately, then tests wider expert tiles, four versus seven draft proposals and prefill up to 8K. CPU replay indicates better slot occupancy with immediate replacement. GPU throughput remains unmeasured for this workload.
 
