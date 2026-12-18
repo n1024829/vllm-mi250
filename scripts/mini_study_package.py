@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -20,7 +21,8 @@ ORDINARY = ROOT/"runs/mini-kv-1215/fused"
 SCRIPTS = """dspark_device.py dspark_pair.py mini-mi210-linear.json mini_dspark_stage.py
 mini_dspark_bench.py mini_kv_plan.py mini_kv_stage.py prefill_stage.py verifier_select.py
 verifier_stage.py mi210/long_cache.py mini_study.py mini_study_driver.py mini_study_device.py
-mini_study_package.py mini_study_cases.py mini_study_dry.py mini_trace.py mini_diagnostic.py""".split()
+mini_study_package.py mini_study_cases.py mini_study_dry.py mini_trace.py mini_diagnostic.py
+mini_headroom.py""".split()
 
 
 def make_plan(packed, ordinary=None):
@@ -81,14 +83,14 @@ def cpu_evidence(packed, plan):
     return {name: sha(packed/name) for name in paths}
 
 
-def payload(packed, ordinary, plan):
-    files = {"scripts/"+name: ROOT/"scripts"/name for name in SCRIPTS}
+def payload(packed, ordinary, plan, *, extra_scripts=(), extra_sites=()):
+    files = {"scripts/"+name: ROOT/"scripts"/name for name in [*SCRIPTS, *extra_scripts]}
     for path in (ROOT/"cdna2").rglob("*"):
         if path.suffix in (".py", ".json"):
             files[path.relative_to(ROOT).as_posix()] = path
     for name in ("licenses/NOTICE.txt", "licenses/LICENSE-2.0.txt", "MINI-STUDY.md"):
         files[name] = ROOT/name
-    for name, root, arms in (("packed", packed, ["control","bf16"]+(["int8"] if ordinary else [])),
+    for name, root, arms in (("packed", packed, ["control","bf16", *extra_sites]+(["int8"] if ordinary else [])),
                              ("ordinary", ordinary, ["control", "int8"])):
         if root is None:
             continue
@@ -109,8 +111,12 @@ def freeze(out, inputs, *, mixed, packed=PACKED):
     ordinary = ORDINARY if mixed else None
     plan = make_plan(packed, ordinary)
     plan["offline_evidence"] = cpu_evidence(packed, plan)
+    return write_archive(out, plan, payload(packed, ordinary, plan))
+
+
+def write_archive(out, plan, members, *, filename="mini-study.zip"):
     out.mkdir(parents=True)
-    archive = out/"mini-study.zip"
+    archive = out/filename
     def write(z, name, data):
         member = ZipInfo(name)
         member.external_attr = 0o100644 << 16
@@ -118,12 +124,12 @@ def freeze(out, inputs, *, mixed, packed=PACKED):
         z.writestr(member, data, compress_type=ZIP_DEFLATED, compresslevel=9)
     with ZipFile(archive, "x") as z:
         checks = []
-        for name, data in sorted(payload(packed, ordinary, plan)):
+        for name, data in sorted(members):
             write(z, name, data)
             checks.append(hashlib.sha256(data).hexdigest()+"  "+name+"\n")
         write(z, "SHA256SUMS", "".join(checks).encode())
     checksum = sha(archive)
-    (out/"mini-study.zip.sha256").write_text(checksum+"  mini-study.zip\n", encoding="ascii", newline="\n")
+    (out/(filename+".sha256")).write_text(checksum+"  "+filename+"\n", encoding="ascii", newline="\n")
     fingerprint = hashlib.sha256("".join(checks).encode()).hexdigest()
     (out/"manifest.sha256").write_text(fingerprint+"  SHA256SUMS\n", encoding="ascii", newline="\n")
     return dict(archive=checksum, manifest=fingerprint, plan=digest(plan), members=len(checks))
@@ -157,11 +163,11 @@ def verified_plan(fingerprint):
     return plan
 
 
-def rehearse_archive(package, destination, inputs, checksum):
+def extract_archive(package, destination, checksum, *, filename="mini-study.zip"):
     """Check the independently recorded digest before invoking any archived Python."""
-    archive = package/"mini-study.zip"
+    archive = package/filename
     require(sha(archive) == checksum and
-            (package/"mini-study.zip.sha256").read_text().strip() == checksum+"  mini-study.zip",
+            (package/(filename+".sha256")).read_text().strip() == checksum+"  "+filename,
             "Wrong archive or sidecar")
     manifest = (package/"manifest.sha256").read_text().split()[0]
     checkout = destination/"checkout"
@@ -169,14 +175,21 @@ def rehearse_archive(package, destination, inputs, checksum):
     checkout.mkdir()
     with ZipFile(archive) as z:
         require(len(z.namelist()) == len(set(z.namelist())), "Duplicate archive member")
-        for name in z.namelist():
+        for member in z.infolist():
+            name = member.filename
             require(re.fullmatch(r"[a-zA-Z0-9._+/-]+", name) and
+                    stat.S_IFMT(member.external_attr >> 16) in (0, stat.S_IFREG) and
                     not set(name.split("/")).intersection({"", ".", ".."}), "Unsafe ZIP name")
             path = checkout/name
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as f:
                 f.write(z.read(name))
     verify_files(checkout, manifest)
+    return checkout, manifest
+
+
+def rehearse_archive(package, destination, inputs, checksum):
+    checkout, manifest = extract_archive(package, destination, checksum)
     import os
     subprocess.run([sys.executable, "-B", "-m", "scripts.mini_study_dry", manifest,
                     str(inputs.resolve()), str((destination/"evidence").resolve())], cwd=checkout, check=True,

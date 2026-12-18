@@ -108,6 +108,10 @@ class Device(Protocol):
                 and info["parallel_config"]["world_size"] == 1
                 and cache["enable_prefix_caching"] is self.long, "Incorrect worker settings")
         if self.long:
+            if cfg.get("diagnostic_only"):
+                from scripts.mini_headroom import capacity_check
+                capacity_check(self.capacity, scheduler["async_scheduling_depth"])
+                require(scheduler["async_scheduling"] is True, "Expected asynchronous scheduling")
             require(cache["prefix_cache_retention_interval"] == 16384 and
                     serve.mini_cache_alignment(cache) == (32 if cfg["target"] == "bf16" else 64),
                     "Different long-cache layout")
@@ -135,12 +139,15 @@ class Device(Protocol):
             require(serve.graph_counts(self.graph_log(mark)).get("1", 0) >= 15, "Ordinary graph fallback")
         else:
             dspark_observe.wait_for_returns(out, "warmup-1", native_size=1)
-            bench.check(out, cfg, self.formats)
+            self.check_dispatch(out, cfg)
         if diagnostic:
             save(out/"probe.json", dict(known_answer=known, timing_eligible=False, row=row))
             return row
         save(out/"admission.json", dict(capacity=self.capacity, known_answer=known,
                                         recovery=not ordinary, site=cfg["site_sha256"]))
+
+    def check_dispatch(self, out, cfg):
+        bench.check(out, cfg, self.formats)
 
     def scores(self):
         scores = {}
@@ -198,6 +205,10 @@ class Device(Protocol):
                     and r["completion_tokens"] == len(r["output_token_ids"]) == len(scores)
                     and all(type(s) in (float, int) and math.isfinite(s) for s in scores),
                     "Changed retrieval prompt or missing scores")
+            if self.settings.get("diagnostic_only"):
+                start_id = read(self.directory/dspark_observe.MARKER)["start_id"]
+                bench.verify_streams(self.directory, start_id, phase, [dict(input_ids=ids)], [r], 7,
+                                     hits=r["cached_tokens"], headroom=True)
             visible, _ = answer(tokenizer, dict(token_ids=r["output_token_ids"], finish_reason=r["finish"]))
             result.append(dict(label=label, passed=visible == NEEDLES[label], scores=scores,
                                hits=r["cached_tokens"], tokens=r["completion_tokens"],
@@ -219,9 +230,15 @@ def supervised(inputs, out, *, end, manifest, diagnostic=None):
     driver = Device(read(inputs), plan["servers"])
     driver.formats = expert_formats(read(model/"hf_quant_config.json"), 24)
     if diagnostic is not None:
+        if diagnostic == "long-headroom":
+            from scripts.mini_headroom import run
+            require(not plan["mixed"], "Expected BF16-only release")
+            return run(driver, out, end)
         from scripts.mini_diagnostic import diagnose, boundary
-        require(diagnostic in ("accuracy", "boundary"), "Unknown diagnostic")
-        return (diagnose if diagnostic == "accuracy" else boundary)(driver, out, end)
+        require(diagnostic in ("accuracy", "boundary", "headroom"), "Unknown diagnostic")
+        if diagnostic == "accuracy":
+            return diagnose(driver, out, end)
+        return boundary(driver, out, end, headroom=diagnostic == "headroom")
     study = Study(driver, out, mixed=plan["mixed"], end=end)
     study.data.update(manifest_sha256=manifest, plan_sha256=digest(plan))
     return study.run()

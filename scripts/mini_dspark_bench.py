@@ -53,18 +53,20 @@ def initialize(directory, settings):
     dspark_pair.mark(directory, start, "startup")
 
 
-def check(directory, settings, formats):
+def check(directory, settings, formats, *, width_arm=None, table=None, prefill_keys=()):
     arm, sampler = settings["target"], settings["sampler"]
     require(canonical(read(directory / "mini-dspark.json")) == canonical(settings), "Different launch")
     check_worker(read(directory / "worker-0.json"), "control" if arm == "bf16" else arm,
                  settings["site_sha256"], formats, method="dspark")
-    require(read(directory / "draft.json") == dspark.expected_dispatch(), "Different draft")
+    require(read(directory / "draft.json") == dspark.expected_dispatch(width_arm), "Different draft")
     expected = dict(target=arm, sampler=sampler, rejection="standard", layout=joint.layout(arm),
                     bound=dict(full=8, local=40, conv=48, draft=3),
                     logits_shape=[4, 7, 200058] if sampler == "probabilistic" else None)
     require(canonical(read(directory / "joint.json")) == canonical(expected), "Wrong KV or sampler")
+    table = joint.TABLE if table is None else table
+    keys = ["expert/"+k for k in table["expert"]]
     require(read(directory / "verifier-dispatch.json") ==
-            dict(table=digest(joint.TABLE), keys=sorted("expert/"+k for k in joint.TABLE["expert"])),
+            dict(table=digest(table), keys=sorted(keys + list(prefill_keys))),
             "Missing packed verifier dispatch")
 
 
@@ -135,7 +137,12 @@ def batch(items, seed, *, hits=None, probe=False, boundary=False):
 def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=False):
     """Bind a cohort to the observed scheduler phase. Return timing and hashes only."""
     settings = read(directory / "mini-dspark.json")
-    require((settings["length"] == joint.LONG) == (hits is not None), "Unexpected cache policy")
+    from scripts.mini_headroom import WINDOW, save_outputs
+    candidate = settings["length"] == WINDOW
+    require((settings["length"] in (joint.LONG, WINDOW)) == (hits is not None), "Unexpected cache policy")
+    if candidate:
+        require(settings["target"] == "bf16" and settings["sampler"] == "greedy"
+                and settings.get("diagnostic_only") is True, "Invalid long candidate")
     phase = f"measured-{index}"
     start = read(directory / dspark_observe.MARKER)["start_id"]
     require(type(index) is int and index >= 0 and
@@ -143,7 +150,18 @@ def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=F
             "Expected a fresh measurement phase")
     dspark_pair.mark(directory, start, phase)
     result = batch(items, seed, hits=hits, probe=probe, **({"boundary": True} if boundary else {}))
+    if boundary or candidate:
+        save_outputs(directory, phase, result, seed)
     dspark_observe.wait_for_returns(directory, phase, native_size=len(items))
+    return verify_streams(directory, start, phase, items, result, seed, hits=hits, probe=probe,
+                          headroom=candidate)
+
+
+def verify_streams(directory, start, phase, items, result, seed, *, hits=None, probe=False, clients=None,
+                   depth=7, headroom=False):
+    """Check actual admissions, ownership and both graph paths, including refilled slots."""
+    n = len(items) if clients is None else clients
+    require(n in (1, 2, 4) and n <= len(items) == len(result) and depth in (4, 7), "Wrong study load")
     def records(file):
         data = [r for r in rows(directory/file) if r["phase"] == phase]
         require(data and all(r["start_sha256"] == digest(start) for r in data), "Stale DSpark phase")
@@ -159,25 +177,43 @@ def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=F
     owners = {s["owner_sha256"]: streams[s["prompt_sha256"]] for s in admitted}
     require(len(owners) == len(streams) == len(items), "Duplicate prompt or owner")
     positions = dict.fromkeys(owners, 0)
+    active = {}
     calls = [r for r in rows(directory/"draft-calls.jsonl") if r["phase"] == phase]
     live, target, assigned = [], [], {}
-    for issue, ret, call, worker in zip(schedule, returns, calls, records(dspark_observe.WORKER), strict=True):
+    workers = records(dspark_observe.WORKER)
+    if headroom:
+        from scripts.mini_headroom import check_step
+        for stream in (schedule, returns, calls, workers):
+            require(stream and [r["seq"] for r in stream] ==
+                    list(range(stream[0]["seq"], stream[0]["seq"]+len(schedule))), "Long trace gap")
+    for issue, ret, call, worker in zip(schedule, returns, calls, workers, strict=True):
         slots = worker["slots"]
         require(call["start_id"] == start and issue["seq"] == ret["seq"]
-                and issue["configured_steps"] == 7
+                and issue["configured_steps"] == depth
                 and issue["skip_drafts"] is (call["requested_steps"] == 0)
-                and call["speculator"] == "MiniDSparkSpeculator" and call["query_width"] == 8
+                and call["speculator"] == "MiniDSparkSpeculator" and call["query_width"] == depth+1
                 and call["seq"] == worker["seq"] and call["execution"] == worker["execution"]
                 and call["scheduled"] == [s["width"] for s in slots]
                 and call["draft_tokens"] == sum(s["incoming"] for s in slots)
                 and call["requested_steps"] == worker["requested_steps"], "Different draft observations")
         scheduled = {s["owner_sha256"]: (s["width"], s["incoming"]) for s in issue["slots"]}
-        require(len(scheduled) == len(issue["slots"]) == len(slots) == len({s["slot"] for s in slots})
+        if clients is not None:
+            for s in issue["slots"]:
+                owner = s["owner_sha256"]
+                require(s["admitted"] == (owner not in assigned), "Missing or premature admission")
+            for slot in slots:
+                owner = slot["owner_sha256"]
+                if owner not in assigned:
+                    require(slot["slot"] not in active, "Refilled a live slot")
+                    active[slot["slot"]] = owner
+        require(0 < len(scheduled) == len(issue["slots"]) == len(slots) == len({s["slot"] for s in slots}) <= n
                 and all(0 <= s["slot"] < 4 for s in slots)
                 and scheduled == {s["owner_sha256"]: (s["width"], s["incoming"]) for s in slots},
                 "Changed scheduler owners or slots")
-        if hits and len(slots) > 1:
+        if (hits or headroom) and len(slots) > 1:
             require(call["padded"] <= 168, "Multi-reader row limit")
+        if headroom:
+            check_step(directory, phase, issue, call, worker)
         for s, returned in zip(slots, ret["slots"], strict=True):
             owner = s["owner_sha256"]
             require(owner in owners and owner == returned["owner_sha256"], "Unknown request owner")
@@ -193,15 +229,17 @@ def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=F
                     and returned["finish"] == (row["finish"] if end == row["completion_tokens"] else None),
                     "Different committed stream")
             positions[owner] = end
-        kind = dspark_pair.kind_of(call, "decode-graph")
+            if clients is not None and returned["finish"] is not None:
+                require(active.pop(s["slot"], None) == owner, "Stale slot return")
+        kind = dspark_pair.kind_of(call, "decode-graph", depth=depth)
         for slot, prefill in zip(slots, call["is_prefilling"], strict=True):
             require((slot["incoming"] == 0 if prefill else
-                     (slot["width"], slot["incoming"]) == (8, 7)), "Incomplete lane")
+                     (slot["width"], slot["incoming"]) == (depth+1, depth)), "Incomplete lane")
         if kind in ("context", "terminal"):
             require(worker["replays"] == worker["graph_reqs"] == worker["generations"] == 0
                     and worker["storage"] == [[0, call["width"]]], "Invalid context-only store")
         if kind in ("serial", "batched", "terminal"):
-            require(call["padded"] == call["width"] == 8*len(slots), "Wrong target width")
+            require(call["padded"] == call["width"] == (depth+1)*len(slots), "Wrong target width")
             target.append(call["width"])
         if kind in ("serial", "batched", "mixed"):
             require(worker["execution"] == "decode-graph" and worker["replays"] == 1
@@ -211,15 +249,15 @@ def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=F
         # proposals. That is a context store, not a graph fallback.
         if kind in ("serial", "batched"):
             live.append(worker["graph_reqs"])
-    require(live and max(live) == len(items) and all(positions[k] == v["completion_tokens"]
+    require(live and max(live) == n and all(positions[k] == v["completion_tokens"]
             for k, v in owners.items()), "No joint verification or incomplete stream")
     if probe:
         drain = live[live.index(4):]
         require(set(drain) == {4, 3, 2, 1} and drain == sorted(drain, reverse=True),
                 "Missing shrinking replay")
     duration = max(r["end"] for r in result)-min(r["start"] for r in result)
-    return dict(phase=phase, seed=seed, clients=len(items), expected_hits=hits,
-                draft_widths=[8*n for n in live], target_widths=target,
+    return dict(phase=phase, seed=seed, clients=n, expected_hits=hits,
+                draft_widths=[(depth+1)*size for size in live], target_widths=target,
                 aggregate_tps=sum(r["completion_tokens"] for r in result)/duration,
                 requests=[dict(prompt=digest(r["prompt_token_ids"]), output=digest(r["output_token_ids"]),
                                tokens=r["completion_tokens"], finish=r["finish"], ttft=r["first"]-r["start"],

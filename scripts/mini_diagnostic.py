@@ -147,7 +147,29 @@ def diagnose(driver, out, end, clock=time.time):
     return result
 
 
-def boundary(driver, out, end, clock=time.time):
+def headroom_settings(settings, dest):
+    """Derive a short-only BF16 site with 16 spare scheduler positions."""
+    site = Path(settings["site"])
+    require(settings["length"] == 4096 and settings["target"] == "bf16" and settings["sampler"] == "greedy"
+            and verified_site(site) == settings["site_sha256"], "Wrong boundary control")
+    argv = settings["argv"].copy()
+    require(argv.count("--max-model-len") == 1, "Missing or duplicate context length")
+    index = argv.index("--max-model-len") + 1
+    require(argv[index:index+1] == ["4096"], "Expected a 4096-token control")
+    argv[index] = "4112"
+    path = "cdna2/mini_kv_dspark.py"
+    source = (site/path).read_text(encoding="utf8")
+    anchor = "length not in (4096, LONG)"
+    require(source.count(anchor) == 1, "Unexpected context guard")
+    source = source.replace(anchor, "length != 4112")
+    compile(source, path, "exec")
+    files = wheel_payload(site.parent, {path: source.encode()})
+    write_wheel(site.parent, dest, files, diagnostic_only=True)
+    require(all((dest/"site"/name).read_bytes() == value for name, value in files.items()), "Probe site drift")
+    return dict(settings, length=4112, argv=argv, site=str(dest/"site"), site_sha256=verified_site(dest/"site"))
+
+
+def boundary(driver, out, end, clock=time.time, *, headroom=False):
     """Short fixed-output diagnostic. Never submit these batches to Study."""
     from scripts import mini_dspark_bench as bench
     from scripts.mini_study_driver import replay_counts
@@ -156,11 +178,16 @@ def boundary(driver, out, end, clock=time.time):
     if deadline > end-RESERVE:
         raise TimeoutError("Insufficient boundary reserve")
     out.mkdir(parents=True)
-    status = dict(diagnostic_only=True, timing_eligible=False, complete=False, cases=[])
+    window = 4112 if headroom else 4096
+    status = dict(diagnostic_only=True, timing_eligible=False, complete=False, cases=[], window=window)
     path = out/"diagnostic.json"
     save(path, status)
     with driver.limit(deadline):
+        original = driver.plans
         try:
+            if headroom:
+                settings = headroom_settings(original["short"]["bf16/greedy"], out/"derived")
+                driver.plans = {"short": {"bf16/greedy": settings}}
             driver.start("bf16/greedy", False, out/"server")
             # Eight spare positions still clip a full asynchronous lookahead.
             # Compare against 16 spare positions, then keep the exact fit.
@@ -174,7 +201,7 @@ def boundary(driver, out, end, clock=time.time):
                     replay_counts(log, [batch])
                 except ValueError:
                     try:
-                        status["boundary"] = inspect_phase(driver.directory, phase, 4096)
+                        status["boundary"] = inspect_phase(driver.directory, phase, window)
                     except (ValueError, KeyError, OSError, TypeError, IndexError):
                         pass
                     save(path, status)
@@ -190,6 +217,7 @@ def boundary(driver, out, end, clock=time.time):
             if clock() >= deadline:
                 raise TimeoutError("Boundary expired")
         finally:
+            driver.plans = original
             driver.close()
     status["complete"] = True
     save(path, status)

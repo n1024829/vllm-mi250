@@ -89,6 +89,23 @@ class Synthetic(Protocol):
         return result
 
     def retrieve(self):
+        if self.settings.get("diagnostic_only"):
+            records = []
+            start = read(self.directory/obs.MARKER)["start_id"]
+            for label in ("amber", "cobalt", "jade", "amber"):
+                ids = self.inputs["history"]+self.inputs["needles"][label]
+                hits = self.hits(ids)
+                phase = f"measured-{self.index}"
+                self.index += 1
+                bench.dspark_pair.mark(self.directory, start, phase)
+                row = dict(prompt_token_ids=ids, prompt_tokens=len(ids), completion_tokens=6,
+                           output_token_ids=[1]*6, finish="stop", start=1., first=3., last=4., end=4.1)
+                self.observe([row], {digest(ids): hits})
+                bench.verify_streams(self.directory, start, phase, [dict(input_ids=ids)], [row], 7,
+                                     hits=hits, headroom=True)
+                records.append(dict(label=label, hits=hits, scores=[-.1]*6, tokens=6, ttft=2.,
+                                    output=digest(row["output_token_ids"]), passed=self.fault != "retrieval"))
+            return records
         return [dict(label=label, scores=[-.1]*6, tokens=6, passed=self.fault != "retrieval",
                      hits=self.hits(self.inputs["history"]+self.inputs["needles"][label]),
                      output=digest(["synthetic", label]), ttft=2.)
@@ -204,6 +221,9 @@ class Synthetic(Protocol):
             streams[obs.WORKER].append(dict(common, execution=mode, requested_steps=k, slots=slots,
                 storage=[] if k else [[0, sum(widths)]], generations=int(mode == "eager"),
                 replays=int(not prefill and self.fault != "draft"), graph_reqs=n if not prefill else 0))
+            if self.settings.get("diagnostic_only"):
+                streams[obs.WORKER][-1]["target"] = dict(mode="NONE" if prefill else "FULL",
+                    padded=sum(widths), replays=int(not prefill and self.fault != "receipt"))
             streams["draft-calls.jsonl"].append(dict(marker, seq=common["seq"], execution=mode,
                 speculator="MiniDSparkSpeculator", query_width=8, requested_steps=k, num_reqs=n,
                 scheduled=widths, width=sum(widths), padded=sum(widths), is_prefilling=[prefill]*n,
