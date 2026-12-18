@@ -34,7 +34,7 @@ def snapshot(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("bad", ["missing", "hash", "config", "link", "directory", "shard", "target"])
-def test_snapshot_integrity(snapshot, bad):
+def test_snapshot_integrity(snapshot, bad, monkeypatch):
     path = snapshot / dspark.WEIGHT
     assert dspark.verify_draft(snapshot)["sha256"] == sha(path)
     if bad == "missing":
@@ -45,7 +45,17 @@ def test_snapshot_integrity(snapshot, bad):
         (snapshot / "config.json").write_bytes(b"drift")
     elif bad == "link":
         copy = path.rename(snapshot / "copy")
-        path.symlink_to(copy)
+        try:
+            path.symlink_to(copy)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            # Windows can deny link creation. Keep a valid file so the
+            # rejection still depends on the symlink check alone.
+            copy.rename(path)
+            cls = type(path)
+            original = cls.is_symlink
+            monkeypatch.setattr(cls, "is_symlink", lambda p: p == path or original(p))
     elif bad == "directory":
         path.unlink()
         path.mkdir()
@@ -82,6 +92,8 @@ def test_loader_patterns_and_paths():
         args = serve.serve_command(dict(runtime="plugin", method="dspark", checkpoint="/model", mtp=path))
         cfg = json.loads(args[args.index("--speculative-config") + 1])
         assert cfg["model"] == path and cfg["draft_sample_method"] == "greedy"
+    with pytest.raises(ValueError, match="absolute Mini MTP"):
+        serve.serve_command(dict(runtime="plugin", method="dspark", checkpoint="/model", mtp="mtp"))
     with pytest.raises(ValueError):
         serve.mini_dspark_command("probabilistic", joint.LONG, bundled=True)
 
