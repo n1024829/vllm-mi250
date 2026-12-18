@@ -18,6 +18,40 @@ Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on 
 
 ## MI210 results
 
+### Mini prefill on 18 December 2026
+
+With one client, the [experimental expert kernels](scripts/mini_load_sites.py) reached **1,844 fresh input tokens/s at 1K** and **1,876 at 4K**. Both launch orders improved at these lengths. The 3,000 tokens/s milestone still requires about 1.6× more speed. The serving defaults are unchanged.
+
+| Fresh input tokens | Control tokens/s | Optimised tokens/s | Time to first token, control → optimised |
+|---:|---:|---:|---:|
+| 512 | 1,452 | 1,801 | 352 → 284 ms |
+| 768 | 1,395 | 1,380 | 551 → 557 ms |
+| 1,024 | 1,476 | 1,844 | 694 → 555 ms |
+| 4,096 | 1,483 | 1,876 | 2,762 → 2,183 ms |
+| 8,192 | 1,459 | 1,890 | 5,614 → 4,334 ms |
+
+The [uncached test](MINI-LOAD.md#workload-and-metrics) used a 512-token chunk budget, greedy decoding and 32 forced output tokens. Each rate divides fresh input tokens by median client time to first token across six measurements per build. Each length used one prompt repeated three times per start. The second pair reversed both build and length order. All 30 paired outputs matched.
+
+At 4K the two optimised starts measured 1,715 and 1,882 tokens/s. The control varied by less than 0.2%. **The 768-token case slowed down in both orders.** It includes a 256-token tail after the first 512 tokens. Both chunk sizes ran on both expert formats, but the timing runs did not trace individual kernels. The tail needs a separate comparison.
+
+### Mini with a shared 256K prefix
+
+The [cache diagnostic](scripts/mini_headroom.py) used a 4,096-token chunk budget, BF16 KV, seven greedy DSpark proposals and a target temperature of 1.0. Retaining draft cache pages at the shared boundary restored all 262,144 prefix hits for the warm 512-token suffix and all ten changed 32-token branches. The previous failure reused only 245,760 tokens.
+
+| Workload | Time to first token | Rate |
+|---|---:|---|
+| Cold fill, 262,656 fresh tokens | 463.86 s | 566 fresh input tokens/s |
+| One reader, 512 new tokens | 1.73 s | 44.00 decode tokens/s |
+| Four readers, 32 new tokens each | 1.64 s median | 55.58 and 60.37 aggregate output tokens/s across two runs |
+
+The four readers shared one history and generated 256 tokens each. First-token latency ranged from 0.96 to 2.85 seconds across eight requests. The cold fill used the existing long-context path. The short-prompt optimisation above only covers eligible single-request chunks of 256 or 512 tokens. Its effect on cold 256K fill remains unmeasured.
+
+### Wave64 routing and graph memory
+
+The [wave64 routers](MINI-WAVE64.md) ran 1.48–1.62× faster in isolation at widths 8, 16, 24 and 32. The six serving starts covered 1,008 greedy requests with matching outputs. With four clients, fixed-length throughput improved 1.3–2.0%, but application throughput rose 4.7–5.5% in one order and fell 13.3–13.5% in the other. The control itself moved 16.1%. **Keep the current router** pending longer, repeated serving measurements.
+
+All eight [graph-memory probes](GRAPH-MEMORY.md) completed. Moving from four to eight DSpark capture slots increased capture memory from 284 to 418 MiB and reduced KV capacity by 334 tokens. Eight-client serving remains untested.
+
 ### Mini with sampling at 4K
 
 On **18 December 2026**, Mini decoded at **65.57 tokens/s for one client** and delivered **96.09 tokens/s in aggregate for four clients** on one MI210. The [study](MINI-STUDY.md) used packed NVFP4 W13 and W2, BF16 KV and seven greedy DSpark proposals. The target sampled at temperature 1.0.
@@ -82,11 +116,9 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 
 ## MI210 follow-up
 
-The [18 December combined session](prompts/mi210-next.md) completed the BF16 256K cache test, [graph memory checks](GRAPH-MEMORY.md) and [wave64 router benchmark](MINI-WAVE64.md) on one MI210 boot. An additional [uncached prefill comparison](MINI-LOAD.md) ran in both launch orders. See the [follow-up checklist](TASKS.md) and [private report](runs/mi210-combined/REPORT.md). Further GPU testing requires fresh authorisation.
+Start with the [CPU work and project audit](prompts/cpu-and-audit.md). Reconcile earlier decisions with the [open tasks](TASKS.md), isolate the 256-token tail and prepare separate profiles for cold 256K fill and four shared readers. The [18 December plan](prompts/mi210-next.md) is closed. Further GPU testing requires fresh authorisation.
 
-Retaining draft cache pages at the shared boundary resolved the [earlier prefix miss](runs/wiline-mi210-20261218T122100Z-long/REPORT.md) in the [device diagnostic](scripts/mini_headroom.py). The test covered one shared 256K history with up to four readers. Sustained serving, independent accuracy and eight-client operation remain unqualified. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
-
-Keep the current router while investigating variation between four-client application runs. The experimental prefill kernels improved uncached 1K and 4K requests but slowed the 768-token case. Profile the 256-token tail separately from full 512-token chunks. Cold 256K fill uses a different scheduler budget and needs its own measurements. Wider verifier tiles, direct four versus seven draft proposals and the grouped control remain open.
+Wider verifier tiles, four versus seven draft proposals and the grouped control remain open. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
 
 <a name="quick-start"></a>
 
