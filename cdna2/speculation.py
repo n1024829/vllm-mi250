@@ -1,4 +1,4 @@
-"""The public Mini serving profiles. The bundled MTP has its own read-only mount."""
+"""Public Mini profiles accept a shared snapshot or a dedicated draft mount."""
 
 from pathlib import Path
 
@@ -49,8 +49,8 @@ def spec_args(trial):
 
         return dflash_args(trial)
     path = Path(trial["mtp"])
-    if not path.is_absolute() or path == Path(trial.get("checkpoint", "/model")):
-        raise ValueError("Expected a dedicated absolute Mini MTP path")
+    if not path.is_absolute():
+        raise ValueError("Expected an absolute Mini MTP path")
     # Explicit model avoids DSparkSpeculatorConfig.default_model inheriting
     # the target quantizer. Stock from_target strips the ModelOpt config.
     from .mini_width import width

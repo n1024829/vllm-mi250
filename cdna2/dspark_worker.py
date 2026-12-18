@@ -6,7 +6,7 @@ from pathlib import Path
 from vllm.models.inkling2.speculator import Inkling2DSparkSpeculator
 
 from .draft_evidence import DraftExecution
-from .dspark import bindings, runtime_draft
+from .dspark import bindings, runtime_draft, snapshot_loaders
 from .dspark_observe import observe_worker
 from .io import save
 from . import mini_kv_dspark as joint
@@ -36,6 +36,10 @@ class MiniDSparkSpeculator(DraftExecution, Inkling2DSparkSpeculator):
             self._observed_target_width = record["verified_width"] + 1
         directory = os.environ.get("CDNA2_EVIDENCE_DIR")
         if directory:
+            if os.environ.get("CDNA2_MINI_SNAPSHOT") == "1":
+                loaders = snapshot_loaders(target_model.get_language_model(), draft,
+                                           self.speculative_config, self.draft_model_config.model)
+                save(Path(directory) / "snapshot.json", dict(loaders=loaders, lock=lock))
             save(Path(directory) / "draft.json", record)
             if "CDNA2_DSPARK_VARIANT" in os.environ:
                 save(Path(directory) / "draft-checkpoint.json", lock)

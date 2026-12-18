@@ -2,6 +2,28 @@
 
 See the [16 December CPU audit and ranked optimisation list](CPU-AUDIT.md) for completed experiments, work preserved outside Git and the remaining device checks.
 
+## Mini priorities after the 18 December MI210 study
+
+The [device follow-up](prompts/mini-1218-followup.md) remains the main investigation. The [single-folder DSpark experiment](PROBABILISTIC-DSPARK-SERVING.md) can proceed offline in parallel. Preserve the earlier study packages and results. GPU sessions require separate authorisation.
+
+### P0 · Correctness
+
+- [ ] **Resolve the 256K verification failure.** Inspect the retained trace first. Reproduce exact-fit scheduling with 0–8 tokens of headroom and the 32-token suffix control. Prove legitimate boundary trimming from scheduler, ownership and replay records. Keep rejecting unexplained short blocks. Repeat the 512-token suffix and shared-history test before reporting warm throughput.
+- [ ] **Diagnose mixed INT8/BF16 KV independently.** The first-token failure preceded DSpark. Isolate prefill shape, rounding, routing and cache writes. Run the paired 15-case sweep, including all 39 answer tokens. Preserve the existing accuracy thresholds and exclude failed arms from timing.
+
+### P1 · Experimental serving and qualification
+
+- [x] **Implement single-folder Mini support.** Check the target and bundled draft separately, retain dedicated-directory support and test the two loader patterns, integrity failures and shared paths.
+- [x] **Add an isolated 4K launch option.** The [launcher](scripts/mini_dspark_serve.py) previews by default, verifies the packed BF16 build, disables development mode and supports explicit probabilistic drafting and greedy rollback. These are offline implementation milestones.
+- [ ] **Verify the new layout on MI210.** Run real-weight CPU replay on the exact build, then confirm actual shard reads, unquantised BF16 draft, sampler and cache records, both graph replays, streaming, stops, known answers, rejection and rollback. Test overlapping requests, cancellation and slot reuse.
+- [ ] **Qualify sampling before production.** Run the [device distribution checks](PROBABILISTIC-DSPARK-SERVING.md#before-production-traffic), including near-unity BF16 ratios and residual recovery. Enforce request settings, bound telemetry and verify sustained load, independent accuracy and readiness checks.
+- [ ] **Repeat the sampler comparison before promotion.** Pair fresh seeds at one and four clients in both launch orders. Separate fixed-length speed from answer quality, natural stops and end-to-end latency. Keep greedy drafting as the incumbent.
+
+### P2 · Broader serving
+
+- [ ] **Recheck probabilistic drafting at 256K** after the boundary investigation. Measure single-reader and shared-history throughput, memory and latency independently of 4K.
+- [ ] **Validate MI250 hardware and multiple GCDs.** Establish a single-die baseline first. Qualify tensor parallelism, communication, KV capacity and concurrent serving separately. MI210 TP1 results cover none of these scaling claims.
+
 ## Desktop follow-up · 16 December
 
 - [x] [Recover offline tools and complete the seven CPU tasks](MINI-CPU-1216.md). The 96 synthetic fixtures cover six observed groups. Retain the five selector patterns. Keep the isolated A+B serving stack separate.
