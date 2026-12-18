@@ -6,6 +6,91 @@ from cdna2.io import digest, read
 from scripts.mini_study import LIMITS, RESERVE
 
 
+class DraftCache:
+    block_size = cache_hit_alignment_tokens = 32
+    retention_interval = 16384
+    enable_caching = True
+    dcp_world_size = 1
+    manager_config = NS(params=NS(sliding_window=1024))
+
+    def cache_blocks(self, request, num_tokens, retention_interval=None, *, replay_boundaries):
+        return num_tokens, retention_interval, replay_boundaries
+
+
+def test_only_draft_producer_retains_shared_boundary():
+    from scripts.mini_headroom import retain_draft_history
+    class Other(DraftCache):
+        pass
+    draft, other = DraftCache(), Other()
+    state = NS(single_type_managers=[draft, other])
+    assert retain_draft_history(state, DraftCache) == 1
+    for manager, suffix in [(draft, 512), (other, 512), (draft, 32), (DraftCache(), 512)]:
+        size = 262144 + suffix
+        original = (size-1, size)
+        result = manager.cache_blocks(NS(num_prompt_tokens=size), 4096, 16384, replay_boundaries=original)
+        extra = (262144,) if manager is draft and suffix == 512 else ()
+        assert result == (4096, 16384, original + extra)
+    for bad in ([], [other], [DraftCache()]):
+        if bad:
+            bad[0].block_size = 64
+        with pytest.raises(ValueError):
+            retain_draft_history(NS(single_type_managers=bad), DraftCache)
+
+
+def test_long_cache_miss_preserves_lookup_and_redacts_keys(tmp_path):
+    from cdna2.io import rows, save
+    from scripts.mini_headroom import observe_cache
+    h = 262144
+    key = b"private"
+    hashes = [key] * (h//8 + 4)
+    request = NS(request_id="owner", num_prompt_tokens=h+32, num_tokens=h+32, block_hashes=hashes,
+                 get_max_cache_hit_length=lambda limit: h+31 if limit is None else limit)
+    groups = [(NS(manager_cls=DraftCache if w == 1024 else object, params=NS(sliding_window=w)), size, [i])
+              for i, (w, size) in enumerate(((None, 32), (1024, 32), (4, 8)))]
+    probes = []
+    def inspect(keys, cap, length):
+        probes.append((cap, length))
+        return (), (h, h-16384, h)
+    state = NS(attention_groups=groups, single_type_managers=[DraftCache()], find_longest_cache_hit_per_group=inspect,
+               block_pool=NS(hash_block_size=8, num_hash_lookahead_tokens=0))
+    result = (object(), h, 0, False)
+    class Scheduler:
+        kv_cache_manager = NS(coordinator=state)
+        def _get_local_prefix_cache_hit(self, req, max_cache_hit_length=None):
+            assert req is request
+            return result
+    observe_cache(Scheduler, tmp_path, DraftCache)
+    worker = Scheduler()
+    log = tmp_path/"cache-lookups.jsonl"
+    request.num_prompt_tokens = 16416
+    assert worker._get_local_prefix_cache_hit(request) is result and not log.exists()
+    request.num_prompt_tokens = request.num_tokens = h+512
+    result = (object(), 0, 0, False)
+    save(tmp_path/"draft-phase.json", dict(phase="measured-3", start_id="start"))
+    assert worker._get_local_prefix_cache_hit(request) is result
+    result = (object(), h, 0, False)
+    save(tmp_path/"draft-phase.json", dict(phase="measured-7", start_id="start"))
+    assert worker._get_local_prefix_cache_hit(request) is result
+    assert not probes
+    request.num_prompt_tokens = request.num_tokens = h+32
+    result = (object(), h-16384, h, False)
+    save(tmp_path/"draft-phase.json", dict(phase="measured-8", start_id="start"))
+    assert worker._get_local_prefix_cache_hit(request, h+24) is result
+    assert probes == [(h+24, h+32)]
+    cold, first, miss = rows(log)
+    assert cold["hit"] == 0 and "groups" not in cold
+    assert first["hit"] == h and "groups" not in first
+    assert miss == dict(phase="measured-8", hit=h-16384, prompt=h+32, bound=h+24,
+                        hash_unit=8, lookahead=0, same_key=True, shared=h,
+                        draft_groups=1, owner_sha256=digest(["start","owner"]),
+                        groups=[dict(window=w, page=size, hit=hit, count=1, draft=w == 1024)
+                                for w, size, hit in ((None, 32, h), (1024, 32, h-16384), (4, 8, h))])
+    hashes[h//8-1] = b"different"
+    worker._get_local_prefix_cache_hit(request)
+    assert rows(log)[-1]["same_key"] is False
+    assert b"private" not in log.read_bytes() and b"different" not in log.read_bytes()
+
+
 def test_committed_digest_ignores_chunks_and_checks_tail(tmp_path):
     from scripts.mini_headroom import save_outputs
     from scripts.dspark_device import parse

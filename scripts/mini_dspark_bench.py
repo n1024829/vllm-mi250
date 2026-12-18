@@ -120,7 +120,8 @@ def batch(items, seed, *, hits=None, probe=False, boundary=False):
         if hits is None and not probe and not boundary:
             dspark_pair.stream(item, row)
         else:
-            require(row.get("cached_tokens") == hits and row["finish"] == "length"
+            require(row.get("cached_tokens") == hits, "Invalid long turn: unexpected prefix cache hit count")
+            require(row["finish"] == "length"
                     and row["prompt_token_ids"] == item["input_ids"]
                     and row["prompt_tokens"] == len(item["input_ids"])
                     and row["completion_tokens"] == len(row["output_token_ids"]) == item["max_tokens"]
