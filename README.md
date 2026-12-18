@@ -82,9 +82,9 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 
 ## Next MI210 run
 
-**Warm 256K throughput remains unverified for sampled DSpark.** On 18 December, Mini passed the 16K reuse check and all four 256K retrieval checks. On the first 512-token warm suffix, the validator rejected four short verification blocks. The history, suffix and output allowance exactly matched the 262,912-token window. The cause remains unknown.
+**The [next MI210 run](prompts/mi210-next.md) schedules the BF16 256K diagnostic first and the [wave64 router benchmark](MINI-WAVE64.md) second.** The two ZIPs have separate manifests, containers and results. The [offline queue check](scripts/mi210/mini_next.py) verifies both packages without starting hardware. GPU testing needs separate authorisation.
 
-The [follow-up](prompts/mini-1218-followup.md) starts with the [scheduler and worker records](scripts/mini_trace.py), a reduced boundary test and a separate [cache accuracy check](scripts/mini_diagnostic.py). The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks await a verified Mini run through 256K. GPU testing needs separate authorisation.
+In the [latest diagnostic](runs/wiline-mi210-20261218T122100Z-long/REPORT.md), 16 extra positions allowed the 512-token warm request to pass. The next 32-token branch reused 245,760 of the required 262,144 tokens. The next test records the cache lookup for each group. Warm 256K throughput remains unverified. After closing that diagnostic, compare the current router with both wave64 selectors at 4K. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
 
 The separate [load and prefill experiment](MINI-LOAD.md) compares one, two and four users on the same packed build. It measures the effect of replacing finished requests immediately, then tests wider expert tiles, four versus seven draft proposals and prefill up to 8K. CPU replay indicates better slot occupancy with immediate replacement. GPU throughput remains unmeasured for this workload.
 
