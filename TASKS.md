@@ -10,6 +10,7 @@ The [next MI210 queue](prompts/mi210-next.md) puts the 256K fix first. The prepa
 
 - [x] **Reproduce the 256K prefix miss on CPU.** The [allocator replay](runs/mini-cache-prep-1218/HANDOFF.md) reproduced 245,760 hits with zero evictions. Retaining the draft tail at the shared boundary restored 262,144 hits for all ten simulated branches.
 - [ ] **Verify the fix on MI210.** Run `drafttail1` once with the 16 spare positions from the [last run](runs/wiline-mi210-20261218T122100Z-long/REPORT.md). Require the 512-token warm suffix and all 32-token branches to pass. Inspect the lookup bound, key comparison and per-group hits on any miss.
+- [ ] **Measure [graph memory](GRAPH-MEMORY.md) in the remaining job time.** Compare four and eight slots, then isolate scheduler capacity, capture sizes and drafting. Use the compact export on CPU to rank capture grids by measured bytes and KV capacity. Leave eight-client service and MI250 scaling unqualified.
 - [ ] **Then benchmark both wave64 routers.** After 256K review and cleanup, switch to the [standalone 4K package](MINI-WAVE64.md). Check component parity and latency, then compare bf16, argmax and packed at one, two and four clients in both launch orders.
 
 **Deferred until other development is complete.** The mixed INT8/BF16 KV failure preceded DSpark. When work resumes, isolate prefill shape, rounding, routing and cache writes. Run the paired 15-case sweep, including all 39 answer tokens. Preserve the existing accuracy thresholds and exclude failed arms from timing.

@@ -82,7 +82,7 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 
 ## Next MI210 run
 
-**The [next MI210 run](prompts/mi210-next.md) tests one BF16 256K cache fix.** The [offline queue check](scripts/mi210/mini_next.py) verifies the private launcher, deployment payload and both study archives. The [wave64 router benchmark](MINI-WAVE64.md) follows under separate supervision. GPU testing needs fresh authorisation.
+**The [next MI210 run](prompts/mi210-next.md) tests one BF16 256K cache fix.** After success, the same job uses remaining time to [measure graph memory at four and eight slots](GRAPH-MEMORY.md). The [offline queue check](scripts/mi210/graph_next.py) verifies the private launcher, deployment payload and both study archives. The [wave64 router benchmark](MINI-WAVE64.md) follows under separate supervision. GPU testing needs fresh authorisation.
 
 In the [latest diagnostic](runs/wiline-mi210-20261218T122100Z-long/REPORT.md), 16 extra positions allowed the 512-token warm request to pass. The next 32-token branch reused 245,760 of the required 262,144 tokens. A CPU replay reproduced that miss without eviction. Keeping draft cache pages at the shared boundary restored all ten simulated branches. The [diagnostic](scripts/mini_headroom.py) tests this explanation on device and records per-group hits on any miss. Warm 256K throughput remains unverified. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
 
