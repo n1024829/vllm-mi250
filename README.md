@@ -4,9 +4,32 @@ Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on 
 
 **Tested on one 64 GiB MI210.** MI250 hardware validation and [independent accuracy checks](REVIEW-RUNBOOK.md#independent-reference) are still pending.
 
-[Installation](#installation) · [MI210 results](#mi210-results) · [Next MI210 run](#next-mi210-run) · [DSpark setup](#optional-dspark-setup) · [Test guide](TESTING.md) · [Model support](#scope-and-evidence)
+[Installation](#installation) · [Other models](#other-models) · [MI210 results](#mi210-results) · [Next MI210 run](#next-mi210-run) · [DSpark setup](#optional-dspark-setup) · [Test guide](TESTING.md)
+
+<a name="scope-and-evidence"></a>
+
+## Other models
+
+| Model | What passed | What remains |
+|---|---|---|
+| [Inkling 2 Small](SMALL-256K.md) | Synthetic component checks passed on MI210. [CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals with synthetic target inputs. | Check [NVFP4 and MXFP8 samples](prompts/mi210-components.md) on MI210 and [TP8 expert fusion](SMALL-FUSION.md) on MI250. |
+| [Amazon Ergo](ERGO-CPU.md) | All [256 experts in layer 1](ERGO-FULL.md) matched eager Transformers on synthetic inputs. [CPU kernel tests](ERGO-KERNELS.md) isolated drift in the shared branch. | Retest [Tiny Ergo’s MI210 mismatch](TINY-ERGO.md#mi210-replay-on-13-december-2026) with [corrected arithmetic](ERGO-EXACT.md) and check native MXFP4. Serving is disabled. |
+| [Mistral 5 Nano and Flash](MISTRAL-5.md) | CPU replays covered 512 draft experts and 262,144 vocabulary rows per model with synthetic target states. Sparse cache checks reached 256K. | [Nano component tests](prompts/mi210-nano.md) await MI210. Flash remains CPU-only. Serving is disabled and target acceptance is unmeasured. |
 
 ## MI210 results
+
+### Mini with sampling at 4K
+
+On **18 December 2026**, Mini decoded at **65.57 tokens/s for one client** and delivered **96.09 tokens/s in aggregate for four clients** on one MI210. The [study](MINI-STUDY.md) used packed NVFP4 W13 and W2, BF16 KV and seven greedy DSpark proposals. The target sampled at temperature 1.0.
+
+| Clients | Decode per user (tokens/s) | Aggregate (tokens/s) | First token | Total latency | Natural stops / requests |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 65.57 | 55.24 | 273 ms | 1.48 s | 12 / 24 |
+| 4 | 46.62 | 96.09 | 414 ms | 2.38 s | 12 / 24 |
+
+Only the selected configuration ran all [12 prompts](configs/dspark-workloads.json) with two fresh seeds per load. The table reports [medians](scripts/mini_study.py) across requests for latency and decode, and across batches for aggregate throughput. Half the requests hit their output cap at each load. Peak sampled GPU memory was 59.93 GiB.
+
+In the [sampler comparison](prompts/mini-1218-followup.md#3-explain-the-sampler-decision-and-design-a-repeat), probabilistic drafting decoded faster but finished 4 of 8 requests naturally at each load, versus 5 of 8 for greedy drafting. Its four-client median time to first token rose 6.6%, above the 5% limit. The [mixed INT8/BF16 cache](MINI-KV.md) failed the initial known-answer check before timing.
 
 ### Packed experts with DSpark
 
@@ -18,6 +41,8 @@ In the [16–17 December 2026 run](MI210-RESULTS-1216.md#application-results), p
 | 2 | 36 | 50.34 → 66.42 | **28.45%** | 23.57% |
 
 The percentages are medians of the changes within matched batches. Output IDs and stops matched in all 144 paired requests. Decode improved in both launch orders, while first-token latency varied by order. Packing used a separate experimental build. The installation below keeps the existing serving defaults.
+
+The [35-job queue](MI210-PLAN-1216.md) passed all 18 mandatory checks and 25 jobs overall. Seven jobs failed and three were blocked. [Separate diagnostics](MI210-RESULTS-1216.md#failures-repairs-and-limits) recovered those ten objectives across several builds.
 
 ### Application prompts
 
@@ -57,9 +82,9 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 
 ## Next MI210 run
 
-The [35-job queue](MI210-PLAN-1216.md) is closed. The original package passed all 18 mandatory checks and 25 jobs overall. Seven jobs failed and three were blocked. [Separate diagnostics](MI210-RESULTS-1216.md#failures-repairs-and-limits) recovered those ten objectives across several builds.
+**Warm 256K throughput remains unverified for sampled DSpark.** On 18 December, Mini passed the 16K reuse check and all four 256K retrieval checks. On the first 512-token warm suffix, the validator rejected four short verification blocks. The history, suffix and output allowance exactly matched the 262,912-token window. The cause remains unknown.
 
-The [next step](TASKS.md#mini-work-before-another-gpu-booking) is to prepare an opt-in build with both packed projections. A future MI210 run will compare packing alone with packing plus the [`ahead128` loop controller](MINI-LOOP.md) at both client counts.
+The [follow-up](prompts/mini-1218-followup.md) starts with the [scheduler and worker records](scripts/mini_trace.py), a reduced boundary test and a separate [cache accuracy check](scripts/mini_diagnostic.py). The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks await a verified Mini run through 256K. GPU testing needs separate authorisation.
 
 <a name="quick-start"></a>
 
@@ -81,12 +106,14 @@ python -m pytest --tier cpu -q
 
 On Windows, use `py -3 -m venv .venv` and `.\.venv\Scripts\Activate.ps1` in PowerShell for the CPU steps.
 
-To run the optional Mini, Small and Ergo draft tests, install the [draft dependencies](pyproject.toml) in the active environment. These tests use CPU PyTorch.
+The optional Mini, Small, Ergo and Mistral 5 draft tests use CPU PyTorch. Install the [draft dependencies](pyproject.toml) in the active environment.
 
 ```bash
 python -m pip install -e ".[test,draft]"
 python -m pytest --tier draft_cpu -q
 ```
+
+For the [full Mistral 5 tokenizer and draft checks](MISTRAL-5.md#reproduce), run `python -m pip install -e ".[mistral5]"` and prepare the pinned model files.
 
 ### Build the plugin and check the runtime
 
@@ -168,10 +195,10 @@ python -m cdna2.dspark --checkpoint "$INKLING2_MINI_CHECKPOINT" \
   --output "$INKLING2_DSPARK_CHECKPOINT" --cap-bytes 635801416
 ```
 
-Preview the two-client application benchmark from the checkout. This command needs only the controller and prints the plan without starting a server or loading weights.
+Preview the original single-client greedy benchmark from the checkout. This command prints the historical plan without starting a server or loading weights. The sampled study above has a separate scope.
 
 ```bash
-python -m scripts.dspark_device --mode decode-graph --graph-only --concurrency 2 --repeats 3
+python -m scripts.dspark_device --mode decode-graph --graph-only --concurrency 1 --repeats 3
 ```
 
 For the original 24-job DSpark benchmark, follow the [paired build instructions](prompts/mi210-parity.md#prepare-offline) and [offline queue preparation](prompts/dspark-handoff.md#offline-queue-preparation). It covers 18 fixed checks, four application tests and two profiling runs. The `--graph-only` flag applies to the application tests. The fixed comparison still runs both eager and graph decode.
@@ -179,12 +206,6 @@ For the original 24-job DSpark benchmark, follow the [paired build instructions]
 The [Intuit DSpark comparison](INTUIT-DSPARK.md) stages a second, separately verified checkpoint. Its opt-in MI210 plan compares both drafts on the same 12 prompts with one and two clients. The bundled draft remains the default for DSpark. Hardware results for Intuit are pending.
 
 In a [CPU replay of ten development prompts](DSPARK-POLICY.md), Intuit needed 237 verification rounds and the bundled draft needed 282 for the same 884 output tokens. The study also compares branching and confidence-based proposal lengths.
-
-## Scope and evidence
-
-- [Inkling 2 Small](SMALL-256K.md) has passed synthetic component checks on MI210. The [ordered CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals and every recorded stage on synthetic target inputs. The [TP8 expert fusion](SMALL-FUSION.md) and two-replica MI250 layout still need hardware validation.
-- [Amazon Ergo](ERGO-CPU.md) matched eager Transformers across all 256 experts in the [layer 1 CPU test](ERGO-FULL.md) with synthetic inputs. The [offline kernel study](ERGO-KERNELS.md) traced most of the numerical drift to the shared branch. The earlier [Tiny Ergo discrepancy on MI210](TINY-ERGO.md) remains unresolved, and serving is disabled. See also the [Triton reference](ERGO-EXACT.md) and [DSpark attention checks](ERGO-DSPARK.md#numerical-investigation).
-- [Mistral Large 4](MISTRAL-LARGE-4.md) uses AMD Quark MXFP4 for desktop expert tests. The packed decoder, fused activation and one-token routing experiments are opt-in. Device tests and serving remain deferred.
 
 ## Runtime and patch policy
 
