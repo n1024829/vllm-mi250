@@ -116,7 +116,7 @@ def admission(base, build, lock, *, require_v2=False):
     return dict(status=digest({job: state[job] for job in PREREQUISITES}), reasoning=reasoning, **reports)
 
 
-def parse(response, start, *, report_cache=False):
+def parse(response, start, *, report_cache=False, record_events=False):
     prompt = finish = usage = None
     events, ids = [], []
     for line in response:
@@ -143,6 +143,8 @@ def parse(response, start, *, report_cache=False):
         raise ValueError("Missing stream terminator")
     require(usage and prompt and events, "Missing usage or prompt")
     extra = {}
+    if record_events:
+        extra["timeline"] = events
     if report_cache:
         hits = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
         require(type(hits) is int and 0 <= hits < len(prompt), "Missing prefix-cache accounting")

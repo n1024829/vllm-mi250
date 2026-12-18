@@ -10,7 +10,7 @@ from scripts.dspark_pair import kind_of, require
 
 def failures(directory, phase, window):
     """Join by phase order. Startup calls can offset the two independent sequences."""
-    require(re.fullmatch(r"measured-[0-9]{1,2}", phase) and window in (4096, 262912),
+    require(re.fullmatch(r"measured-[0-9]{1,2}", phase) and window in (4096, 4112, 262912, 262928),
             "Unexpected phase or window")
     marker = read(directory/obs.MARKER)
     require(marker["version"] == 3, "Expected native receipts")
@@ -55,7 +55,8 @@ def failures(directory, phase, window):
                       pending_steps=req.get("pending_steps"), scheduled=req["width"],
                       incoming=req["incoming"], requested=call["requested_steps"],
                       raw=call["width"], padded=call["padded"], draft_replays=worker["replays"],
-                      graph_requests=worker["graph_reqs"], target_replays=None,
+                      graph_requests=worker["graph_reqs"],
+                      target_replays=worker.get("target", {}).get("replays") if window == 262928 else None,
                       sampled=result.get("sampled"), output_after=result.get("output_tokens"))
         require(all(v is None or (type(v) is int and 0 <= v <= 2**31-1) for v in fields.values()),
                 "Invalid trace scalar")

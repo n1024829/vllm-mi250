@@ -104,3 +104,52 @@ def test_complete_after_semantic_miss(monkeypatch, tmp_path):
         assert not probe.evaluate(driver.inputs,arms)["arms"]["int8"]["passes_checks"]
     with pytest.raises(TimeoutError):
         probe.diagnose(driver,tmp_path/"late",5699,clock=lambda:0)
+
+
+def test_headroom_changes_only_window(tmp_path, monkeypatch):
+    site = tmp_path/"parent"/"site"
+    (site/"cdna2").mkdir(parents=True)
+    name = "cdna2/mini_kv_dspark.py"
+    original = "def reject(length, LONG): return length not in (4096, LONG)\n"
+    (site/name).write_text(original)
+    settings = dict(site=str(site), site_sha256="parent", length=4096, target="bf16",
+                    sampler="greedy", argv=serve.mini_dspark_command("greedy", 4096))
+    before = deepcopy(settings)
+    monkeypatch.setattr(probe, "verified_site", lambda p: p.parent.name)
+    monkeypatch.setattr(probe, "wheel_payload", lambda base, changes: changes)
+    def write(base, dest, files, *, diagnostic_only):
+        assert diagnostic_only and base == site.parent and list(files) == [name]
+        (dest/"site"/"cdna2").mkdir(parents=True)
+        (dest/"site"/name).write_bytes(files[name])
+    monkeypatch.setattr(probe, "write_wheel", write)
+    derived = tmp_path/"derived"
+    result = probe.headroom_settings(settings, derived)
+    assert settings == before and (site/name).read_text() == original
+    assert result["length"] == 4112 and result["site_sha256"] == "derived"
+    assert [(a, b) for a, b in zip(settings["argv"], result["argv"], strict=True) if a != b] == [("4096", "4112")]
+    namespace = {}
+    exec((derived/"site"/name).read_text(), namespace)
+    for size in (4096, 4112, 262912):
+        assert namespace["reject"](size, 262912) is (size != 4112)
+    for change in (dict(length=262912), dict(target="int8"), dict(sampler="probabilistic"),
+                   dict(site_sha256="other"), dict(argv=["--max-model-len", "2048"])):
+        with pytest.raises(ValueError):
+            probe.headroom_settings(dict(settings, **change), tmp_path/"bad")
+    assert not (tmp_path/"bad").exists()
+
+
+def test_headroom_keeps_both_original_requests(tmp_path, monkeypatch):
+    from scripts import mini_dspark_bench as bench
+    driver = object.__new__(Synthetic)
+    driver.inputs = dict(history=list(range(4096)))
+    parent = dict(sampler="greedy", target="bf16", length=4096, site_sha256="original")
+    driver.plans = {"short": {"bf16/greedy": parent}}
+    monkeypatch.setattr(probe, "headroom_settings", lambda cfg, dest: dict(cfg, length=4112, site_sha256="test"))
+    monkeypatch.setattr(bench, "batch", driver.batch)
+    out = tmp_path/"trial"
+    result = probe.boundary(driver, out, 60000, clock=lambda: 0, headroom=True)
+    assert result["complete"] and result["diagnostic_only"] and not result["timing_eligible"]
+    assert [case["size"] for case in result["cases"]] == [3824, 3840]
+    assert read(out/"server"/"mini-dspark.json")["length"] == result["window"] == 4112
+    assert parent["length"] == 4096 and driver.plans["short"]["bf16/greedy"] == parent
+    assert not driver.active

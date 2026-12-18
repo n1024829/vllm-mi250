@@ -161,12 +161,13 @@ def mark(out, start, phase):
     save(out / "draft-phase.json", marker(start, phase))
 
 
-def kind_of(call, mode):
+def kind_of(call, mode, *, depth=7):
     """Only the separate diagnostic records K. Never infer K from a missing callback."""
     require(call.get("observe_requested_steps") is True and type(call.get("requested_steps")) is int,
             "Missing scheduled proposal count")
-    if call["requested_steps"] == 7:
-        return draft_evidence.classify(call, mode, 8)
+    require(depth in (4, 7), "Unknown draft depth")
+    if call["requested_steps"] == depth:
+        return draft_evidence.classify(call, mode, depth+1)
     require(call["requested_steps"] == 0 and call["execution"] is None, "Unexpected draft path")
     n = call["num_reqs"]
     require(n > 0 and len(call["scheduled"]) == len(call["is_prefilling"]) == n
@@ -174,7 +175,7 @@ def kind_of(call, mode):
             and any(call["is_prefilling"]) == call["has_prefill"], "Invalid context-only geometry")
     if all(call["is_prefilling"]) and call["draft_tokens"] == 0 and not call["decode_graph_eligible"]:
         return "context"
-    require(not call["has_prefill"] and call["scheduled"] == [8]*n and call["draft_tokens"] == 7*n
+    require(not call["has_prefill"] and call["scheduled"] == [depth+1]*n and call["draft_tokens"] == depth*n
             and call["decode_graph_eligible"], "Unresolved mixed context-only call")
     return "terminal"
 

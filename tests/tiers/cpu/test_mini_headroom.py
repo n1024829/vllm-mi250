@@ -1,0 +1,137 @@
+from types import SimpleNamespace as NS
+
+import pytest
+
+from cdna2.io import digest, read
+from scripts.mini_study import LIMITS, RESERVE
+
+
+def test_committed_digest_ignores_chunks_and_checks_tail(tmp_path):
+    from scripts.mini_headroom import save_outputs
+    from scripts.dspark_device import parse
+    from cdna2.io import canonical
+    ids = list(range(256))
+    def capture(tokens, split, phase):
+        def event(**kw):
+            return b"data: "+canonical(kw).encode()
+        stream = [event(choices=[dict(index=0, prompt_token_ids=[130], token_ids=tokens[:split])]),
+                  event(choices=[dict(index=0, token_ids=tokens[split:], finish_reason="length")]),
+                  event(usage=dict(prompt_tokens=1, completion_tokens=256)), b"data: [DONE]"]
+        save_outputs(tmp_path, phase, [parse(stream, 0)], 121700)
+        return read(tmp_path/(phase+"-outputs.json"))["requests"][0]
+    base = capture(ids, 249, "measured-1")
+    assert base == capture(ids, 253, "measured-2")
+    assert base == dict(prompt=digest([130]), output=digest(ids), tokens=256, finish="length")
+    for i in range(249, 256):
+        changed = ids.copy()
+        changed[i] += 1
+        assert capture(changed, 249, f"measured-{i}") != base
+
+
+def test_replay_binds_actual_batch_and_success():
+    from scripts.mini_headroom import observe_target
+    class Runner:
+        def prepare_inputs(self, sched, state, batch_desc, loras):
+            return NS(req_ids=["a"], num_scheduled_tokens=[8])
+    manager = NS(run_fullgraph=lambda desc: 42)
+    runner = Runner()
+    runner.cudagraph_manager = manager
+    desc = NS(num_tokens=8, cg_mode=NS(name="FULL"))
+    take = observe_target(Runner)
+    batch = runner.prepare_inputs(None, None, desc, 0)
+    assert manager.run_fullgraph(desc) == 42
+    assert take(batch) == dict(mode="FULL", padded=8, replays=1)
+    with pytest.raises(ValueError):
+        take(batch)
+    batch = runner.prepare_inputs(None, None, desc, 0)
+    assert take(batch)["replays"] == 0
+    batch = runner.prepare_inputs(None, None, desc, 0)
+    with pytest.raises(ValueError):
+        take(NS())
+
+
+@pytest.mark.parametrize("bad", [{},dict(mode="NONE"),dict(padded=16),dict(replays=0),dict(replays=2)])
+def test_missing_or_wrong_target_fails(bad):
+    from scripts.mini_headroom import check_target
+    row = dict(mode="FULL", padded=8, replays=1)
+    call = dict(width=8, padded=8, has_prefill=False)
+    check_target(call, dict(target=row))
+    with pytest.raises(ValueError):
+        check_target(call, dict(target={**row, **bad}) if bad else {})
+
+
+def test_long_refuses_short_window(tmp_path):
+    from scripts.mini_headroom import run
+    with pytest.raises(TimeoutError):
+        run(None, tmp_path/"late", LIMITS["long"]+RESERVE-1, clock=lambda:0)
+    assert not (tmp_path/"late").exists()
+
+
+def test_headroom_geometry():
+    from scripts.mini_headroom import capacity_check
+    assert capacity_check(263424, 2) == 8232
+    for capacity, depth in [(262912,2), (262928,2), (262944,2), (263424,3)]:
+        with pytest.raises(ValueError):
+            capacity_check(capacity, depth)
+
+
+def test_original_and_extended_windows():
+    from scripts.mini_headroom import check_schedule
+    for length in (4096,262912):
+        slot = dict(prompt_tokens=length-256, computed=length-3, output_tokens=246,
+                    placeholders=8, pending_steps=1, width=8, incoming=7, max_tokens=256)
+        with pytest.raises(ValueError):
+            check_schedule(slot, length)
+        check_schedule(slot, length+16)
+        for bad in (dict(width=2), dict(pending_steps=2), dict(placeholders=9), dict(computed=length)):
+            with pytest.raises(ValueError):
+                check_schedule(dict(slot, **bad), length+16)
+
+
+def test_target_ignores_failed_replay():
+    from scripts.mini_headroom import observe_target
+    class Runner:
+        def prepare_inputs(self, *args):
+            return object()
+    def fail(descriptor):
+        raise RuntimeError("Injected graph failure")
+    manager = NS(run_fullgraph=fail)
+    runner = Runner()
+    runner.cudagraph_manager = manager
+    take = observe_target(Runner)
+    desc = NS(num_tokens=8, cg_mode=NS(name="FULL"))
+    batch = runner.prepare_inputs(None, None, desc, 0)
+    with pytest.raises(RuntimeError):
+        manager.run_fullgraph(desc)
+    assert take(batch)["replays"] == 0
+
+
+def test_archive_refuses_link_and_changed_bytes(tmp_path):
+    from zipfile import ZipFile, ZipInfo
+    from cdna2.io import sha
+    from scripts.mini_study_package import extract_archive
+    package = tmp_path/"mini-study.zip"
+    with ZipFile(package, "x") as z:
+        member = ZipInfo("link.py")
+        member.external_attr = 0o120777 << 16
+        z.writestr(member, "target")
+    checksum = sha(package)
+    (tmp_path/"mini-study.zip.sha256").write_text(checksum+"  mini-study.zip")
+    (tmp_path/"manifest.sha256").write_text("0"*64)
+    with pytest.raises(ValueError, match="Unsafe ZIP"):
+        extract_archive(tmp_path, tmp_path/"link", checksum)
+    with package.open("ab") as stream:
+        stream.write(b"changed")
+    with pytest.raises(ValueError, match="Wrong archive"):
+        extract_archive(tmp_path, tmp_path/"changed", checksum)
+
+
+def test_check_step_rejects_mixed_and_saves_only_scalars(tmp_path):
+    from scripts.mini_headroom import check_step
+    slot = dict(owner_sha256="private")
+    call = dict(has_prefill=True, is_prefilling=[False,True], padded=40, width=40)
+    worker = dict(target=dict(mode="NONE", replays=0, padded=40), slots=[slot,slot])
+    with pytest.raises(ValueError, match="Mixed prefill"):
+        check_step(tmp_path,"measured-1",dict(seq=3, slots=[slot]),call,worker)
+    assert read(tmp_path/"first-failure.json") == dict(phase="measured-1",sequence=3,
+                                                       width=40,padded=40,replays=0)
