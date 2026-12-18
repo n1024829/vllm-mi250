@@ -1,6 +1,6 @@
 # Mini wave64 router comparison on one MI210
 
-This is a standalone 4K experiment. There is no queue entry, deployment, provider operation or long-context phase. Use a separately authorised session with the usual identity, billing, telemetry, deadline and independent shutdown checks. Keep the 256K diagnostic release and its schedule separate.
+The [next MI210 queue](prompts/mi210-next.md) schedules this standalone 4K experiment after the 256K tests on the same boot. The queue lives outside both sealed ZIPs. Verify the wave64 manifest separately and use fresh containers, caches and a separate results root. Keep the original hard deadline and shutdown reserve. The package itself never provisions hardware or launches the 256K tests.
 
 ## What changes
 

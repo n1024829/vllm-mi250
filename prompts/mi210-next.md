@@ -1,4 +1,59 @@
-# Mini GPU follow-up with Small, Ergo and Nano checks · 18 December 2026
+# Next MI210 session · Mini 256K followed by wave64
+
+**Use two separate packages in this order on the same authorised boot.** Finish the BF16 256K diagnostic first. Close and review that experiment before starting the 4K router comparison. No rental, transfer, execution, extension or promotion is authorised by this plan.
+
+| Order | Package | Jobs | Time ceilings |
+| --- | --- | --- | --- |
+| 1 | [cache1](../runs/mini-256k-prep-1218/cache1/release/mini-study.zip) | boundary → headroom → long-headroom | 30 + 30 + 165 min |
+| 2 | [wave64](../runs/wave64/release/mini-wave64.zip) | micro, including parity and graph replay | 15 min |
+| 3 | wave64 | bf16-0 → argmax-0 → packed-0 → compare | 45 min per launch |
+| 4 | wave64 | packed-1 → argmax-1 → bf16-1 → compare | 45 min per launch |
+
+### Before booking
+
+Read the [latest diagnostic and shutdown record](../runs/wiline-mi210-20261218T122100Z-long/REPORT.md) and [ledger](../runs/wiline-mi210-20261218T122100Z-long/ledger.md). Reconcile pending billing. Require fresh authority, one supervisor lock, an independent verified shutdown mechanism and an absolute UTC end. The old timer exception expired. Keep the last 75 minutes for collection and shutdown. Pass the same hard end to both packages and enforce the earlier work cutoff externally.
+
+Run `python -B -m scripts.mi210.mini_next` locally. This [offline check](../scripts/mi210/mini_next.py) verifies both ZIPs, every manifest member, plan identities, compatible model and runtime locks, and the private inputs. Use the [ordered queue](../runs/mi210-next/queue.json) and compare its pins with the fresh output. It never starts jobs. Check both deliveries independently before executing any archive code. Reject unrecognised files, links and unsafe extraction paths. Keep the ZIPs, extractions, writable caches and results in separate directories. Use a fresh network-disabled container for each job. Verify the retained image, vLLM 0.35.0+rocm101, Torch 2.13.0+rocm10.1.0, target, draft, hardware identity and idle state.
+
+The combined ceilings total 585 minutes including the reserve, before setup and reviews. Allowing 30 minutes for those gives a conservative 10 h 15 min planning figure. Actual jobs may finish much earlier. Recheck time before each job. After 256K, the microbenchmark alone needs 90 minutes remaining including the reserve. Allow 225 minutes for micro plus one complete trio, or 360 for micro plus both trios, before overhead. Prioritise 256K, then micro, then a complete first comparison. Record omissions and keep the original end.
+
+### 1. BF16 cache diagnostic
+
+Use **cache1** from the table. The previous headroom handoff's `final` and `mixed2` archives have older probes. Take the manifest and canonical plan hashes from the cache1 entry. Keep seven greedy DSpark proposals, sampled target, packed NVFP4 projections and BF16 KV. Mount this extraction read-only at /study, verified Mini at /model, the draft at /mtp and the [private inputs](../runs/cpu18/inputs.private.json) at /inputs/inputs.private.json. Use a fresh /results, per-job writable cache paths, /study as cwd and PYTHONPATH, PYTHONDONTWRITEBYTECODE=1 and ROCR_VISIBLE_DEVICES=0. Set MODE from the queue and supply the cache1 MANIFEST, PLAN and absolute END_EPOCH.
+
+~~~python
+import os
+from pathlib import Path
+from cdna2.io import digest
+from scripts.mini_headroom import settings_for
+from scripts.mini_study_device import supervised
+from scripts.mini_study_package import verified_plan
+
+mode, manifest = os.environ["MODE"], os.environ["MANIFEST"]
+plan = verified_plan(manifest)
+if mode not in ("boundary", "headroom", "long-headroom") or plan["mixed"] or digest(plan) != os.environ["PLAN"]:
+    raise ValueError("Wrong cache diagnostic")
+if mode == "long-headroom":
+    cfg = settings_for(plan["servers"]["long"]["bf16/greedy"], Path("/results/rebuild"))
+    if cfg["site_sha256"] != "3d0fce7b6780c25d738d9e578076ce1b2277ec31a04552dfd8352608de038215":
+        raise ValueError("Wrong cache probe")
+supervised(Path("/inputs/inputs.private.json"), Path("/results")/mode,
+           end=int(os.environ["END_EPOCH"]), manifest=manifest, diagnostic=mode)
+~~~
+
+Review the expected 3,840 + 256 exact-fit clipping separately. Require the 3,824 control and both 4,112-window cases to pass and compare both complete output digests with `compare_short`. Check recovery, the shrinking replay, 16K reuse and one cold 256K fill at 262,928. Require retrieval hits of 0, 262144, 262144 and 262624. Preserve the validated 512-token suffix before checking the 32-token branches at one and four readers for both seeds. Require 262,144 hits for each warm request. Keep diagnostic.json, warm-512.private.json, the server's cache-lookups.jsonl, failure records and completed evidence private. Inspect the lookup bound, history key comparison and independent group lengths if the previous 245,760-hit miss recurs. A miss remains a failed branch.
+
+### 2. Independent wave64 comparison
+
+Close the 256K experiment, verify collection and review the outcome. Never chain directly from an error. An isolated cache miss can be recorded as a failed 256K result and reviewed separately from the 4K benchmark. Stop for unresolved execution errors, unsafe hardware, incomplete cleanup, lost supervision or insufficient time. Confirm all previous servers and containers exited and the GPU is healthy and idle. Keep the diagnostic out of router comparisons and component qualification.
+
+Switch /study to the independently checked wave64 extraction and /results to a **fresh wave64 results root** shared across its own steps. Switch MANIFEST to the wave64 digest and set END to the same END_EPOCH. Follow the [wave64 commands](../MINI-WAVE64.md#stage-1--component-timing) for each job in the table. Only proceed to serving after the micro receipt passes. Use fresh 4K greedy runs at one, two and four clients. Each arm uses its own site and output directory. Report each trio in bf16, argmax, packed order. Require matching outputs, graph evidence and selector dispatch. Keep raw streams private.
+
+Collect and verify both result sets separately. Shut down normally, verify provider Stopped, preserve disk and address and reconcile usage. Keep all serving defaults unchanged. The later Small, Ergo and Nano work still needs a separately qualified Mini study.
+
+## Historical Mini study and component gates · 18 December 2026
+
+The following earlier plan is retained for reference. It does not schedule extra jobs for the two-package session above.
 
 **The previous session is closed.** Read the [measured results](../MI210-RESULTS-1216.md), [CPU handoff](../MINI-STUDY.md), [study plan](../TASKS.md#mini-work-before-another-gpu-booking) and latest private ledger before proposing another run. Leave Mini GPU work paused for several weeks. No start, extension or fallback exception carries forward.
 
