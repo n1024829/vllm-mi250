@@ -151,6 +151,11 @@ def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=F
             "Expected a fresh measurement phase")
     dspark_pair.mark(directory, start, phase)
     result = batch(items, seed, hits=hits, probe=probe, **({"boundary": True} if boundary else {}))
+    if settings.get("chunk_probe") and candidate and hits == 262144:
+        save(directory/(phase+"-clock.json"), [
+            dict(prompt=digest(r["prompt_token_ids"]), start=r["start"], first=r["first"],
+                 last=r["last"], end=r["end"], hits=r["cached_tokens"], tokens=r["completion_tokens"])
+            for r in result])
     if boundary or candidate:
         save_outputs(directory, phase, result, seed)
     dspark_observe.wait_for_returns(directory, phase, native_size=len(items))

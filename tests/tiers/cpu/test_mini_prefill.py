@@ -42,7 +42,7 @@ def test_control(parity, tools, tmp_path):
             tools.stage.verify(copied)
 
 
-def dispatch(sources, tokens, nv, case, pass_index):
+def dispatch(sources, tokens, nv, case, pass_index, *, receipt=None):
     from test_mini_fusion import Tensor, layout
     layer = NS(gate=NS(topk=8, weight=Tensor((128, 2304)), bias=None, route_scale=8),
                routing_captures=[NS(capture_fn=None)]*3, experts=layout(nv), expert_map=None,
@@ -73,6 +73,7 @@ def dispatch(sources, tokens, nv, case, pass_index):
     class Launch:
         def __init__(self, name):
             self.name = name
+            self.fn = NS(__name__=name)
 
         def __getitem__(self, grid):
             def record(*args, **kwargs):
@@ -80,7 +81,7 @@ def dispatch(sources, tokens, nv, case, pass_index):
                 if self.name == "_pair_plan":
                     assert grid == (1,) and args[3] == min(376, 128 + (tokens*8-128)//16)
                     self.widths = args[2]
-                elif self.name in ("_grouped_mm", "_paired_mm"):
+                elif self.name in ("_grouped_mm", "_paired_mm", "_prefill_next"):
                     if self.name == "_paired_mm":
                         assert args[0] is ns["_pair_plan"].widths
                         args = args[1:]
@@ -104,7 +105,9 @@ def dispatch(sources, tokens, nv, case, pass_index):
             ns[fn.name] = Launch(fn.name)
     ops.body = [n for n in ops.body if isinstance(n, ast.FunctionDef) and not n.decorator_list]
     exec(compile(ops, "<ops>", "exec"), ns)
-    ns["cdna2"] = NS(**ns)
+    ns["_obs"] = NS(chunk_calls=receipt)
+    ns["cdna2"] = NS(**ns, verifier_launches=NS(expert=lambda *a: "control", seen=set()),
+                     dispatch=NS(PLANNED=()))
     tree = ast.parse(sources["moe.py"])
     cls = next(n for n in tree.body if getattr(n, "name", "") == "Cdna2MoE")
     forward = next(n for n in cls.body if getattr(n, "name", "") == "forward")

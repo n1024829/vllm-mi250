@@ -1,5 +1,8 @@
 # Mini throughput and prefill · CPU preparation, 18 December 2026
 
+**Update after the 18 December device study.** Both orders of the integrated prefill comparison and the four-client greedy wave64 controls have run. The [follow-up](MINI-CHUNKS.md) covers the 768 regression and separates cold fill from shared turns. The original load plan below preserves the earlier scope. Grouped versus refill, wide and direct-four versus the current packed control remain unpaired on device.
+
+
 **First measure the packed BF16 control at one, two and four concurrent clients on the same server.** The [earlier packed two-client experiment](runs/wiline-mi210-20261216T195200Z-seven/app-analysis/packed/report.md) had 988 one-request and 659 two-request target graph replays across its two candidate launches. Those counts include the ends of batches. They measure calls, not time. The [18 December four-client result](README.md#mini-with-sampling-at-4k) used a different target sampling policy and stopped before the timed shared 256K turns.
 
 This is a separate experiment for a future authorised MI210 session. Keep the [retained trace, boundary and accuracy diagnostics](runs/cpu18/HANDOFF.md) first. This package does not repair the 256K failure or qualify any dependent jobs. No serving defaults change.

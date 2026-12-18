@@ -116,7 +116,7 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 
 ## MI210 follow-up
 
-Start with the [CPU work and project audit](prompts/cpu-and-audit.md). Reconcile earlier decisions with the [open tasks](TASKS.md), isolate the 256-token tail and prepare separate profiles for cold 256K fill and four shared readers. The [18 December plan](prompts/mi210-next.md) is closed. Further GPU testing requires fresh authorisation.
+See the [CPU audit follow-up and profiling plan](MINI-CHUNKS.md) and [open tasks](TASKS.md). The current target is **3,000 fresh input tokens/s** with **5,000 as the stretch goal**. The isolated 256/512 experiments, bounded 256K traces and sampler repeat have offline preparation only. The [18 December plan](prompts/mi210-next.md) is closed. Further GPU testing requires fresh authorisation.
 
 Wider verifier tiles, four versus seven draft proposals and the grouped control remain open. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
 
