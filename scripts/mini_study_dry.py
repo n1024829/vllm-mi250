@@ -169,7 +169,9 @@ class Synthetic(Protocol):
         marker = read(self.directory/"draft-phase.json")
         start = marker["start_id"]
         streams = {name: [] for name in (obs.SCHEDULE, obs.WORKER, "draft-calls.jsonl")}
-        pending = [len(r["prompt_token_ids"])-actual[digest(r["prompt_token_ids"])] for r in result]
+        # The same immutable 256K prompt can occupy dozens of verification steps.
+        keys = [digest(r["prompt_token_ids"]) for r in result]
+        pending = [len(r["prompt_token_ids"])-actual[k] for r, k in zip(result, keys, strict=True)]
         offsets = [0]*len(result)
         live = list(range(len(result)))
         for kind in ("prefill", "decode"):
@@ -183,8 +185,8 @@ class Synthetic(Protocol):
             slots, returned = [], []
             for i, width in zip(live, widths, strict=True):
                 r = result[i]
-                key = digest(r["prompt_token_ids"])
-                owner = digest([marker, i])
+                key = keys[i]
+                owner = digest([marker, i, key])
                 before = offsets[i]
                 admitted = pending[i] == len(r["prompt_token_ids"])-actual[key]
                 slot = dict(slot=i, owner_sha256=owner, width=width, incoming=0 if prefill else 7,

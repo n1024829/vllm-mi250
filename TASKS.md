@@ -6,7 +6,11 @@ Use the [project decision audit prompt](prompts/project-decision-audit.md) befor
 
 ## Current decision · 18 December 2026, after the CPU audit
 
-**Aim for 3,000 fresh input tokens/s at 1K–4K, with 5,000 as the stretch goal.** Keep serving defaults, the packed BF16 experimental baseline and the mixed-KV hold. Use the [new experiments and admission criteria](MINI-CHUNKS.md) for planning. Older queues below are historical. No boot is authorised.
+**Prioritise concurrent decode for four readers sharing 256K, with one reader as the control.** Run the [matched reader study](MINI-READERS.md) before [fresh prefill](MINI-CHUNKS.md), which retains its 3,000 input tokens/s target at 1K–4K and 5,000 stretch. Keep serving defaults, the packed BF16 experimental baseline and the mixed-KV hold. Older queues below are historical. No boot is authorised.
+
+- [x] **R1 · CPU.** Verify C1 and C4 baselines. Prepare matched changed turns, grouped and immediate refill, isolated attention and wide expert builds, bounded profiles and a private package. The earlier 256K diagnostic measured 40.61 → 16.47 decode tokens/s per reader on different suffixes. No two-user benchmark is queued.
+- [ ] **R2 · First device start.** Profile the control after timing. Require 58 long lookups, both graph replays, correct retrieval and complete streams. Compare the same eight suffixes at C1 and C4. Measure queueing, first token, decode, grouped throughput, refill and HBM. Keep cold chunk profiling in L separate.
+- [ ] **R3 · One candidate at a time.** Choose eight-row queries or adjacent reader launches for costly full attention, skipped clears for fill cost, or D15 wide for packed expert cost. Stop on mismatched dispatch, parity or performance. Reverse a promising pair before clean confirmation. See the [screen and time reserve](MINI-READERS.md#smallest-useful-paid-experiment).
 
 - [x] Audit the local history, verify the latest closeout, reconcile both launch orders and all 15 long lookups. The [decision register](runs/decision-audit-20261218T183609Z/decisions.md) and [coverage](runs/decision-audit-20261218T183609Z/coverage.md) are private. [Repeat the compact analysis](scripts/mi210/review_compact.py) offline.
 - [x] Prepare **S and T** for F1–F5. Four isolated width choices, three matched prompt families, original 3,840 gate, separate target profiles and per-chunk receipts. **F6** three- and four-tile CPU and compiler trials are complete. Keep them out of S until real route histograms warrant device testing.
