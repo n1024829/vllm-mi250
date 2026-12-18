@@ -1,5 +1,7 @@
 # Mini fused INT8 KV cache on CDNA 2
 
+**Decision · 18 December 2026.** Keep BF16 for target and draft caches and leave the allocator unchanged. Defer further quantisation tests until the other development is complete. Revisit the [shared allocator prototype](MINI-V8-SHARED-CPU.md) when KV cache testing resumes.
+
 **Mixed KV now works in an isolated packed DSpark build on CPU.** The [combined checks](#packed-dspark-and-sampled-decoding) cover greedy and probabilistic proposals, BF16 draft KV, rejection recovery and simulated prefix reuse. [MI210 validation](TASKS.md#fused-int8-kv-cache) is still required for live allocation, graph replay, model quality and speed. The normal [cache adapter](cdna2/cache.py), sealed DSpark queue and serving defaults remain unchanged.
 
 ## How it works
@@ -186,7 +188,7 @@ The [sampled controller](MINI-STUDY.md) calls `cohorts` and `measure` to bind na
 
 ## Next MI210 run
 
-**Keep the ordinary 4K safety check first.** The packed DSpark candidate is ready for device validation. If the combined site fails admission, proceed with BF16 under the [performance study](TASKS.md#mini-work-before-another-gpu-booking). Preview the ordinary pair offline.
+**The next run is BF16-only.** The mixed-cache procedure below is retained for a future study. When quantisation testing resumes, start with the ordinary 4K safety check. Preview the ordinary pair offline.
 
 ```bash
 python -B -m scripts.mini_kv_plan runs/mini-kv-1215/fused 4k-graph
