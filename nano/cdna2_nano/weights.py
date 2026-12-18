@@ -1,0 +1,159 @@
+"""Streaming, strict Nano text loader. Only routed intermediate channels are split."""
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+from cdna2 import mistral5_cpu as cpu, mistral5_fast as fast
+from .layout import VISION, schema, shard
+
+DTYPES = {"U8": torch.uint8, "BF16": cpu.BF, "F32": torch.float32}
+
+
+@dataclass
+class MX:
+    raw: torch.Tensor
+    codes: torch.Tensor
+    variant: str
+
+
+def unpack_key(name):
+    if ".experts." not in name:
+        return name, None
+    prefix, suffix = name.split(".experts.")
+    expert, param = suffix.split(".", 1)
+    return prefix+".experts."+param, int(expert)
+
+
+def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False):
+    """Pair scaled projections in either order. A failed load publishes no bank."""
+    expected = dict(specs)
+    pending, result, seen = {}, {}, set()
+    device = torch.device(device)
+    shard((4096,), 0, rank, tp)
+    for name, tensor in weights:
+        if name.startswith(VISION) or name.startswith("mtp_") != draft:
+            continue
+        if name not in expected or name in seen:
+            raise ValueError(f"Unexpected or duplicate Nano tensor {name}")
+        kind, shape, axis = expected[name]
+        if tensor.dtype != DTYPES[kind] or tuple(tensor.shape) != shape:
+            raise ValueError(f"Wrong shape or dtype for {name}")
+        seen.add(name)
+        key, expert = unpack_key(name)
+        if expert is not None:
+            if not 0 <= expert < count or axis not in (0, 1):
+                raise ValueError("Bad routed expert")
+            start, length = shard(shape, axis, rank, tp)
+            piece = tensor.narrow(axis, start, length)
+            if key.endswith(".weight_scale") and (piece == 255).any():
+                raise ValueError("Reserved E8M0 code")
+            if key not in result:
+                result[key] = torch.empty((count, *piece.shape), dtype=torch.uint8, device=device)
+            result[key][expert].copy_(piece)
+            continue
+        base = key.rsplit(".", 1)[0]
+        if base+".qscale_weight" in expected:
+            if base not in pending:
+                pending[base] = tensor.cpu()
+                continue
+            first = pending.pop(base)
+            w, s = (tensor.cpu(), first) if key.endswith(".weight") else (first, tensor.cpu())
+            with torch.device("cpu"):
+                packed = fast.MXLinear.pack(w, s)
+            result[base+".weight"] = (packed if device.type == "cpu" else
+                                      MX(packed.raw.to(device), packed.codes.to(device), packed.variant))
+        else:
+            result[key] = tensor.to(device).contiguous()
+    if pending or len(seen) != len(expected):
+        raise ValueError(f"Missing Nano weights including {next(iter(expected.keys()-seen), 'scale')}")
+    return result
+
+
+class Bank(nn.Module):
+    """Keep the device tensors visible to nn.Module without trainable parameters."""
+    def __init__(self, device, rank, tp, draft):
+        super().__init__()
+        self.device, self.rank, self.tp, self.draft = device, rank, tp, draft
+        self.values = {}
+        self.register_buffer("clamp", fast.activation_table(routed=True, device="cpu").to(device))
+        self.register_buffer("shared", fast.activation_table(routed=False, device="cpu").to(device))
+
+    def load(self, weights):
+        if self.values:
+            raise RuntimeError("Recreate the experimental model before reloading weights")
+        data = stream(weights, schema(self.draft), self.device, self.rank, self.tp, draft=self.draft)
+        for i, item in enumerate(data.values()):
+            if isinstance(item, (fast.MXLinear, MX)):
+                self.register_buffer(f"w{i}", item.raw)
+                self.register_buffer(f"s{i}", item.codes)
+            else:
+                self.register_buffer(f"w{i}", item)
+        self.values = data
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+    def linear(self, x, name, activate=False):
+        w = self[name+".weight"]
+        if not x.is_cuda:
+            if activate:
+                x = cpu.activate(x, 16., routed=False)
+            return cpu.linear(x, self.values, name)
+        from cdna2.mistral5_launch import linear
+        if isinstance(w, MX):
+            raw, codes, mode = w.raw, w.codes, w.variant
+        else:
+            raw, codes, mode = w, self.clamp.view(torch.uint8), "bf16"
+        out = x.new_empty((len(x), len(raw)))
+        linear(x.contiguous(), raw, codes, out, mode, scratch=torch.empty_like(x.contiguous()),
+               activation=self.shared if activate else None)
+        return out
+
+    def partial(self, x, ids, gains, prefix):
+        def pair(key):
+            return (self[prefix+"experts."+key+".weight"], self[prefix+"experts."+key+".weight_scale"])
+        up, down = pair("w1"), pair("w2")
+        if not x.is_cuda:
+            rows = []
+            for a, route in zip(cpu.mx_input(x), ids.tolist()):
+                parts = []
+                for e in route:
+                    h = fast._expert_dot(a[None], up[0][e], up[1][e])
+                    b = cpu.mx_input(cpu.activate(h, 16., routed=True))
+                    if self.tp == 1:
+                        parts.append(fast._expert_dot(b, down[0][e], down[1][e])[0])
+                    else:
+                        parts.append(torch.cat([
+                            fast._decode_pairs(r, s).float() @ b[0].float()
+                            for r, s in zip(down[0][e].split(256), down[1][e].split(256))]))
+                rows.append(torch.stack(parts))
+            if self.tp == 2:
+                return torch.stack(rows)
+            return (torch.stack(rows).float()*gains[..., None]).sum(1)
+        from cdna2 import mistral5_launch as launch
+        n = len(x)
+        y1 = x.new_zeros((n*10, up[0].size(1)))
+        hidden = torch.empty_like(y1)
+        routing = None
+        if n > 4:
+            from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+            routing = moe_align_block_size(ids, 32 if n >= 256 else 16, 512, pad_sorted_ids=True)
+        a = torch.empty_like(x)
+        if self.tp == 1:
+            y2 = x.new_zeros((n*10, x.size(1)))
+            mixed = torch.empty_like(x)
+            launch.expert_block(x, ids, gains, up, down, self.clamp,
+                                (a, y1, hidden, y2), mixed, routing=routing)
+            return mixed
+        # Reduce each W2 slot before BF16 conversion or applying the gain.
+        from .ops import partial_w2
+        launch.prepare(x, self.clamp, a)
+        launch.project(a, *up, ids, y1, "packed", repeat=10, routing=routing)
+        launch.prepare(y1, self.clamp, hidden, activate=True)
+        y2 = x.new_zeros((n, 10, x.size(1)), dtype=torch.float32)
+        slots, owners, end = routing or (ids, ids, ids)
+        bm = (32 if n >= 256 else 16) if routing else 1
+        partial_w2[(len(owners) if routing else n*10, 768//(32 if routing else 8))](
+            hidden, *down, slots, owners, end, y2, n*10, BM=bm, **launch.OPTIONS)
+        return y2

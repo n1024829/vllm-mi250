@@ -1,5 +1,7 @@
 # Mistral 5 Nano and Flash on CDNA2
 
+**[Experimental Nano plugin and sparse attention](nano/README.md) · 18 December 2026.** The desktop replay matched all six draft steps at TP1 and simulated TP2. A single projected query over a synthetic million-position history matched both cache references. The separate page probe passed a clean CPU extraction. The existing MI210 stage 7 package and serving defaults are unchanged.
+
 **Desktop CPU results, 18 December 2026.** Both preview checkpoints now have complete three-step draft heads and all 262,144 vocabulary rows. All 512 draft experts per model ran on CPU. The draft replays still use synthetic target hidden states. End-to-end target generation, genuine acceptance rates, GPU correctness and throughput remain unverified.
 
 **Next MI210 session.** [Stage 7](TASKS.md#nano-after-small-and-ergo) schedules Nano after Mini, Small and Ergo. The [30-minute procedure](prompts/mi210-nano.md) checks the two MXFP8 decoders, one ten-expert route, recurrent state updates and three full-vocabulary greedy decisions. The [CPU rehearsal](runs/nano-mi210/final/rehearsal/summary.json) reproduced every control exactly. Flash remains CPU-only.
