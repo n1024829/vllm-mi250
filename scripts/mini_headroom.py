@@ -45,6 +45,79 @@ def compare_short(control, candidate):
     return matches
 
 
+def retain_draft_history(coordinator, draft_type):
+    """Publish the known branch point on the diagnostic's local draft managers."""
+    draft = [m for m in coordinator.single_type_managers if type(m) is draft_type]
+    if not draft or any(m.block_size != 32 or m.cache_hit_alignment_tokens != 32
+                        or m.retention_interval != 16384 or not m.enable_caching
+                        or m.manager_config.params.sliding_window != 1024
+                        or m.dcp_world_size != 1 for m in draft):
+        raise ValueError("Unexpected local draft cache geometry")
+
+    def wrap(original):
+        def cache(request, num_tokens, retention_interval=None, *, replay_boundaries):
+            # DSpark normally keeps only the producer's prompt tails. The
+            # shorter sibling needs more earlier context. Use the manager's
+            # own mask and keep all normal null-page and hash checks.
+            if request.num_prompt_tokens == 262144 + 512:
+                replay_boundaries = (*replay_boundaries, 262144)
+            return original(request, num_tokens, retention_interval=retention_interval,
+                            replay_boundaries=replay_boundaries)
+        return cache
+
+    for manager in draft:
+        manager.cache_blocks = wrap(manager.cache_blocks)
+    return len(draft)
+
+
+def observe_cache(scheduler, directory, draft_type):
+    """Inspect the original lookup before allocation can change page residency."""
+    from cdna2.io import append, read
+    lookup = scheduler._get_local_prefix_cache_hit
+    history = 262144
+    reference = None
+    draft_groups = 0
+
+    def observed(self, request, max_cache_hit_length=None):
+        nonlocal reference, draft_groups
+        result = lookup(self, request, max_cache_hit_length)
+        if request.num_prompt_tokens not in (history+32, history+512):
+            return result
+        marker = read(directory/"draft-phase.json")
+        phase = marker["phase"]
+        if not re.fullmatch(r"measured-(?:[3-9]|1[01])", phase):
+            return result
+        coordinator = self.kv_cache_manager.coordinator
+        pool = coordinator.block_pool
+        unit = pool.hash_block_size
+        hashes = request.block_hashes
+        key = hashes[history//unit-1] if len(hashes)*unit >= history else None
+        if phase == "measured-3":
+            if not draft_groups:
+                draft_groups = retain_draft_history(coordinator, draft_type)
+            reference = key
+        _, hit, shared, _ = result
+        bound = request.get_max_cache_hit_length(max_cache_hit_length)
+        record = dict(phase=phase, prompt=request.num_prompt_tokens, hit=hit, shared=shared,
+                      bound=bound, hash_unit=unit, lookahead=pool.num_hash_lookahead_tokens,
+                      same_key=None if reference is None else key == reference)
+        record.update(draft_groups=draft_groups, owner_sha256=digest([marker["start_id"], request.request_id]))
+        # Only probe a failed warm lookup. The pinned coordinator performs
+        # read-only hash lookups here, without touching the LRU queue.
+        expected = {"measured-3": 0, "measured-6": history+480}.get(phase, history)
+        if hit != expected:
+            _, lengths = coordinator.find_longest_cache_hit_per_group(hashes, bound, request.num_tokens)
+            record["groups"] = [
+                dict(window=getattr(config.params, "sliding_window", None), page=size,
+                     hit=lengths[ids[0]], count=len(ids), draft=config.manager_cls is draft_type)
+                for config, size, ids in coordinator.attention_groups
+            ]
+        append(directory/"cache-lookups.jsonl", record)
+        return result
+
+    scheduler._get_local_prefix_cache_hit = observed
+
+
 def observe_target(runner):
     """Injected into the isolated worker. Bind a successful replay to its exact input batch."""
     prepare = runner.prepare_inputs
@@ -164,6 +237,10 @@ def settings_for(settings, dest):
             ("length not in (4096, LONG)", "length != LONG"),
             ("sampler not in SAMPLERS", 'sampler != "greedy"')],
         "dspark_observe.py": [
+            ("        _instrument_scheduler(Scheduler, directory, start)",
+             "        from vllm.v1.core.single_type_kv_cache_manager import DFlashSlidingWindowManager\n"
+             "        observe_cache(Scheduler, directory, DFlashSlidingWindowManager)\n"
+             "        _instrument_scheduler(Scheduler, directory, start)"),
             ("    propose = worker.propose",
              "    from vllm.v1.worker.gpu.model_runner import GPUModelRunner\n"
              "    take_target = observe_target(GPUModelRunner)\n    propose = worker.propose"),
@@ -176,7 +253,8 @@ def settings_for(settings, dest):
             require(source.count(old) == 1, "Unexpected diagnostic source")
             source = source.replace(old, new)
         if name == "dspark_observe.py":
-            source += "\n\n"+inspect.getsource(observe_target)
+            for function in (observe_target, retain_draft_history, observe_cache):
+                source += "\n\n"+inspect.getsource(function)
         compile(source, path, "exec")
         changes[path] = source.encode()
     files = wheel_payload(site.parent, changes)

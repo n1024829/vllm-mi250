@@ -158,6 +158,9 @@ class Protocol:
         offset = self.offset()
         extra = self.measure([dict(input_ids=history+turns[0], max_tokens=256)], 121700, hits=262144)
         extra["full_graph_counts"] = replay_counts(self.graph_log(offset), [extra])
+        if self.settings.get("diagnostic_only"):
+            # Preserve this completed phase if a subsequent branch fails.
+            save(path/"warm-512.private.json", extra)
         return dict(cold_ttft_s=retrieval[0]["ttft"], capacity=self.capacity, warm_512=extra)
 
     def run(self, stage, seeds, path):
