@@ -264,7 +264,7 @@ def settings_for(settings, dest):
                 site_sha256=verified_site(dest/"site"))
 
 
-def run(driver, out, end, clock=time.time):
+def run(driver, out, end, clock=time.time, *, chunk_probe=False):
     """One start, one cold fill. Never produce a Study summary or admit component work."""
     deadline = clock()+LIMITS["long"]
     if not math.isfinite(end) or deadline > end-RESERVE:
@@ -279,6 +279,9 @@ def run(driver, out, end, clock=time.time):
         with driver.limit(deadline):
             try:
                 settings = settings_for(original["long"][BASE], out/"derived")
+                if chunk_probe:
+                    from scripts.mi210.chunk_sites import long_site
+                    settings = long_site(settings, out/"instrumented")
                 driver.plans = {"long": {BASE: settings}}
                 driver.start(BASE, True, out/"server")
                 result = driver.run("long", SEEDS["long"], out)
