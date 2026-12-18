@@ -1,6 +1,6 @@
 # Next MI210 session · Mini 256K draft cache
 
-**Run one BF16 `long-headroom` diagnostic with `drafttail1` after fresh authorisation.** This replaces the earlier cache1 queue. The prepared launcher admits only this job. The wave64 comparison remains the next independent experiment. This plan grants no permission to start hardware, transfer files, extend a session or change serving defaults.
+**Run one BF16 `long-headroom` job with `drafttail1` after fresh authorisation.** Include the [graph memory probes](../GRAPH-MEMORY.md) in the booking scope. They follow a successful cache diagnostic inside the same job and deadline. The wave64 comparison remains the next independent experiment. This plan grants no permission to start hardware, transfer files, extend a session or change serving defaults.
 
 ## Why this test
 
@@ -11,9 +11,9 @@ The [CPU replay](../runs/mini-cache-prep-1218/HANDOFF.md) reproduced all six lon
 ## Before booking
 
 1. Read the [private handoff](../runs/mini-cache-prep-1218/HANDOFF.md) and [last ledger](../runs/wiline-mi210-20261218T122100Z-long/ledger.md). Reconcile pending billing, verify the retained machine is stopped and match all three identifiers. The prior timer exception expired.
-2. Run `python -B -m scripts.mi210.mini_next` locally and compare with the [private queue](../runs/mi210-next/queue.json). It verifies both study archives, member hashes, canonical plans, model and runtime locks, private inputs, launcher hashes and the actual deployment payload. Run the handoff's offline checks too. Use only the [ready launcher](../runs/mini-cache-prep-1218/ready/) and [drafttail1 archive](../runs/mini-256k-prep-1218/drafttail1/release/mini-study.zip). The older cache1 archive shares the plan digest but lacks this fix.
+2. Run `python -B -m scripts.mi210.graph_next` locally and compare with the [graph queue](../runs/mi210-graph/queue.json). This includes the original queue checks and validates the [new launcher](../runs/mi210-graph/candidate/), probe source and sealed payload. Use the [unchanged drafttail1 archive](../runs/mini-256k-prep-1218/drafttail1/release/mini-study.zip). Follow the [graph rehearsal and launcher instructions](../GRAPH-MEMORY.md#launcher) for this version. The original launcher omits the probes.
 3. Require fresh approval, one supervisor lock, an absolute UTC end and verified shutdown protection. This launcher assumes explicit permission for a single boot of at most **330 minutes** with a one-boot guest poweroff fallback. Guest poweroff cannot guarantee a provider billing stop. If the terms differ, revise and rehearse the launcher offline before booking.
-4. Follow the [private operating sequence](../runs/mini-cache-prep-1218/HANDOFF.md#future-boot-only) one step at a time. Allow up to 90 minutes for startup and preflight, 165 minutes for the job and 75 minutes for collection and shutdown. Verify boot identity, clock and timer before transfer. Check the pinned image, model, separate draft, idle hardware and maintenance window. Require a fresh offline container. Stop immediately if protection fails. On uncertain transport, monitor the existing job and never relaunch.
+4. Follow the [private operating sequence](../runs/mini-cache-prep-1218/HANDOFF.md#future-boot-only) one step at a time with the [updated launcher path and reservation argument](../GRAPH-MEMORY.md#launcher). Allow up to 90 minutes for startup and preflight, 165 minutes for the job including probes and 75 minutes for collection and shutdown. Verify boot identity, clock and timer before transfer. Check the pinned image, model, separate draft, idle hardware and maintenance window. Require a fresh offline container. Stop immediately if protection fails. On uncertain transport, monitor the existing job and never relaunch.
 
 ## Acceptance criteria
 
@@ -22,6 +22,8 @@ Keep one MI210, TP1, packed NVFP4 W13/W2, BF16 target and draft KV, seven greedy
 - Require recovery, isolation, known answer, the 32 → 24 → 16 → 8 drain and 16K reuse. Check one cold fill and all four retrievals, including answers, repeated tokens, score tolerances and hits of 0, 262,144, 262,144 and 262,624.
 - Save the 512-token warm suffix at seed 121700 before the 32-token branches. For each of seeds 121705 and 121706, run one reader and four concurrent readers. Require 262,144 hits and 256 committed outputs on every warm and branch request.
 - Match all 15 long lookups to scheduler admissions. Require full target replay on pure decode, draft replay when requested, no clipping or preemption and at most 168 rows per multi-reader step. Give mixed prefill/decode steps no target graph credit. On a miss, preserve the validated warm result and inspect the bound, history-key comparison and individual target and draft group hits. A failed branch stays failed. Diagnostic timings cannot qualify stock throughput.
+
+After the long server closes successfully, the launcher automatically starts the 4K memory checks in fresh processes. It skips starts with less than 630 seconds left and stops the sweep on the first failure. Inspect the compact file's `graph_memory` separately from the long verdict. Report missing cases and any stop reason. Never retry a failed start in this job.
 
 End work by T+255 minutes. Verify collection and idle hardware, keep raw evidence private and request normal provider Stop promptly, by T+300 at latest. The fallback is T+310 and the hard end is T+330. Prioritise shutdown over retrieval. Verify Activity success and fleet Stopped, preserve disk and address and reconcile usage.
 
