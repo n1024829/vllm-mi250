@@ -43,6 +43,8 @@ The [device follow-up](prompts/mini-1218-followup.md) remains the main investiga
 
 ### Mini work before another GPU booking
 
+**Current decision · 18 December 2026.** Keep Mini on BF16 target and draft KV. Defer all further KV quantisation comparisons on CPU and GPU until the other development is complete. Skip the mixed-cache steps in the earlier plan below. The next 256K diagnostic remains BF16-only.
+
 **17 December CPU handoff.** The [sampled study](MINI-STUDY.md) is packaged for a future single-MI210 comparison. Start with [packed NVFP4 W13 and W2](MI210-RESULTS-1216.md#application-results), graph decode, TP1, seven bundled DSpark proposals and BF16 draft KV. Each challenger faces the current winner. Spend the full application run on the finalist. Leave the sealed queue and serving defaults unchanged. No hardware start is authorised.
 
 | Stage | GPU work | What advances |
@@ -203,7 +205,7 @@ The following are **additional device minutes** with matching prerequisites alre
 | A+B vs A, or standalone B vs control | 210–255 min each | A+B requires passing A receipts. Allow another ~105 min for fresh A gates if needed. A five-repeat confirmation with valid same-session gates costs another 125–155 min. |
 | Adaptive width, then optional branching | 30–60 min observation + 60–90 per policy | Requires new instrumentation and device support. First establish that shorter graphs save time. |
 | Full paired prefill | 135–195 min | After the component screen and calibrated scores. Include two ordinary gate suites, profiles and four starts. |
-| [Fused INT8 KV](#fused-int8-kv-cache) | 100–160 min at 4K + 120–200 at 256K | Separate control pair. Include accuracy, store/read profiles, eviction, cold and warm fixed scores, reversed starts and capacity. Split if needed. |
+| [Fused INT8 KV](#fused-int8-kv-cache) · deferred | 100–160 min at 4K + 120–200 at 256K | Historical estimate only. Exclude from the next booking. |
 | [4K speculative cache](prompts/dspark-handoff.md#isolated-cache-probe), attention and traffic | 25–45 min cache + 20–40 attention + 45–90 mixed traffic | Separate diagnostics after serial parity. Keep 4/16 clients eager-only and deferred until capacity and overlap are proved. |
 | [Final qualification](REVIEW-RUNBOOK.md#profile-decision) | 2–4 h per shortlisted pair beyond admission | Repeat independent accuracy, isolation, both launch orders, application checks, Q4 and fixed timings on the actual proposed build. Include manual review separately. |
 
@@ -272,6 +274,8 @@ For every application comparison check warmups, exact greedy IDs and stops, live
 [Earlier findings](REVIEW.md) · [Commands](REVIEW-RUNBOOK.md) · [Acceptance rules](TESTING.md#test-levels) · [Original plan](README.md#phase-a--finish-before-renting)
 
 ### Fused INT8 KV cache
+
+**Deferred until the other development is complete.** Leave the allocator unchanged for now. Revisit [vLLM’s stock shared allocator](MINI-V8-SHARED-CPU.md) and the [fixed split](MINI-V8-CPU.md) when KV cache testing resumes. The checks below are for that future study.
 
 **Conditional entry to the [performance study](#mini-work-before-another-gpu-booking).** The [ordinary wheel](cdna2/mini_kv.py) excludes speculation. The [separate packed DSpark builds](MINI-KV.md#packed-dspark-and-sampled-decoding) are staged for validation. Start with the [ordinary 4K check](MINI-KV.md#next-mi210-run) on both sites with one client, no draft, budget 512 and graph replay. Verify stores and reads, all 15 fixed prefixes (230 scores, 39 answer tokens), answer choices and stops. Review the [CPU flags](MINI-KV.md#short-model-follow-up--17-december-2026) before advancing.
 
