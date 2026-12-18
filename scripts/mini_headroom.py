@@ -118,10 +118,30 @@ def check_step(directory, phase, issue, call, worker):
     try:
         check_target(call, worker)
         states = {s["owner_sha256"]: s for s in issue["slots"]}
+        mixed = call["has_prefill"] and not all(call["is_prefilling"])
+        if mixed:
+            # The four HTTP requests can enter on different scheduler steps.
+            # FULL_DECODE_ONLY has no target graph for 32-row admissions
+            # alongside eight-row decode lanes. Never credit this as FULL.
+            require(len(states) == len(worker["slots"]) and 2 <= len(states) <= 4
+                    and call["decode_graph_eligible"] is False and call["requested_steps"] == 7
+                    and call["width"] == call["padded"] == sum(s["width"] for s in states.values()) <= 168
+                    and worker["target"]["mode"] == "NONE" and worker["execution"] == "decode-graph"
+                    and worker["replays"] == 1 and worker["graph_reqs"] == len(states),
+                    "Mixed prefill without verified admission geometry")
         for slot, prefill in zip(worker["slots"], call["is_prefilling"], strict=True):
+            state = states[slot["owner_sha256"]]
+            if mixed:
+                require(state["admitted"] is prefill
+                        and state["prompt_tokens"] in (32, 16416, 262176),
+                        "Mixed prefill outside the four-reader workload")
+                if prefill:
+                    require(state["computed"] + 32 == state["prompt_tokens"] and state["width"] == 32
+                            and state["incoming"] == state["output_tokens"] ==
+                            state["pending_steps"] == state["placeholders"] == 0,
+                            "Unexpected prefill lane")
             if not prefill:
-                require(not call["has_prefill"], "Mixed prefill and verification need separate review")
-                check_schedule(states[slot["owner_sha256"]], WINDOW)
+                check_schedule(state, WINDOW)
     except (ValueError, KeyError, TypeError):
         save(directory/"first-failure.json", dict(phase=phase, sequence=issue["seq"],
              width=call["width"], padded=call["padded"], replays=worker.get("target", {}).get("replays")))

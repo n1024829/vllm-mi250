@@ -135,3 +135,35 @@ def test_check_step_rejects_mixed_and_saves_only_scalars(tmp_path):
         check_step(tmp_path,"measured-1",dict(seq=3, slots=[slot]),call,worker)
     assert read(tmp_path/"first-failure.json") == dict(phase="measured-1",sequence=3,
                                                        width=40,padded=40,replays=0)
+
+
+def test_staggered_admission_is_not_a_decode_replay(tmp_path):
+    from scripts.mini_headroom import check_step
+    from copy import deepcopy
+    decode = dict(owner_sha256="a", admitted=False, prompt_tokens=32, computed=32, output_tokens=0,
+                  placeholders=1, pending_steps=1, width=8, incoming=7, max_tokens=256)
+    new = [dict(decode, owner_sha256=k, admitted=True, computed=0, pending_steps=0,
+                placeholders=0, width=32, incoming=0) for k in "bcd"]
+    slots = [decode, *new]
+    call = dict(has_prefill=True, is_prefilling=[False,True,True,True], padded=104, width=104,
+                decode_graph_eligible=False, requested_steps=7)
+    worker = dict(target=dict(mode="NONE", replays=0, padded=104), slots=slots,
+                  replays=1, execution="decode-graph", graph_reqs=4)
+    issue = dict(seq=31, slots=slots)
+    check_step(tmp_path, "measured-0", issue, call, worker)
+    for prefix in (16384, 262144):
+        for s in new:
+            s.update(computed=prefix, prompt_tokens=prefix+32)
+        decode.update(computed=prefix+32, prompt_tokens=prefix+32)
+        check_step(tmp_path, "measured-11", issue, call, worker)
+    for edit in (lambda i,c,w: i["slots"][1].update(admitted=False),
+                 lambda i,c,w: i["slots"][1].update(computed=0),
+                 lambda i,c,w: i["slots"][1].update(incoming=1),
+                 lambda i,c,w: i["slots"][0].update(width=2),
+                 lambda i,c,w: c.update(decode_graph_eligible=True),
+                 lambda i,c,w: w.update(replays=0),
+                 lambda i,c,w: w["target"].update(mode="FULL", replays=1)):
+        args = deepcopy((issue,call,worker))
+        edit(*args)
+        with pytest.raises(ValueError):
+            check_step(tmp_path, "measured-11", *args)
