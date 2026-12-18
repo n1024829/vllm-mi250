@@ -86,6 +86,8 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 
 The [follow-up](prompts/mini-1218-followup.md) starts with the [scheduler and worker records](scripts/mini_trace.py), a reduced boundary test and a separate [cache accuracy check](scripts/mini_diagnostic.py). The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks await a verified Mini run through 256K. GPU testing needs separate authorisation.
 
+The separate [load and prefill experiment](MINI-LOAD.md) compares one, two and four users on the same packed build. It measures the effect of replacing finished requests immediately, then tests wider expert tiles, four versus seven draft proposals and prefill up to 8K. CPU replay indicates better slot occupancy with immediate replacement. GPU throughput remains unmeasured for this workload.
+
 <a name="quick-start"></a>
 
 ## Installation
