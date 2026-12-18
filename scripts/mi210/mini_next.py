@@ -8,10 +8,10 @@ from cdna2.models import ROOT
 
 
 RELEASES = {
-    "cache1": (
-        "runs/mini-256k-prep-1218/cache1/release/mini-study.zip",
-        "757d21a9615c77b154faff33f966b049d2564aec161a081b459637ee6a106d96",
-        "7fd85f801a0b4bf4cd57afc36861b90fceafcff7f1021b3c1ff30bc80283a22d",
+    "drafttail1": (
+        "runs/mini-256k-prep-1218/drafttail1/release/mini-study.zip",
+        "4c8197007c9642f4238e7913dd7ca40fc0712b81debf3b518e9fe04f822c220b",
+        "c157470bedbc98f55a0d73560725e069f3097bcffdde180280c3f2be343bc2fe",
         "6c064aef2ce3f2e8b6df2268b4d398a10707e974faba1cefd09d5b53c80b24a3",
     ),
     "wave64": (
@@ -22,6 +22,8 @@ RELEASES = {
     ),
 }
 INPUTS = "runs/cpu18/inputs.private.json"
+PREP = "runs/mini-cache-prep-1218"
+LAUNCHER_SHA256 = "56d87431549b3065a93ab50571dc3e36b5eb969286bc1ed511ce5dbbbbbe6e5d"
 ARMS = ("bf16", "argmax", "packed")
 
 
@@ -47,6 +49,23 @@ def checked(root, package):
     return plan
 
 
+def checked_launcher(root, study_sha256):
+    """Bind the private launcher and its actual upload to the reviewed local files."""
+    index = root/PREP/"launcher-sha256.json"
+    if sha(index) != LAUNCHER_SHA256:
+        raise ValueError("Changed launcher index")
+    ready = index.parent/"ready"
+    files = read(index)
+    for name, expected in files.items():
+        if sha(ready/name) != expected:
+            raise ValueError(f"Changed launcher file {name}")
+    with ZipFile(ready/"payload.zip") as z:
+        if (hashlib.sha256(z.read("mini.zip")).hexdigest() != study_sha256
+                or z.read("inputs.private.json") != (root/INPUTS).read_bytes()):
+            raise ValueError("Wrong Mini deployment")
+    return files["payload.zip"]
+
+
 def sequence(cache, router):
     policy = cache["policy"]
     reserve = policy["shutdown_reserve_s"]
@@ -54,30 +73,34 @@ def sequence(cache, router):
             or set(router["servers"]) != set(ARMS) or policy["input_sha256"] != router["inputs"]
             or any(cache[k] != router[k] for k in ("target", "draft", "runtime"))):
         raise ValueError("Incompatible packages")
-    limits = policy["deadlines_s"]
-    steps = []
+    # The sealed supervisor admits exactly one long run within a 330-minute boot.
+    if policy["deadlines_s"]["long"] != 165*60:
+        raise ValueError("Diagnostic deadline differs from launcher")
 
-    def add(package, job, seconds, **options):
-        steps.append(dict(package=package, job=job, limit_s=seconds,
-                          minimum_remaining_s=seconds+reserve, **options))
+    def step(package, job, seconds, **options):
+        return dict(package=package, job=job, limit_s=seconds,
+                    minimum_remaining_s=seconds+reserve, **options)
 
-    for mode in ("boundary", "headroom", "long-headroom"):
-        add("cache1", mode, limits["long" if mode == "long-headroom" else "screen"])
-    add("wave64", "micro", router["micro_s"], review_before="close-256k")
+    diagnostic = step("drafttail1", "long-headroom", policy["deadlines_s"]["long"])
+    steps = [step("wave64", "micro", router["micro_s"], review_before="close-256k")]
     for order, arms in enumerate((ARMS, ARMS[::-1])):
         for i, arm in enumerate(arms):
-            add("wave64", f"{arm}-{order}", router["launch_s"], arm=arm, order=order,
-                report_after=i == len(arms)-1)
-    return dict(execution_authorized=False, shutdown_reserve_s=reserve, steps=steps,
-                total_limit_s=sum(step["limit_s"] for step in steps)+reserve)
+            steps.append(step("wave64", f"{arm}-{order}", router["launch_s"], arm=arm,
+                              order=order, report_after=i == len(arms)-1))
+    followup = dict(execution_authorized=False, steps=steps, shutdown_reserve_s=reserve,
+                    minimum_session_s=sum(step["limit_s"] for step in steps)+reserve)
+    return dict(execution_authorized=False, shutdown_reserve_s=reserve, steps=[diagnostic],
+                startup_limit_s=90*60, total_limit_s=330*60, followup=followup)
 
 
 def queue(root=ROOT):
-    cache, router = (checked(root, name) for name in ("cache1", "wave64"))
+    cache, router = (checked(root, name) for name in ("drafttail1", "wave64"))
     if digest(read(root/INPUTS)) != router["inputs"]:
         raise ValueError("Wrong private Mini inputs")
     packages = {k: dict(path=p, sha256=a, manifest=m, plan=h) for k, (p, a, m, h) in RELEASES.items()}
-    return dict(sequence(cache, router), packages=packages, instructions="prompts/mi210-next.md")
+    payload = checked_launcher(root, packages["drafttail1"]["sha256"])
+    return dict(sequence(cache, router), packages=packages, payload_sha256=payload,
+                instructions="prompts/mi210-next.md")
 
 
 if __name__ == "__main__":

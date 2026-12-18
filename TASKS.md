@@ -4,13 +4,15 @@ See the [16 December CPU audit and ranked optimisation list](CPU-AUDIT.md) for c
 
 ## Mini priorities after the 18 December MI210 study
 
-The [next MI210 queue](prompts/mi210-next.md) schedules 256K followed by wave64 on the same boot. The [single-folder DSpark experiment](PROBABILISTIC-DSPARK-SERVING.md) can proceed offline in parallel. Preserve the earlier study packages and results. GPU sessions require separate authorisation.
+The [next MI210 queue](prompts/mi210-next.md) puts the 256K fix first. The prepared launcher accepts one long diagnostic. Wave64 follows separately. The [single-folder DSpark experiment](PROBABILISTIC-DSPARK-SERVING.md) can proceed offline in parallel. Preserve the earlier study packages and results. GPU sessions require separate authorisation.
 
 ### P0 · Correctness
 
-- [ ] **First, diagnose the 256K prefix miss.** Use the cache1 package to repeat the boundary checks, warm suffix and shared-history branches. The [last run](runs/wiline-mi210-20261218T122100Z-long/REPORT.md) passed the 512-token suffix with 16 spare positions. Inspect the lookup bound, key comparison and per-group hits on the 32-token branch.
+- [x] **Reproduce the 256K prefix miss on CPU.** The [allocator replay](runs/mini-cache-prep-1218/HANDOFF.md) reproduced 245,760 hits with zero evictions. Retaining the draft tail at the shared boundary restored 262,144 hits for all ten simulated branches.
+- [ ] **Verify the fix on MI210.** Run `drafttail1` once with the 16 spare positions from the [last run](runs/wiline-mi210-20261218T122100Z-long/REPORT.md). Require the 512-token warm suffix and all 32-token branches to pass. Inspect the lookup bound, key comparison and per-group hits on any miss.
 - [ ] **Then benchmark both wave64 routers.** After 256K review and cleanup, switch to the [standalone 4K package](MINI-WAVE64.md). Check component parity and latency, then compare bf16, argmax and packed at one, two and four clients in both launch orders.
-- [ ] **Diagnose mixed INT8/BF16 KV independently.** The first-token failure preceded DSpark. Isolate prefill shape, rounding, routing and cache writes. Run the paired 15-case sweep, including all 39 answer tokens. Preserve the existing accuracy thresholds and exclude failed arms from timing.
+
+**Deferred until other development is complete.** The mixed INT8/BF16 KV failure preceded DSpark. When work resumes, isolate prefill shape, rounding, routing and cache writes. Run the paired 15-case sweep, including all 39 answer tokens. Preserve the existing accuracy thresholds and exclude failed arms from timing.
 
 ### P1 · Experimental serving and qualification
 
