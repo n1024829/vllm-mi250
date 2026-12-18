@@ -187,7 +187,9 @@ Use `--mini-mode eager` for the other model suite. Omit `--mini-response-policy 
 
 ### Optional DSpark setup
 
-Stage the 54-tensor draft in a new directory outside the Mini snapshot. This downloads and verifies about 636 MB. Ordinary decoding needs only the target weights.
+For the experimental 4K profile, follow [single-folder DSpark serving](PROBABILISTIC-DSPARK-SERVING.md). It verifies the bundled draft in the Mini directory and supports greedy or probabilistic drafting. The new layout awaits device validation.
+
+For the original benchmarks, stage the 54-tensor draft in a new directory outside the Mini snapshot. This downloads and verifies about 636 MB. Ordinary decoding needs only the target weights.
 
 ```bash
 export INKLING2_DSPARK_CHECKPOINT="$PWD/staging/mini-mtp"

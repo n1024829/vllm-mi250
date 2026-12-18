@@ -359,15 +359,17 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
     return _serve_args(trial, spec, max_model_len, retention, response_policy)
 
 
-def mini_dspark_command(sampler, length):
-    """Fixed container paths for the isolated packed DSpark benchmark wheels."""
+def mini_dspark_command(sampler, length, *, bundled=False):
+    """Preserve the benchmark mount unless the 4K snapshot profile is requested."""
     from .mini_kv_dspark import SAMPLERS, WIDTHS
     if sampler not in SAMPLERS or type(length) is not int or length not in (4096, MINI_256K):
         raise ValueError("Expected a Mini DSpark sampler and supported context")
     long = length == MINI_256K
+    if type(bundled) is not bool or (bundled and long):
+        raise ValueError("Bundled Mini serving requires the 4096-token profile")
     trial = dict(runtime="plugin", mode="decode-graph", prefix_cache=long, tp=1,
                  chunk_budget=4096 if long else 512, max_seqs=4, api_validation=True)
-    spec = dict(method="dspark", model="/mtp", num_speculative_tokens=7,
+    spec = dict(method="dspark", model="/model" if bundled else "/mtp", num_speculative_tokens=7,
                 draft_sample_method=sampler, rejection_sample_method="standard",
                 use_local_argmax_reduction=False, kv_cache_dtype="bfloat16", attention_backend="TRITON_ATTN")
     command = _serve_args(trial, spec, length, 16384 if long else 0, None,

@@ -15,6 +15,7 @@ from .numerics import visits
 SMALL = "thinkingmachines/Inkling-2-Small"
 REVISION = "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9"
 WEIGHT = "mtp.safetensors"
+TARGET_WEIGHT = "model-00001-of-00001.safetensors"
 LIMIT = 635801416
 ARCH = "Inkling2DSparkModel"
 VARIANTS = ("original", "intuit")
@@ -238,9 +239,17 @@ def verify_draft(directory, variant="original"):
     root = Path(directory)
     files = assets()
     lock = draft_lock(variant)
-    if {p.name for p in root.iterdir()} != {"config.json", WEIGHT}:
-        raise ValueError("Use a dedicated Mini config and MTP directory")
-    if any(p.is_symlink() or not p.is_file() for p in root.iterdir()):
+    names = {p.name for p in root.iterdir()}
+    required = {"config.json", WEIGHT}
+    if names != required:
+        # The publisher layout is specific to the original draft. Keep
+        # independently staged drafts (including Intuit) strictly two-file.
+        if variant != "original" or TARGET_WEIGHT not in names:
+            raise ValueError("Expected the Mini snapshot or a dedicated Mini config and MTP directory")
+        required.update((TARGET_WEIGHT, "hf_quant_config.json"))
+        if any(n.endswith(".safetensors") and n not in required for n in names):
+            raise ValueError("Unexpected Mini weight shard")
+    if any(p.is_symlink() or not p.is_file() for p in (root / name for name in required)):
         raise ValueError("Expected regular staged Mini draft files")
     config = (root / "config.json").read_bytes()
     if git_blob_id(config) != files["config.json"]["git_blob"]:
@@ -250,6 +259,16 @@ def verify_draft(directory, variant="original"):
         raise ValueError("Mini DSpark size or SHA-256 mismatch")
     check_header(path, shapes(profile()))
     return lock
+
+
+def snapshot_loaders(target, draft, spec, draft_path):
+    """Check the effective loader restrictions, separately from file integrity."""
+    if (spec.target_model_config.model != "/model" or spec.model != "/model"
+            or draft_path != "/model"
+            or getattr(target, "allow_patterns_overrides", None) != [TARGET_WEIGHT]
+            or getattr(draft, "allow_patterns_overrides", None) != [WEIGHT]):
+        raise ValueError("Expected independent Mini target and draft loaders at /model")
+    return dict(root="/model", target=TARGET_WEIGHT, draft=WEIGHT)
 
 
 def runtime_draft(directory):
