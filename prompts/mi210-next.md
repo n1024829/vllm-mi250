@@ -1,6 +1,6 @@
-# Next MI210 session · Mini 256K draft cache
+# Next MI210 session · 256K, graph memory and wave64
 
-**Run one BF16 `long-headroom` job with `drafttail1` after fresh authorisation.** Include the [graph memory probes](../GRAPH-MEMORY.md) in the booking scope. They follow a successful cache diagnostic inside the same job and deadline. The wave64 comparison remains the next independent experiment. This plan grants no permission to start hardware, transfer files, extend a session or change serving defaults.
+**Use one boot with an 11-hour ceiling. Stop as soon as the eligible tests finish.** The [combined queue](../scripts/mi210/combined_next.py) runs the BF16 256K diagnostic first. The [memory probes](../GRAPH-MEMORY.md) share its deadline. After collection and review, switch to the separately sealed [wave64 benchmark](../MINI-WAVE64.md). The two experiments share a supervisor lock, clock, transfer and disk limits and one shutdown reserve. Each job needs a separate launch. This plan grants no permission to start hardware or change serving defaults.
 
 ## Why this test
 
@@ -10,10 +10,10 @@ The [CPU replay](../runs/mini-cache-prep-1218/HANDOFF.md) reproduced all six lon
 
 ## Before booking
 
-1. Read the [private handoff](../runs/mini-cache-prep-1218/HANDOFF.md) and [last ledger](../runs/wiline-mi210-20261218T122100Z-long/ledger.md). Reconcile pending billing, verify the retained machine is stopped and match all three identifiers. The prior timer exception expired.
-2. Run `python -B -m scripts.mi210.graph_next` locally and compare with the [graph queue](../runs/mi210-graph/queue.json). This includes the original queue checks and validates the [new launcher](../runs/mi210-graph/candidate/), probe source and sealed payload. Use the [unchanged drafttail1 archive](../runs/mini-256k-prep-1218/drafttail1/release/mini-study.zip). Follow the [graph rehearsal and launcher instructions](../GRAPH-MEMORY.md#launcher) for this version. The original launcher omits the probes.
-3. Require fresh approval, one supervisor lock, an absolute UTC end and verified shutdown protection. This launcher assumes explicit permission for a single boot of at most **330 minutes** with a one-boot guest poweroff fallback. Guest poweroff cannot guarantee a provider billing stop. If the terms differ, revise and rehearse the launcher offline before booking.
-4. Follow the [private operating sequence](../runs/mini-cache-prep-1218/HANDOFF.md#future-boot-only) one step at a time with the [updated launcher path and reservation argument](../GRAPH-MEMORY.md#launcher). Allow up to 90 minutes for startup and preflight, 165 minutes for the job including probes and 75 minutes for collection and shutdown. Verify boot identity, clock and timer before transfer. Check the pinned image, model, separate draft, idle hardware and maintenance window. Require a fresh offline container. Stop immediately if protection fails. On uncertain transport, monitor the existing job and never relaunch.
+1. Reconcile pending billing against the [last ledger](../runs/wiline-mi210-20261218T122100Z-long/ledger.md) and confirm the retained machine is stopped against all three identifiers. Require fresh permission for one boot, the combined workload, the absolute UTC deadline and verified shutdown protection. The prior exception expired. The prepared launcher requires explicit permission for a one-boot guest poweroff fallback. Guest poweroff cannot guarantee a provider billing stop.
+2. Follow the [private combined handoff](../runs/mi210-combined/HANDOFF.md). Run `python -B -m scripts.mi210.combined_next` and compare with the [frozen queue](../runs/mi210-combined/queue.json). Check the [ready launcher](../runs/mi210-combined/ready/) and its eight-member payload. The two earlier 330-minute launchers cannot run this queue.
+3. From the pre-start reservation, allow 90 minutes for startup and preflight, 165 for 256K including graph checks, 15 for the wave64 component benchmark, 270 for six serving launches, 45 for transitions and reviews, and **75 for collection and shutdown**. These are ceilings. Check remaining time, upcoming maintenance, protection, disk, GPU health and idle state before each launch. Never move the end after reservation.
+4. Verify the new boot identity, clock and timer before transfer. Use one MI210 with the pinned image and read-only model and separate draft mounts. Use a fresh offline container per job. Stop immediately if protection fails. On uncertain transport, monitor the existing job and never relaunch.
 
 ## Acceptance criteria
 
@@ -25,11 +25,11 @@ Keep one MI210, TP1, packed NVFP4 W13/W2, BF16 target and draft KV, seven greedy
 
 After the long server closes successfully, the launcher automatically starts the 4K memory checks in fresh processes. It skips starts with less than 630 seconds left and stops the sweep on the first failure. Inspect the compact file's `graph_memory` separately from the long verdict. Report missing cases and any stop reason. Never retry a failed start in this job.
 
-End work by T+255 minutes. Verify collection and idle hardware, keep raw evidence private and request normal provider Stop promptly, by T+300 at latest. The fallback is T+310 and the hard end is T+330. Prioritise shutdown over retrieval. Verify Activity success and fleet Stopped, preserve disk and address and reconcile usage.
+## Wave64 on the same boot
 
-## Follow-up · independent wave64 comparison
+Review the locally verified 256K and graph summary before requesting `micro`. A failed long diagnostic, missing evidence or graph error stops the queue. A graph sweep shortened solely by its time budget is eligible. Confirm cleanup and idle health. The [wave64 package](../runs/wave64/release/mini-wave64.zip) has its own manifest and extraction. Only the micro result is mounted read-only into the serving jobs. Each gets fresh caches and output storage.
 
-Close and review the 256K result first. The [wave64 package](../runs/wave64/release/mini-wave64.zip) has a separate manifest, extraction, caches and results. The queue's `followup` section is outside the prepared boot. Arrange a separately supervised window before use. The complete comparison needs 360 minutes including a 75-minute shutdown reserve, plus setup and reviews. Never extend the diagnostic to fit it.
+Review each checked result before starting the next job. Require 90 minutes remaining for micro, then at least 210, 165 and 120 minutes respectively before each arm of either trio, including the shutdown reserve. Leave additional time for reviews and cleanup. If a full trio cannot fit, skip it. Keep single-order results provisional.
 
 | Order | [Wave64 jobs](../MINI-WAVE64.md) | Time ceilings |
 | --- | --- | --- |
@@ -37,11 +37,19 @@ Close and review the 256K result first. The [wave64 package](../runs/wave64/rele
 | 2 | bf16-0 → argmax-0 → packed-0 → compare | 45 min per launch |
 | 3 | packed-1 → argmax-1 → bf16-1 → compare | 45 min per launch |
 
-Require a passing micro receipt before serving. Compare fresh 4K greedy runs at one, two and four clients. Verify outputs, graph evidence and selector dispatch in both launch orders. Report each trio in bf16, argmax, packed order. Keep the sampled 256K diagnostic out of these comparisons. Small, Ergo and Nano still need a separately qualified Mini study.
+Require a passing micro receipt before serving. Compare fresh 4K greedy runs at one, two and four clients using fixed-length and application prompts. Verify outputs, graph evidence and selector dispatch in both launch orders. Report each trio in bf16, argmax, packed order. Each BF16 control also measures aggregate throughput, refill throughput, decode overlap and latency relative to a single client. Inspect the spread between these two controls before interpreting a small router gain. The 256K run uses a sampled target and cannot serve as the control.
+
+After both trios, run the [offline order comparison](../scripts/mi210/wave_compare.py) with `python -B -m scripts.mi210.wave_compare runs/mi210-combined/ready`. It verifies both compact checksums, compares the second BF16 control with the first and flags ratios that cross 1 between orders. Higher throughput and lower latency are favourable. Treat reversals as inconclusive. The two seeds per order are exploratory.
+
+Keep mixed KV deferred. Small, Ergo and Nano still need a separately qualified Mini study. Reserve a separate experiment for [four versus seven proposals](../MINI-LOAD.md) if the control shows a concurrency bottleneck.
+
+## Closeout
+
+End work by T+585 minutes. Verify compact checksums and idle hardware. Keep raw evidence private and request normal provider Stop promptly, by T+630 at latest. The fallback is T+640 and the hard end is T+660. Prioritise shutdown over retrieval. Verify Activity success and fleet Stopped, preserve disk and address and reconcile usage.
 
 ## Historical Mini study and component gates · 18 December 2026
 
-This earlier plan is retained for reference. Its jobs are outside the single diagnostic above.
+This earlier plan is retained for reference. Its jobs are outside the combined session above.
 
 **The previous session is closed.** Read the [measured results](../MI210-RESULTS-1216.md), [CPU handoff](../MINI-STUDY.md), [study plan](../TASKS.md#mini-work-before-another-gpu-booking) and latest private ledger before proposing another run. Leave Mini GPU work paused for several weeks. No start, extension or fallback exception carries forward.
 

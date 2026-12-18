@@ -1,6 +1,6 @@
 # Mini wave64 router comparison on one MI210
 
-The [next MI210 queue](prompts/mi210-next.md) lists this standalone 4K experiment under `followup` after the 256K review. The prepared 330-minute launcher accepts only the long diagnostic. Arrange separate supervision, a fresh allowance and a verified shutdown plan before running wave64. Verify its manifest independently and use fresh containers, caches and a separate results root. The package itself never provisions hardware or launches the 256K tests.
+The [combined MI210 queue](prompts/mi210-next.md) runs this standalone 4K experiment on the same boot after the 256K and graph review. Use the [combined launcher](runs/mi210-combined/HANDOFF.md) for that session. It supplies the same hard end to both packages, checks each prerequisite and gives each job a fresh container. The standalone commands below describe the equivalent device steps. Never repeat them alongside the supervisor.
 
 ## What changes
 

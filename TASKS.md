@@ -4,7 +4,7 @@ See the [16 December CPU audit and ranked optimisation list](CPU-AUDIT.md) for c
 
 ## Mini priorities after the 18 December MI210 study
 
-The [next MI210 queue](prompts/mi210-next.md) puts the 256K fix first. The prepared launcher accepts one long diagnostic. Wave64 follows separately. The [single-folder DSpark experiment](PROBABILISTIC-DSPARK-SERVING.md) can proceed offline in parallel. Preserve the earlier study packages and results. GPU sessions require separate authorisation.
+The [next MI210 queue](prompts/mi210-next.md) schedules 256K and graph memory first, then wave64 in isolated containers on the same boot. The [single-folder DSpark experiment](PROBABILISTIC-DSPARK-SERVING.md) can proceed offline in parallel. Preserve the earlier study packages and results. GPU sessions require separate authorisation.
 
 ### P0 · Correctness
 
