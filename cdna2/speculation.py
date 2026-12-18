@@ -1,6 +1,6 @@
 """Public Mini profiles accept a shared snapshot or a dedicated draft mount."""
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .models import MINI
 
@@ -48,7 +48,9 @@ def spec_args(trial):
         from .dflash import spec_args as dflash_args
 
         return dflash_args(trial)
-    path = Path(trial["mtp"])
+    # The two Docker mount points keep Linux syntax on Windows controllers.
+    mtp = trial["mtp"]
+    path = PurePosixPath(mtp) if mtp in ("/model", "/mtp") else Path(mtp)
     if not path.is_absolute():
         raise ValueError("Expected an absolute Mini MTP path")
     # Explicit model avoids DSparkSpeculatorConfig.default_model inheriting
