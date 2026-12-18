@@ -4,7 +4,7 @@ Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on 
 
 **Tested on one 64 GiB MI210.** MI250 hardware validation and [independent accuracy checks](REVIEW-RUNBOOK.md#independent-reference) are still pending.
 
-[Installation](#installation) · [Other models](#other-models) · [MI210 results](#mi210-results) · [Next MI210 run](#next-mi210-run) · [DSpark setup](#optional-dspark-setup) · [Test guide](TESTING.md)
+[Installation](#installation) · [Other models](#other-models) · [MI210 results](#mi210-results) · [MI210 follow-up](#mi210-follow-up) · [DSpark setup](#optional-dspark-setup) · [Test guide](TESTING.md)
 
 <a name="scope-and-evidence"></a>
 
@@ -80,13 +80,13 @@ In a separate [expert fusion experiment](MINI-FUSION.md#combined-dspark-diagnost
 - **Tool use.** Mini made no tool calls across 54 held-out requests with tools disabled. When asked to call a disabled tool, it included the expected chemical symbol in only 3/18 replies. Asking for the symbol directly yielded 18/18 exact answers.
 - **[256K context](prompts/mi210-diagnostics.md#long-context).** In a separate test, the `measured` build decoded at 27.88 tokens/s and `mini-parity` at 20.39 tokens/s. Both reused 262,144 cached tokens and retrieved all four codes, but their generated sequences differed.
 
-## Next MI210 run
+## MI210 follow-up
 
-**The [next MI210 run](prompts/mi210-next.md) combines a BF16 256K cache test, [graph memory checks](GRAPH-MEMORY.md) and the [wave64 router benchmark](MINI-WAVE64.md) on one boot.** The [offline queue check](scripts/mi210/combined_next.py) verifies both archives and the combined launcher. Review each result before continuing. The 11-hour ceiling includes shutdown. GPU testing needs fresh authorisation.
+The [18 December combined session](prompts/mi210-next.md) completed the BF16 256K cache test, [graph memory checks](GRAPH-MEMORY.md) and [wave64 router benchmark](MINI-WAVE64.md) on one MI210 boot. An additional [uncached prefill comparison](MINI-LOAD.md) ran in both launch orders. See the [follow-up checklist](TASKS.md) and [private report](runs/mi210-combined/REPORT.md). Further GPU testing requires fresh authorisation.
 
-In the [latest diagnostic](runs/wiline-mi210-20261218T122100Z-long/REPORT.md), 16 extra positions allowed the 512-token warm request to pass. The next 32-token branch reused 245,760 of the required 262,144 tokens. A CPU replay reproduced that miss without eviction. Keeping draft cache pages at the shared boundary restored all ten simulated branches. The [diagnostic](scripts/mini_headroom.py) tests this explanation on device and records per-group hits on any miss. Warm 256K throughput remains unverified. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
+Retaining draft cache pages at the shared boundary resolved the [earlier prefix miss](runs/wiline-mi210-20261218T122100Z-long/REPORT.md) in the [device diagnostic](scripts/mini_headroom.py). The test covered one shared 256K history with up to four readers. Sustained serving, independent accuracy and eight-client operation remain unqualified. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
 
-The separate [load and prefill experiment](MINI-LOAD.md) compares one, two and four users on the same packed build. It measures the effect of replacing finished requests immediately, then tests wider expert tiles, four versus seven draft proposals and prefill up to 8K. CPU replay indicates better slot occupancy with immediate replacement. GPU throughput remains unmeasured for this workload.
+Keep the current router while investigating variation between four-client application runs. The experimental prefill kernels improved uncached 1K and 4K requests but slowed the 768-token case. Profile the 256-token tail separately from full 512-token chunks. Cold 256K fill uses a different scheduler budget and needs its own measurements. Wider verifier tiles, direct four versus seven draft proposals and the grouped control remain open.
 
 <a name="quick-start"></a>
 

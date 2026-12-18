@@ -6,15 +6,17 @@ Use the [project decision audit prompt](prompts/project-decision-audit.md) befor
 
 ## Mini priorities after the 18 December MI210 study
 
-The [next MI210 queue](prompts/mi210-next.md) schedules 256K and graph memory first, then wave64 in isolated containers on the same boot. The [single-folder DSpark experiment](PROBABILISTIC-DSPARK-SERVING.md) can proceed offline in parallel. Preserve the earlier study packages and results. GPU sessions require separate authorisation.
+The [combined queue](prompts/mi210-next.md) and the additional prefill comparison are complete. See the [private session report](runs/mi210-combined/REPORT.md). Review the evidence before scheduling further hardware work. The [single-folder DSpark experiment](PROBABILISTIC-DSPARK-SERVING.md) can proceed offline in parallel. GPU sessions require separate authorisation.
 
 ### P0 · Correctness
 
 - [x] **Reproduce the 256K prefix miss on CPU.** The [allocator replay](runs/mini-cache-prep-1218/HANDOFF.md) reproduced 245,760 hits with zero evictions. Retaining the draft tail at the shared boundary restored 262,144 hits for all ten simulated branches.
-- [ ] **Verify the fix on MI210.** Run `drafttail1` once with the 16 spare positions from the [last run](runs/wiline-mi210-20261218T122100Z-long/REPORT.md). Require the 512-token warm suffix and all 32-token branches to pass. Inspect the lookup bound, key comparison and per-group hits on any miss.
-- [ ] **Measure [graph memory](GRAPH-MEMORY.md) in the remaining job time.** Compare four and eight slots, then isolate scheduler capacity, capture sizes and drafting. Use the compact export on CPU to rank capture grids by measured bytes and KV capacity. Leave eight-client service and MI250 scaling unqualified.
-- [ ] **Then benchmark both wave64 routers.** After 256K review and cleanup, switch to the [standalone 4K package](MINI-WAVE64.md). Check component parity and latency, then compare bf16, argmax and packed at one, two and four clients in both launch orders.
-- [ ] **Measure end-to-end prefill.** Compare the [control and optimised expert paths](MINI-LOAD.md) on identical uncached prompts. Check dispatch, output parity, server prefill, first-token time and decode. Track the 3,000 fresh input tokens/s milestone at 1K–4K separately from cold 256K fill and four users sharing 256K. Verify that the candidate actually covers those shapes before extrapolating.
+- [x] **Verify the fix on MI210.** Retain `drafttail1` for further qualification. The warm 512-token suffix and all ten 32-token branches reused the full shared history. Keep the [earlier miss](runs/wiline-mi210-20261218T122100Z-long/REPORT.md) as a regression case.
+- [x] **Measure [graph memory](GRAPH-MEMORY.md).** All eight startup configurations completed. The [CPU comparison](runs/mi210-combined/graphs.json) separates capture memory from KV capacity. Eight-client service and MI250 scaling remain open.
+- [x] **Benchmark both [wave64 routers](MINI-WAVE64.md).** Both serving orders passed greedy parity at one, two and four clients. Keep the incumbent. Four-client application throughput changed direction between orders. Revisit with longer refill intervals and more independent starts.
+- [x] **Measure end-to-end prefill.** Both orders of the [uncached comparison](MINI-LOAD.md) passed dispatch and greedy output checks. The candidate improved 1K and 4K but missed 3,000 fresh input tokens/s. Keep it experimental.
+- [ ] **Profile the 256-token tail and full chunks separately.** The 768-token case regressed. Isolate 256-only and 512-only changes, compare multiple prompts and separate profiling from timing. Measure planner, expert projections, other BF16 projections, attention and host gaps on the current build.
+- [ ] **Measure early and late 4,096-token chunks of cold 256K prefill.** Check actual dispatch before porting the short-prompt optimisation. Measure queueing and first-token latency for four readers of a shared prefix separately. Preserve full hits and recheck quality and decode.
 
 **Deferred until other development is complete.** The mixed INT8/BF16 KV failure preceded DSpark. When work resumes, isolate prefill shape, rounding, routing and cache writes. Run the paired 15-case sweep, including all 39 answer tokens. Preserve the existing accuracy thresholds and exclude failed arms from timing.
 
