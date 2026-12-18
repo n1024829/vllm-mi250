@@ -4,25 +4,9 @@ The reported jump from roughly 0.4 GB at four users to 2 GB at eight is an unver
 
 ## Launcher
 
-The [next session](prompts/mi210-next.md) keeps the sealed 256K cache test first. Its worker, inputs and pass criteria are unchanged. The [derived launcher](runs/mi210-graph/candidate/) mounts the [probe](scripts/mi210/graph_memory.py) read-only in the same offline container. After the long server exits successfully it runs fresh 4K servers serially, checks health and configuration and closes each without sending generation requests. The launcher's own 165-minute deadline and the 75-minute shutdown reserve still apply. Allow nine minutes per start plus 90 seconds of cleanup margin before admitting it. A failure ends the sweep. Never extend the booking for missing cases.
+The [combined session](prompts/mi210-next.md) keeps the sealed 256K cache test first. The [launcher](runs/mi210-combined/HANDOFF.md) mounts the [probe](scripts/mi210/graph_memory.py) read-only in the same offline container. After the long server exits successfully it runs fresh 4K servers serially, checks health and configuration and closes each without sending generation requests. Each start requires nine minutes plus 90 seconds for cleanup within the 165-minute diagnostic. A failure ends the sweep. Review the result before wave64. Never extend the booking for missing cases.
 
-Use these offline checks from the workspace root. Compare the printed plan to the [frozen queue](runs/mi210-graph/queue.json). The [checker](scripts/mi210/graph_next.py) verifies the original releases, the new launcher index, the probe source and every deployed member.
-
-~~~powershell
-$p='.\.venv\Scripts\python.exe'
-$l='runs/mi210-graph/candidate'
-$env:PYTHONPATH="$PWD"
-& $p -B -m scripts.mi210.graph_next
-& $p -B runs/mi210-graph/capture_check.py
-& $p -B "$l/precheck.py"
-& $p -B "$l/monitor.py" test
-& $p -B "$l/collect.py" test
-wsl.exe -d Ubuntu -- python3 -B runs/mi210-graph/rehearse.py candidate
-~~~
-
-The [capture rehearsal](runs/mi210-graph/capture_check.py) ran the pinned vLLM manager loop with simulated counters for 54 FULL graphs across the eight cases. The [Linux rehearsal](runs/mi210-graph/rehearse.py) rebuilt the wheels from the payload, exercised startup and collection with mock servers and refused a late start. These checks provide no device memory measurements. The [CPU tests](tests/tiers/cpu/test_graph_memory.py) cover missing, duplicated and mislabelled shapes, controller integrity and a partial result after an out-of-memory error.
-
-Only after fresh authorisation covering these probes, one boot, the time allowance and guest fallback, follow the [private sequence](runs/mini-cache-prep-1218/HANDOFF.md#future-boot-only) with the **new** `$l` above. Replace the old reservation argument with `--approved-330-minutes-one-boot-guest-timer-and-graph-probes`. The remaining operation names and order stay unchanged. Preserve the original files. The graph-aware payload SHA-256 is `0b3549d42053f43a94d2b6e3941fcd4a91845c68c64c417e95a925eebe908d71`.
+Use the [combined offline checker](scripts/mi210/combined_next.py) and [combined rehearsal](runs/mi210-combined/rehearse.py) for this boot. The earlier graph-only launcher is preserved separately. The [capture rehearsal](runs/mi210-graph/capture_check.py) ran the pinned vLLM manager loop with simulated counters for 54 FULL graphs across eight cases. The Linux rehearsal rebuilt the wheels from the payload, exercised startup and collection with mock servers and refused a late start. These checks provide no device memory measurements. The [CPU tests](tests/tiers/cpu/test_graph_memory.py) cover missing, duplicated and mislabelled shapes, controller integrity and a partial result after an out-of-memory error.
 
 ## Comparisons in launch order
 
