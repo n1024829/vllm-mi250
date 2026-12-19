@@ -1,46 +1,47 @@
 # vLLM on AMD Instinct MI210 and MI250
 
-Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on AMD CDNA 2 (`gfx90a`) with **stock vLLM 0.35.0 and ROCm 10.1**. The experimental plugin handles Mini’s NVFP4 and MXFP8 experts without rebuilding vLLM. Ordinary decoding is the default. The optional DSpark draft model proposes seven tokens at a time for Mini to verify.
+Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on AMD CDNA 2 (`gfx90a`) with **stock vLLM 0.35.0 and ROCm 10.1**. The plugin handles NVFP4 and MXFP8 experts without rebuilding vLLM. We tested one 64 GiB MI210. MI250 validation and [independent accuracy checks](REVIEW-RUNBOOK.md#independent-reference) are pending.
 
-**Tested on one 64 GiB MI210.** MI250 hardware validation and [independent accuracy checks](REVIEW-RUNBOOK.md#independent-reference) are still pending.
+[Mini results](#inkling-2-mini) · [Nano progress](#mistral-5-nano) · [Installation](#installation) · [DSpark setup](#optional-dspark-setup) · [Other models](#other-models) · [Tests](TESTING.md)
 
-[MI210 results](#mi210-results) · [Installation](#installation) · [DSpark setup](#optional-dspark-setup) · [MI210 follow-up](#mi210-follow-up) · [Other models](#other-models) · [Test guide](TESTING.md)
-
-## MI210 results
-
+<a name="mi210-results"></a>
 <a name="application-prompts"></a>
 
-For **one user**, DSpark cut median request time by about a third across [12 prompts](configs/dspark-workloads.json) covering writing, coding, maths, reasoning and tool requests. The speedup came after the first token.
+## Inkling 2 Mini
 
-| Inkling 2 Mini (4K context) | First token | Decode speed | Total request time |
-|---|---:|---:|---:|
-| Ordinary decoding (default) | 265 ms | 36 tokens/s | 2.19 s |
-| [Bundled DSpark](#optional-dspark-setup) | 270 ms | 63 tokens/s | 1.47 s |
+**Best 4K result on one MI210 · 19 December 2026** — **83.60–83.85 tokens/s** for one user.
 
-The table shows medians from five repeats per server start with greedy decoding. Both modes produced identical tokens and stopped at the same point in every paired request.
+We kept BF16 KV, graph decode, bundled DSpark with seven greedy proposals and packed NVFP4 expert projections (W13 and W2) as the benchmark baseline. **Fusing the activation into W13** removed a separate GPU pass and produced the fastest build. Ordinary decoding remains the serving default.
+
+![Single-user decode on MI210 rose from 36 to 63 tokens/s with DSpark. Packing both projections reached 77.93 and fusing activation reached 83.60–83.85.](docs/mini-mi210.svg)
+
+Each bar uses its own control on the [12 application prompts](configs/dspark-workloads.json). Decode speed excludes the first token. DSpark cut median request time from 2.19 to 1.47 seconds. [Packing both projections](MI210-RESULTS-1216.md#application-results) improved decode by 23% over DSpark alone.
+
+| Fused versus packed, two launch orders | Control first | Fused first |
+|---|---:|---:|
+| One user, median decode (tokens/s) | 78.53 → **83.85** | 78.59 → **83.60** |
+| Two users, total throughput | +4.10% | +2.66% |
+| Four users, total throughput | +4.67% | +2.39% |
+
+Controlling request order at two and four users made all 168 verification histories match in each comparison. Four users reached **117–118 tokens/s combined**, including first-token time. Fusion increased single-user first-token latency by 5.6–6.9%. It still needs validation under normal scheduling. The [100 tokens/s single-user goal](MINI-100.md) remains open.
+
+### What we kept and ruled out
+
+- **Keep seven proposals.** All 1,008 requests matched across six starts. Verifying four proposals slowed single-user decode. Switching between seven and four raised four-user application throughput 7.3% in one order and lowered it 15.0% in reverse. Request latency rose in both.
+- **Keep BF16 KV for shared 256K.** A cached prefix gave first tokens in 0.62 s for one user and 1.62 s for four, versus 464 s cold. The [transposed readers](MINI-READERS.md) changed numerical results. [Prefill tuning](MINI-CHUNKS.md) helped longer prompts but regressed at 256 and 768 tokens.
 
 <a name="mini-with-sampling-at-4k"></a>
-
-In an earlier [4K sampling study](MINI-STUDY.md) with **four concurrent users**, Mini delivered **96 output tokens/s in total**. Median time to first token was 414 ms and median decode speed was 47 tokens/s per user. This study used DSpark, experimental packed experts and a sampling temperature of 1.0. Half the replies reached their output limit.
-
-### MI210 results from 18–19 December 2026
-
-**Mini passed the shared 256K checks with BF16 KV and greedy DSpark drafting.** The target sampled at temperature 1. The cold 262,144-token prefix took 464.33 seconds to first token. With that prefix cached, median time to first token was 0.62 seconds for one user and 1.62 seconds for four concurrent users. Peak memory was 61.75 GiB.
-
-| Mini workload | One user, decode tokens/s | Four users, decode tokens/s per user | Four users, total output tokens/s |
-|---|---:|---:|---:|
-| 4K finalist, 48 requests | 65.93 | 46.62 | 91.94 |
-| Shared 256K prefix, 10 requests | 40.43 | 16.22 | 57.79 |
-
-Decode rates exclude the wait for the first token. Total throughput includes it. Half the short replies and all ten long replies reached their output caps.
-
-- **Fresh prompts.** The [combined prefill changes](MINI-CHUNKS.md) cut median time to first token by 17.4% at 1,024 tokens and 18.6–19.0% at 4,096 across both launch orders. At 4,096, Mini processed 1,851–1,854 input tokens/s. Regressions at 256 and 768 tokens kept the changes experimental.
-- **Shared context.** A separate [four-reader test](MINI-READERS.md) measured 17.16 decode tokens/s per reader, down from 41.18 with one reader. The KQ16 variant passed retrieval checks but changed the generated tokens, so we rejected the speed comparison.
-- **Drafting and decode.** Probabilistic drafting missed the required single-user graph replay. In the separate [100 tokens/s study](MINI-100.md), all five profiles produced identical tokens, but the combined build took 71 verification steps instead of 72 with four users. Because the workloads differed, we stopped before selecting or timing finalists.
-
 <a name="fixed-length-benchmark"></a>
 
-See the [earlier MI210 results](https://github.com/n1024829/vllm-mi250/blob/80f1addfec6b01816c5ecf9a93511057aaaf5c9f/README.md#mi210-results) for previous prefill, shared 256K, fixed-length and accuracy checks.
+The separate [4K sampling study](MINI-STUDY.md) reached 96 tokens/s across four users at temperature 1. Probabilistic drafting later passed a short graph replay check. Full validation is pending.
+
+<a name="mi210-follow-up"></a>
+
+## Mistral 5 Nano
+
+**GPU parity is still open.** All 58,504 target tensors fit on one MI210. The target and draft sparse caches selected the expected 2,048 positions in order. Checking the cache in chunks fixed the memory failure.
+
+The [pinned CPU replay](nano/README.md#replaying-the-original-cpu-arithmetic) passed 40/40 decisions. The best GPU run passed **39/40** with widened projections, missing JSON token 8. A later kernel matched all 768 standalone projection checks but passed only 34/40 full-model checks. Recurrent state still differed at layer zero. Native token prediction and serving remain disabled pending two clean passes and a rollback check.
 
 <a name="quick-start"></a>
 
@@ -143,7 +144,7 @@ Use `--mini-mode eager` for the other model suite. Omit `--mini-response-policy 
 
 ### Optional DSpark setup
 
-For **probabilistic drafting**, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
+The fastest Mini results above used greedy drafting and an experimental build. For **probabilistic drafting**, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
 
 ```bash
 vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-4k.yaml \
@@ -170,12 +171,6 @@ For the original 24-job DSpark benchmark, follow the [paired build instructions]
 
 The [Intuit DSpark comparison](INTUIT-DSPARK.md) stages a second, separately verified checkpoint. The bundled draft remains the default for DSpark. [CPU replay results](DSPARK-POLICY.md) are available, and hardware results for Intuit are pending.
 
-## MI210 follow-up
-
-The MI210 is stopped. The [next run](prompts/mi210-recheck.md) requires fresh authorisation and starts with **Mistral 5 Nano**. All 58,504 target tensors loaded on one MI210 without CPU offload. The first GPU pass exceeded the 0.10 log-probability error limit on French token 3 and code token 6, then diverged from the reference on JSON token 4. A [CPU replay using the pinned runtime](nano/README.md#replaying-the-original-cpu-arithmetic) passed all 40 decisions with a maximum error of 0.05748. Two clean GPU passes and a cache rollback check are required before testing native token prediction at depth 1.
-
-For **Mini**, compare readers on identical cached pages, repeat the probabilistic replay check and fix the four-request admission order before comparing decode profiles. The [open targets](TASKS.md) are **100 decode tokens/s for one user** and **3,000 fresh input tokens/s** with 5,000 as the stretch goal. Serving defaults are unchanged.
-
 <a name="scope-and-evidence"></a>
 
 ## Other models
@@ -184,7 +179,7 @@ For **Mini**, compare readers on identical cached pages, repeat the probabilisti
 |---|---|---|
 | [Inkling 2 Small](SMALL-256K.md) | [NVFP4 and MXFP8 checkpoint samples](prompts/mi210-components.md) passed on MI210. [CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals with synthetic target inputs. | Test [TP8 expert fusion](SMALL-FUSION.md) on MI250. |
 | [Amazon Ergo](ERGO-CPU.md) | Native MXFP4 samples and all 19 Tiny Ergo cases passed on MI210 with [corrected arithmetic](ERGO-EXACT.md). | Full-model validation remains open. Serving is disabled. |
-| [Mistral 5 Nano and Flash](MISTRAL-5.md) | Nano passed all four MI210 component checks. Both target and draft sparse caches selected the expected 2,048 of 2,054 positions in order. | [Nano GPU parity](#mi210-follow-up) remains open. Draft acceptance is unmeasured on device. Flash remains CPU-only. Serving is disabled. |
+| [Mistral 5 Flash](MISTRAL-5.md) | CPU checks only. | GPU validation remains open. Serving is disabled. |
 
 ## Runtime and patch policy
 
