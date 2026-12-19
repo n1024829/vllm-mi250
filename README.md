@@ -1,6 +1,6 @@
 # vLLM on AMD Instinct MI210 and MI250
 
-Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on AMD CDNA 2 (`gfx90a`) with **stock vLLM 0.35.0 and ROCm 10.1**. The plugin handles NVFP4 and MXFP8 experts without rebuilding vLLM. We tested one 64 GiB MI210. MI250 validation and [independent accuracy checks](REVIEW-RUNBOOK.md#independent-reference) are pending.
+Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on AMD CDNA 2 (`gfx90a`) with **stock vLLM 0.35.0 and ROCm 10.1**. The plugin handles NVFP4 and MXFP8 experts without rebuilding vLLM. All measurements here used one 64 GiB MI210.
 
 [Mini results](#inkling-2-mini) · [Nano progress](#mistral-5-nano) · [Installation](#installation) · [DSpark setup](#optional-dspark-setup) · [Other models](#other-models) · [Tests](TESTING.md)
 
@@ -9,9 +9,29 @@ Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on 
 
 ## Inkling 2 Mini
 
-**Best 4K result on one MI210 · 19 December 2026** — **83.60–83.85 tokens/s** for one user.
+### Production recommendation · four users at 256K
 
-We kept BF16 KV, graph decode, bundled DSpark with seven greedy proposals and packed NVFP4 expert projections (W13 and W2) as the benchmark baseline. **Fusing the activation into W13** removed a separate GPU pass and produced the fastest build. Ordinary decoding remains the serving default.
+**For four people querying the same document, pilot one MI210 with prefix caching.** Preload the shared 262,144-token prefix and verify cache hits before admitting traffic. The cold first token took **464 seconds**. Peak GPU memory was **61.75 GiB**.
+
+Use TP1, four slots, packed NVFP4 W13 and W2, graph decode, BF16 target and draft KV, and bundled DSpark with seven greedy proposals and standard rejection. The target sampled at temperature 1. The tested [long-context setup](scripts/mini_headroom.py) used a 262,928-token window, a 4,096-token scheduler budget and a 16,384-token cache retention interval. Keep the draft history at the shared branch point.
+
+| Warm 256K prefix | Median first token | Decode per user | Total throughput |
+|---|---:|---:|---:|
+| One user | 0.62 s | 40.43 tokens/s | 36.94 tokens/s |
+| Four users | 1.62 s | 16.22 tokens/s | 57.79 tokens/s |
+
+The ten measured turns added 32 input tokens each and stopped at 256 output tokens. Total throughput includes first-token delay. Use fewer active readers if individual response speed matters more than total throughput.
+
+**For four independent 256K histories**, queue requests or provision separate capacity until load testing establishes how many fit. For short, independent chats, use the 4K packed baseline below. Ordinary decoding remains the serving default.
+
+### What still needs testing
+
+- Validate independent 256K histories, sustained multi-turn traffic, longer replies, more than four active users and [answer quality](REVIEW-RUNBOOK.md#independent-reference). W13 fusion and adaptive verification were tested only at 4K.
+- **Profile on MI250 before deploying there.** Measure cold prefill, warm first-token latency, decode speed and memory on one GPU die, then check scaling across both dies.
+
+### 4K optimisation results · 19 December 2026
+
+The 4K baseline kept packed W13 and W2, BF16 KV, graph decode and seven greedy DSpark proposals, with greedy target decoding and prefix caching off. **Fusing the activation into W13** removed a separate GPU pass and reached **83.60–83.85 tokens/s** for one user.
 
 ![Single-user decode on MI210 rose from 36 to 63 tokens/s with DSpark. Packing both projections reached 77.93 and fusing activation reached 83.60–83.85.](docs/mini-mi210.svg)
 
@@ -28,7 +48,7 @@ Controlling request order at two and four users made all 168 verification histor
 ### What we kept and ruled out
 
 - **Keep seven proposals.** All 1,008 requests matched across six starts. Verifying four proposals slowed single-user decode. Switching between seven and four raised four-user application throughput 7.3% in one order and lowered it 15.0% in reverse. Request latency rose in both.
-- **Keep BF16 KV for shared 256K.** A cached prefix gave first tokens in 0.62 s for one user and 1.62 s for four, versus 464 s cold. The [transposed readers](MINI-READERS.md) changed numerical results. [Prefill tuning](MINI-CHUNKS.md) helped longer prompts but regressed at 256 and 768 tokens.
+- **Keep the original attention and prefill paths.** The [transposed readers](MINI-READERS.md) changed numerical results. [Prefill tuning](MINI-CHUNKS.md) helped longer prompts but regressed at 256 and 768 tokens.
 
 <a name="mini-with-sampling-at-4k"></a>
 <a name="fixed-length-benchmark"></a>
@@ -144,7 +164,7 @@ Use `--mini-mode eager` for the other model suite. Omit `--mini-response-policy 
 
 ### Optional DSpark setup
 
-The fastest Mini results above used greedy drafting and an experimental build. For **probabilistic drafting**, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
+The command below uses the **4K probabilistic profile**. The 256K benchmark used a separate long-context build with greedy drafting. For the 4K profile, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
 
 ```bash
 vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-4k.yaml \
