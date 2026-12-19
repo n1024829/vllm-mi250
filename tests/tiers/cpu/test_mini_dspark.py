@@ -248,6 +248,17 @@ def test_joint_profile(tmp_path, monkeypatch, arm, sampler, length):
         joint.sampler_record(worker)
 
 
+def test_packed_mini_still_requires_fixed_width(monkeypatch):
+    from scripts.mini_batch_schedule import SCHEDULE
+
+    enable(monkeypatch, "bf16", "greedy")
+    spec = draft("greedy")
+    joint.validate_draft(spec, (5, 23, 41, 48))
+    spec.num_speculative_tokens_per_batch_size = SCHEDULE
+    with pytest.raises(ValueError, match="fixed width"):
+        joint.validate_draft(spec, (5, 23, 41, 48))
+
+
 def test_fail_closed(monkeypatch):
     assert joint.ARM is None
     with pytest.raises(ValueError):
@@ -283,6 +294,64 @@ def test_wheel_changes(tmp_path):
     assert "cdna2/cache.py" not in control and "joint.validate_target" in mixed["cdna2/mini.py"]
     assert 'from .mini_kv import validate' not in mixed["cdna2/mini.py"]
     assert 'ARM = \'int8\'' in mixed["cdna2/mini_kv_dspark.py"]
+
+
+@pytest.mark.parametrize("arm", ["batch", "trim4"])
+def test_isolated_scheduled_wheel(tmp_path, monkeypatch, arm):
+    from scripts import mini_batch_sites as sites
+    from types import ModuleType
+
+    stage.assemble(tmp_path/"plugin", 2, "lut-32x128+lut-32x64", read(ROOT/"scripts/mini-mi210-linear.json"),
+                   3, mini_parity=True)
+    src = backend.read_tree(tmp_path/"plugin")
+    core = {"mini_kv_dspark.py": (ROOT/sites.load.JOINT).read_text(encoding="utf8")}
+    packed = wheels.adapt(src, core, "bf16")
+    packed[sites.DISPATCH] = (ROOT/sites.DISPATCH).read_text(encoding="utf8")
+    for key in (sites.DISPATCH, sites.load.JOINT, sites.load.OPS):
+        path = tmp_path/key
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(packed[key], encoding="utf8")
+    changes = sites.changes(tmp_path, arm)
+    modules = []
+    for key in (sites.load.JOINT, sites.DISPATCH):
+        module = ModuleType("cdna2.test")
+        module.__package__ = "cdna2"
+        exec(changes[key], vars(module))
+        modules.append(module)
+    child, dispatch = modules
+    assert child.TABLE == sites.table(arm) and repr(child.TABLE) in changes[sites.load.OPS]
+    assert joint.WIDTHS == (8, 16, 24, 32) and joint.ARM is None
+    cfg = sites.settings(tmp_path, {"bf16": "parent", arm: "child"}, arm)
+    argv = cfg["argv"]
+    options = json.loads(argv[argv.index("--speculative-config")+1])
+    assert options["num_speculative_tokens"] == 7
+    assert options["num_speculative_tokens_per_batch_size"] == cfg["batch_policy"]
+    spec = draft("greedy")
+    monkeypatch.setenv(child.ENV, "greedy")
+    monkeypatch.setenv("CDNA2_EVIDENCE_DIR", str(tmp_path))
+    for other, policy in sites.POLICIES.items():
+        spec.num_speculative_tokens_per_batch_size = policy
+        if other == arm:
+            child.validate_draft(spec, (5, 23, 41, 48))
+        else:
+            with pytest.raises(ValueError):
+                child.validate_draft(spec, (5, 23, 41, 48))
+    spec.num_speculative_tokens_per_batch_size = cfg["batch_policy"]
+    monkeypatch.delenv(child.ENV)
+    monkeypatch.delenv("CDNA2_EVIDENCE_DIR")
+    with pytest.raises(ValueError):
+        child.validate_draft(spec, (5, 23, 41, 48))
+    for q in (5, 8):
+        for n in (1, 2, 3, 4):
+            md = NS(max_query_len=q, num_actual_tokens=q*n, query_start_loc=NS(shape=(n+1,)),
+                    seq_lens=NS(shape=(n,)))
+            ctx = NS(attn_metadata={"layer": md}, cudagraph_runtime_mode=NS(name="FULL"))
+            assert dispatch.eligible(ctx, n*q, child.WIDTHS) == (q == 5 or (arm == "batch" and n <= 2))
+            for key, bad in (("max_query_len", 13-q), ("num_prefills", 1), ("is_prefill", True),
+                             ("seq_lens", NS(shape=(n+1,))), ("num_actual_tokens", q*n-1)):
+                with monkeypatch.context() as override:
+                    override.setattr(md, key, bad, raising=False)
+                    assert not dispatch.eligible(ctx, n*q, child.WIDTHS)
 
 
 @pytest.mark.parametrize("width", joint.WIDTHS)

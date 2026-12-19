@@ -20,10 +20,11 @@ def method(root, file, owner, name):
     return fn
 
 
-def run(root):
+def upstream(root):
+    """Load only the pinned CPU helpers, stubbing the async scheduler's parent."""
     if not __debug__:
         raise ValueError("Enable assertions")
-    check_release(root)
+    fingerprint = check_release(root)
     path = root / "vllm/v1/spec_decode/dynamic/utils.py"
     utils = ModuleType("vllm.v1.spec_decode.dynamic.utils")
     exec(compile(path.read_bytes(), str(path), "exec"), vars(utils))
@@ -38,21 +39,31 @@ class AsyncScheduler(Scheduler): pass
     tree.body.append(capture)
     env = {}
     exec(compile(tree, "<schedule>", "exec"), env)
+    return NS(utils=utils, scheduler=env["AsyncScheduler"], capture=env[capture.name],
+              fingerprint=fingerprint)
+
+
+def dimensions(api, params, slots):
+    spec = NS(**json.loads(json.dumps(params)))
+    spec.uses_dynamic_speculative_decoding = lambda: hasattr(spec, "num_speculative_tokens_per_batch_size")
+    width = spec.num_speculative_tokens
+    lookup = (api.utils.build_dynamic_sd_schedule_lookup(spec.num_speculative_tokens_per_batch_size, slots, width)
+              if spec.uses_dynamic_speculative_decoding() else [width]*(slots+1))
+    cfg = NS(scheduler_config=NS(max_num_seqs=slots), speculative_config=spec, num_speculative_tokens=width)
+    with patch.dict(sys.modules, {api.utils.__name__: api.utils}):
+        return lookup, api.capture(cfg, width+1)
+
+
+def run(root):
+    api = upstream(root)
     results = {}
     for name, size in ARMS.items():
         params = spec_args(dict(runtime="plugin", method="dspark", mtp=str(root.resolve()), width_arm=name,
                                 num_speculative_tokens=size.draft))
-        spec = NS(**json.loads(json.dumps(params)))
-        spec.uses_dynamic_speculative_decoding = lambda: hasattr(spec, "num_speculative_tokens_per_batch_size")
-        lookup = (utils.build_dynamic_sd_schedule_lookup(spec.num_speculative_tokens_per_batch_size, 16,
-                  spec.num_speculative_tokens) if spec.uses_dynamic_speculative_decoding() else [size.draft]*17)
-        cfg = NS(scheduler_config=NS(max_num_seqs=16), speculative_config=spec,
-                 num_speculative_tokens=spec.num_speculative_tokens)
-        with patch.dict(sys.modules, {utils.__name__: utils}):
-            graph = env[capture.name](cfg, size.draft + 1)
+        lookup, graph = dimensions(api, params, 16)
         assert graph == {size.verify+1: 16}
         for n in range(1, 17):
-            scheduler = env["AsyncScheduler"]()
+            scheduler = api.scheduler()
             scheduler.requests = {i: NS(is_prefill_chunk=False, num_output_placeholders=0,
                                         num_output_placeholder_steps=0) for i in range(n)}
             scheduler.num_sampled_tokens_per_step = scheduler.decode_stagger = 1

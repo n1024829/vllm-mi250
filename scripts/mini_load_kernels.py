@@ -12,13 +12,14 @@ from prefill_compile import kernels, inspect
 from scripts.mini_load_sites import prepare
 
 
-def compile_all(builds, out):
+def compile_all(builds, out, *, batch=False):
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
     compiled = {}
-    for arm, name, nv, bn in (("wide", "_packed_mm", True, 64), ("bf16", "_packed_mm", True, 32),
+    variants = (("wide", "_packed_mm", True, 64), ("bf16", "_packed_mm", True, 32),
                               ("prefill", "_prefill_next", True, 32), ("prefill", "_paired_mm", True, 32),
-                              ("prefill", "_paired_mm", False, 32)):
+                              ("prefill", "_paired_mm", False, 32))
+    for arm, name, nv, bn in ((("batch", "_packed_mm", True, 32),) if batch else variants):
         fn = kernels(builds, arm)[name]
         for repeat, k in ((8, 2304), (1, 1152)):
             types = ["*fp16" if nv else "*bf16", "*u8", "*u8", "*fp32", "*fp32", "*fp32",
@@ -28,7 +29,7 @@ def compile_all(builds, out):
             const = dict(K=k, N=2304, REPEAT=repeat, NV=nv, BM=16, BN=bn, BK=128 if nv else 64, LOADER=2)
             sig = dict(zip((a for a in fn.arg_names if a not in const), types, strict=True))
             # R is 40 or 120 at odd direct-four loads and always aligned otherwise.
-            for align in ([16, 8] if arm == "bf16" else [16]):
+            for align in ([16, 8] if arm in ("bf16", "batch") else [16]):
                 label = f"{arm}{name}_{nv}_{repeat}_{align}"
                 attrs = {(i,): [["tt.divisibility", 16]] for i, t in enumerate(types) if t != "i32" or align == 16}
                 src = ASTSource(fn, signature=sig, constexprs=const, attrs=attrs)
@@ -41,21 +42,23 @@ def compile_all(builds, out):
     return compiled
 
 
-def replay(builds, checkpoint):
+def replay(builds, checkpoint, *, batch=False):
     import numpy as np
     import triton.runtime.interpreter as ti
     from prefill_interpret import aligned, audit, buf, dot, plan, reference, weights, cast, bf, unpack, quantize
     assert not checkpoint_check(checkpoint, hash_weights=True)
     rng = np.random.default_rng(181218)
     result = []
-    ns = {a: kernels(builds, a) for a in ("bf16", "prefill", "wide", "direct4")}
+    arms = ("bf16", "batch") if batch else ("bf16", "prefill", "wide", "direct4")
+    ns = {a: kernels(builds, a) for a in arms}
     with (patch.object(ti.InterpreterBuilder, "cast_impl", cast),
           patch.object(ti.InterpreterBuilder, "create_dot", dot), np.errstate(invalid="ignore", divide="ignore")):
-        for tokens in (24, 32, 5, 10, 15, 20, 256, 512):
+        sizes = (5, 8, 10, 15, 16, 20) if batch else (24, 32, 5, 10, 15, 20, 256, 512)
+        for tokens in sizes:
             for nv in ([True, False] if tokens >= 256 else [True]):
                 for repeat, proj, full in ((8, "w13", 2304), (1, "w2", 1152)):
                     wide = tokens in (24, 32)
-                    arm = "wide" if wide else "prefill" if tokens >= 256 else "direct4"
+                    arm = "batch" if batch else "wide" if wide else "prefill" if tokens >= 256 else "direct4"
                     cols = 64 if wide else 32
                     tile = 128 if nv else 64
                     k = full
@@ -66,8 +69,12 @@ def replay(builds, checkpoint):
                     ids = np.array([np.roll([0, 2, 5, 17, 63, 91, 123, 127 if j % 37 else 126], j % 8)
                                     for j in range(tokens)], np.int32)
                     route = aligned(ids)
-                    widths = plan(ns["prefill"]["_pair_plan"], route)
-                    audit(ids, route, widths)
+                    if batch:
+                        blocks = len(route[1])
+                    else:
+                        widths = plan(ns["prefill"]["_pair_plan"], route)
+                        audit(ids, route, widths)
+                        blocks = len(widths)
                     bits, peaks = quantize(unpack(bf(rng.standard_normal((ids.size//repeat, k), dtype=np.float32))), nv)
                     act = bits.view(np.float16) if nv else bits
                     x = act.astype(np.float32) if nv else unpack(bits)
@@ -79,7 +86,7 @@ def replay(builds, checkpoint):
                            "_prefill_next" if nv and tokens == 256 else "_paired_mm")
                     for site, name, bn in (("bf16", "_grouped_mm", 32), (arm, key, cols)):
                         output = np.full((ids.size+1, cols), 0x7fff, np.uint16)
-                        ns[site][name][(len(widths), cols//bn)](
+                        ns[site][name][(blocks, cols//bn)](
                             *([buf(widths)] if name == "_paired_mm" else []), buf(act, not nv),
                             buf(w), buf(s), buf(peaks), buf(amax), buf(den), *map(buf, route), buf(output, True),
                             ids.size, K=k, N=cols, REPEAT=repeat, NV=nv, BM=16, BN=bn, BK=tile, LOADER=2)
@@ -96,14 +103,17 @@ if __name__ == "__main__":
     parser.add_argument("builds", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--batch", action="store_true")
     args = parser.parse_args()
     assert __debug__ and triton.__version__ == "3.9.0"
     if not __debug__:
         raise RuntimeError("Assertions required")
+    if args.batch:
+        from scripts.mini_batch_sites import prepare
     report = dict(device_execution=False, builds=prepare(args.builds), compiler=triton.__version__, source=sha(__file__))
     args.output.mkdir(parents=True)
     if os.environ.get("TRITON_INTERPRET") == "1":
-        report["replay"] = replay(args.builds, args.checkpoint)
+        report["replay"] = replay(args.builds, args.checkpoint, batch=args.batch)
     else:
-        report["objects"] = compile_all(args.builds, args.output)
+        report["objects"] = compile_all(args.builds, args.output, batch=args.batch)
     save(args.output/"summary.json", report)

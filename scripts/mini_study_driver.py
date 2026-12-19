@@ -39,7 +39,9 @@ def replay_counts(log, batches, *, probe=False):
     for width, count in re.findall(
             r"\|\s*(\d+)\s*\|\s*\1\s*\|\s*0\s*\|\s*(?:CUDAGraphMode\.)?FULL\s*\|\s*(\d+)\s*\|", log):
         counts[width] += int(count)
-    live = Counter(w for b in batches for w in b["draft_widths"])
+    # Scheduled Mini uses an eight-row draft even for five-row target queries.
+    # Its actual draft replay is checked separately in the worker trace.
+    live = Counter(w for b in batches for w in b.get("live_targets", b["draft_widths"]))
     if probe:
         require(set(live) == {8, 16, 24, 32}, "Incomplete shrinking draft replay")
     targets = Counter(w for b in batches for w in b["target_widths"])

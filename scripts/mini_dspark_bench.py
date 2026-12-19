@@ -174,7 +174,7 @@ def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=F
 
 
 def verify_streams(directory, start, phase, items, result, seed, *, hits=None, probe=False, clients=None,
-                   depth=7, headroom=False):
+                   depth=7, headroom=False, batch_policy=None):
     """Check actual admissions, ownership and both graph paths, including refilled slots."""
     n = len(items) if clients is None else clients
     require(n in (1, 2, 4) and n <= len(items) == len(result) and depth in (4, 7), "Wrong study load")
@@ -196,6 +196,8 @@ def verify_streams(directory, start, phase, items, result, seed, *, hits=None, p
     active = {}
     calls = [r for r in rows(directory/"draft-calls.jsonl") if r["phase"] == phase]
     live, target, assigned = [], [], {}
+    previous = {}
+    verified, live_targets = [], []
     workers = records(dspark_observe.WORKER)
     if headroom:
         from scripts.mini_headroom import check_step
@@ -204,8 +206,32 @@ def verify_streams(directory, start, phase, items, result, seed, *, hits=None, p
                     list(range(stream[0]["seq"], stream[0]["seq"]+len(schedule))), "Long trace gap")
     for issue, ret, call, worker in zip(schedule, returns, calls, workers, strict=True):
         slots = worker["slots"]
+        budget = depth
+        incoming = depth
+        if batch_policy is not None:
+            require(depth == 7 and clients is not None and not (hits or headroom or probe),
+                    "Expected a short seven-proposal load study")
+            budget, = [k for lo, hi, k in batch_policy if lo <= len(slots) <= hi]
+            require(worker["requested_steps"] == (0 if issue["skip_drafts"] else budget),
+                    "Wrong next draft budget")
+            # A prefill admission changes the next budget, never the proposals
+            # already waiting for a surviving request. Track by owner, not slot.
+            widths = set()
+            for slot, prefill, returned in zip(slots, call["is_prefilling"], ret["slots"], strict=True):
+                owner = slot["owner_sha256"]
+                if not prefill:
+                    require(slot["incoming"] == previous.get(owner) and slot["incoming"] in (4, 7),
+                            "Incoming drafts differ from previous schedule")
+                    widths.add(slot["incoming"])
+                    if not returned["retired"]:
+                        require(returned["proposed"] == returned["verified"] == slot["incoming"]
+                                and returned["sampled"] > 0, "Partial verification")
+                        verified.append(slot["incoming"])
+                previous[owner] = worker["requested_steps"]
+            require(len(widths) <= 1, "Nonuniform live decode widths")
+            incoming = next(iter(widths), budget)
         require(call["start_id"] == start and issue["seq"] == ret["seq"]
-                and issue["configured_steps"] == depth
+                and issue["configured_steps"] == budget
                 and issue["skip_drafts"] is (call["requested_steps"] == 0)
                 and call["speculator"] == "MiniDSparkSpeculator" and call["query_width"] == depth+1
                 and call["seq"] == worker["seq"] and call["execution"] == worker["execution"]
@@ -247,24 +273,26 @@ def verify_streams(directory, start, phase, items, result, seed, *, hits=None, p
             positions[owner] = end
             if clients is not None and returned["finish"] is not None:
                 require(active.pop(s["slot"], None) == owner, "Stale slot return")
-        kind = dspark_pair.kind_of(call, "decode-graph", depth=depth)
+        kind = dspark_pair.kind_of(call, "decode-graph", depth=incoming, next_depth=budget)
         for slot, prefill in zip(slots, call["is_prefilling"], strict=True):
             require((slot["incoming"] == 0 if prefill else
-                     (slot["width"], slot["incoming"]) == (depth+1, depth)), "Incomplete lane")
+                     (slot["width"], slot["incoming"]) == (incoming+1, incoming)), "Incomplete lane")
         if kind in ("context", "terminal"):
             require(worker["replays"] == worker["graph_reqs"] == worker["generations"] == 0
                     and worker["storage"] == [[0, call["width"]]], "Invalid context-only store")
         if kind in ("serial", "batched", "terminal"):
-            require(call["padded"] == call["width"] == (depth+1)*len(slots), "Wrong target width")
+            require(call["padded"] == call["width"] == (incoming+1)*len(slots), "Wrong target width")
             target.append(call["width"])
         if kind in ("serial", "batched", "mixed"):
             require(worker["execution"] == "decode-graph" and worker["replays"] == 1
+                    and (batch_policy is None or worker["generations"] == 0)
                     and worker["graph_reqs"] == len(slots) == call["num_reqs"],
                     "Draft fallback or padding")
         # On the last verification the scheduler may request zero *new*
         # proposals. That is a context store, not a graph fallback.
         if kind in ("serial", "batched"):
             live.append(worker["graph_reqs"])
+            live_targets.append(call["width"])
     require(live and max(live) == n and all(positions[k] == v["completion_tokens"]
             for k, v in owners.items()), "No joint verification or incomplete stream")
     if probe:
@@ -273,6 +301,7 @@ def verify_streams(directory, start, phase, items, result, seed, *, hits=None, p
                 "Missing shrinking replay")
     duration = max(r["end"] for r in result)-min(r["start"] for r in result)
     return dict(phase=phase, seed=seed, clients=n, expected_hits=hits,
+                **(dict(verified_widths=verified, live_targets=live_targets) if batch_policy is not None else {}),
                 draft_widths=[(depth+1)*size for size in live], target_widths=target,
                 aggregate_tps=sum(r["completion_tokens"] for r in result)/duration,
                 requests=[dict(prompt=digest(r["prompt_token_ids"]), output=digest(r["output_token_ids"]),

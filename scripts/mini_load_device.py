@@ -73,15 +73,21 @@ def wait(directory, phase, size):
     raise ValueError("Outstanding scheduler returns")
 
 
-def reduce_phase(directory, phase, items, streams, before, after, spec, depth, *, grouped=False):
+def reduce_phase(directory, phase, items, streams, before, after, spec, depth, *, grouped=False, batch_policy=None):
     n = spec["clients"]
     for item, stream in zip(items, streams, strict=True):
         load.validate(item, stream, spec["kind"] != "application")
     start = read(directory/obs.MARKER)["start_id"]
     require(obs._drained(directory, phase, native_size=len(items)), "Undrained or mismatched observations")
-    proof = bench.verify_streams(directory, start, phase, items, streams, spec["seed"], clients=n, depth=depth)
+    proof = bench.verify_streams(directory, start, phase, items, streams, spec["seed"], clients=n, depth=depth,
+                                 batch_policy=batch_policy)
     counters = dspark_pair.delta(before, after, len(items), True, width_arm="direct4" if depth == 4 else None)
     metrics = load.summarize(streams, n, grouped=grouped)
+    if batch_policy is not None:
+        widths = proof["verified_widths"]
+        require(counters["steps"] == len(widths) and counters["verified"] == counters["proposed"] == sum(widths)
+                and counters["pos4"] <= widths.count(7), "Scheduled verification counters differ")
+        metrics["verified_widths"] = dict(Counter(map(str, widths)))
     emitted = metrics["output_tokens"]-len(items)
     require(counters["steps"]+counters["accepted"] >= emitted, "Verifier counters too low")
     metrics.update(server_prefill_s=counters["prefill_sum"]/len(items), emitted_per_step=emitted/counters["steps"],
@@ -94,6 +100,12 @@ def reduce_phase(directory, phase, items, streams, before, after, spec, depth, *
 
 
 class LoadDevice(Device):
+    batch_policy = None
+    dispatch_table = staticmethod(sites.table)
+
+    def send(self, item, i, spec, phase, sampled):
+        return load.fetch(item, spec["seed"]+i, spec["kind"] != "application", sampled)
+
     def check_dispatch(self, out, cfg, *, final=False):
         arm = cfg["arm"]
         keys = []
@@ -103,11 +115,11 @@ class LoadDevice(Device):
             keys = sorted(possible.intersection(seen))
             require(not final or set(keys) == possible, "Missing live prefill shape or format")
         bench.check(out, cfg, self.formats, width_arm="direct4" if arm == "direct4" else None,
-                    table=sites.table(arm), prefill_keys=keys)
+                    table=self.dispatch_table(arm), prefill_keys=keys)
 
     def collect(self, spec, sampled):
         directory = self.directory
-        kind, n, seed = spec["kind"], spec["clients"], spec["seed"]
+        kind, n = spec["kind"], spec["clients"]
         if kind == "drain":
             items = [dict(input_ids=[130+i]*32, max_tokens=k) for i, k in enumerate((32, 96, 160, 256))]
         else:
@@ -120,7 +132,7 @@ class LoadDevice(Device):
         if kind == "profile":
             serve.call("/start_profile", {"profile_prefix": f"load{n}"})
         try:
-            streams = load.pump(items, n, lambda item, i: load.fetch(item, seed+i, kind != "application", sampled),
+            streams = load.pump(items, n, lambda item, i: self.send(item, i, spec, phase, sampled),
                                 grouped=grouped)
         finally:
             if kind == "profile":
@@ -129,7 +141,7 @@ class LoadDevice(Device):
         after = self.snapshot(phase+"-after")
         save(directory/(phase+".private.json"), streams)
         result = reduce_phase(directory, phase, items, streams, before, after, spec, self.settings["depth"],
-                              grouped=grouped)
+                              grouped=grouped, batch_policy=self.batch_policy)
         if kind == "drain":
             shape = self.settings["depth"]+1
             widths = result["proof"]["draft_widths"]
@@ -143,7 +155,7 @@ class LoadDevice(Device):
         self.directory, self.settings = out, cfg
         self.config, self.long, self.index = "bf16/greedy", False, 0
         bench.initialize(out, cfg)
-        save(out/"verifier-enable.json", dict(table=digest(sites.table(cfg["arm"]))))
+        save(out/"verifier-enable.json", dict(table=digest(self.dispatch_table(cfg["arm"]))))
         try:
             self.open()
             self.admit()
@@ -185,8 +197,13 @@ def supervised(inputs, out, *, end, manifest, arm, order, sampled=False, profile
             "The grouped control requires the greedy packed baseline")
     cutoff = deadline(end, time.time())
     plan = verify(manifest)
+    require(arm in sites.ARMS, "Unknown load study arm")
+    return _run_launch(LoadDevice, plan, inputs, out, cutoff, manifest, arm, order, sampled, profile, grouped)
+
+
+def _run_launch(driver_type, plan, inputs, out, cutoff, manifest, arm, order, sampled, profile, grouped):
     check_version()
-    require(arm in sites.ARMS and not checkpoint_check(Path("/model"), hash_weights=True)
+    require(not checkpoint_check(Path("/model"), hash_weights=True)
             and dspark.verify_draft(Path("/mtp")) == plan["draft"], "Invalid Mini inputs")
     cfg = plan["servers"][arm]
     cfg["grouped"] = grouped
@@ -198,7 +215,7 @@ def supervised(inputs, out, *, end, manifest, arm, order, sampled=False, profile
             profiler="torch", torch_profiler_dir=str((out/"traces").resolve()), ignore_frontend=True,
             torch_profiler_with_stack=False, torch_profiler_dump_cuda_time_total=False,
             torch_profiler_use_gzip=False))])
-    driver = LoadDevice(read(inputs), {})
+    driver = driver_type(read(inputs), {})
     driver.formats = expert_formats(read(Path("/model/hf_quant_config.json")), 24)
     require(time.time() < cutoff, "Preflight expired")
     try:

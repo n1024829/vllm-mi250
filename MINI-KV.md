@@ -1,6 +1,29 @@
 # Mini fused INT8 KV cache on CDNA 2
 
-**Decision · 18 December 2026.** Keep BF16 for target and draft caches and leave the allocator unchanged. Defer further quantisation tests until the other development is complete. Revisit the [shared allocator prototype](MINI-V8-SHARED-CPU.md) when KV cache testing resumes.
+**19 December review.** Keep BF16 on the production candidate. The new CPU experiments below reopen quantisation for investigation. No compressed cache has passed the device accuracy checks.
+
+## Compressing a frozen prefix
+
+The 18 December paired MI210 diagnostic went beyond the initial admission failure. Both arms scored 10/15 spans and 34/39 answer tokens. INT8 keys and values on the eight full visits changed two answer winners, including a newline instead of Blue, and changed nine of 15 greedy continuations. Eleven answer scores moved by at least 0.10 nats, with a maximum of 0.5763. The CPU group sweep recovered Blue with smaller groups but still changed two winners at each size. This is evidence of numerical sensitivity. It does not isolate a broken store or reader.
+
+**New approach.** Build shared history in BF16 first. Only after a prefix is committed, round selected complete interior pages to INT8 and read them back as BF16. Keep both edges, all private writes, sliding layers, convolution and draft state in BF16. This avoids propagating compression error through later layers during prefill. The [CPU prototype](scripts/mini_frozen_kv.py) copies a cache for independent trials and emulates the conversion. A device implementation needs immutable page ownership, separate representations or explicit cache identity, and fused reads without expanding a second full history.
+
+**Real Mini checkpoint, CPU only.** A 512-token history used 128-token prefill chunks. Positions 64–447 contained all three planted codes and were eligible for conversion. Each branch used a 32-token question plus a forced visible-answer header. BF16, INT8 values, INT8 K and V, and INT8 K and V on the last four full visits all predicted 12/12 code tokens. Maximum answer score drift was below 0.000001 nats. The answers were highly predictable. This small test establishes neither natural generation nor 256K retrieval.
+
+**Sensitivity test.** The separate CPU replay deliberately bypassed the edge exemptions. Otherwise every short prompt would stay entirely BF16. It prefills all but the final prompt token, converts the entire past for the selected visits, then scores the fixed continuation. The results compare each arm with the same split BF16 control.
+
+| Frozen past | Changed winners / 39 | Gaps ≥0.10 nats | Largest gap |
+|---|---:|---:|---:|
+| BF16 | 0 | 0 | 0 |
+| BF16 K, INT8 V | 0 | 6 | 0.7962 |
+| INT8 K and V, eight full visits | 0 | 7 | 0.3645 |
+| INT8 K and V, last four full visits | 0 | 4 | 0.1618 |
+
+All four scored 9/15 spans and 33/39 tokens. Even BF16 missed Blue with this split. The control is below the admission floor. No arm qualifies. Investigate the prefill boundary on matched device inputs before drawing conclusions about the original failure. Keep the 0.10-nat limit, all 39 winners and the known answer check.
+
+**Speed implications at four readers.** Per full target K/V pair, the unpadded bytes are 512 for BF16, 388 for values-only and 264 for both INT8. If reader time fell in direct proportion to bytes with no conversion cost or uncompressed edges, the [measured-time model](MINI-READERS.md#conditional-estimates) gives 18.4–19.5 tokens/s per reader for values-only and 21.2–22.5 for both. Compressing only four of eight equal-cost full visits saves the same theoretical bytes as values-only. These are optimistic scenarios. The kernels also compute scores and write partials. The model does not predict performance for quantising the other 40 sliding visits or DSpark, which have no corresponding accuracy data.
+
+For the next precision study, cache BF16 at one fixed branch point, compare identical forced prefixes in BF16 before and after cache reuse, then try the last four visits and values-only independently. Include difficult distractors and matched natural stops. Measure page traffic and conversion cost before considering a timing run. The [shared allocator](MINI-V8-SHARED-CPU.md) remains a separate capacity experiment.
 
 **Mixed KV now works in an isolated packed DSpark build on CPU.** The [combined checks](#packed-dspark-and-sampled-decoding) cover greedy and probabilistic proposals, BF16 draft KV, rejection recovery and simulated prefix reuse. [MI210 validation](TASKS.md#fused-int8-kv-cache) is still required for live allocation, graph replay, model quality and speed. The normal [cache adapter](cdna2/cache.py), sealed DSpark queue and serving defaults remain unchanged.
 

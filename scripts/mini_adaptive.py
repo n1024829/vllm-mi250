@@ -98,7 +98,7 @@ def evaluate(table, costs):
                 refit_for_future_data=select(list(table)), counts=dict(total))
 
 
-def report(width, target, scenarios):
+def development_cases(width, target):
     require(width["complete"] is True and width["cpu_only"] is True and width["schema_version"] == 1
             and width["draft"] == dspark.draft_lock("original")
             and width["target_sha256"] == sha(target) and width["site"], "Wrong or incomplete replay")
@@ -120,6 +120,12 @@ def report(width, target, scenarios):
                     and all(c["single"] is True and c["reference"] is True and c["matches"] is True
                             for c in checks), "Failed CPU cross-check")
         cases[name] = points
+    return locked, cases
+
+
+def report(width, target, scenarios):
+    locked, cases = development_cases(width, target)
+    names = list(cases)
     pairs = [tuple(r["name"] for r in locked[i:i+2]) for i in range(0,len(locked),2)]
     groups = {"one":[(name,) for name in names], "two":[p for p in pairs if set(p) <= set(cases)]}
     points = [p for seq in cases.values() for p in seq]
