@@ -1,37 +1,56 @@
 # vLLM on AMD Instinct MI210 and MI250
 
-Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on AMD CDNA 2 (`gfx90a`) with **stock vLLM 0.35.0 and ROCm 10.1**. The plugin handles NVFP4 and MXFP8 experts without rebuilding vLLM. All measurements here used one 64 GiB MI210.
+Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) and test [Mistral 5 Nano](#mistral-5-nano) on AMD CDNA 2 (`gfx90a`) with **stock vLLM 0.35.0 and ROCm 10.1**. The plugin handles NVFP4 and MXFP8 experts without rebuilding vLLM. All measurements here used one 64 GiB MI210.
 
-[Mini results](#inkling-2-mini) · [Nano progress](#mistral-5-nano) · [Installation](#installation) · [DSpark setup](#optional-dspark-setup) · [Other models](#other-models) · [Tests](TESTING.md)
+[Mini results](#inkling-2-mini) · [Nano results](#mistral-5-nano) · [Installation](#installation) · [DSpark setup](#optional-dspark-setup) · [Other models](#other-models) · [Tests](TESTING.md)
 
 <a name="mi210-results"></a>
 <a name="application-prompts"></a>
 
 ## Inkling 2 Mini
 
-### Production recommendation · four users at 256K
+### Two independent 256K chats on one MI210 · 19 December 2026
 
-**For four people querying the same document, pilot one MI210 with prefix caching.** Preload the shared 262,144-token prefix and verify cache hits before admitting traffic. The cold first token took **464 seconds**. Peak GPU memory was **61.75 GiB**.
+**Both users kept their own 262,144-token history on one GPU.** Each cold request retrieved the correct code from its own history with zero cached tokens. The requests took 472.67 and 465.95 seconds. The server reported capacity for 553,800 tokens. Sampled GPU memory peaked at **62.02 GiB** with no preemptions.
 
-Use TP1, four slots, packed NVFP4 W13 and W2, graph decode, BF16 target and draft KV, and bundled DSpark with seven greedy proposals and standard rejection. The target sampled at temperature 1. The tested [long-context setup](scripts/mini_headroom.py) used a 262,928-token window, a 4,096-token scheduler budget and a 16,384-token cache retention interval. Keep the draft history at the shared branch point.
+| Warm coding turn | First token | Decode per user | Total throughput |
+|---|---:|---:|---:|
+| One user | 1.53 s | **73.36 tokens/s** | 60.28 tokens/s |
+| Two users, A / B | 0.83 / 3.86 s | **25.98 / 33.39 tokens/s** | **49.95 tokens/s** |
+
+All three turns reused 262,144 cached tokens and reached the 512-token output cap. The two users generated together for 15.30 seconds. The slower request finished in 20.50 seconds. Decode excludes the first token. Total throughput includes first-token delay and counts both replies over the same wall-clock interval.
+
+**What ran.** One TP1 replica used probabilistic DSpark drafting, seven proposals, standard rejection, target temperature 1.0, packed NVFP4 W13 and W2, fused W13 activation, BF16 target and draft KV and decode graphs. A lone request could prefill 4,096 tokens per step. With two active requests, the scheduler capped each at 64.
+
+**Attention reader.** `q8local` matched all six cases bit for bit and won 12/12 timing trials at each load. Median attention time fell from 2.97 to 2.28 ms for one user and from 6.46 to 5.08 ms for two.
+
+### Four independent chats on one MI250
+
+**Proposed deployment.** Run one two-slot replica per [MI250 compute die](https://instinct.docs.amd.com/projects/system-acceptance/en/latest/gpus/mi250.html). Keep each conversation on its original replica. The estimated KV budget including in-flight work is 34.98 GiB per die at 256K. The MI210 test covered one replica. Throughput across both MI250 dies and production request routing remain unmeasured.
+
+### Four users sharing a 256K document
+
+**Measured baseline with greedy drafting and the same target temperature** · The cold first token took 464 seconds. All ten warm turns reused 262,144 tokens, added 32 input tokens and reached the 256-token output cap. Total throughput includes first-token delay.
 
 | Warm 256K prefix | Median first token | Decode per user | Total throughput |
 |---|---:|---:|---:|
 | One user | 0.62 s | 40.43 tokens/s | 36.94 tokens/s |
 | Four users | 1.62 s | 16.22 tokens/s | 57.79 tokens/s |
 
-The ten measured turns added 32 input tokens each and stopped at 256 output tokens. Total throughput includes first-token delay. Use fewer active readers if individual response speed matters more than total throughput.
+**Why four readers slow down.** Peak GPU memory was 61.75 of 64 GiB with no preemptions. The cache saved the initial prompt processing, but each reader still attends to the history during generation. In a separate [matched reader study](MINI-READERS.md), full-context attention grew from 21.1 to 79.4 ms of summed GPU kernel time per profiled step. That accounts for about 64% of the extra kernel time. In the baseline above, tokens emitted per verification step held nearly steady at 2.73 and 2.69.
 
-**For four independent 256K histories**, queue requests or provision separate capacity until load testing establishes how many fit. For short, independent chats, use the 4K packed baseline below. Ordinary decoding remains the serving default.
+The shared document test used a [draft history fix](scripts/mini_headroom.py) specific to that branch point. The independent chats above used different drafting, attention and output limits. The two studies cannot isolate the effect of sharing a prefix. [Mixed INT8 KV](MINI-KV.md) changed earlier known answers and has no 256K timing.
 
 ### What still needs testing
 
-- Validate independent 256K histories, sustained multi-turn traffic, longer replies, more than four active users and [answer quality](REVIEW-RUNBOOK.md#independent-reference). W13 fusion and adaptive verification were tested only at 4K.
-- **Profile on MI250 before deploying there.** Measure cold prefill, warm first-token latency, decode speed and memory on one GPU die, then check scaling across both dies.
+- Test sustained multi-turn traffic, longer replies, more than four active users and [answer quality](REVIEW-RUNBOOK.md#independent-reference). Adaptive verification was tested only at 4K.
+- **Profile on MI250 before deploying there.** Measure cold prefill, warm first-token latency, decode speed and memory on one die, then check scaling across both dies.
 
 ### 4K optimisation results · 19 December 2026
 
 The 4K baseline kept packed W13 and W2, BF16 KV, graph decode and seven greedy DSpark proposals, with greedy target decoding and prefix caching off. **Fusing the activation into W13** removed a separate GPU pass and reached **83.60–83.85 tokens/s** for one user.
+
+With target temperature 1, earlier unfused runs measured 65.93 tokens/s with greedy drafting and 71.33 tokens/s with probabilistic drafting for one user at short context. The runs used different workloads. The 65.93 result shares the sampling settings of the 40.43 tokens/s shared-document baseline above.
 
 ![Single-user decode on MI210 rose from 36 to 63 tokens/s with DSpark. Packing both projections reached 77.93 and fusing activation reached 83.60–83.85.](docs/mini-mi210.svg)
 
@@ -43,25 +62,40 @@ Each bar uses its own control on the [12 application prompts](configs/dspark-wor
 | Two users, total throughput | +4.10% | +2.66% |
 | Four users, total throughput | +4.67% | +2.39% |
 
-Controlling request order at two and four users made all 168 verification histories match in each comparison. Four users reached **117–118 tokens/s combined**, including first-token time. Fusion increased single-user first-token latency by 5.6–6.9%. It still needs validation under normal scheduling. The [100 tokens/s single-user goal](MINI-100.md) remains open.
+Controlling request order at two and four users made all 168 verification histories match in each comparison. Four users reached **117–118 tokens/s combined**, including first-token time. Fusion increased single-user first-token latency by 5.6–6.9%. It still needs validation under normal scheduling.
 
 ### What we kept and ruled out
 
 - **Keep seven proposals.** All 1,008 requests matched across six starts. Verifying four proposals slowed single-user decode. Switching between seven and four raised four-user application throughput 7.3% in one order and lowered it 15.0% in reverse. Request latency rose in both.
-- **Keep the original attention and prefill paths.** The [transposed readers](MINI-READERS.md) changed numerical results. [Prefill tuning](MINI-CHUNKS.md) helped longer prompts but regressed at 256 and 768 tokens.
+- **Keep the original prefill path and attention fallback.** The [transposed readers](MINI-READERS.md) changed numerical results. The gated `q8local` candidate preserves the original multiplication order. [Prefill tuning](MINI-CHUNKS.md) helped longer prompts but regressed at 256 and 768 tokens.
 
 <a name="mini-with-sampling-at-4k"></a>
 <a name="fixed-length-benchmark"></a>
 
-The separate [4K sampling study](MINI-STUDY.md) reached 96 tokens/s across four users at temperature 1. Probabilistic drafting later passed a short graph replay check. Full validation is pending.
+At temperature 1, the [paired 4K screen](PROBABILISTIC-DSPARK-SERVING.md#what-the-comparison-showed) improved four-user total throughput from 77.79 to 82.17 tokens/s with probabilistic drafting. Median first-token latency rose 6.6% and one fewer answer finished naturally. A later probabilistic run passed the shrinking graph replay check and reached 53.96 tokens/s per user at 4K. It had no paired control.
 
 <a name="mi210-follow-up"></a>
 
 ## Mistral 5 Nano
 
-**GPU parity is still open.** All 58,504 target tensors fit on one MI210. The target and draft sparse caches selected the expected 2,048 positions in order. Checking the cache in chunks fixed the memory failure.
+### Target accuracy on one MI210 · 19 December 2026
 
-The [pinned CPU replay](nano/README.md#replaying-the-original-cpu-arithmetic) passed 40/40 decisions. The best GPU run passed **39/40** with widened projections, missing JSON token 8. A later kernel matched all 768 standalone projection checks but passed only 34/40 full-model checks. Recurrent state still differed at layer zero. Native token prediction and serving remain disabled pending two clean passes and a rollback check.
+**Nano matched all 40 greedy token IDs and all five stops twice.** Each pass started with 72 cleared and verified cache tensors. Scores repeated exactly. The largest absolute log probability gap against the [original CPU reference](nano/README.md#replaying-the-original-cpu-arithmetic) was **0.093875 nats** on code token 6, within the unchanged 0.10 limit. JSON token 8 now matched the reference at 1338, resolving the earlier 39/40 result.
+
+**What changed.** The experimental path follows the CPU reduction order for normalisation and projections, divides the recurrent readout by the rounded square root and combines four partial sums for each expert projection. The GPU router reproduced the CPU sigmoid, expert choices and weights across 1,048,576 test scores. The CPU prepares fixed tables once. All 58,504 target tensors fit on the MI210.
+
+### Single-user decode with GPU graphs
+
+| Prompt | Eager decode | Graph decode | Speedup | First token with graphs |
+|---|---:|---:|---:|---:|
+| English | 3.24 tokens/s | **15.32 tokens/s** | 4.72× | 1.38 s |
+| Code | 3.24 tokens/s | **15.37 tokens/s** | 4.74× | 1.57 s |
+
+Graph replay matched eager execution bit for bit at the vocabulary head on all five prompts. Token IDs, stops, scores and the top two choices also matched. The table shows medians from three 64-token runs per prompt and mode, with log probabilities off and no speculative decoding. Decode excludes the first token.
+
+**How far the checks go.** The independent reference covers eight decisions per prompt. The 64-token outputs matched across modes and repeats, but the longer timings remain diagnostic. An earlier graph path reached 24.08–24.24 tokens/s but failed the reference check.
+
+All 65 layer-zero readouts matched the pinned CPU replay. Ten recurrent memory states still differed by up to 1.86 × 10⁻⁹. Longer independent checks and a real rollback test remain open. Native multi-token prediction and Nano serving remain disabled.
 
 <a name="quick-start"></a>
 
@@ -164,7 +198,7 @@ Use `--mini-mode eager` for the other model suite. Omit `--mini-response-policy 
 
 ### Optional DSpark setup
 
-The command below uses the **4K probabilistic profile**. The 256K benchmark used a separate long-context build with greedy drafting. For the 4K profile, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
+The [256K two-chat test](#two-independent-256k-chats-on-one-mi210--19-december-2026) used a separate long-context build. For **4K**, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
 
 ```bash
 vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-4k.yaml \
