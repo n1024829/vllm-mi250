@@ -1,6 +1,60 @@
 # Mini DSpark serving
 
-The stock vLLM CLI can select probabilistic drafting directly on the CDNA 2 plugin. The direct path has offline coverage. **Keep it off production traffic until the device and service checks pass.** Earlier MI210 measurements used a benchmark build and a separate draft mount.
+Production targets four people sharing one MI250. ROCm exposes [two independent GPUs with 64 GB each](https://instinct.docs.amd.com/projects/system-acceptance/en/latest/gpus/mi250.html). Use the same [two-chat configuration](configs/mini-chats-256k.yaml) on each die. One replica passed the [MI210 study](docs/benchmarks/mi210-2026-12-19/README.md) with two independent 262,144-token histories. The two-die configuration still needs testing on MI250.
+
+## One final MI210 check for one replica
+
+**19 December results.** The selected `q8local` reader matched all six cases and won 12/12 pairs at both widths. Solo decode reached 73.36 tokens/s. Two concurrent replies reached 25.98 and 33.39 tokens/s with no preemptions. The initial server lacked the required worker log evidence. The retry enabled logging for the worker and rechecked the original selection and both build hashes.
+
+Use the complete pinned Mini snapshot including `mtp.safetensors` and the locally cached [runtime image](cdna2/data/runtime.lock.json). The [launcher](scripts/mini-final.sh) starts one isolated container on GPU 0. It publishes no ports, performs no downloads and exits after the run. It leaves the rental running. Use a fresh results directory.
+
+```bash
+tar -xzf mini-final.tar.gz
+bash mini-final/run.sh --run "$INKLING2_MINI_CHECKPOINT" "$PWD/mini-results"
+```
+
+The [startup check](scripts/mini_reader_gate.py) compares the original BF16 full-attention reader and `q8local` on the MI210 before loading Mini. Both builds fuse W13 during eligible packed verification steps. The check uses synthetic tensors with separate shuffled pages. It runs in a child process that releases its GPU allocations before the server starts.
+
+- Require bitwise agreement on FP32 partials, log masses and final gated BF16 outputs across six cases. These include short and 256K histories, uneven lengths and a padded two-user batch with eight live rows for one user and one for the other.
+- Time both readers at 256K with one and two active users. Each of 12 pairs alternates the running order and averages five warmed graph replays per reader, including scratch initialization and merge. At **each** width, require at least nine wins and a median candidate/original time ratio of 0.95 or less.
+- A mismatch, insufficient speedup, probe error or five-minute timeout selects the original reader. Inspect `reader.log`, `reader.json` (when available) and `selection.json`. The check measures the attention operation. Its result alone cannot establish model accuracy or an end-to-end speedup.
+
+The [client](scripts/mini_final.py) starts Mini once with the selected reader and fills two separate 262,144-token prompts serially. Each contains a different code to retrieve. It then sends one solo coding request followed by two simultaneous coding requests. Follow-ups append the expected visible answer and a new user message to each original prompt. The first chat branches twice from that answer. All three coding responses can stop naturally or reach 512 tokens.
+
+Read `mini-results/report.json` alongside `server.log`. A pass requires correct private lookups, the requested packed probabilistic worker and BF16 cache bindings, at least 262,144 hits on each warm turn, overlapping generation in the burst and no preemption. Inspect first-token latency, per-user decode, slowest reply, token caps and sampled HBM. An empty device list means HBM telemetry was unavailable. This is a capacity and performance check with synthetic histories. It cannot establish sustained residency, coding accuracy or a sampler speedup.
+
+### Why these settings
+
+- **4,096 tokens for a lone request, up to 128 total for two.** The pinned vLLM scheduler ignores `long-prefill-token-threshold` when only one request is running or waiting. Each serial 256K fill takes 64 scheduler steps. The [attention code](plugin/profiles/mini_parity/ops/attention.py) splits large single-request batches internally. When another request arrives, the 64-token per-request threshold applies automatically. Keep adaptive thresholding off so vLLM cannot raise that cap. Two prefills can schedule 64 + 64 rows and a verifier alongside a prefill can schedule 8 + 64. Both fit the 168-row limit for multiple requests. The cap lifts when one request remains. No restart or cache flush is needed.
+- **Stock asynchronous scheduling, prefix caching on, periodic retention off.** Setting the interval to zero keeps prompt boundaries. Two 256K histories need 18 GiB for full attention per die. The [CPU estimate](scripts/mini_chat_plan.py) adds about 0.46 GiB for retained local state, down from 5.93 GiB with checkpoints every 16,384 tokens. Keep earlier messages unchanged when appending a turn. Editing old messages may cause a long refill.
+- **92% GPU memory budget.** vLLM sizes admission for the configured 4,096-token ceiling even when two requests share a much smaller step. This raises the conservative KV budget including in-flight work from 19.05 to 34.98 GiB per replica. The previous 550,447 reported tokens imply a 36.62 GiB pool under the original block layout. Check actual capacity, cache hits and preemptions on the MI210. Idle history retention is unchanged.
+- **Temperature 1, seven probabilistic proposals, standard rejection and BF16 KV.** The [q8local reader](MINI-READERS.md) processes eight query rows per request. KV precision stays BF16 on both paths. The [INT8 accuracy issues](MINI-KV.md) remain separate. If selected, both q8local widths must appear in the server log. This verifies dispatch during the run, which includes graph capture.
+
+### MI250 production layout
+
+After a successful MI210 check, use the environment from [the shared profile](#four-readers-at-256k) with the bundle directory indicated by `report.json`. Set both `CDNA2_PLUGIN_SITE` and `PYTHONPATH` to the absolute path of `mini-final/q8local` if `reader.selected` is `q8local`, or `mini-final/site` for `original`. The report records the selected hash in `active_site`. In separate terminals, launch one process per die with separate loopback ports. The example assumes the two dies are ROCm devices 0 and 1. Check the device mapping on the host. Leave 16 positions free beyond input and requested output within 262,928 positions.
+
+```bash
+ROCR_VISIBLE_DEVICES=0 vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-chats-256k.yaml --port 18080 --served-model-name mini-campaign
+ROCR_VISIBLE_DEVICES=1 vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-chats-256k.yaml --port 18081 --served-model-name mini-campaign
+```
+
+Assign users 1 and 2 to port 18080 and users 3 and 4 to port 18081. Keep that mapping for later turns because each server owns its cache. For four simultaneous users, use the burst **per-user** rate as the estimate for each person. Only the combined throughput can approach twice the measured burst aggregate. The MI210 run cannot measure shared power, host contention or routing across the MI250.
+
+### Rebuild the bundle offline
+
+The archive contains the plugin, launcher, pinned image reference, synthetic token IDs and client. It excludes weights. Use the cached build tools, draft CPU dependencies, pinned vLLM checkout and target snapshot in the repository's staging directory. These commands run entirely on CPU.
+
+```bash
+builds=staging/mini-final
+python -m cdna2.stage --offline --profile mini-parity --output "$builds/control"
+python -m scripts.mini_dspark_stage "$builds" --create --bf16-only
+python -m scripts.mini100_sites "$builds" --create
+HF_HUB_OFFLINE=1 python -m scripts.mini_final_pack "$builds" "$INKLING2_MINI_CHECKPOINT" runs/mini-final-release --fuse-w13 --gate-q8local
+python -m scripts.mini_chat_plan --cases runs/mini-final-release/mini-final/cases.json
+```
+
+Omit `--gate-q8local` to package only fused W13 with the original reader. Omit both flags for the unfused BF16 baseline. The planner replays the pinned scheduler with simulated requests and unconstrained KV allocation. A separate hybrid lookup with simulated resident pages recovered 262,144 tokens on all three follow-ups. Only the device run can detect eviction under real memory pressure.
 
 ## Serve with the vLLM CLI
 
@@ -54,6 +108,45 @@ For the packed NVFP4 verifier, stage the BF16 site as shown [below](#prepare-and
 The probabilistic profile validates the sampled target at request admission. Omit sampling overrides or use temperature 1, top-p 1, top-k 0 or −1, min-p 0, neutral penalties and min-tokens 0. Seeds, streaming, output caps and natural stops remain available. Requests with incompatible settings, forced thinking budgets, grammar constraints, logit bias, token filters or watermarking fail before scheduling. Keep the Python frontend enabled.
 
 To change only the draft sampler, restart with `"draft_sample_method":"greedy"` and keep the same target defaults. For ordinary decoding use the standard mini-parity site and omit `--speculative-config`. The packed site requires DSpark.
+
+## Four readers at 256K
+
+The [shared document profile](configs/mini-shared-256k.yaml) is retained for reproducing the older workload. It selects probabilistic drafting and temperature 1.0. The [measured result](README.md#inkling-2-mini) used greedy proposals on a sampled target. The comparison protocol below is separate from the single two-chat run.
+
+Use one MI210, the pinned Linux runtime and the complete Mini snapshot including `mtp.safetensors` from [the CLI setup](#serve-with-the-vllm-cli). Build the packed BF16 site into a fresh directory. Keep the checkout outside the server import path and benchmark overrides unset.
+
+```bash
+builds=staging/mini-shared-256k
+python -m cdna2.stage --offline --profile mini-parity --output "$builds/control"
+python -m scripts.mini_dspark_stage "$builds" --create --bf16-only
+export PYTHONPATH="$PWD/$builds/bf16/site" CDNA2_INKLING=1 VLLM_PLUGINS=cdna2
+export ROCR_VISIBLE_DEVICES=0 VLLM_ROCM_USE_AITER=0 HF_HUB_OFFLINE=1
+export VLLM_USE_RUST_FRONTEND=0 VLLM_SERVER_DEV_MODE=0
+vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-shared-256k.yaml \
+  --port 18080 --served-model-name mini-campaign
+```
+
+This profile reserves 16 positions beyond the 262,144-token history, 512-token producer suffix and 256-token response. It uses a 4,096-token scheduler budget and a 16,384-token cache retention interval. The [scheduler](cdna2/mini_shared.py) applies the tested retention rule to the local draft managers for that producer length. It keeps the earlier tail needed by readers with 32-token suffixes. Only admit those four readers after a serial fill. Use the separate two-chat profile for independent histories. Arbitrary branch points remain untested.
+
+### Paired run
+
+Use the [private study inputs](MINI-STUDY.md) on an idle server. Confirm the startup log shows the requested draft sampler, seven proposals, BF16 KV and `packed verifier True`. For probabilistic drafting also require logits shape `[4, 7, 200058]`. Run the [smoke test](#check-the-server) with `--port 18080` on a separate probabilistic start so both timed arms begin cold. From a second terminal, the first command below verifies the inputs offline. The second sends the live workload.
+
+```bash
+inputs=runs/mini-study-1217/inputs.private.json
+python -m scripts.mini_shared_check "$inputs"
+python -m scripts.mini_shared_check "$inputs" --live "$INKLING2_MINI_CHECKPOINT/tokenizer.json"
+```
+
+Repeat on a fresh server with the same command and append this full override to the **server** command for the greedy control.
+
+```bash
+--speculative-config '{"method":"dspark","draft_sample_method":"greedy","num_speculative_tokens":7,"rejection_sample_method":"standard","kv_cache_dtype":"bfloat16"}'
+```
+
+Save each report with its startup log. The client samples HBM once a second during requests. Check the GPU bus and sample count in `hbm_devices`. An empty list means memory telemetry was unavailable. This excludes server startup and can miss brief peaks.
+
+Keep the same warmups for both arms. The client checks early, middle and late retrieval with natural stops at temperature 1 and repeats the first lookup. It then warms a separate 512-token branch and repeats the original two seeds, each with one solo and four overlapping 256-output requests. Require 262,144 cached tokens on every changed branch and zero preemptions. Compare median per-user decode, first-token time, slowest reader, total throughput and tokens per verification step. Repeat in reverse order before claiming a gain. Verify graph replay, sampler identity and sustained answer quality separately.
 
 ## Check the server
 
@@ -142,4 +235,4 @@ Stop with `docker stop mini-dspark-4k`. To roll back the draft sampler, repeat w
 
 ## Before changing defaults
 
-Run the [paired repeat](prompts/mini-1218-followup.md#3-explain-the-sampler-decision-and-design-a-repeat) with balanced launch order and multiple fresh seeds at one and four clients. Match prompts, caps, warmups and sampling. Report fixed-output speed separately from natural stops, answer correctness, length, first-token and total latency. Retain the 5% first-token limit and completion rule. Qualify 256K, mixed KV and MI250 multi-die operation separately in [TASKS.md](TASKS.md).
+Run the [paired 4K repeat](prompts/mini-1218-followup.md#3-explain-the-sampler-decision-and-design-a-repeat) with balanced launch order and multiple fresh seeds at one and four clients. Match prompts, caps, warmups and sampling. Report fixed-output speed separately from natural stops, answer correctness, length, first-token and total latency. Retain the 5% first-token limit and completion rule. Check [256K separately](#four-readers-at-256k). Mixed KV and MI250 multi-die operation remain separate in [TASKS.md](TASKS.md).

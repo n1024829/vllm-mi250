@@ -7,6 +7,7 @@ import time
 
 from cdna2 import mini_kv_dspark as joint, serve
 from cdna2.io import digest, read, save
+from cdna2.mini_kv_dspark import retain_draft_history
 from cdna2.runtime import verified_site
 from scripts.dspark_pair import require
 from scripts.mini_study import BASE, LIMITS, RESERVE, SEEDS, validate_batches
@@ -43,31 +44,6 @@ def compare_short(control, candidate):
         require(a["prompt"] == b["prompt"], "Different boundary inputs")
         matches[size] = a["output"] == b["output"]
     return matches
-
-
-def retain_draft_history(coordinator, draft_type):
-    """Publish the known branch point on the diagnostic's local draft managers."""
-    draft = [m for m in coordinator.single_type_managers if type(m) is draft_type]
-    if not draft or any(m.block_size != 32 or m.cache_hit_alignment_tokens != 32
-                        or m.retention_interval != 16384 or not m.enable_caching
-                        or m.manager_config.params.sliding_window != 1024
-                        or m.dcp_world_size != 1 for m in draft):
-        raise ValueError("Unexpected local draft cache geometry")
-
-    def wrap(original):
-        def cache(request, num_tokens, retention_interval=None, *, replay_boundaries):
-            # DSpark normally keeps only the producer's prompt tails. The
-            # shorter sibling needs more earlier context. Use the manager's
-            # own mask and keep all normal null-page and hash checks.
-            if request.num_prompt_tokens == 262144 + 512:
-                replay_boundaries = (*replay_boundaries, 262144)
-            return original(request, num_tokens, retention_interval=retention_interval,
-                            replay_boundaries=replay_boundaries)
-        return cache
-
-    for manager in draft:
-        manager.cache_blocks = wrap(manager.cache_blocks)
-    return len(draft)
 
 
 def observe_cache(scheduler, directory, draft_type):

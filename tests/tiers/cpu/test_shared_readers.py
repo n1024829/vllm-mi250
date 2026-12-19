@@ -21,6 +21,24 @@ def test_capacity():
     assert four["zero_bytes_avoidable"] < four["all_partial_bytes"]*8
 
 
+def test_q8local_preserves_score_order_and_checks_compiler(parity):
+    from scripts import mini_reader
+    source = sites.attention(parity["ops/attention.py"], "q8local")
+    fn, = [node for node in ast.parse(source).body
+           if isinstance(node, ast.FunctionDef) and node.name == "_reader_q8local"]
+    dots = [ast.unparse(node) for node in ast.walk(fn)
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "tl.dot"]
+    assert sorted(dots) == sorted(["tl.dot(q, tl.trans(k))", "tl.dot(p.to(v.dtype), v)"])
+    assert {a.arg for a in fn.args.args if a.annotation and a.arg.startswith("stride_")} == set(
+        mini_reader.kq_strides(32))
+    stats = dict(sgpr_spill_count=0, vgpr_spill_count=0, scratch=0, private_segment_fixed_size=0,
+                 dots=2, mfma=48, instructions=["v_mfma_f32_16x16x16bf16_1k"])
+    mini_reader.check_reader(stats, 8, 16, original_qk8=True)
+    for bad in (dict(mfma=32), dict(sgpr_spill_count=1)):
+        with pytest.raises(ValueError):
+            mini_reader.check_reader(dict(stats, **bad), 8, 16, original_qk8=True)
+
+
 def test_matrix():
     for order in (0, 1):
         specs = list(matrix(order))
@@ -35,10 +53,19 @@ def test_matrix():
         run(None, None, None, "control", 0, None, 14399, clock=lambda: 0)
 
 
-@pytest.mark.parametrize("arm", sites.ARMS)
+@pytest.mark.parametrize("arm", (*sites.ARMS, "final", "prefix"))
 def test_reader_dispatch(parity, arm):
     # Exercise the patched host launch code without importing vLLM, torch or Triton.
-    source = sites.attention(parity["ops/attention.py"], arm)
+    final = arm == "final"
+    if final:
+        from scripts.mini_final_pack import gated_attention
+        arm = "q8local"
+        source = gated_attention(parity["ops/attention.py"])
+    elif arm == "prefix":
+        from scripts.mini_prefix_reader import attention
+        source = attention(parity["ops/attention.py"])
+    else:
+        source = sites.attention(parity["ops/attention.py"], arm)
     tree = ast.parse(source)
     compile(tree, "reader", "exec")
     tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef)
@@ -50,14 +77,18 @@ def test_reader_dispatch(parity, arm):
 
         def __getitem__(self, grid):
             def record(*args, **kw):
-                expected = {"mfma16": 16, "kq16": 16, "kq32": 32}.get(self.name)
+                expected = {"mfma16": 16, "q8local": 16, "kq16": 16, "kq32": 32, "prefix": 16}.get(self.name)
                 assert kw.get("matrix_instr_nonkdim") == expected
+                grouped = self.name == "prefix"
+                assert kw.get("READERS") == (args[7].shape[0] if grouped else None)
                 if expected:
-                    assert kw["num_warps"] == 4 and kw["BLOCK_N"] == 64
+                    assert kw["num_warps"] == (8 if grouped else 4) and kw["BLOCK_N"] == 64
                 calls.append((self.name, grid, kw["BLOCK_Q"], args[4].allocation, args[5].allocation))
             return record
 
     class Tensor:
+        dtype = "bf16"
+
         def __init__(self, shape, allocation=None):
             self.shape = shape
             self.allocation = allocation
@@ -74,12 +105,13 @@ def test_reader_dispatch(parity, arm):
         def new_full(self, shape, value, **kwargs):
             return Tensor(shape, value)
 
-    ns = dict(torch=SimpleNamespace(Tensor=Tensor, float32=float), _LOG2E=1.4427, _BLOCK_N=64,
+    ns = dict(torch=SimpleNamespace(Tensor=Tensor, float32=float, bfloat16="bf16"), _LOG2E=1.4427, _BLOCK_N=64,
               _DECODE_BLOCK_M=64, _PARTIAL_LIMIT=2**30, _rel_attention_kernel=Kernel("original"),
               triton=SimpleNamespace(cdiv=lambda a, b: -(-a//b), next_power_of_2=lambda a: 1 << (a-1).bit_length()))
     ns["_reader_"+arm] = Kernel(arm)
+    ns["_q8local_widths"] = set()
     exec(compile(tree, "reader", "exec"), ns)
-    for n, kv, splits in ((1, 8, 26), (4, 4, 128)):
+    for n, kv, splits in ((1, 8, 26), (2, 8, 13), (3, 4, 128), (4, 4, 128)):
         for rows, width, window, pages, draft, selected in (
                 (8*n, 8, -1, 8217, False, True), (8*n, 8, 1023, 8217, False, False),
                 (8*n, 8, -1, 128, False, False), (8*n, 8, -1, 8217, True, False),
@@ -89,12 +121,28 @@ def test_reader_dispatch(parity, arm):
                           None, None, Tensor((n, pages)), Tensor((n,)), Tensor((n+1,)), width,
                           1., window, draft, splits)
             name, grid, q, allocation, mass = calls.pop()
+            if (final and n > 2) or (arm == "prefix" and n not in (2, 4)):
+                selected = False
             assert name == (arm if selected else "original")
-            assert grid == ((n, splits, kv) if selected and arm == "adjacent" else (splits, kv, n))
+            adjacent = selected and arm in ("adjacent", "q8adjacent", "q8local")
+            if name == "prefix":
+                assert grid == (splits, kv, 1)
+            else:
+                assert grid == ((n, splits, kv) if adjacent else (splits, kv, n))
             if not draft:
-                assert q == (8 if selected and arm in ("q8", "kq16", "kq32") else 16)
+                assert q == (8 if name in ("q8", "q8adjacent", "q8local", "kq16", "kq32", "prefix") else 16)
                 assert allocation == ("empty" if selected and arm == "empty" else "zero")
                 assert mass == float("-inf")
+    if final:
+        assert ns["_q8local_widths"] == {1, 2}
+    if arm == "prefix":
+        for page, dtype in [(32, "int8"), (64, "bf16")]:
+            cache = Tensor((8300, page, 8, 128))
+            cache.dtype = dtype
+            ns["_launch"](Tensor((16, 24, 128)), cache, cache, Tensor((16, 24, 1280)),
+                          None, None, Tensor((2, 262944//page)), Tensor((2,)), Tensor((3,)), 8,
+                          1., -1, False, 13)
+            assert calls.pop()[0] == "original"
 
 
 @pytest.mark.parametrize("arm", sites.ARMS)
@@ -167,10 +215,11 @@ def test_matched_parity():
         report.compare(base, candidate)
 
 
-def test_reader_program_order(parity):
+@pytest.mark.parametrize("arm", ("adjacent", "q8adjacent", "q8local"))
+def test_reader_program_order(parity, arm):
     # Exercise the actual staged ID mapping over one complete bounded head group.
-    code = sites.attention(parity["ops/attention.py"], "adjacent")
-    fn, = [f for f in ast.parse(code).body if isinstance(f, ast.FunctionDef) and f.name == "_reader_adjacent"]
+    code = sites.attention(parity["ops/attention.py"], arm)
+    fn, = [f for f in ast.parse(code).body if isinstance(f, ast.FunctionDef) and f.name == "_reader_" + arm]
     assigns = {n.targets[0].id: compile(ast.Expression(n.value), "program", "eval")
                for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                and n.targets[0].id in ("req", "kv_head", "split") and isinstance(n.value, ast.Call)

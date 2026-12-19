@@ -12,7 +12,8 @@ from scripts.dspark_pair import require
 from scripts.prefetch_variants import section
 from scripts.prefill_stage import wheel_payload, write_wheel
 
-ARMS = ("control", "empty", "adjacent", "q8", "wide", "mfma16", *mini_reader.KQ)
+ADJACENT = ("adjacent", "q8adjacent", "q8local")
+ARMS = ("control", "empty", "adjacent", "q8", "wide", "mfma16", *mini_reader.KQ, "q8adjacent", "q8local")
 ATTN = "cdna2_inkling/ops/attention.py"
 OBS = "cdna2/dspark_observe.py"
 
@@ -24,7 +25,7 @@ def eligible(window, max_seqlen_q, num_tokens, num_reqs, tiles, group, head_dim)
 
 
 def query_tile(arm):
-    return 8 if arm == "q8" or arm in mini_reader.KQ else 16
+    return 8 if arm in ("q8", "q8adjacent", "q8local") or arm in mini_reader.KQ else 16
 
 
 def attention(op, arm):
@@ -32,10 +33,12 @@ def attention(op, arm):
     # Give the selected reader a distinct trace symbol even on the control.
     name = "_reader_"+arm
     kernel = section(op, "_rel_attention_kernel").replace("def _rel_attention_kernel(", "def "+name+"(")
-    if arm == "mfma16" or arm in mini_reader.KQ:
-        kernel = mini_reader.specialize(kernel, kq=arm in mini_reader.KQ)
+    if arm in ("mfma16", "q8local") or arm in mini_reader.KQ:
+        kernel = mini_reader.specialize(kernel, kq=arm in mini_reader.KQ, specialize_pages=arm == "q8local")
         op = mini_reader.matrix_launch(op, mini_reader.KQ.get(arm, 16))
-    if arm == "adjacent":
+    if arm in ADJACENT:
+        # Neighbouring requests can hit the same cached pages. Always use
+        # the owner's table, including for private tails and cache misses.
         kernel = replace(kernel, "    kv_head = tl.program_id(1)\n    req = tl.program_id(2)",
                          "    kv_head = tl.program_id(2)\n    req = tl.program_id(0)")
         kernel = replace(kernel, "            split = tl.program_id(0) % step\n"
@@ -59,7 +62,7 @@ def attention(op, arm):
     else:
         anchor_new = anchor
     op = replace(op, anchor, code+anchor_new)
-    if arm == "adjacent":
+    if arm in ADJACENT:
         grid = "        grid = (triton.cdiv(max_seqlen_q, block_q) * num_splits, num_kv_heads, num_reqs)"
         op = replace(op, grid, grid+"\n        if selected:\n            grid = (num_reqs, num_splits, num_kv_heads)")
     return replace(op, "    _rel_attention_kernel[grid](", "    reader[grid](")+"\n"+inspect.getsource(eligible)+"\n"+kernel
