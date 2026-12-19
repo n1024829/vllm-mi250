@@ -161,12 +161,15 @@ def mark(out, start, phase):
     save(out / "draft-phase.json", marker(start, phase))
 
 
-def kind_of(call, mode, *, depth=7):
+def kind_of(call, mode, *, depth=7, next_depth=None):
     """Only the separate diagnostic records K. Never infer K from a missing callback."""
     require(call.get("observe_requested_steps") is True and type(call.get("requested_steps")) is int,
             "Missing scheduled proposal count")
     require(depth in (4, 7), "Unknown draft depth")
-    if call["requested_steps"] == depth:
+    if next_depth is None:
+        next_depth = depth
+    require(next_depth in (4, 7), "Unknown next draft budget")
+    if call["requested_steps"] == next_depth:
         return draft_evidence.classify(call, mode, depth+1)
     require(call["requested_steps"] == 0 and call["execution"] is None, "Unexpected draft path")
     n = call["num_reqs"]

@@ -128,16 +128,21 @@ def changes(site, arm):
 
 
 def prepare(builds, *, create=False):
+    return packed_sites(builds, ARMS[1:], changes, table, create=create)
+
+
+def packed_sites(builds, variants, transform, dispatch_table, *, create):
+    """Rebuild and byte-check isolated children of the packed BF16 control."""
     sites = mini_dspark_stage.prepare(builds, bf16_only=True)
     parent = builds/"bf16"
     base = read(parent/"build.json")
-    for arm in ARMS[1:]:
+    for arm in variants:
         dest = builds/arm
-        modified = changes(parent/"site", arm)
+        modified = transform(parent/"site", arm)
         for name, source in modified.items():
             compile(source, name, "exec")
         files = prefill_stage.wheel_payload(parent, {k: v.encode() for k, v in modified.items()})
-        meta = dict(parent=sites["bf16"], arm=arm, table=digest(table(arm)))
+        meta = dict(parent=sites["bf16"], arm=arm, table=digest(dispatch_table(arm)))
         if create:
             prefill_stage.write_wheel(parent, dest, files, load_study=meta)
         sites[arm] = verified_site(dest/"site")

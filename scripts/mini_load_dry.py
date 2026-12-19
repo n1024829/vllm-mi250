@@ -14,7 +14,7 @@ from scripts.mini_study import INPUTS
 from scripts.mini_study_driver import replay_counts
 
 
-def fixture(directory, items, spec, depth):
+def fixture(directory, items, spec, depth, *, batch_policy=None):
     """Replay mixed prefill/decode, out-of-order finishes and slot recycling."""
     n = spec["clients"]
     directory.mkdir(parents=True)
@@ -36,6 +36,7 @@ def fixture(directory, items, spec, depth):
     pending = [r["prompt_tokens"] for r in results]
     positions = [0]*len(items)
     active = {}
+    budgets = {}
     waiting = iter(range(len(items)))
     for step in range(10000):
         for slot in range(n):
@@ -51,12 +52,13 @@ def fixture(directory, items, spec, depth):
                 break
             result = results[i]
             prefill = pending[i] > 0
-            width = min(pending[i], budget) if prefill else depth+1
+            incoming = 0 if prefill else budgets[i]
+            width = min(pending[i], budget) if prefill else incoming+1
             budget -= width
             before_pos = positions[i]
             owner = digest([start, i])
             admitted = pending[i] == result["prompt_tokens"]
-            entry = dict(slot=slot, owner_sha256=owner, incoming=0 if prefill else depth, width=width,
+            entry = dict(slot=slot, owner_sha256=owner, incoming=incoming, width=width,
                          admitted=admitted, computed=result["prompt_tokens"]-pending[i]+max(0, before_pos-1))
             if admitted:
                 entry["prompt_sha256"] = digest(result["prompt_token_ids"])
@@ -66,8 +68,8 @@ def fixture(directory, items, spec, depth):
                 pending[i] -= width
                 emitted = int(not pending[i])
             else:
-                emitted = min(2+i%(depth-1), result["completion_tokens"]-before_pos)
-                after.update(steps=1, proposed=depth, verified=depth, accepted=emitted-1)
+                emitted = min(2+i%(incoming-1), result["completion_tokens"]-before_pos)
+                after.update(steps=1, proposed=incoming, verified=incoming, accepted=emitted-1)
                 after.update(f"pos{pos}" for pos in range(emitted-1))
             positions[i] += emitted
             finished = positions[i] == result["completion_tokens"]
@@ -78,13 +80,19 @@ def fixture(directory, items, spec, depth):
                 result.update(first=result["timeline"][0][0], last=step+.5, end=step+.75,
                               events=len(result["timeline"]))
             returned.append(dict(owner_sha256=owner, retired=False, finish=result["finish"] if finished else None,
-                                 output_tokens=positions[i], sampled=emitted,
+                                 output_tokens=positions[i], sampled=emitted, proposed=incoming, verified=incoming,
                                  emitted_sha256=digest(result["output_token_ids"][before_pos:positions[i]])))
         common = dict(start_sha256=digest(start), phase=phase, seq=step)
         widths = [s["width"] for s in scheduled]
-        k = 0 if all(flags) and not any(s["sampled"] for s in returned) else depth
+        configured = depth
+        if batch_policy is not None:
+            configured, = [k for lo, hi, k in batch_policy if lo <= len(scheduled) <= hi]
+        k = 0 if all(flags) and not any(s["sampled"] for s in returned) else configured
+        for entry in scheduled:
+            if entry["slot"] in active:
+                budgets[active[entry["slot"]]] = k
         schedule.extend([dict(common, returned=False, slots=scheduled, preempted=False, skip_drafts=k == 0,
-                              configured_steps=depth), dict(common, returned=True, slots=returned)])
+                              configured_steps=configured), dict(common, returned=True, slots=returned)])
         mode = ("eager" if all(flags) else "decode-graph") if k else None
         workers.append(dict(common, execution=mode, slots=scheduled, requested_steps=k,
                             storage=[] if k else [[0, sum(widths)]], generations=int(mode == "eager"),
@@ -92,7 +100,7 @@ def fixture(directory, items, spec, depth):
         calls.append(dict(marker, seq=step, execution=mode, speculator="MiniDSparkSpeculator",
                           query_width=depth+1, requested_steps=k, num_reqs=len(flags), scheduled=widths,
                           width=sum(widths), padded=sum(widths), is_prefilling=flags, has_prefill=any(flags),
-                          draft_tokens=depth*flags.count(False), decode_graph_eligible=not any(flags)))
+                          draft_tokens=sum(s["incoming"] for s in scheduled), decode_graph_eligible=not any(flags)))
     require(not active, "Synthetic workload stalled")
     for kind in ("prefill", "decode"):
         after[kind+"_count"] = len(items)

@@ -26,11 +26,20 @@ def audited(path, plan, manifest):
     for spec, row, group in zip(specs, summary["measurements"], pairs, strict=True):
         metrics = row["metrics"]
         expected = {"prefill": 1, "application": 12, "fixed": 16}[spec["kind"]]
+        server = plan["servers"][arm]
+        depth = server["depth"]
+        if server.get("batch_policy"):
+            depth, = [k for lo, hi, k in server["batch_policy"] if lo <= spec["clients"] <= hi]
+            hist = metrics["verified_widths"]
+            require(set(hist) <= {"4", "7"} and hist.get(str(depth), 0) > 0
+                    and sum(hist.values()) == metrics["steps"]
+                    and sum(int(w)*n for w, n in hist.items()) == metrics["verified"],
+                    "Invalid batch verification counts")
         require(row["spec"] == spec and metrics["requests"] == len(group) == expected
                 and len({r["prompt"] for r in group}) == expected
                 and metrics["output_tokens"] == sum(r["tokens"] for r in group)
                 and metrics["clients"] == spec["clients"] and metrics["decode_fraction"][-1] > 0
-                and str((plan["servers"][arm]["depth"]+1)*spec["clients"]) in metrics["graphs"],
+                and str((depth+1)*spec["clients"]) in metrics["graphs"],
                 "Missing prompts, overlap or full-width replay")
     return summary, pairs
 
@@ -38,7 +47,7 @@ def audited(path, plan, manifest):
 def curve(launch):
     """Compare each concurrency with its solo block at the same workload and seed."""
     summary, pairs = launch
-    require(summary["arm"] in ("bf16", "wide", "direct4") and not summary["grouped"],
+    require(summary["arm"] in ("bf16", "wide", "direct4", "trim4", "batch") and not summary["grouped"],
             "Expected a closed-loop load sweep")
     rows = {}
     for row, group in zip(summary["measurements"], pairs, strict=True):
@@ -76,7 +85,8 @@ def compare(left, right):
     b, second = right
     pair = (a["arm"], b["arm"])
     require((pair == ("bf16", "bf16") if a["grouped"] else
-             pair in (("bf16", "wide"), ("bf16", "direct4"), ("prefill-control", "prefill")))
+             pair in (("bf16", "wide"), ("bf16", "direct4"), ("prefill-control", "prefill"),
+                      ("bf16", "batch"), ("trim4", "batch"), ("bf16", "trim4")))
             and not b["grouped"]
             and a["manifest"] == b["manifest"] and a["order"] == b["order"]
             and a["sampled"] == b["sampled"] and a["sampled"] is False, "Need matched greedy launches")

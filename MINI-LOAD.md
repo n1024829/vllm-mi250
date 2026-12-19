@@ -3,7 +3,7 @@
 **Update after the 18 December device study.** Both orders of the integrated prefill comparison and the four-client greedy wave64 controls have run. The [follow-up](MINI-CHUNKS.md) covers the 768 regression and separates cold fill from shared turns. The original load plan below preserves the earlier scope. Grouped versus refill, wide and direct-four versus the current packed control remain unpaired on device.
 
 
-**First measure the packed BF16 control at one, two and four concurrent clients on the same server.** The [earlier packed two-client experiment](runs/wiline-mi210-20261216T195200Z-seven/app-analysis/packed/report.md) had 988 one-request and 659 two-request target graph replays across its two candidate launches. Those counts include the ends of batches. They measure calls, not time. The [18 December four-client result](README.md#mini-with-sampling-at-4k) used a different target sampling policy and stopped before the timed shared 256K turns.
+**First measure the packed BF16 control at one, two and four concurrent clients on the same server.** The earlier packed two-client experiment had 988 one-request and 659 two-request target graph replays across its two candidate launches. Those counts include the ends of batches. They measure calls, not time. The [18 December four-client result](README.md#mini-with-sampling-at-4k) used a different target sampling policy and stopped before the timed shared 256K turns.
 
 This is a separate experiment for a future authorised MI210 session. Keep the [retained trace, boundary and accuracy diagnostics](runs/cpu18/HANDOFF.md) first. This package does not repair the 256K failure or qualify any dependent jobs. No serving defaults change.
 
@@ -21,6 +21,75 @@ The [width replay](scripts/mini_width_replay.py) ran both draft depths against 8
 | Four | 4 | 142 → 93 | 28.7% → 70.1% |
 
 The model assumes equal-duration rounds, immediate replacement and no prefill, queue, memory or host cost. Four proposals require 1,555 verifier rows versus 2,256 with seven, but need more rounds. Only hardware can settle throughput and latency. See [private replay](runs/mini-load-1218/depth.json) and [work counts](runs/mini-load-1218/release/depth-work.json).
+
+## Batch-size speculative decoding
+
+**Use vLLM's built-in scheduler.** In 0.35.0, [`num_speculative_tokens_per_batch_size`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/speculative.py#L565) takes inclusive ranges. Test `[[1,2,7],[3,4,4]]` with a maximum of seven proposals and four slots. This is a candidate for the 4K study. The [existing trim4 experiment](cdna2/mini_width.py) uses a single range with four everywhere. Leave [confidence-based verification](TASKS.md#adaptive-verification) off.
+
+The [scheduler](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/sched/scheduler.py#L1788) counts requests scheduled in this step, including prefill. The [async scheduler](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/sched/async_scheduler.py#L17) puts that budget on the **next** verification. When four requests shrink to two, the survivors can still arrive with four proposals each before returning to seven. For both positive budgets the [draft pass](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py#L515) keeps the anchor plus seven queries. The [runner](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/worker/gpu/model_runner.py#L2445) masks unused proposals. Direct four runs a different draft computation.
+
+### CPU evidence
+
+The [probe](scripts/mini_batch_schedule.py) verified the pinned vLLM source and ran its lookup, batch selection, capture planner and async placeholder update in isolation with a stub parent scheduler. All 16 ordered pairs of batch sizes 1–4 passed. The planner allows eight target queries per request up to two requests and five up to four. No graphs ran on CPU.
+
+The saved replay uses the seven-token draft's prefix matches at 874 positions in ten development responses. Each policy saw the same 1,000 shuffled orders with seed 181218. At one and two clients the schedule matched fixed seven at 282 and 153 median decode steps respectively.
+
+| Four clients, medians | Steps with decode | Logical target rows for verification |
+|---|---:|---:|
+| Fixed seven | 86 | 2,256 |
+| Seven at 1–2, trim to four at 3–4 | 93 | 1,613 |
+| Always trim to four | 94 | 1,545 |
+
+Each arrival spends one step in prefill before decoding. A replacement can prefill while survivors decode, unlike the instantaneous replacement in the earlier depth simulation. Count each step with decode once and include the anchor in verification rows. Exclude prefill rows, padding and extra work after completion. The scheduled policy saves 28.5% of median verification rows but takes seven extra steps. These counts cannot predict elapsed time or output parity on MI210.
+
+Reproduce with the pinned checkout, the saved draft replay and its matching target manifest. Choose a fresh output path.
+
+```sh
+python -B -m scripts.mini_batch_schedule --upstream staging/vllm-0.35.0 --width runs/mini-load-1218/depth.json --target runs/dspark-policy-1215/target/trajectories.json --output runs/mini-batch19/repeat.json
+```
+
+### Isolated packed experiment
+
+The [wheel builder](scripts/mini_batch_sites.py) derives two children from the packed BF16 control. Each requires its exact schedule, greedy DSpark and benchmark evidence at 4K with four slots and caching off. The [normal validator](cdna2/mini_kv_dspark.py) still rejects schedules. Each child changes only validation, the dispatch table and the check for full, uniform decode metadata. Prefill stays on the ordinary path. The [stream checks](scripts/mini_dspark_bench.py) match incoming proposals to the previous budget for each owner and check the next budget separately.
+
+| Wheel | Target rows planned for FULL capture | Draft rows planned for FULL capture |
+|---|---|---|
+| bf16 | 8, 16, 24, 32 | 8, 16, 24, 32 |
+| trim4 | 5, 10, 15, 20 | 8, 16, 24, 32 |
+| batch | 5, 8, 10, 15, 16, 20 | 8, 16, 24, 32 |
+
+The [pinned planner replay](scripts/mini_batch_graphs.py) found that the split request grid caps both child wheels at 20 rows. This omits the 24- and 32-row draft graphs. The children use vLLM 0.35.0's legacy shared token grid to retain a 32-row ceiling. Recheck this version-specific setting on upgrades. The offline gfx90a compiler produced four packed kernel variants without scratch instructions or VGPR spills. The CPU interpreter checked W13 and W2 at all six scheduled target sizes with real weights, synthetic activations and a 32-column slice. All 37,888 BF16 words matched the reference. Neither test establishes device replay or speed.
+
+### Build and rehearse the batch study
+
+Use the cached environments described under [Reproduce offline](#reproduce-offline). Use a fresh directory and stop on any error. The release excludes weights, prompts and raw traces.
+
+~~~powershell
+$r = "runs/mini-batch-repeat"
+$b = "$r/packed"
+$p = ".venv/Scripts/python.exe"
+$env:UV_CACHE_DIR = "$PWD/.uv-cache"
+$env:UV_OFFLINE = "1"
+$env:HF_HUB_OFFLINE = "1"
+$env:ROCR_VISIBLE_DEVICES = ""
+$env:CUDA_VISIBLE_DEVICES = ""
+& $p -B -m cdna2.stage --offline --profile mini-parity --output "$b/control"
+& $p -B -m scripts.mini_dspark_stage $b --create --bf16-only
+& $p -B -m scripts.mini_batch_sites $b --create
+& $p -B -m scripts.mini_batch_graphs staging/vllm-0.35.0 $b "$r/graphs.json"
+wsl.exe -d Ubuntu -- bash scripts/mini-load-offline.sh "$r/kernels" $b --batch
+& .\staging\dflash-cpu\Scripts\python.exe -B -m scripts.mini_width_replay --checkpoint staging/mini-fcd43a4 --draft staging/dspark-mini-mtp --native runs/mi210-native-20261214/inputs.private.json --target runs/dspark-policy-1215/target --site "$b/batch/site" --threads 4 --output "$r/depth.json"
+& $p -B -m scripts.mini_batch_schedule --upstream staging/vllm-0.35.0 --width "$r/depth.json" --target runs/dspark-policy-1215/target/trajectories.json --output "$r/scheduled.json"
+$release = & $p -B -m scripts.mini_batch_study freeze $r "$r/release" | ConvertFrom-Json
+& $p -B -m scripts.mini_batch_study rehearse "$r/release" runs/cpu18/inputs.private.json "$r/check" --sha256 $release.archive
+~~~
+
+### Batch study on MI210
+
+After stable four-client controls and separate authorisation, use the [supervised container layout](#future-supervised-invocation) with the batch archive. Preserve its independent archive and manifest hashes. In the extracted root the supervisor calls `scripts.mini_batch_study.supervised(inputs, out, manifest=manifest, arm=arm, order=order, end=end)` once per fresh server. Use paths for inputs and output, the reviewed manifest digest and an absolute UTC deadline in epoch seconds. The 45-minute per-launch ceiling and 75-minute shutdown reserve still apply. Schedule only what fits.
+
+1. Order 0 runs bf16, trim4, batch. Order 1 reverses the sequence. Each launch checks disconnect, recovery, known answer, 2 → 4 → 3 → 2 → 1 and warmup before the [load sweep](#workload-and-metrics). Check actual graph replay, rollback and refill. Stop on unexpected eager execution, preemption, wrong dispatch or lost requests.
+2. For each order run `python -B -m scripts.mini_batch_study compare MANIFEST BF16_DIR TRIM4_DIR BATCH_DIR`. Directory arguments always follow profile order. Require identical greedy tokens and stops across loads and profiles. Check acceptance by position, verified widths, peak memory, throughput and user latencies. Keep fixed seven unless the four-client gain repeats without a latency or correctness regression. Revisit shared 256K separately.
 
 ## Offline verification
 
