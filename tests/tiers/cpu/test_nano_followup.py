@@ -8,6 +8,34 @@ from cdna2.io import read, save, sha
 from scripts.mi210 import nano_full as full, nano_rollback, nano_profile, profile_gate
 
 
+@pytest.mark.parametrize("dtype", ["uint8", "bfloat16", "float32"])
+def test_cache_check_bounds_strided_copies(monkeypatch, dtype):
+    torch = pytest.importorskip("torch")
+    # Two full chunks and one tail row. Padding is dirty and outside the view.
+    storage = torch.ones((9, 1024, 1026), dtype=getattr(torch, dtype))
+    view = storage[:, :, 1:-1].transpose(1, 2)
+    view.zero_()
+    chunks = []
+
+    def count(chunk):
+        assert chunk.is_contiguous() and chunk.storage_offset() == 0
+        assert chunk.numel() * chunk.element_size() <= 16 * 2**20
+        chunks.append(len(chunk))
+        return torch.count_nonzero(chunk)
+
+    monkeypatch.setattr(torch.Tensor, "count_nonzero", count)
+    assert full.cache_is_zero([view])
+    assert chunks == [4, 4, 1]
+    for row in (0, 3, 4, 8):
+        view[row, -1, -1] = 1
+        assert not full.cache_is_zero([view])
+        view[row, -1, -1] = 0
+    assert storage[:, :, 0].all() and storage[:, :, -1].all()
+    if dtype == "float32":
+        view[-1, -1, -1] = float("nan")
+        assert not full.cache_is_zero([view])
+
+
 def test_decode_attribution():
     def event(cat,name,t,d,c=None):
         return dict(cat=cat, name=name, tid=1, ts=t, dur=d, ph="X", args={"correlation":c})
