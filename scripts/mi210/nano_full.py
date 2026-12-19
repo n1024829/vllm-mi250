@@ -325,6 +325,26 @@ def passes(llm, bank, params, expected, out, report, prefix="", controls=None):
         report["internal_rollback_qualified"] = False
 
 
+def cache_is_zero(tensors):
+    """Check every logical entry, including strided views, without a cache-sized temporary."""
+    import torch
+    # Limit each contiguous copy to 16 MiB (4M FP32 values or fewer).
+    # Never flatten or clone the underlying shared storage.
+    flags = []
+    for tensor in tensors:
+        require(tensor.dtype in (torch.uint8, torch.bfloat16, torch.float32)
+                and tensor.ndim >= 1 and len(tensor) > 0, "Invalid cache tensor")
+        per_block = tensor[0].numel()
+        require(0 < per_block <= 2**22, "Oversized cache block")
+        blocks = (2**22)//per_block
+        for chunk in tensor.split(blocks, dim=0):
+            # A fresh dense allocation also removes storage offsets and padding.
+            flat = chunk.clone(memory_format=torch.contiguous_format)
+            flags.append(flat.count_nonzero())
+            del flat
+    return not torch.stack(flags).any().item()
+
+
 def clear_state(engine, target):
     import torch
     from cdna2_nano.layout import layers
@@ -350,7 +370,7 @@ def clear_state(engine, target):
         torch.cuda.synchronize()
         for t in tensors:
             t.zero_()
-        require(not torch.stack([t.count_nonzero() for t in tensors]).any().item(), "Dirty target cache")
+        require(cache_is_zero(tensors), "Dirty target cache")
     return len(tensors)
 
 

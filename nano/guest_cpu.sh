@@ -34,4 +34,13 @@ SUMS
 )
 export PYTHONPATH="$pkg:.:nano:scripts"
 export LD_LIBRARY_PATH="$pkg/_rocm_sdk_devel/lib:$pkg/_rocm_sdk_devel/lib/rocm_sysdeps/lib:$pkg/_rocm_sdk_core/lib:$pkg/_rocm_sdk_core/lib/rocm_sysdeps/lib"
+case ${1:-} in
+  --ordered-replay) shift; exec "$runtime/venv/bin/python" -B -u nano/ordered_replay.py "$@" ;;
+  --rounding-followup) shift; exec "$runtime/venv/bin/python" -B -u nano/rounding_followup.py "$@" ;;
+esac
+if [[ ${1:-} == --layer0 ]]; then
+  shift
+  [[ ${1:-} == prepare || ${1:-} == rehearse ]] || { echo 'Expected prepare or rehearse' >&2; exit 2; }
+  exec "$runtime/venv/bin/python" -B -u nano/layer0_study.py "$@"
+fi
 exec "$runtime/venv/bin/python" -B -u nano/guest_cpu.py "$@"
