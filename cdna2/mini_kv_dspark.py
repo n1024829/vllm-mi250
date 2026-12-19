@@ -12,6 +12,12 @@ SAMPLERS = ("greedy", "probabilistic")
 WIDTHS = (8, 16, 24, 32)
 TABLE = dict(expert={f"{n}/nvfp4": "packed_both" for n in WIDTHS}, linear={})
 LONG = 262144 + 512 + 256
+SHARED_WINDOW = 262928  # Includes 16 positions for in-flight verification.
+SHARED_SCHEDULER = "cdna2.mini_shared.SharedPrefixScheduler"
+CHAT_BATCH = 4096  # Allocation ceiling and solo prefill budget.
+CHAT_CONTENDED = 64  # Per request when more than one is running or waiting.
+CHAT_SLOTS = 2  # One TP1 replica per MI250 die.
+CHAT_MEMORY = 0.92
 POLICY = "cdna2.dspark_config:MiniSamplingPolicy"
 
 
@@ -45,10 +51,11 @@ def configure_draft(spec, triton_attn):
 
 def configure_admission(spec):
     target = spec.target_model_config
+    shared = ARM == "bf16" and target.max_model_len == SHARED_WINDOW
     if (spec.model != spec.draft_model_config.model or spec.draft_load_config is not None
             or spec.draft_model_config.max_model_len != target.max_model_len
-            or target.max_model_len > 4096 or spec.target_parallel_config.data_parallel_size != 1):
-        raise ValueError("Mini DSpark serving requires one local BF16 draft and a shared context up to 4096")
+            or (target.max_model_len > 4096 and not shared) or spec.target_parallel_config.data_parallel_size != 1):
+        raise ValueError("Use one local BF16 draft with a Mini 4K or packed 256K profile")
     if spec.draft_sample_method == "probabilistic":
         from importlib.metadata import entry_points
         if os.environ.get("VLLM_USE_RUST_FRONTEND", "0") != "0":
@@ -103,6 +110,58 @@ def validate_draft(spec, capture):
     dspark.validate_spec(spec, capture, sampler=sampler)
 
 
+def retain_draft_history(coordinator, draft_type):
+    """Publish the known branch point on this scheduler's local draft managers."""
+    draft = [m for m in coordinator.single_type_managers if type(m) is draft_type]
+    if not draft or any(m.block_size != 32 or m.cache_hit_alignment_tokens != 32
+                        or m.retention_interval != 16384 or not m.enable_caching
+                        or m.manager_config.params.sliding_window != 1024
+                        or m.dcp_world_size != 1 for m in draft):
+        raise ValueError("Unexpected local draft cache geometry")
+
+    def wrap(original):
+        def cache(request, num_tokens, retention_interval=None, *, replay_boundaries):
+            # DSpark normally keeps only the producer's prompt tails. The
+            # shorter sibling needs more earlier context. Use the manager's
+            # own mask and keep all normal null-page and hash checks.
+            if request.num_prompt_tokens == 262144 + 512:
+                replay_boundaries = (*replay_boundaries, 262144)
+            return original(request, num_tokens, retention_interval=retention_interval,
+                            replay_boundaries=replay_boundaries)
+        return cache
+
+    for manager in draft:
+        manager.cache_blocks = wrap(manager.cache_blocks)
+    return len(draft)
+
+
+def validate_shared(config):
+    sched, cache = config.scheduler_config, config.cache_config
+    if (ARM != "bf16" or not direct(config.speculative_config)
+            or config.model_config.max_model_len != SHARED_WINDOW
+            or sched.scheduler_cls != SHARED_SCHEDULER or not sched.async_scheduling
+            or sched.async_scheduling_depth != 2 or not sched.enable_chunked_prefill
+            or sched.max_num_seqs != 4 or sched.max_num_batched_tokens != 4096
+            or not cache.enable_prefix_caching or cache.prefix_cache_retention_interval != 16384):
+        raise ValueError("Use the packed Mini shared 256K profile with draft history retention")
+
+
+def validate_chats(config):
+    """Independent conversations extend the last prompt using stock async scheduling."""
+    sched, cache = config.scheduler_config, config.cache_config
+    spec = config.speculative_config
+    if (ARM != "bf16" or not direct(spec) or spec.draft_sample_method != "probabilistic"
+            or config.model_config.max_model_len != SHARED_WINDOW
+            or sched.scheduler_cls is not None or not sched.async_scheduling
+            or sched.async_scheduling_depth != 2 or not sched.enable_chunked_prefill
+            or sched.max_num_seqs != CHAT_SLOTS or sched.max_num_batched_tokens != CHAT_BATCH
+            or sched.max_num_scheduled_tokens not in (None, CHAT_BATCH)
+            or sched.long_prefill_token_threshold != CHAT_CONTENDED or sched.long_prefill_token_threshold_adaptive
+            or not cache.enable_prefix_caching or cache.prefix_cache_retention_interval != 0
+            or cache.gpu_memory_utilization != CHAT_MEMORY):
+        raise ValueError("Use the packed Mini 256K independent chat profile")
+
+
 def validate_target(config):
     from .dspark_config import get_eagle3_aux_layers_from_config
     spec = config.speculative_config
@@ -122,12 +181,18 @@ def validate_target(config):
     if direct(spec):
         if spec.draft_sample_method == "probabilistic" and config.model_config.logits_processors != [POLICY]:
             raise ValueError("Missing Mini probabilistic request validation")
-        if (cache.enable_prefix_caching or length > 4096 or not 1 <= sched.max_num_seqs <= 4
-                or sched.max_num_batched_tokens > 512 or config.load_config.load_format not in ("auto", "safetensors")
+        if length == SHARED_WINDOW and sched.scheduler_cls is None:
+            validate_chats(config)
+        elif length == SHARED_WINDOW:
+            validate_shared(config)
+        elif (cache.enable_prefix_caching or length > 4096 or not 1 <= sched.max_num_seqs <= 4
+              or sched.max_num_batched_tokens > 512):
+            raise ValueError("Use the Mini 4K serving profile with prefix caching disabled, "
+                             "up to four slots and a 512-token batch budget")
+        if (config.load_config.load_format not in ("auto", "safetensors")
                 or config.load_config.model_loader_extra_config or getattr(config, "watermark_config", None)
                 or getattr(config, "lora_config", None)):
-            raise ValueError("Use the Mini 4K serving profile with prefix caching disabled, "
-                             "up to four slots, a 512-token batch budget and the default safetensors loader")
+            raise ValueError("Use the default safetensors loader without watermarking or LoRA")
         from .models import checkpoint_check
         if missing := checkpoint_check(config.model_config.model, hash_weights=True):
             raise ValueError(f"Invalid Mini target snapshot: {missing}")

@@ -32,20 +32,20 @@ def offline(plan, work, prior):
         if mode == "compile":
             objects = data["objects"]
             require(set(objects) == {f"{a}_{i}" for a in ARMS for i in (0, 1)} |
-                    {f"{a}_{i}_c4" for a in mini_reader.KQ for i in (0, 1)} |
+                    {f"{a}_{i}_c4" for a in (*mini_reader.KQ, "q8local") for i in (0, 1)} |
                     {"combine_0", "combine_1", "wide_mm_1", "wide_mm_8"}, "Missing reader objects")
             for k, obj in objects.items():
                 stats = obj["stats"]
                 arm = k.split("_")[0]
                 if k.startswith("mfma16_"):
                     mini_reader.check_reader(stats)
-                if arm in mini_reader.KQ:
-                    matrix = mini_reader.KQ[arm]
+                if arm in mini_reader.KQ or arm == "q8local":
+                    matrix = mini_reader.KQ.get(arm, 16)
                     strides = mini_reader.kq_strides(32, 12 if k.endswith("_c4") else 24)
                     require(obj["warps"] == 4 and obj["options"] == dict(matrix_instr_nonkdim=matrix)
                             and obj["constants"]["BLOCK_Q"] == 8 and obj["aligned"] == (k.split("_")[1] == "1")
-                            and all(obj["constants"][s] == v for s, v in strides.items()), "Wrong KQ layout")
-                    mini_reader.check_reader(stats, 8, matrix)
+                            and all(obj["constants"][s] == v for s, v in strides.items()), "Wrong reader layout")
+                    mini_reader.check_reader(stats, 8, matrix, original_qk8=arm == "q8local")
                 require(sha(path.parent/(k+".hsaco")) == obj["sha256"] and stats["wavefront_size"] == 64
                         and not stats["private_segment_fixed_size"] and not stats["vgpr_spill_count"]
                         and (stats["mfma"] or k.startswith("combine")), "Invalid gfx90a object")

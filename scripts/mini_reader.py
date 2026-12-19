@@ -15,10 +15,10 @@ def kq_strides(page, heads=24):
                 stride_ot=heads*128, stride_oh=128)
 
 
-def specialize(kernel, *, kq=False):
+def specialize(kernel, *, kq=False, specialize_pages=False):
     # Expose the row alignment to the compiler without promising alignment
     # for arbitrary views. Don't specialize on sequence or page-table lengths.
-    for name in (kq_strides(32) if kq else STRIDES):
+    for name in (kq_strides(32) if kq or specialize_pages else STRIDES):
         kernel = replace(kernel, f"    {name},", f"    {name}: tl.constexpr,")
     if kq:
         # Group the queries of one head together. The same row permutation
@@ -46,8 +46,11 @@ def matrix_launch(source, size):
         **({{"matrix_instr_nonkdim": {size}}} if reader is not _rel_attention_kernel else {{}}),""")
 
 
-def check_reader(stats, block_q=16, matrix=16):
+def check_reader(stats, block_q=16, matrix=16, *, original_qk8=False):
     expected = {(16, 16): 64, (16, 32): 32, (8, 32): 24, (8, 16): 32, (4, 16): 16}
+    if original_qk8:
+        # The original Q @ K.T ordering generates a different instruction stream.
+        expected = {(8, 16): 48}
     if (any(stats[k] for k in ("sgpr_spill_count", "vgpr_spill_count", "scratch",
                                "private_segment_fixed_size")) or stats["dots"] != 2
             or stats["mfma"] != expected[block_q, matrix]

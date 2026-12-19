@@ -1,0 +1,46 @@
+# Two independent conversations per MI250 die. Test one replica on MI210.
+host: 127.0.0.1
+tokenizer-mode: inkling
+reasoning-parser: inkling
+tool-call-parser: inkling
+enable-auto-tool-choice: true
+model-impl: vllm
+load-format: safetensors
+distributed-executor-backend: mp
+tensor-parallel-size: 1
+disable-custom-all-reduce: true
+limit-mm-per-prompt:
+  image: 0
+dtype: bfloat16
+kv-cache-dtype: bfloat16
+block-size: 32
+max-model-len: 262928
+# A lone prefill gets the whole budget. With two requests vLLM caps each at 64.
+max-num-batched-tokens: 4096
+long-prefill-token-threshold: 64
+long-prefill-token-threshold-adaptive: false
+gpu-memory-utilization: 0.92
+max-num-seqs: 2
+enable-chunked-prefill: true
+enable-hybrid-kv-cache-manager: true
+disable-extensible-kv-cache: true
+enable-prefix-caching: true
+prefix-cache-retention-interval: 0
+enable-prompt-tokens-details: true
+async-scheduling: true
+speculative-config:
+  method: dspark
+  draft_sample_method: probabilistic
+  num_speculative_tokens: 7
+  rejection_sample_method: standard
+  kv_cache_dtype: bfloat16
+compilation-config:
+  mode: 0
+  cudagraph_mode: FULL_DECODE_ONLY
+  decode_cudagraph_capture_request_sizes: [1, 2]
+  prefill_cudagraph_capture_token_sizes: []
+generation-config: vllm
+override-generation-config:
+  temperature: 1.0
+  top_p: 1.0
+  top_k: -1

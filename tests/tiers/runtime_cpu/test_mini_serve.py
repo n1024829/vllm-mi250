@@ -21,16 +21,35 @@ from cdna2.models import MINI, ROOT, models
 from cdna2.plugin import METHOD
 
 
-def test_serve_minimal_json(tmp_path, monkeypatch):
+@pytest.mark.parametrize("profile", ["4k", "shared", "chats"])
+def test_serve_minimal_json(tmp_path, monkeypatch, profile):
     import vllm.config
+    from cdna2 import mini_kv_dspark as joint
 
-    args = make_arg_parser(FlexibleArgumentParser()).parse_args([
-        str(tmp_path), "--config", str(ROOT / "configs/mini-4k.yaml"),
-        "--speculative-config", '{"method":"dspark","draft_sample_method":"probabilistic"}',
-    ])
+    long = profile != "4k"
+    if long:
+        monkeypatch.setattr(joint, "ARM", "bf16")
+        options = ["--config", str(ROOT / f"configs/mini-{profile}-256k.yaml")]
+    else:
+        options = ["--config", str(ROOT / "configs/mini-4k.yaml"),
+                   "--speculative-config", '{"method":"dspark","draft_sample_method":"probabilistic"}']
+    args = make_arg_parser(FlexibleArgumentParser()).parse_args([str(tmp_path), *options])
     validate_parsed_serve_args(args)
-    assert args.model_tag == str(tmp_path) and not args.enable_prefix_caching
-    assert (args.max_model_len, args.max_num_batched_tokens, args.max_num_seqs) == (4096, 512, 4)
+    assert args.model_tag == str(tmp_path) and args.enable_prefix_caching is long
+    expected = {"4k": (4096, 512, 4), "shared": (262928, 4096, 4), "chats": (262928, 128, 2)}[profile]
+    assert (args.max_model_len, args.max_num_batched_tokens, args.max_num_seqs) == expected
+    assert args.override_generation_config == dict(temperature=1, top_p=1, top_k=-1)
+    assert args.speculative_config["draft_sample_method"] == "probabilistic"
+    if profile == "chats":
+        assert args.scheduler_cls is None and args.async_scheduling and args.enable_chunked_prefill
+        assert args.prefix_cache_retention_interval == 0 and args.gpu_memory_utilization == .92
+        assert args.enable_prompt_tokens_details and not args.enable_extensible_kv_cache
+    if profile == "shared":
+        from vllm.config import SchedulerConfig
+        from cdna2.mini_shared import SharedPrefixScheduler
+        assert args.async_scheduling and args.prefix_cache_retention_interval == 16384
+        assert args.enable_prompt_tokens_details and args.scheduler_cls == joint.SHARED_SCHEDULER
+        assert SchedulerConfig.get_scheduler_cls(args) is SharedPrefixScheduler
     hf = Inkling2LoopMMConfig(**models()[MINI]["config"])
     target = NS(model=args.model_tag, hf_config=hf, hf_text_config=hf.text_config, hf_overrides={},
                 max_model_len=args.max_model_len, quantization=METHOD, logits_processors=None,

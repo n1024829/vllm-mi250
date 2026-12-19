@@ -13,7 +13,7 @@ from cdna2.io import read, save, sha
 from cdna2.runtime import verified_site
 from prefill_compile import inspect, kernels
 from scripts import mini_reader
-from scripts.mi210.reader_sites import ARMS, ATTN, query_tile
+from scripts.mi210.reader_sites import ADJACENT, ARMS, ATTN, query_tile
 from scripts.mini_kv_probe import params
 
 
@@ -44,7 +44,8 @@ def compile_all(root, out):
         print(label, stats["vgpr_count"], stats["sgpr_spill_count"], stats["scratch"], stats["mfma"], flush=True)
         stats["occupancy"] = int(re.search(r"; Occupancy:\s+(\d+)", obj.asm["amdgcn"])[1])
         if "matrix_instr_nonkdim" in options:
-            mini_reader.check_reader(stats, const["BLOCK_Q"], options["matrix_instr_nonkdim"])
+            mini_reader.check_reader(stats, const["BLOCK_Q"], options["matrix_instr_nonkdim"],
+                                     original_qk8=label.startswith("q8local_"))
         # Retain scalar spills in the older arms for comparison.
         assert not stats["scratch"] and not stats["vgpr_spill_count"] and not stats["private_segment_fixed_size"]
         if "combine" not in label:
@@ -56,9 +57,10 @@ def compile_all(root, out):
     for arm in ARMS:
         ns = load(root, arm)
         cfg = params(32, query_tile(arm))
-        for heads in ((24, 12) if arm in mini_reader.KQ else (24,)):
+        pages = arm in mini_reader.KQ or arm == "q8local"
+        for heads in ((24, 12) if pages else (24,)):
             strides = mini_reader.STRIDES if arm == "mfma16" else {}
-            if arm in mini_reader.KQ:
+            if pages:
                 strides = mini_reader.kq_strides(32, heads)
             options = dict(matrix_instr_nonkdim=mini_reader.KQ.get(arm, 16)) if strides else {}
             for aligned in (False, True):
@@ -85,10 +87,11 @@ def replay(root):
     cases = []
     # Non-contiguous shared pages with different private tails. One empty lane,
     # an unaligned last key and fully private pages exercise masking and isolation.
-    for n, shared, ragged in [(1, False, False), (4, True, False), (4, False, True), (4, False, False)]:
+    for n, shared, ragged in [(1, False, False), (2, False, False), (2, False, True),
+                              (4, True, False), (4, False, True), (4, False, False)]:
         rng = np.random.default_rng(181200+n)
         nt, heads, h, d, e = n*8, 2, 6, 128, 1280
-        lengths = [8]*n if not ragged else [8, 1, 7, 0]
+        lengths = [8]*n if not ragged else [8, 1, 7, 0][:n]
         cu = p.buf(np.cumsum([0]+lengths))
         seq = p.buf([129+9*j+m for j, m in enumerate(lengths)])
         pages = rng.permutation(n*6).reshape(n, 6)
@@ -105,7 +108,7 @@ def replay(root):
         def launch(arm):
             ns = env[arm or "control"]
             reader = ns["_reader_"+arm if arm else "_rel_attention_kernel"]
-            grid = (n, splits, heads) if arm == "adjacent" else (splits, heads, n)
+            grid = (n, splits, heads) if arm in ADJACENT else (splits, heads, n)
             parts = Buffer(np.full((tiles, nt, h, d), np.nan if arm == "empty" else 0., np.float32))
             mass = Buffer(np.full((h, tiles, nt), -np.inf, np.float32))
             reader[grid](q, k, v, bias, parts, mass, table, seq, cu, 1.4426950408889634/d**.5,
