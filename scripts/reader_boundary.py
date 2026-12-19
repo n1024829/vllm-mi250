@@ -8,7 +8,7 @@ import numpy as np
 from cdna2.io import read, save, sha
 from cdna2.runtime import verified_site
 from dspark_interpret import Buffer
-from reader_offline import ARMS, load, params
+from reader_offline import ARMS, load, params, query_tile
 
 
 def run(root, n):
@@ -50,7 +50,7 @@ def run(root, n):
             grid = (n, 1, 1) if arm == "adjacent" else (1, 1, n)
             reader[grid](q, k, v, bias, parts, mass, p.buf(table), lengths, cu, 1.4426950408889634/d**.5,
                          128, nt, h*d, d, *([32*d, d, d]*2), h*1280, 1280, h*d, d,
-                         tiles*nt, pages, **params(32, 8 if arm == "q8" else 16))
+                         tiles*nt, pages, **params(32, query_tile(arm)))
             assert np.isfinite(mass.a).sum() == 33*nt*h
             assert np.isfinite(parts.a).sum() == 33*nt*h*d
             np.testing.assert_allclose(parts.a[indices], np.broadcast_to(expected[:, :, None, None],

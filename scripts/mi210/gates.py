@@ -162,7 +162,7 @@ def worker(p, mode, cache=False, method="none", *, response_policy=None):
     )
     need(
         w["method"] == d["method"] == method
-        and w["vllm"].split("+")[0] == "0.35.0"
+        and w["vllm"].split("+")[0] == runtime()["vllm"]
         and "MI210" in w["device_name"]
         and w["formats"] == ["nvfp4"] * 20 + ["mxfp8"] * 4
         and w["visits"] == [1] * 6 + [3] * 12 + [1] * 6
@@ -447,7 +447,7 @@ def check(name, base, newdirs, log, *, response_policy=None, draft_proof=1, shor
                 probes.append(item)
         (probe,) = probes
         need(
-            probe["vllm"].split("+")[0] == "0.35.0"
+            probe["vllm"].split("+")[0] == runtime()["vllm"]
             and probe["models"] == ARCHITECTURES
             and probe["quantization"] == METHOD,
             "plugin",

@@ -21,8 +21,13 @@ def bundle(directory, wheel, contexts, report, config):
             or r["kernels"] != sha(HERE/"cdna2_nano/ops.py") or len(r["cases"]) != 17):
         raise ValueError("Stale or incomplete interpreter report")
     fixtures = [contexts/f for f in ("target.npz", "draft.npz")]
-    if [sha(x) for x in fixtures] != [row["fixture"] for row in r["cases"] if "fixture" in row]:
+    projections = [row for row in r["cases"] if "fixture" in row]
+    if [sha(x) for x in fixtures] != [row["fixture"] for row in projections]:
         raise ValueError("Unverified fixtures")
+    if any(row.get("selected") != 2048 or not all(
+            isinstance(row.get(mode), dict) and "maximum_error" in row[mode]
+            for mode in ("scalar", "mfma")) for row in projections):
+        raise ValueError("Both Nano index paths need projected fixtures")
     directory.mkdir(parents=True)
     site = directory/"site"
     with zipfile.ZipFile(wheel) as z:

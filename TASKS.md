@@ -4,22 +4,53 @@ See the [16 December CPU audit and ranked optimisation list](CPU-AUDIT.md) for c
 
 Use the [project decision audit prompt](prompts/project-decision-audit.md) before replacing a test plan. Carry forward unresolved priorities or record why they were deferred and when to revisit them.
 
-## Current decision · 18 December 2026, after the CPU audit
+## Current decision · 19 December 2026
+
+**The retained MI210 is stopped.** The [overnight study](runs/overnight1218/REPORT.md) passed Mini BF16 greedy at 256K, the Small and Ergo components, and Nano components and sparse cache. The full Nano target loaded and ran, then failed the first parity pass. No further boot is authorised. Keep serving defaults unchanged.
+
+1. **Nano first.** The [matched-runtime CPU rehearsal](runs/nano-cpu19/REPORT.md) passed 40/40 frozen token and score checks, including JSON 8 and maths 4. Maximum gap 0.05748. Use `runs/nano-cpu19/guest` as the serial trace control and retain the original frozen reference and 0.10 bound. GPU parity remains open. Follow the [revised GPU plan](prompts/mi210-recheck.md) and [unchanged release](runs/nano19/release/SHA256SUMS). Test native MTP depth 1 only after clean serial checks. Keep depths 2 and 3 conditional on real rollback, acceptance and speed. DSpark stays on Mini.
+2. **Mini.** Run the fixed-page reader comparison before another long reader benchmark. Recheck the probabilistic sampler with the one-start screen. Compare fresh BF16 and combined D100 profiles with ordered C4 admission and identical per-request work before any further timings. The [greedy study](runs/overnight1218/mini.checked.json) remains qualified. Investigate the separate dispatch gaps around the 768-token prefill boundary.
+3. **Budget.** The provider confirmed Stop at 04:22:37 UTC. Charge 319 minutes to the previous 578-minute estimate, leaving about 259 project minutes pending billing. The one-boot 12-hour approval is spent.
+
+### Experiment register from 18 December, updated with device results
 
 **Prioritise concurrent decode for four readers sharing 256K, with one reader as the control.** Run the [matched reader study](MINI-READERS.md) before [fresh prefill](MINI-CHUNKS.md), which retains its 3,000 input tokens/s target at 1K–4K and 5,000 stretch. Keep serving defaults, the packed BF16 experimental baseline and the mixed-KV hold. Older queues below are historical. No boot is authorised.
 
 - [x] **R1 · CPU.** Verify C1 and C4 baselines. Prepare matched changed turns, grouped and immediate refill, isolated attention and wide expert builds, bounded profiles and a private package. The earlier 256K diagnostic measured 40.61 → 16.47 decode tokens/s per reader on different suffixes. No two-user benchmark is queued.
-- [ ] **R2 · First device start.** Profile the control after timing. Require 58 long lookups, both graph replays, correct retrieval and complete streams. Compare the same eight suffixes at C1 and C4. Measure queueing, first token, decode, grouped throughput, refill and HBM. Keep cold chunk profiling in L separate.
-- [ ] **R3 · One candidate at a time.** Choose eight-row queries or adjacent reader launches for costly full attention, skipped clears for fill cost, or D15 wide for packed expert cost. Stop on mismatched dispatch, parity or performance. Reverse a promising pair before clean confirmation. See the [screen and time reserve](MINI-READERS.md#smallest-useful-paid-experiment).
+- [x] **R2 · First device start.** [Control](runs/overnight1218/r0.checked.json) passed. Median decode fell from 41.18 to 17.16 tok/s per reader as concurrency rose from one to four. Aggregate rose from 37.49 to 58.73 tok/s.
+- [ ] **R3 · One candidate at a time.** For costly full attention with spills, screen [`kq16` and `kq32`](MINI-READERS.md#reader-instruction-and-spill-comparison) on the pinned runtime. The offline counts fell from 64 to 32 and 24 MFMA instructions. Compare the strongest passing candidate against the matched C1/C4 control. Retain `mfma16`, `q8` and adjacent launches as separate diagnostics, skipped clears for fill cost and D15 wide for packed expert cost. Stop on mismatched dispatch, parity or performance. Reverse a promising pair before clean confirmation. See the [screen and time reserve](MINI-READERS.md#smallest-useful-paid-experiment).
+- [ ] **F8 · Mini attention.** If prefill profiling points to the reader, compare [`flat`, `mfma16` and `kq`](AMD-ATTENTION.md#mini-reader-device-comparison) with projection tuning off. Check the 4/5 and 8/9 query boundaries, mixed and uniform 512-token batches, local and full layers, and changed-input graph replay.
 
 - [x] Audit the local history, verify the latest closeout, reconcile both launch orders and all 15 long lookups. The [decision register](runs/decision-audit-20261218T183609Z/decisions.md) and [coverage](runs/decision-audit-20261218T183609Z/coverage.md) are private. [Repeat the compact analysis](scripts/mi210/review_compact.py) offline.
 - [x] Prepare **S and T** for F1–F5. Four isolated width choices, three matched prompt families, original 3,840 gate, separate target profiles and per-chunk receipts. **F6** three- and four-tile CPU and compiler trials are complete. Keep them out of S until real route histograms warrant device testing.
-- [ ] **S/T** measure the 768 interaction and client and server time. Stop on wrong dispatch or changed greedy output. If costs move away from experts, prioritise F5 BF16 or F8 attention using the measured intervals. F7 scheduler reversal stays separate until the fixed-512 comparison settles.
+- [x] **S/T** completed both orders and two separate profiles. The combined change cut time to first token by 17.4% at 1,024 and 14–15% at 3,840 tokens. Short boundary regressions block promotion. [Results](runs/overnight1218/REPORT.md#fresh-prefill-and-chunk-attribution).
+- [x] **D100 · CPU preparation.** Built and rehearsed the [bundled DSpark decode study](MINI-100.md) for one MI210. The packed baseline measured 77.93 decode tokens/s on one client. Candidate GPU speeds are unknown.
+- [ ] **D100 · GPU comparison.** All five profiles ran. [Combined](runs/overnight1218/decode-diagnostics.json) took 71 verification steps against 72 for the other four despite equal greedy output. Diagnose the acceptance change on the third four-client request before restarting selection. The [two-finalist timing plan](MINI-100.md#gpu-test-order-and-budget) and 100 tok/s milestone remain open.
 - [x] Prepare **L/R** for L2–L6. Retain both boundary repairs. Rehearse one synthetic long run and test trace and clock rejection on CPU.
 - [ ] **L/R** capture early, middle and late cold chunks and unprofiled changed branches. Require full hits. **Q** covers L1 and Q1–Q7 including independent scores, cancellation, blind answers and installed qualification. Q8 remains an owner decision before redistribution.
 - [ ] **M** run the D8 balanced sampler repeat only with separate controls. **V** covers D10–D12 loader, distribution and serial cache safety. Defer D9 probabilistic long turns until M and R pass. Keep K1–K4 deferred until other development is complete.
 - [ ] **W** revisit W3/W4 and D14 after longer steady C4 controls are ready. D15 wide dispatch and D2/D3 width experiments depend on stable concurrency. Graph startup memory G1 does not qualify G2/G3 traffic.
-- [ ] After S, compare E5 packed plus ahead128 directly with packing. E6/E7 need a latency repair before more combined trials. Leave E12/E13 gated on Q. S1/S2, A1/A2 and N1 require separate stock component controls after a complete audited Mini study. H1/H2 require physical multi-die hardware. Keep retired ModelOpt closed and the deleted Large 4 Quark study archived unless requested.
+- [ ] After S, compare E5 packed plus ahead128 directly with packing. E6/E7 need a latency repair before more combined trials. Leave E12/E13 gated on Q. H1/H2 require physical multi-die hardware. Keep retired ModelOpt closed and the deleted Large 4 Quark study archived unless requested.
+- [x] **Stage Nano.** [Verified one copy](runs/overnight1218/stage.checked.json) on the retained disk. Recheck every hash on reuse. The 72 GiB transfer allowance was specific to this session.
+- [ ] **Mistral 5 Nano target parity.** [Components and cache passed](#nano-after-small-and-ergo). Repair full-model parity before measuring acceptance.
+
+### Historical pre-run estimate through Mistral 5 Nano
+
+| Work | Best estimate | Assumptions |
+|---|---:|---|
+| R2/R3 shared 256K | 50 min | Control and one selected candidate. Add 50 min if the pair earns a reverse comparison. |
+| S/T fresh prefill | 100 min | Eight timing starts and two separate profiles |
+| [D100](MINI-100.md#gpu-test-order-and-budget) | 165 min | Five profiles and eight timed starts across two finalists |
+| Mini performance setup, reviews and shutdown | 30 min | Normal transitions, no repair or retry |
+| **Mini performance subtotal** | **5 h 45 min** | Based on the [18 December run](runs/mi210-combined/REPORT.md). Additional diagnostic and serving work remains separate. |
+| [Audited Mini study](MINI-STUDY.md) | 45 min | Two BF16 screens, finalist and repaired 256K path. Require a complete passing summary. |
+| [Small and Ergo](prompts/mi210-components.md) | 15 min | Component checks only |
+| [Nano download and verification](prompts/mi210-nano.md#download-during-mini) | 40 min | One 58.98 GiB copy near 30 MiB/s plus verification, no overlap assumed |
+| [Mistral 5 Nano GPU tests](#nano-after-small-and-ergo) | 45 min | 15 min components, 5 min sparse cache, 25 min for 4K target parity. Draft depths are optional and extra. |
+| Additional transitions and review | 10 min | Same retained host, prerequisites ready |
+| **Through Nano target parity** | **8 h 20 min** | Planning scenario for successful runs. Add 50 min for the conditional reader repeat. |
+
+This historical estimate preceded the independent CPU scoring stage. The [overnight run](runs/overnight1218/REPORT.md) stopped before the eight D100 timing launches and the Nano draft comparisons. It included 27 min 46 s for independent scoring. Allow the 75-minute shutdown reserve in any new budget.
 
 ## Mini priorities after the 18 December MI210 study
 
@@ -49,6 +80,7 @@ The [combined queue](prompts/mi210-next.md) and the additional prefill compariso
 
 - [ ] **Recheck probabilistic drafting at 256K** after the boundary investigation. Measure single-reader and shared-history throughput, memory and latency independently of 4K.
 - [ ] **Validate MI250 hardware and multiple GCDs.** Establish a single-die baseline first. Qualify tensor parallelism, communication, KV capacity and concurrent serving separately. MI210 TP1 results cover none of these scaling claims.
+- [ ] **Test [gfx90a custom all-reduce #63226](https://github.com/vllm-project/vllm/pull/63226)** after stock RCCL and the replica comparison. Follow the [multi-GPU runbook](REVIEW-RUNBOOK.md#mi200-custom-all-reduce-after-the-stock-comparison) for graph copy-in, dispatch limits, scratch controls and model parity on matched XGMI ranks.
 
 ## Desktop follow-up · 16 December
 
@@ -83,6 +115,8 @@ The [combined queue](prompts/mi210-next.md) and the additional prefill compariso
 | 5 · Long cache choice | Use the selected sampler on packed DSpark at 256K. Fill BF16 once, then mixed once only if eligible. Measure one reader and four sharing that history before unloading each server. | Select the long cache on measured warm performance. Reuse these timings as the long result. No ordinary 256K timing pair or repeat of the short sampler search. |
 | 6 · Small and Ergo components | After Mini finishes, use the [separate stock build](prompts/mi210-components.md) on the same MI210. Allow 35 minutes including setup. | Record independent correctness results. Preserve Mini's 256K slots and the final 75 minutes. |
 | 7 · Mistral 5 Nano components | After stage 6, allow 30 minutes including transfer and setup on the same MI210. Follow the [Nano handoff](prompts/mi210-nano.md). | Check MXFP8, routed experts, recurrent updates and full-vocabulary winners. Record separate results and leave the final 75 minutes intact. |
+| 8 · Nano sparse cache | After all four stage 7 checks pass, allow 10 minutes for the [standalone probe](prompts/mi210-nano.md#sparse-cache-probe). | Verify live plugin registration, target and draft pages and suffix replacement before loading the model. |
+| 9 · Nano full checkpoint | With one [verified checkpoint](prompts/mi210-nano.md#disk-and-gpu-memory), allow 30 minutes at 4K with one sequence at a time on the idle MI210. | Check target-only memory and greedy parity first. Only then compare [one to three draft proposals](prompts/mi210-nano.md#full-text-model) if budgeted. |
 
 #### Short screen and stopping rules
 
@@ -138,23 +172,26 @@ The mixed screen requires all 39 answer choices to match live BF16 and all answe
 
 #### Small and Ergo after Mini
 
-**18 December addition to the next session.** Use the [component handoff](prompts/mi210-components.md) after auditing the completed Mini device study. Both frozen Mini packages stay unchanged. These jobs need separate results and the same external shutdown protection. No extension or additional GPU is planned.
+The [19 December results](runs/overnight1218/small.checked.json) used the [rehearsed component archive](runs/overnight1218/other/components.zip) after Mini qualified.
 
 - [x] Freeze and rehearse the [companion package](runs/initial-components-1218/release/components.zip). The [CPU rehearsal](runs/initial-components-1218/release/rehearsal/summary.json) verified 174 checkpoint rows, 491,520 synthetic projection outputs and 676,096 Tiny Ergo BF16 values.
-- [ ] **Inkling 2 Small.** Check NVFP4 and MXFP8 separately. Run the existing grouped controls, then check real expert-zero samples and compare both full-width sparse projections against the independent reference.
-- [ ] **Amazon Ergo.** Check native MXFP4 routing, projections, activation, shared branch and merge. Separately replay the corrected Tiny Ergo arithmetic on 55 historical and 84 held-out rows. Preserve the first difference at each stage.
+- [x] **Inkling 2 Small.** Check NVFP4 and MXFP8 separately. Run the existing grouped controls, then check real expert-zero samples and compare both full-width sparse projections against the independent reference.
+- [x] **Amazon Ergo.** Check native MXFP4 routing, projections, activation, shared branch and merge. Separately replay the corrected Tiny Ergo arithmetic on 55 historical and 84 held-out rows. Preserve the first difference at each stage.
 
 These results cover components only. Full Small TP8, Ergo serving, end-to-end throughput and model quality remain open.
 
 #### Nano after Small and Ergo
 
-Require an audited Mini device result including BF16 256K. The [18 December run](runs/wiline-mi210-20261218T001300Z-study/collected/mini/summary.json) stopped before completing that check. Wait for all previous containers to exit and confirm the same MI210 is healthy and idle. The two component stages together need 65 minutes plus the 75-minute reserve. Skip Nano if 105 minutes or less remain before its first transfer. Never extend the session for these checks.
+- [x] **Prepare Nano for the stock ROCm image.** The [component runner](scripts/mi210/nano_study.py) checks module 3.8.0 and distribution `3.8.0+git669b31ac.rocm10.1.0`. All four component rehearsals passed. The [full-model launcher](scripts/mi210/nano_full.py) has offline tests for the target and three draft configurations. Generate [independent CPU scores](prompts/mi210-nano.md#full-text-model) from the verified shards before the first full GPU load.
+
+The [completed 256K audit](runs/overnight1218/mini.checked.json) admitted the independent component checks without a pause exception. [Nano components](runs/overnight1218/nano.checked.json) and [live probe](runs/overnight1218/sparse.checked.json) passed. Recheck the pinned runtime and artifacts before a new test.
 
 - [x] Freeze the [Nano package](runs/nano-mi210/final/nano.zip) and [rehearse from a clean extraction](runs/nano-mi210/final/rehearsal/summary.json). All four CPU controls matched exactly, including the three greedy IDs across 262,144 vocabulary rows.
-- [ ] Compare Mini's signed MXFP8 decoder with lookup on Nano's draft projection. Check the ten selected experts at 1, 2, 4, 16 and 256 rows.
-- [ ] Verify every recurrent state and output at widths 1, 2 and 4. Check full-vocabulary scores for the three winners. Audit all four [device results](prompts/mi210-nano.md#device-procedure) and report timings and peak allocation separately.
+- [x] Compare Mini's signed MXFP8 decoder with lookup on Nano's draft projection. Check the ten selected experts at 1, 2, 4, 16 and 256 rows.
+- [x] Verify every recurrent state and output at widths 1, 2 and 4. Check full-vocabulary scores for the three winners. Audit all four [device results](prompts/mi210-nano.md#device-procedure) and report timings and peak allocation separately.
 
-Keep Flash on CPU. [Genuine acceptance](prompts/mi210-nano.md#future-target-and-acceptance-study) needs a separate run with the full Nano target. Stage 7 grants no serving or release qualification.
+- [x] **N3 · Sparse cache.** Run the [page probe](nano/README.md#next-hardware-questions) in its own container. Keep its results separate from the four stage 7 controls.
+- [ ] **Full Nano text model.** The target loaded all 58,504 tensors and generated 40 tokens. JSON diverged at position four. French and code exceeded the score tolerance. Repeat both complete passes after repair. Require target parity before testing speculative acceptance. Keep Flash on CPU.
 
 ### Original package for reproduction only
 
@@ -371,7 +408,7 @@ The first four positions account for 9,888 of 11,696 accepted proposals (84.5%).
 | P1 · P17 attention | P01, P03, E and counters | Historical 6.25% summed time. Traffic bottleneck unproven | [Verify references](REVIEW-RUNBOOK.md#traffic-and-profiling) then measure page costs and end-to-end headroom before tuning |
 | P1 · Mini KV storage | Ordinary Mini | Mixed known answer failed before DSpark. Values-only variants have CPU evidence | Defer all further KV precision work until other development is complete, then resume at [4K](#fused-int8-kv-cache) |
 | P20 Ergo components | One MI210 after Mini | [CPU controls](ERGO-CPU.md) implicate shared-up accumulation and routed RMS rounding | Run the [MXFP4 and Tiny Ergo checks](#small-and-ergo-after-mini). Keep [draft attention](ERGO-DSPARK.md) offline |
-| P1 · Mistral 5 Nano components | Same MI210 after Mini, Small and Ergo | [CPU rehearsal](runs/nano-mi210/final/rehearsal/summary.json) matched the pinned projection, expert, recurrent and vocabulary controls | Run [stage 7](#nano-after-small-and-ergo). Require all four device checks before considering a target study |
+| P1 · Mistral 5 Nano | Same MI210 after Mini, Small and Ergo | [Component rehearsal](runs/nano-mi210/final/rehearsal/summary.json) and [page replay](nano/README.md) passed on CPU | Run [stages 7–9](#nano-after-small-and-ergo). Require all four components and the page probe before full target parity and draft comparisons |
 | P1 · P21 tool contract | Installed parser and Mini | Four choices passed with the opt-in reserve. Held-out replies made zero calls, with 15 symbol omissions | Use the [blinded review rubric](prompts/parallel-cpu/results/A-responses.md#replay-and-review). Keep answer quality separate from call compliance |
 
 ## Optional scope
@@ -382,5 +419,5 @@ The first four positions account for 9,888 of 11,696 accepted proposals (84.5%).
 | P2 · P18 MI250 | P07, package inventory | Synthetic same-card fixtures only | [Compare two replicas with TP2](REVIEW-RUNBOOK.md#two-dies-and-mi250) on the same dies with parity, capacity and aggregate results |
 | P2 · P19 Small TP8 | Full TP8 deferred | [Draft-aware sizing](SMALL-DSPARK.md) leaves 8.71 GiB per die within a 92% budget for four total users at synchronous 512, before runtime costs | Run the [single-device component checks](#small-and-ergo-after-mini). Keep [rank and collective validation](REVIEW-RUNBOOK.md#small-and-ergo) for a separate hardware request |
 | P2 · P20 Ergo MXFP4 with INT8 activations · deferred | Working full-size Ergo with BF16 activations and a complete quality and performance baseline | [CPU precision study](EXPERT-FEEDBACK.md#ergo-activation-precision) found changes from activation rounding. Model quality and speed are unknown. | Profile routed up and down projections in prefill and decode first. Revisit an opt-in INT8 comparison only if their share of runtime warrants it. Keep Mini and Small out of this experiment. |
-| Mistral 5 Nano target and Flash | Full-model device work deferred | [Pinned component and draft replays](MISTRAL-5.md) | Check Nano target parity and memory before measuring acceptance. Keep Flash on CPU |
+| Mistral 5 Flash | Device work deferred | [Pinned component and draft replays](MISTRAL-5.md) | Keep Flash on CPU pending a separate memory and accuracy plan |
 | P2 · A6 dense and legacy options | Supported operation, explicit scope and rights | Earlier single-row and packed variants include negative results. No grouped Petit claim | [Use the ranked queue](README.md#candidate-queue-to-prepare-in-a6). Require matched parity and fallback before adoption. |

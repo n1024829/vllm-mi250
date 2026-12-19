@@ -6,6 +6,24 @@ import triton.language as tl
 from cdna2.mistral5_ops import _e4m3_rne, _weights
 
 
+def index_config(page, mfma):
+    return dict(P=page, B=32 if mfma else 8, MFMA=mfma)
+
+
+def index_options(mfma):
+    from cdna2.mistral5_launch import OPTIONS
+    # With two waves the generic unaligned 32-key load spills scalar registers.
+    return dict(OPTIONS, num_warps=8) if mfma else OPTIONS
+
+
+def launch_index(cache, q, weights, table, requests, ends, scores, start, page, mfma):
+    cfg = index_config(page, mfma)
+    width = scores.shape[1]
+    index_scores[(scores.shape[0], triton.cdiv(width, cfg["B"]))](
+        cache, q, weights, table, requests, ends, scores, start, cache.stride(0),
+        table.stride(0), width, **cfg, **index_options(mfma))
+
+
 @triton.jit
 def partial_w2(X, W, S, Slots, Owners, End, Out, R, BM: tl.constexpr):
     """TP2 W2 epilogue. Return unweighted FP32 slots using the CDNA2 packed decoder."""
@@ -40,7 +58,8 @@ def partial_w2(X, W, S, Slots, Owners, End, Out, R, BM: tl.constexpr):
 
 @triton.jit
 def _encode(x, INDEX: tl.constexpr):
-    peak = tl.max(tl.abs(x), 0)
+    # One independent exponent per 128-element row, also for tiled queries.
+    peak = tl.max(tl.abs(x), len(x.shape)-1)
     if INDEX:
         peak = tl.maximum(peak, 1.e-10)
     # BF16 peak / 448 rounded up to a power of two (also at exact ties).
@@ -49,6 +68,8 @@ def _encode(x, INDEX: tl.constexpr):
     exp = tl.where(peak == 0., 0, tl.maximum(exp, 1))
     scale = (exp << 23).to(tl.float32, bitcast=True)
     inv = tl.where(exp == 0, 0., ((254-exp) << 23).to(tl.float32, bitcast=True))
+    if len(x.shape) == 2:
+        inv = inv[:, None]
     y = tl.abs(_e4m3_rne(x*inv))
     u = y.to(tl.int32, bitcast=True)
     normal = (u >> 20) - 960
@@ -64,6 +85,16 @@ def _decode(raw):
     x = ((mag+960) << 20).to(tl.float32, bitcast=True)
     x = tl.where(mag < 8, mag * 0.001953125, x)
     return tl.where((u & 128) != 0, -x, x)
+
+
+@triton.jit
+def _index_fp16(raw):
+    # Adapted from vllm-project/vllm#71374 (176048b7), Apache-2.0.
+    # The exponent bias differs by eight. Restore the scale *before* MFMA
+    # so even the smallest nonzero finite E4M3FN value is normal in FP16.
+    b = raw.to(tl.uint16)
+    bits = ((b & 128) << 8) | ((b & 127) << 7)
+    return (bits.to(tl.float16, bitcast=True) * 256.).to(tl.float16)
 
 
 @triton.jit
@@ -96,29 +127,41 @@ def store_rows(Cache, Slots, Key, KV, stride, P: tl.constexpr, DRAFT: tl.constex
 
 @triton.jit
 def index_scores(Cache, Q, Weights, Table, Req, Ends, Scores, start, stride,
-                 table_stride, score_stride, P: tl.constexpr, B: tl.constexpr):
+                 table_stride, score_stride, P: tl.constexpr, B: tl.constexpr,
+                 MFMA: tl.constexpr = False):
     # The 2049th query at a stride of 2**20 crosses INT32_MAX.
     i = tl.program_id(0).to(tl.int64)
     pos = start + tl.program_id(1)*B + tl.arange(0, B)
     req = tl.load(Req+i).to(tl.int64)
-    valid = pos < tl.where(req >= 0, tl.load(Ends+i), 0)
+    in_tile = pos-start < score_stride
+    valid = in_tile & (pos < tl.where(req >= 0, tl.load(Ends+i), 0))
     page = tl.load(Table+req*table_stride+pos//P, valid, other=-1).to(tl.int64)
     valid = valid & (page >= 0)
     offset = page*stride
     col = tl.arange(0, 128)
     row = pos % P
     data = tl.load(Cache + (offset+row*128)[:, None]+col[None, :], valid[:, None], other=0)
-    k = _decode(data)
     ptr = (Cache+offset+P*128).to(tl.pointer_type(tl.float32))
     ks = tl.load(ptr+row, valid, other=0.)
-    scores = tl.full((B,), 0., tl.float32)
-    for h in tl.static_range(4):
-        q, qs = _encode(tl.load(Q+(i*4+h)*128+col).to(tl.float32), True)
-        dot = tl.sum(k*_decode(q)[None, :], 1)
-        w = tl.load(Weights+i*4+h).to(tl.float32)
-        scores += tl.maximum(dot, 0.)*(qs*w)
+    if MFMA:
+        # A 16-column MFMA tile for Nano's four index heads. Never read
+        # another query to fill it, even when the next row is live.
+        h = tl.arange(0, 16)
+        x = tl.load(Q+(i*4+h[:, None])*128+col[None, :], h[:, None] < 4, other=0.)
+        q, qs = _encode(x.to(tl.float32), True)
+        w = tl.load(Weights+i*4+h, h < 4, other=0.).to(tl.float32)
+        dots = tl.dot(_index_fp16(data), tl.trans(_index_fp16(q)), out_dtype=tl.float32)
+        scores = tl.sum(tl.maximum(dots, 0.) * (qs*w)[None, :], 1)
+    else:
+        k = _decode(data)
+        scores = tl.full((B,), 0., tl.float32)
+        for h in tl.static_range(4):
+            q, qs = _encode(tl.load(Q+(i*4+h)*128+col).to(tl.float32), True)
+            dot = tl.sum(k*_decode(q)[None, :], 1)
+            w = tl.load(Weights+i*4+h).to(tl.float32)
+            scores += tl.maximum(dot, 0.)*(qs*w)
     result = scores * ks * (512.**-0.5)
-    tl.store(Scores+i*score_stride+(pos-start), tl.where(valid, result, -float("inf")))
+    tl.store(Scores+i*score_stride+(pos-start), tl.where(valid, result, -float("inf")), in_tile)
 
 
 @triton.jit

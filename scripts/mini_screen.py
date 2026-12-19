@@ -15,7 +15,7 @@ from cdna2 import bench, dspark
 from cdna2.io import append, digest, read, rows, save, sha
 from cdna2.mini_width import width
 from cdna2.models import ROOT, checkpoint_check
-from cdna2.runtime import check_version
+from cdna2.runtime import check_version, runtime
 from scripts import dspark_device as device, dspark_pair as pair, mini_width_study, verifier_study
 from scripts.dspark_pair import require
 
@@ -90,7 +90,7 @@ def previous(base, name, state):
 
 
 def device_plan(base, name, site, cases, version):
-    require(version.split("+")[0] == "0.35.0" and digest(cases) == pair.CASES_SHA, "Wrong inputs or version")
+    require(version.split("+")[0] == runtime()["vllm"] and digest(cases) == pair.CASES_SHA, "Wrong inputs or version")
     winner, controls = gates(base, name, site, dspark.draft_lock("original"))
     shared = dict(source="device", cases=cases, cases_sha256=pair.CASES_SHA, inputs_sha256=pair.INPUT_SHA,
                   checkpoint="/model", mtp="/mtp", build=site, vllm=version, locks=locks(), controls=controls)
@@ -267,7 +267,7 @@ def measure(root, plan, driver=None):
         required = {"early", "reasoning"} if name == SCREEN else {"status", "reasoning", "smoke", "eager", "graph", "screen"}
         require(plan["checkpoint"] == "/model" and plan["mtp"] == "/mtp"
                 and plan["build"] != "synthetic" and set(plan["controls"]) == required
-                and plan["vllm"].split("+")[0] == "0.35.0", "Missing device controls")
+                and plan["vllm"].split("+")[0] == runtime()["vllm"], "Missing device controls")
     if driver:
         require(driver.source == plan["source"], "Wrong driver")
         root.mkdir(parents=True)

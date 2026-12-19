@@ -10,6 +10,7 @@ from cdna2 import dspark, dspark_observe, isolation, serve, spec_bench
 from cdna2.mini_width import width as mini_width
 from cdna2.io import append, digest, read, save
 from cdna2.mini_frames import CALL, END, EOS, MODEL, TEXT
+from cdna2.runtime import runtime
 from scripts import dspark_pair as pair
 from scripts.dspark_simulation import Simulation
 
@@ -25,7 +26,7 @@ def synthetic():
 
 def plan(root, mode, cases, n, repeats=1):
     return dict(mode=mode, source="synthetic", concurrency=n, checkpoint=str((root / "model").resolve()),
-                mtp=str((root / "mtp").resolve()), cases=cases, repeats=repeats, vllm="0.35.0+fake",
+                mtp=str((root / "mtp").resolve()), cases=cases, repeats=repeats, vllm=runtime()["vllm"] + "+fake",
                 build="synthetic")
 
 
@@ -67,7 +68,7 @@ class Fake:
             save(out / "draft.json", {} if self.fault == "dispatch" else dspark.expected_dispatch(cfg.get("width_arm")))
             if (out / dspark_observe.MARKER).exists():
                 self.simulation = Simulation(out, self.mode, cfg.get("width_arm"))
-        worker = dict(method=arm, vllm="0.35.0+fake", device_name="synthetic MI210", rank=0, rocr="0",
+        worker = dict(method=arm, vllm=runtime()["vllm"] + "+fake", device_name="synthetic MI210", rank=0, rocr="0",
                       kv="bfloat16", visits=[1]*6+[3]*12+[1]*6, loop_passes=3, site_sha256="synthetic")
         save(out / "worker-0.json", worker)
         if self.fault != "hbm":

@@ -26,8 +26,12 @@ LIMITS = {**dict.fromkeys(FORMATS, 480), "tiny-ergo": 360}
 RESERVE = 75 * 60
 SAMPLE_BYTES = 2290984
 MINI_MANIFESTS = {
+    "fdd53ed1a110bf4ede2bb98a3c08a23ff1babe57c50b56bc6ae5dc8b9f9aa368":
+        "6c064aef2ce3f2e8b6df2268b4d398a10707e974faba1cefd09d5b53c80b24a3",
     # Approved file identities map to the corresponding plan digest. These
     # pins do not authorize a launch or replace the supervisor's full audit.
+    "e30bd54a862db66e33fd31832346061400cc14cca916c4432b58c22af67d6e64":
+        "6c064aef2ce3f2e8b6df2268b4d398a10707e974faba1cefd09d5b53c80b24a3",
     "9d9618848bdc60a41a0298ec679b561e7a98ff2edf118d7c9cc98dba458725bb":
         "d8eee294f4cf795494ed85198f3687ac9528e61413e3a8ad0d738a45a6e89cd8",
     "049c4c326bbba411aa42ac3d32b8f8c8e7c7aa8450510ecf1aa5ef09581fe05a":
@@ -82,6 +86,21 @@ def mini_ready(summary, expected):
             ("long", f"{winner}/{sampler}") not in passed or
             [pair for pair in passed if pair in required] != required):
         raise ValueError("Require the completed device study including BF16 256K")
+
+
+def parent_status(args):
+    """The supervisor may explicitly isolate an unsuccessful Mini study on a healthy host."""
+    if not getattr(args, "independent_after_mini_failure", False):
+        mini_ready(args.mini, args.summary_sha256)
+        return "complete"
+    if sha(args.mini) != args.summary_sha256:
+        raise ValueError("Changed Mini failure record")
+    record = read(args.mini)
+    if (record.get("status") != "paused" or record.get("scope") != "mini"
+            or record.get("host_healthy_idle") is not True or record.get("synthetic") is not False
+            or not re.fullmatch("[0-9a-f]{64}", record.get("evidence_sha256", ""))):
+        raise ValueError("Expected a reviewed Mini-specific failure")
+    return "paused"
 
 
 def check_projections(cases, model, fmt, device):
@@ -220,7 +239,7 @@ def run(args):
                 or os.environ.get("TRITON_INTERPRET", "0") != "0" or not math.isfinite(args.end)
                 or args.end - time.time() < RESERVE + min(LIMITS.values())):
             raise ValueError("Invalid device environment or insufficient allowance")
-        mini_ready(args.mini, args.summary_sha256)
+        report["mini_status"] = parent_status(args)
         report.update(mini_summary_sha256=args.summary_sha256, vllm=check_version())
         torch, devices = components.gpu()
         if len(devices) != 1 or "MI210" not in devices[0]["name"]:
@@ -258,6 +277,7 @@ if __name__ == "__main__":
     live.add_argument("--end", type=float, required=True, help="Authorised end, UTC epoch seconds")
     live.add_argument("--mini", type=Path, required=True, help="Audited Mini summary")
     live.add_argument("--summary-sha256", required=True)
+    live.add_argument("--independent-after-mini-failure", action="store_true")
     live.set_defaults(samples=Path("/samples"), tiny=Path("/tiny/rows.npz"))
     args = parser.parse_args()
     if args.mode == "freeze":

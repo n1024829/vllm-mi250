@@ -16,6 +16,7 @@ import reasoning
 from exporter import pack, verify
 
 from cdna2.io import read, save, sha
+from cdna2.runtime import runtime
 
 Process = get_context("fork").Process
 r = Path(sys.argv[1]).resolve()
@@ -311,7 +312,7 @@ save(test / "worker-0.json", dict(rank=1, rocr="0"))
 save(test / "dispatch.json", dict(workers=[read(test / "worker-0.json")]))
 refused(lambda: g.worker(test, "eager"))
 probe = dict(
-    vllm="0.35.0+synthetic",
+    vllm=runtime()["vllm"] + "+synthetic",
     models=g.ARCHITECTURES,
     quantization=g.METHOD,
     parsed_profiles=[
@@ -325,7 +326,7 @@ probe = dict(
         )
     ],
 )
-assert g.check("register", r, [], "0.35.0\n" + json.dumps(probe, indent=2))["vllm"] == probe["vllm"]
+assert g.check("register", r, [], runtime()["vllm"] + "\n" + json.dumps(probe, indent=2))["vllm"] == probe["vllm"]
 refused(lambda: g.check("register", r, [], "no registration"))
 refused(lambda: g.check("register", r, [], json.dumps(dict(probe, quantization="wrong"))))
 with patch.multiple(g, SITE="synthetic", MTP={}):

@@ -139,6 +139,9 @@ if [[ ${1:-} == --mini-response-policy ]]; then
 fi
 if [[ ${1:-} == --cpu ]]; then
     shift
+    if [[ -f $root/configs/mini-4k.yaml ]]; then
+        args+=(--mount "type=bind,src=$root/configs/mini-4k.yaml,dst=/workspace/configs/mini-4k.yaml,readonly")
+    fi
 else
     args+=(--device /dev/kfd --device /dev/dri -e "ROCR_VISIBLE_DEVICES=${ROCR_VISIBLE_DEVICES:-0}"
            -e VLLM_PLUGINS=cdna2 -e CDNA2_INKLING=1 -e VLLM_ROCM_USE_AITER=0)

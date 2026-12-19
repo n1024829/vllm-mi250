@@ -1,0 +1,87 @@
+"""Exercise the installed vLLM parser, DSpark hooks and safetensors iterator without a device."""
+import json
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+import torch
+from safetensors.torch import save_file
+from vllm.config import LoadConfig, SpeculativeConfig
+from vllm.entrypoints.common.cli_args import make_arg_parser, validate_parsed_serve_args
+from vllm.exceptions import VLLMValidationError
+from vllm.model_executor.model_loader import weight_utils
+from vllm.model_executor.model_loader.default_loader import DefaultModelLoader
+from vllm.models.inkling2.configs import Inkling2LoopMMConfig
+from vllm.sampling_params import SamplingParams
+from vllm.utils.argparse_utils import FlexibleArgumentParser
+from vllm.v1.worker.gpu.sample.logits_processor import build_custom_logits_processors_params_validator
+
+from cdna2 import dspark, dspark_config
+from cdna2.models import MINI, ROOT, models
+from cdna2.plugin import METHOD
+
+
+def test_serve_minimal_json(tmp_path, monkeypatch):
+    import vllm.config
+
+    args = make_arg_parser(FlexibleArgumentParser()).parse_args([
+        str(tmp_path), "--config", str(ROOT / "configs/mini-4k.yaml"),
+        "--speculative-config", '{"method":"dspark","draft_sample_method":"probabilistic"}',
+    ])
+    validate_parsed_serve_args(args)
+    assert args.model_tag == str(tmp_path) and not args.enable_prefix_caching
+    assert (args.max_model_len, args.max_num_batched_tokens, args.max_num_seqs) == (4096, 512, 4)
+    hf = Inkling2LoopMMConfig(**models()[MINI]["config"])
+    target = NS(model=args.model_tag, hf_config=hf, hf_text_config=hf.text_config, hf_overrides={},
+                max_model_len=args.max_model_len, quantization=METHOD, logits_processors=None,
+                dtype=torch.bfloat16, seed=0, tokenizer=args.model_tag, tokenizer_mode="inkling",
+                trust_remote_code=False, allowed_local_media_path="", allowed_media_domains=None,
+                tokenizer_revision=None, enforce_eager=False, max_logprobs=20, config_format="auto")
+    parallel = NS(tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1,
+                  decode_context_parallel_size=1, enable_eplb=False, eplb_config=NS(draft_num_redundant_experts=None))
+
+    # Only stand in for hardware-dependent ModelConfig and topology discovery.
+    def draft(**kwargs):
+        assert kwargs["quantization"] == METHOD
+        cfg = kwargs["hf_overrides"](Inkling2LoopMMConfig(**models()[MINI]["config"]))
+        return NS(model=kwargs["model"], hf_config=cfg, hf_text_config=cfg, architectures=cfg.architectures,
+                  quantization=kwargs["quantization"], dtype=kwargs["dtype"], max_model_len=1048576,
+                  speculator_config_class="cdna2.dspark_config.MiniDSparkConfig",
+                  use_mla=False, verify_with_parallel_config=lambda p: None)
+
+    monkeypatch.setattr(vllm.config, "ModelConfig", draft)
+    monkeypatch.setattr(SpeculativeConfig, "create_draft_parallel_config", staticmethod(lambda *a, **kw: parallel))
+    verified = []
+    monkeypatch.setattr(dspark_config, "runtime_draft", verified.append)
+    spec = SpeculativeConfig(target_model_config=target, target_parallel_config=parallel, **args.speculative_config)
+    assert verified == [str(tmp_path)] and spec.model == str(tmp_path)
+    assert spec.num_speculative_tokens == 7 and spec.attention_backend.name == "TRITON_ATTN"
+    assert spec.draft_model_config.quantization is spec.quantization is None and target.quantization == METHOD
+    assert type(spec.speculator_config) is dspark_config.MiniDSparkConfig
+    validate = build_custom_logits_processors_params_validator(target.logits_processors)
+    validate(SamplingParams(temperature=1, top_p=1, top_k=-1, bad_words=[]))
+    with pytest.raises(VLLMValidationError, match="temperature"):
+        validate(SamplingParams(temperature=0))
+
+
+def test_snapshot_files_opened(tmp_path, monkeypatch):
+    loader = DefaultModelLoader(LoadConfig(load_format="safetensors"))
+    config = NS(model=str(tmp_path), revision=None)
+    for name in (dspark.TARGET_WEIGHT, dspark.WEIGHT):
+        save_file({name: torch.zeros(1)}, tmp_path / name)
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({
+        "weight_map": {"target": dspark.TARGET_WEIGHT},
+    }))
+    opened = []
+    safe_open = weight_utils.safe_open
+
+    def observe(path, *args, **kwargs):
+        opened.append(Path(path))
+        return safe_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(weight_utils, "safe_open", observe)
+    for name in (dspark.TARGET_WEIGHT, dspark.WEIGHT):
+        model = NS(allow_patterns_overrides=[name])
+        opened.clear()
+        assert list(dict(loader.get_all_weights(config, model))) == [name]
+        assert opened == [tmp_path / name]

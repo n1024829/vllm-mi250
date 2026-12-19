@@ -8,13 +8,30 @@ from .models import DATA, ROOT
 
 
 def runtime():
-    lock = read(DATA / "runtime.lock.json")
-    if lock["schema_version"] != 3 or not re.fullmatch(r"\d+\.\d+\.\d+", lock["vllm"]):
+    return validate_lock(read(DATA / "runtime.lock.json"))
+
+
+def validate_lock(lock):
+    if (lock["schema_version"] != 3 or not re.fullmatch(r"\d+\.\d+\.\d+", lock["vllm"])
+            or not re.fullmatch(r"\d+\.\d+", lock["rocm"])
+            or not re.fullmatch(r"[0-9a-f]{40}", lock["vllm_commit"])
+            or not re.fullmatch(r"[0-9a-f]{64}", lock["vllm_python_sha256"])):
         raise ValueError("Invalid runtime lock")
     for name in ("stock_image", "legacy_base"):
         if not re.fullmatch(r"docker.io/vllm/vllm@sha256:[0-9a-f]{64}", lock[name]):
             raise ValueError(f"Missing immutable {name} digest")
     return lock
+
+
+def source_dir(staging=Path("staging")):
+    """Default source checkout for offline probes. Explicit CLI paths take precedence."""
+    return staging / f"vllm-{runtime()['vllm']}"
+
+
+def rocm_build():
+    """Exact wheel identity required by the Nano device launcher."""
+    lock = runtime()
+    return f"{lock['vllm']}+rocm{lock['rocm'].replace('.', '')}"
 
 
 def check_version():

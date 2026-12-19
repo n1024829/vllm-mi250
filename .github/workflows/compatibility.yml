@@ -3,6 +3,11 @@ on:
   pull_request:
   push:
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: Optional vLLM release tag or full commit SHA to inspect instead of the latest release
+        required: false
+        type: string
   schedule:
     - cron: "17 7 * * 1"
 permissions:
@@ -31,6 +36,7 @@ jobs:
           python -m cdna2.stage --offline --profile measured --output staging/measured
           python -m cdna2.stage --offline --profile mini-parity --output staging/mini-parity
           echo "VLLM_TAG=v$(python -c 'from cdna2.runtime import runtime; print(runtime()["vllm"])')" >> "$GITHUB_ENV"
+          echo "VLLM_COMMIT=$(python -c 'from cdna2.runtime import runtime; print(runtime()["vllm_commit"])')" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           repository: vllm-project/vllm
@@ -39,17 +45,24 @@ jobs:
           sparse-checkout: vllm
           persist-credentials: false
       - name: Check pinned APIs, ROCm digest and expert metadata
-        run: python -m cdna2.compat staging/upstream --registry --metadata
-      - name: Compare the latest release without changing the lock
+        run: |
+          test "$(git -C staging/upstream rev-parse HEAD)" = "$VLLM_COMMIT"
+          python -m cdna2.compat staging/upstream --nano nano/cdna2_nano --registry --metadata
+      - name: Compare an upstream revision without changing the lock
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
-          latest=$(gh api repos/vllm-project/vllm/releases/latest --jq .tag_name)
-          if [[ "$latest" != "$VLLM_TAG" ]]; then
-            [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            echo "Checking $latest for API drift from $VLLM_TAG"
-            git -C staging/upstream fetch --depth 1 origin "refs/tags/$latest"
-            git -C staging/upstream checkout --detach FETCH_HEAD
-            python -m cdna2.compat staging/upstream --drift
+          ref=${CANDIDATE:-$(gh api repos/vllm-project/vllm/releases/latest --jq .tag_name)}
+          if [[ "$ref" == "$VLLM_TAG" ]]; then exit 0; fi
+          if [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            ref="refs/tags/$ref"
+          elif [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Expected a vX.Y.Z tag or full commit SHA" >&2
+            exit 1
           fi
+          git -C staging/upstream fetch --depth 1 origin "$ref"
+          git -C staging/upstream checkout --detach FETCH_HEAD
+          git -C staging/upstream rev-parse HEAD
+          python -m cdna2.compat staging/upstream --site staging/mini-parity/site --nano nano/cdna2_nano --drift

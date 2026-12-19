@@ -10,6 +10,7 @@ from unittest.mock import patch
 from cdna2 import dspark, serve, spec_bench as bench
 from cdna2.draft_evidence import DraftExecution
 from cdna2.io import read, save, sha
+from cdna2.runtime import runtime
 
 
 def prom(n, spec):
@@ -106,7 +107,7 @@ def fake(root, mode, *, method="all", fault=None, blocks=5, smoke=False):
         with patch.dict(os.environ, CDNA2_EVIDENCE_DIR=str(out)):
             worker = MiniDSparkSpeculator() if arm == "dspark" else None
             proposals("startup", 2)
-            receipt = dict(rank=0, rocr="0", method=arm, vllm="0.35.0+synthetic", device_name="synthetic MI210",
+            receipt = dict(rank=0, rocr="0", method=arm, vllm=runtime()["vllm"] + "+synthetic", device_name="synthetic MI210",
                            formats=["nvfp4"]*20+["mxfp8"]*4, visits=[1]*6+[3]*12+[1]*6, loop_passes=3,
                            model="cdna2.mini", experts="cdna2_inkling.moe", activation="nvfp4/mxfp8", kv="bfloat16")
             save(out / "worker-0.json", receipt)

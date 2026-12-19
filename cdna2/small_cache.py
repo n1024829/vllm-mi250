@@ -16,9 +16,9 @@ from types import SimpleNamespace
 from cdna2.compat import check_release
 from cdna2.layouts import SMALL
 from cdna2.models import models
-from cdna2.runtime import runtime
+from cdna2.runtime import runtime, source_dir
 
-ROOT = Path("staging/vllm-0.35.0")
+ROOT = source_dir()
 GIB = 1 << 30
 INPUT = 262144
 OUTPUT = 8192

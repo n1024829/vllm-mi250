@@ -6,6 +6,7 @@ import runpy
 from cdna2 import dspark, serve
 from cdna2.io import digest, read, save, sha
 from cdna2.models import ROOT, checkpoint_check
+from cdna2.runtime import source_dir
 from scripts.dspark_pair import CASES_SHA, INPUT_SHA, require
 from scripts.mi210.long_cache import NEEDLES, build_encoded
 
@@ -49,6 +50,6 @@ if __name__ == "__main__":
     args = cli.parse_args()
     require(not args.output.exists() and args.output.name == "inputs.private.json", "Fresh private path required")
     data = prepare(args.native, args.checks, ROOT/"staging/mini-fcd43a4", ROOT/"staging/dspark-mini-mtp",
-                   ROOT/"staging/vllm-0.35.0")
+                   source_dir(ROOT / "staging"))
     save(args.output, data)
     print(digest(data))

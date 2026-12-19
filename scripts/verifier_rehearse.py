@@ -9,6 +9,7 @@ from unittest.mock import patch
 from cdna2 import linear_timing, serve, verifier, verifier_routes
 from cdna2.io import digest, read, save, save_rows, sha
 from cdna2.models import MINI, models
+from cdna2.runtime import runtime
 from scripts import dspark_fake as fake, dspark_pair as pair
 from scripts import verifier_select as select, verifier_stage as stage, verifier_study as study
 
@@ -22,7 +23,7 @@ def component_fixtures(root):
         out = root / (f"linear-{tokens}" if tokens else "expert")
         out.mkdir(parents=True)
         config = dict(devices=[dict(name="synthetic MI210", arch="gfx90a", supported=True)],
-                      build_sha256="synthetic", vllm="0.35.0+fake")
+                      build_sha256="synthetic", vllm=runtime()["vllm"] + "+fake")
         values = []
         if tokens:
             config.update(tokens=tokens, seed=20261212)

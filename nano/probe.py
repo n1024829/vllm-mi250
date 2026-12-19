@@ -66,6 +66,7 @@ def check(draft, device):
     tol = {"atol": 2.e-5, "rtol": .009} if device == "cuda" else {"atol": 0, "rtol": 0}
     torch.testing.assert_close(actual, expected, **tol)
     return dict(cache="draft" if draft else "target", fixture=sha(path), selected=selected.numel(),
+                index=cache.index_mode if device == "cuda" else "cpu",
                 reordered=int((selected != ids).sum()), max_error=float((actual.float()-expected.float()).abs().max()))
 
 

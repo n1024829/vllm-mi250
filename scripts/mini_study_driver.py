@@ -100,8 +100,7 @@ class Protocol:
         if not config.endswith("/ordinary"):
             # Enforce all four graph shapes outside application timings. The cap
             # spacing lets a verification batch drain even at high acceptance.
-            probe = [dict(input_ids=[i+130]*32, max_tokens=cap)
-                     for i, cap in enumerate((32, 96, 160, 256))]
+            probe = bench.drain_probe(self.settings["sampler"] == "probabilistic")
             mark = self.offset()
             proof = self.measure(probe, 121700, hits=0 if long else None, probe=True)
             counts = replay_counts(self.graph_log(mark), [proof], probe=True)

@@ -12,7 +12,8 @@ import triton.language as tl
 from cdna2.io import read, save, sha
 from cdna2.runtime import verified_site
 from prefill_compile import inspect, kernels
-from scripts.mi210.reader_sites import ARMS, ATTN
+from scripts import mini_reader
+from scripts.mi210.reader_sites import ARMS, ATTN, query_tile
 from scripts.mini_kv_probe import params
 
 
@@ -31,31 +32,40 @@ def compile_all(root, out):
     from triton.compiler import ASTSource
     compiled = {}
 
-    def emit(fn, label, types, const, warps, fusion, aligned=True):
+    def emit(fn, label, types, const, warps, fusion, aligned=True, **options):
         sig = dict(zip((a for a in fn.arg_names if a not in const), types, strict=True))
-        attrs = {(i,): [["tt.divisibility", 16]] for i, (key, t) in enumerate(sig.items())
-                 if t.startswith("*") or (aligned and (key == "R" or
+        attrs = {(i,): [["tt.divisibility", 16]] for i, key in enumerate(fn.arg_names)
+                 if sig.get(key, "").startswith("*") or (aligned and key in sig and (key == "R" or
                  (key.startswith("stride_") and key not in ("stride_lh", "stride_table"))))}
         src = ASTSource(fn, signature=sig, constexprs=const, attrs=attrs)
         obj = triton.compile(src, target=GPUTarget("hip", "gfx90a", 64),
-                             options=dict(num_warps=warps, num_stages=1, enable_fp_fusion=fusion))
+                             options=dict(num_warps=warps, num_stages=1, enable_fp_fusion=fusion, **options))
         stats = inspect(obj, out/label)
-        print(label, stats["vgpr_count"], stats["scratch"], stats["mfma"], flush=True)
+        print(label, stats["vgpr_count"], stats["sgpr_spill_count"], stats["scratch"], stats["mfma"], flush=True)
         stats["occupancy"] = int(re.search(r"; Occupancy:\s+(\d+)", obj.asm["amdgcn"])[1])
-        # The original reader already spills scalar registers into vector registers.
-        # Keep those counts for comparison and reject spills to private memory.
+        if "matrix_instr_nonkdim" in options:
+            mini_reader.check_reader(stats, const["BLOCK_Q"], options["matrix_instr_nonkdim"])
+        # Retain scalar spills in the older arms for comparison.
         assert not stats["scratch"] and not stats["vgpr_spill_count"] and not stats["private_segment_fixed_size"]
         if "combine" not in label:
             assert stats["mfma"]
-        compiled[label] = dict(stats=stats, sha256=sha(out/(label+".hsaco")))
+        compiled[label] = dict(stats=stats, sha256=sha(out/(label+".hsaco")), constants=const,
+                               aligned=aligned, warps=warps, options=options)
 
     bf, fp, i = "*bf16", "*fp32", "*i32"
     for arm in ARMS:
         ns = load(root, arm)
-        for aligned in (False, True):
-            emit(ns["_reader_"+arm], f"{arm}_{int(aligned)}",
-                 [bf]*4+[fp, fp, i, i, i, "fp32"]+["i32"]*16,
-                 params(32, 8 if arm == "q8" else 16), 4, True, aligned)
+        cfg = params(32, query_tile(arm))
+        for heads in ((24, 12) if arm in mini_reader.KQ else (24,)):
+            strides = mini_reader.STRIDES if arm == "mfma16" else {}
+            if arm in mini_reader.KQ:
+                strides = mini_reader.kq_strides(32, heads)
+            options = dict(matrix_instr_nonkdim=mini_reader.KQ.get(arm, 16)) if strides else {}
+            for aligned in (False, True):
+                label = f"{arm}_{int(aligned)}" + ("_c4" if heads == 12 else "")
+                emit(ns["_reader_"+arm], label,
+                     [bf]*4+[fp, fp, i, i, i, "fp32"]+["i32"]*(16-len(strides)),
+                     dict(cfg, **strides), 4, True, aligned, **options)
     for raw in (False, True):
         emit(ns["_split_combine_kernel"], f"combine_{int(raw)}",
              [fp, fp]+[fp if raw else bf]*3+[i]+["i32"]*6,
@@ -100,7 +110,7 @@ def replay(root):
             mass = Buffer(np.full((h, tiles, nt), -np.inf, np.float32))
             reader[grid](q, k, v, bias, parts, mass, table, seq, cu, 1.4426950408889634/d**.5,
                          splits, nt, h*d, d, *([32*heads*d, heads*d, d]*2), h*e, e, h*d, d,
-                         tiles*nt, 6, **params(32, 8 if arm == "q8" else 16))
+                         tiles*nt, 6, **params(32, query_tile(arm)))
             live = np.isfinite(mass.a.transpose(1, 2, 0))
             assert live.sum() == h*sum((int(seq.a[j])-m+t)//64+1 for j,m in enumerate(lengths) for t in range(m))
             assert np.isfinite(parts.a[live]).all()

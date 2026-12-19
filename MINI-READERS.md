@@ -25,7 +25,10 @@ The FP32 output and mass buffers per full visit grow from 388 MiB for eight quer
 | Experiment | Hypothesis and CPU evidence | Decision on hardware |
 |---|---|---|
 | `control` | Named reader kernel with the baseline arithmetic. Eight full launches at C1, 16 at C4 expected. | Run first. Verify graph shapes, dispatch, clock joins, memory and the share of time in readers, merge, experts and fills. |
-| `q8` | Eight query rows fit each verification lane. Halving the 16-row query tile cuts static MFMA instructions from 48 to 40. Generic occupancy estimate rises from 1 to 2. Aligned stays at 2. | First candidate when full reader dominates. Check actual register use, per-reader speed and output parity. |
+| `q8` | Eight query rows fit each verification lane. Halving the 16-row query tile cuts static MFMA instructions from 48 to 40. Generic occupancy estimate rises from 1 to 2. Aligned stays at 2. | First candidate when full reader dominates and register spills are absent on device. Check actual register use, per-reader speed and output parity. |
+| `mfma16` | Keep 16 query rows. Specialize the actual query and bias strides and use 16×16 BF16 MFMA. Static MFMA instructions increase from 48 to 64. | Keep as the spill-free reference for the [device comparison](#reader-instruction-and-spill-comparison). |
+| `kq16` | Eight queries per tile. Group rows by head and form scores as (K × Qᵀ)ᵀ. With 16×16 MFMA, the reader issues 32 static MFMA instructions and uses 128 VGPRs in the aligned case. | Screen first if full attention dominates and the control spills. Verify the occupancy estimate on hardware. |
+| `kq32` | Same tile, addressing and score product as `kq16`. With 32×32 MFMA, the count falls to 24 and aligned VGPR use rises to 150. | Compare component time and parity with `kq16`. Larger instructions can do more work per wave. |
 | `adjacent` | Schedule neighbouring requests for the same head and split. At C4 the x-fastest grid distance falls from 512 programs to one. All 2,048 assignments per group are preserved. Each owner still reads its own page table. | Test if full reads remain expensive. Actual execution order and cache locality are unknown. |
 | `empty` | Skip clearing FP32 output partials. Keep the negative-infinity mass fill and positive-weight load mask. CPU poison replay passed. Removes about 3.01 / 12.04 GiB of logical clears per verification at C1 / C4. | Move up if fills matter. Verify device parity including private pages, padding and slot reuse. |
 | `wide` | At 24 and 32 verifier rows use 64 output columns for packed NVFP4 W13 and W2. Both compiled instruction streams match the earlier real-weight replay. | Prefer if experts dominate. Require 88 marked launches at C4 and original packed kernels at C1. |
@@ -36,7 +39,7 @@ Only full target split attention at eight query tokens per owner, 1–4 active l
 
 ## Reproduce offline
 
-Use a fresh ignored work directory and the exact December controller matching the cached load sites. The frozen package was built from `7411b7d` plus the reader scripts and updated synthetic driver. The [private handoff](runs/shared-decode-20261218T214005Z/HANDOFF.md) records archive hashes. If other controller work is in progress, use that clean source combination or rebuild and requalify the parent sites. Keep stale-site checks enabled.
+Use a fresh ignored work directory and the exact December controller matching the cached load sites. The [eight-build package](runs/mini-reader-mfma/HANDOFF.md) uses `aa274c5` with the updated reader scripts and [stride specialization](scripts/mini_reader.py). The [six-build package](runs/mini-reader-spills/HANDOFF.md) predates the two KQ candidates. Use the same verified package for both control and candidate. If other controller work is in progress, use that clean source combination or rebuild and requalify the parent sites. Keep stale-site checks enabled.
 
 ```powershell
 $prior = 'runs/decision-audit-20261218T183609Z/cpu'
@@ -51,11 +54,27 @@ wsl.exe -d Ubuntu -- bash scripts/reader-offline.sh "$work/readers" "$work/analy
 & $py -B -m pytest --tier cpu -q tests/tiers/cpu/test_shared_readers.py
 ```
 
-The compiler and interpreter use cached Triton 3.9.0 with device visibility disabled. The 14 gfx90a wave64 objects include aligned and generic readers, both merges and both wide projections. No vector spills or private scratch. Scalar spill counts remain nonzero in the readers. The [interpreter](scripts/reader_offline.py) uses the existing BF16 adapters and fixed FP32 dot order. It compares partials, masses, raw and gated outputs on small paged fixtures, including unrelated tables, an empty lane, 67 reduction tiles and NaN poison.
+The compiler and interpreter use cached Triton 3.9.0 with device visibility disabled. The 24 gfx90a wave64 objects cover generic and aligned readers, both merges and both wide projections. The KQ checks include 24-head C1 and 12-head C4 partials. All passed the vector spill and scratch checks. The [interpreter](scripts/reader_offline.py) uses the existing BF16 adapters and fixed FP32 dot order. It compares partials, masses, raw and gated outputs on small paged fixtures, including unrelated tables, an empty lane, 67 reduction tiles and NaN poison.
 
-The [independent boundary check](scripts/reader_boundary.py) uses 8,192 shared pages in reverse physical order followed by different private pages for each reader. It verified 2,534,400 FP32 output entries and their tile masses against analytical means at one and four readers across all five builds. This samples one KV head and one of 128 splits, spanning 33 tiles from key zero through the first private tile. Actual MFMA accumulation, cache traffic and long device execution remain unverified.
+The [independent boundary check](scripts/reader_boundary.py) uses 8,192 shared pages in reverse physical order followed by different private pages for each reader. It verified 4,055,040 FP32 output entries and their tile masses against analytical means at one and four readers across all eight builds. This samples one KV head and one of 128 splits, spanning 33 tiles from key zero through the first private tile. Actual MFMA accumulation, cache traffic and long device execution remain unverified.
 
 Use [extract_archive](scripts/mini_study_package.py) with the independently recorded archive digest and filename `mini-readers.zip`. Keep inputs and outputs outside the clean extraction. From its root use `python -B -m scripts.mi210.reader_package dry "$inputs" "$out" --manifest "$manifest" --arm control --order 0`. Synthetic receipts test validation and slot reuse. They cannot enter the speed comparison.
+
+## Reader instruction and spill comparison
+
+| 32-token pages | Static MFMA | Scalar spills | VGPRs | Compiler occupancy estimate |
+|---|---:|---:|---:|---:|
+| `control` | 48 | 326 / 23 | 268 / 235 | 1 / 2 |
+| `q8` | 40 | 210 / 17 | 255 / 225 | 2 / 2 |
+| `mfma16` | 64 | 0 / 0 | 157 / 144 | 3 / 3 |
+| `kq16` | 32 | 0 / 0 | 160 / 128 | 3 / 4 |
+| `kq32` | 24 | 0 / 0 | 154 / 150 | 3 / 3 |
+
+Pairs show generic / aligned dynamic strides. The aligned build marks remaining K, V and partial tensor strides as multiples of 16. All three spill-free readers specialize the query and bias strides. KQ also specializes K and FP32 output strides. The four-wave grid, physical splits and ordered 64-key partials stay fixed. For eight-query verification the KQ readers halve the padded query tile. Both C1 and C4 compiled to the counts shown above. A 32×32×8 instruction covers twice the multiply-adds of a 16×16×16 instruction, so compare measured time and power alongside instruction counts.
+
+1. Run R2 first. If the full reader dominates and the control spills, screen `kq16` then `kq32` against `mfma16` on the pinned runtime. Check both graph widths, private tails, empty lanes and the second four-KV-head slice. Require matching FP32 partials, log masses, raw and gated outputs before timing. Investigate any device rounding difference.
+2. Retain the actual code objects, launch parameters, hashes and disassembly. Require four waves, the expected BF16 MFMA shape, fewer static MFMA instructions than the spill-free reference, zero scalar and vector spills and zero private scratch. Reconcile any count change with the offline table before proceeding. Measure reader time, occupancy and HBM traffic separately. If neither KQ reader passes, retain `mfma16` as a separate candidate.
+3. Choose one passing candidate by reader time and pass its name as `arm` to the supervised entry for R3. Match the packed BF16 KV `control` using the same eight-build manifest. Confirm the selected symbol (`_reader_kq16`, `_reader_kq32` or `_reader_mfma16`) appears eight times at C1 and 16 at C4, only on eligible full layers. Apply the stream, cache, graph, retrieval and performance rules below.
 
 ## Smallest useful paid experiment
 

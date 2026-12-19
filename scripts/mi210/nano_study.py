@@ -1,5 +1,6 @@
 """Isolated Nano component checks after Mini. Rehearsal never imports Triton."""
 import argparse
+from importlib.metadata import version
 import math
 import os
 from pathlib import Path
@@ -10,12 +11,22 @@ from cdna2 import components, mistral5
 from cdna2.io import atomic, read, save, sha
 from cdna2.models import DATA
 from cdna2.runtime import check_version, runtime
-from scripts.mi210.component_study import RESERVE, mini_ready, timer
+from scripts.mi210.component_study import RESERVE, parent_status, timer
 
 INPUTS = "8cb783ceda376aa7d0efcaf8bf017c5726e1e7264f3cd52820a660e38e034182"
 LIMITS = {"mxfp8": 240, "experts": 420, "recurrent": 240, "vocabulary": 300}
 TOTAL = 30 * 60
 WINNERS = [1321, 3365, 1321]
+ROCM_TRITON = ("3.8.0", "3.8.0+git669b31ac.rocm10.1.0")
+
+
+def check_triton():
+    """Pin the stock ROCm distribution separately from the offline compiler."""
+    import triton
+    pair = triton.__version__, version("triton")
+    if pair != ROCM_TRITON:
+        raise ValueError(f"Unexpected ROCm Triton build {pair}")
+    return dict(triton=pair[0], triton_distribution=pair[1])
 
 
 def deadline(start, end, now):
@@ -206,6 +217,8 @@ def audit(output):
     result = read(path)
     jobs = result.get("jobs", {})
     if (result.get("status") != "complete" or result.get("device_execution") is not True
+            or (result.get("triton"), result.get("triton_distribution")) != ROCM_TRITON
+            or result.get("image") != runtime()["stock_image"]
             or result.get("inputs") != INPUTS or result.get("acceptance_measured") is not False
             or result.get("revision") != read(DATA/"mistral5-nano-full.lock.json")["revision"]
             or set(jobs) != set(LIMITS) or set(jobs["experts"]) != {"1", "2", "4", "16", "256"}
@@ -230,15 +243,12 @@ def run(args):
                 or os.environ.get("TRITON_INTERPRET", "0") != "0" or os.environ.get("HF_HUB_OFFLINE") != "1"):
             raise ValueError("Expected the offline single-device environment")
         cutoff = deadline(args.start, args.end, time.time())
-        mini_ready(args.mini, args.summary_sha256)
+        report["mini_status"] = parent_status(args)
         torch, devices = components.gpu()
         if len(devices) != 1 or "MI210" not in devices[0]["name"]:
             raise ValueError("Expected one MI210")
-        import triton
-        if triton.__version__ != "3.9.0":
-            raise ValueError("Review Triton version before device execution")
         report.update(device=devices[0], mini_summary_sha256=args.summary_sha256, start=args.start, end=args.end,
-                      vllm=check_version(), triton=triton.__version__)
+                      vllm=check_version(), **check_triton())
     else:
         import torch
     torch.set_num_threads(2)
@@ -293,4 +303,5 @@ if __name__ == "__main__":
             cmd.add_argument("--end", type=float, required=True)
             cmd.add_argument("--mini", type=Path, required=True)
             cmd.add_argument("--summary-sha256", required=True)
+            cmd.add_argument("--independent-after-mini-failure", action="store_true")
     run(cli.parse_args())

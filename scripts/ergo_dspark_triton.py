@@ -12,6 +12,7 @@ import triton.language as tl
 from cdna2.compat import check_release
 from cdna2.cpu_drafts import spec
 from cdna2.io import save, sha
+from cdna2.runtime import source_dir
 from dspark_interpret import Buffer, mixed_pages
 from dspark_triton import PREPARE, PREPARE_ARGS, compile_kernel, prepare_constants, save_object
 
@@ -91,7 +92,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("mode", choices=("interpret", "compile"))
     cli.add_argument("output", type=Path)
-    cli.add_argument("--source", type=Path, default=Path("staging/vllm-0.35.0"))
+    cli.add_argument("--source", type=Path, default=source_dir())
     args = cli.parse_args()
     if triton.__version__ != "3.9.0" or (os.environ.get("TRITON_INTERPRET") == "1") != (args.mode == "interpret"):
         cli.error("Require Triton 3.9.0 and TRITON_INTERPRET=1 only for interpretation")

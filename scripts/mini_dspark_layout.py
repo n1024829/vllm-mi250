@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 
 from cdna2.io import save
 from cdna2.mini_kv_dspark import check_caches
+from cdna2.runtime import source_dir
 from scripts.dspark_cache_cpu import Group
 from scripts.mini_dspark_stage import prepare
 from scripts.mini_kv_layout import Layer, Spec, planner, specs
@@ -185,7 +186,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("builds", type=Path)
     cli.add_argument("output", type=Path)
-    cli.add_argument("--root", type=Path, default=Path("staging/vllm-0.35.0"))
+    cli.add_argument("--root", type=Path, default=source_dir())
     args = cli.parse_args()
     if not __debug__ or args.output.exists():
         raise ValueError("Use assertions and a fresh output")

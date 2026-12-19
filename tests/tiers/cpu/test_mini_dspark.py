@@ -35,6 +35,165 @@ def enable(monkeypatch, arm, sampler):
         monkeypatch.setenv("CDNA2_MINI_INT8_KV", "1")
 
 
+def direct_spec(path, sampler="probabilistic"):
+    spec = draft(sampler)
+    spec.model = spec.target_model_config.model = spec.draft_model_config.model = str(path)
+    spec.target_model_config.logits_processors = None
+    spec.draft_model_config.max_model_len = spec.target_model_config.max_model_len = 4096
+    spec.target_parallel_config.data_parallel_size = 1
+    spec.draft_load_config = spec.attention_backend = None
+    # Stock DSpark's default_model copies the target quantiser when model is omitted.
+    spec.draft_model_config.quantization = spec.quantization = METHOD
+    return spec
+
+
+@pytest.mark.parametrize("arm", [None, "bf16"])
+@pytest.mark.parametrize("slots", [1, 4])
+def test_direct_probabilistic(monkeypatch, tmp_path, arm, slots):
+    monkeypatch.setattr(joint, "ARM", arm)
+    spec = direct_spec(tmp_path)
+    capture = (5, 23, 41, 48)
+    joint.configure_draft(spec, "TRITON_ATTN")
+    joint.validate_draft(spec, capture)
+    joint.configure_admission(spec)
+    assert spec.target_model_config.quantization == METHOD and spec.attention_backend == "TRITON_ATTN"
+    assert spec.draft_model_config.quantization is spec.quantization is None
+    assert spec.target_model_config.logits_processors == [joint.POLICY]
+    model = spec.target_model_config
+    model.dtype = "bfloat16"
+    model.hf_config.text_config = NS(**models()[MINI]["config"]["text_config"], loop_core_layers=range(6, 18),
+                                    loop_share_cache=False, num_loop_passes=3)
+    config = NS(speculative_config=spec, model_config=model, parallel_config=spec.target_parallel_config,
+                scheduler_config=NS(max_num_seqs=slots, max_num_batched_tokens=512),
+                cache_config=NS(enable_prefix_caching=False, block_size=32, cache_dtype="bfloat16"),
+                load_config=NS(load_format="safetensors", model_loader_extra_config={}))
+    monkeypatch.setitem(sys.modules, "cdna2.dspark_config", NS(get_eagle3_aux_layers_from_config=lambda s: capture))
+    monkeypatch.setattr("cdna2.models.checkpoint_check", lambda path, hash_weights: [] if (
+        path == str(tmp_path) and hash_weights) else ["missing"])
+    joint.validate_target(config)
+    for obj, key, bad in ((config.cache_config, "enable_prefix_caching", True),
+                          (config.scheduler_config, "max_num_seqs", 5),
+                          (config.load_config, "load_format", "dummy"), (model, "model", "bad"),
+                          (model, "logits_processors", [])):
+        with monkeypatch.context() as patch, pytest.raises(ValueError):
+            patch.setattr(obj, key, bad)
+            joint.validate_target(config)
+    logits = NS(values=NS(shape=(slots, 7, 200058), dtype="torch.bfloat16"), row_mapping=None)
+    worker = NS(speculative_config=spec, scheduler_config=config.scheduler_config, num_query_per_req=8,
+                num_speculative_steps=7, draft_logits=logits, use_local_argmax_reduction=False,
+                draft_watermarker=None, use_draft_logits=True)
+    assert joint.sampler_record(worker)["logits_shape"] == [slots, 7, 200058]
+    for obj, key, bad in ((worker, "draft_logits", None), (worker, "use_draft_logits", False),
+                          (logits, "row_mapping", object()), (logits.values, "shape", (slots, 7, 201024)),
+                          (logits.values, "dtype", "torch.float32")):
+        with monkeypatch.context() as patch, pytest.raises(ValueError):
+            patch.setattr(obj, key, bad)
+            joint.sampler_record(worker)
+    assert not list(tmp_path.iterdir())
+
+
+def test_direct_draft_isolation(tmp_path, monkeypatch):
+    spec = direct_spec(tmp_path)
+    spec.model = spec.draft_model_config.model = str(tmp_path / "mtp")
+    joint.configure_draft(spec, "TRITON_ATTN")
+    with pytest.raises(ValueError):
+        joint.validate_draft(spec, (5, 23, 41, 48))
+    spec.quantization = spec.draft_model_config.quantization = None
+    joint.validate_draft(spec, (5, 23, 41, 48))
+    joint.configure_admission(spec)
+    for key, value in (("rejection_sample_method", "synthetic"), ("use_local_argmax_reduction", True),
+                       ("num_speculative_tokens_per_batch_size", [(1, 4, 4)]), ("dspark_draft_topk", 3)):
+        with monkeypatch.context() as patch, pytest.raises(ValueError):
+            patch.setattr(spec, key, value, raising=False)
+            joint.validate_draft(spec, (5, 23, 41, 48))
+    for key in (joint.ENV, "CDNA2_MINI_WIDTH", "CDNA2_DSPARK_VARIANT", "CDNA2_MINI_INT8_KV"):
+        with monkeypatch.context() as patch, pytest.raises(ValueError):
+            patch.setenv(key, "1")
+            joint.validate_draft(spec, (5, 23, 41, 48))
+    spec.target_model_config.logits_processors = ["other"]
+    with pytest.raises(ValueError, match="logits processors"):
+        joint.configure_admission(spec)
+    spec.target_model_config.logits_processors = None
+    with monkeypatch.context() as patch, pytest.raises(ValueError, match="logits processors"):
+        patch.setattr("importlib.metadata.entry_points", lambda group: ["external"])
+        joint.configure_admission(spec)
+    with monkeypatch.context() as patch, pytest.raises(ValueError, match="Python frontend"):
+        patch.setenv("VLLM_USE_RUST_FRONTEND", "1")
+        joint.configure_admission(spec)
+    spec.attention_backend = "FLASH_ATTN"
+    with pytest.raises(ValueError, match="TRITON_ATTN"):
+        joint.configure_draft(spec, "TRITON_ATTN")
+    monkeypatch.setattr(joint, "ARM", "int8")
+    with pytest.raises(ValueError, match="isolated"):
+        joint.validate_draft(spec, (5, 23, 41, 48))
+
+
+def test_direct_worker_first_request(monkeypatch, tmp_path):
+    import importlib.util
+    import logging
+
+    spec = direct_spec(tmp_path)
+    joint.configure_draft(spec, "TRITON_ATTN")
+    target = NS(model=NS(layers=object()), allow_patterns_overrides=[dspark.TARGET_WEIGHT])
+    model = NS(get_language_model=lambda: target)
+    mtp = NS(allow_patterns_overrides=[dspark.WEIGHT])
+    events = []
+
+    class Stock:
+        def load_model(self, target_model):
+            self.model = self.load_draft_model(target_model, set())
+            self.draft_logits = NS(values=NS(dtype="torch.bfloat16", shape=(4, 7, 200058)))
+
+        def load_draft_model(self, target_model, names):
+            return mtp
+
+        def propose(self, **kwargs):
+            events.append("propose")
+            return 123
+
+    monkeypatch.delenv("CDNA2_EVIDENCE_DIR", raising=False)
+    monkeypatch.setitem(sys.modules, "vllm.logger", NS(init_logger=logging.getLogger))
+    monkeypatch.setitem(sys.modules, "vllm.models.inkling2.speculator", NS(Inkling2DSparkSpeculator=Stock))
+    module = importlib.util.spec_from_file_location("cdna2.test_worker", ROOT / "cdna2/dspark_worker.py")
+    implementation = importlib.util.module_from_spec(module)
+    module.loader.exec_module(implementation)
+    monkeypatch.setattr(implementation, "runtime_draft", lambda path: events.append(path))
+    monkeypatch.setattr(implementation, "bindings", lambda *args: {})
+    monkeypatch.setattr(joint, "check_caches", lambda *args: events.append(args))
+    worker = implementation.MiniDSparkSpeculator()
+    worker.speculative_config = spec
+    worker.draft_model_config = spec.draft_model_config
+    worker.scheduler_config = NS(max_num_seqs=4)
+    worker.num_query_per_req, worker.num_speculative_steps = 8, 7
+    worker.use_local_argmax_reduction, worker.use_draft_logits = False, True
+    worker.draft_watermarker = None
+    worker.load_model(model)
+    worker.propose(dummy_run=True)
+    worker.propose(is_profile=True)
+    assert worker.propose() == worker.propose() == 123
+    assert events == [str(tmp_path), "propose", "propose", (target.model.layers, mtp, "bf16"),
+                      "propose", "propose"]
+    assert not hasattr(worker, "_joint_layers") and not list(tmp_path.iterdir())
+    mtp.secondary_weights = ["unexpected"]
+    with pytest.raises(ValueError, match="mtp.safetensors"):
+        worker.load_model(model)
+
+
+def test_admission():
+    params = dict(bench.SAMPLING, min_tokens=0, bad_words=[], logit_bias=None, watermarking=None,
+                  trace_decode_token_ids=None, allowed_token_ids=None, thinking_token_budget=None,
+                  structured_outputs=None)
+    joint.validate_sampling(NS(**params))
+    joint.validate_sampling(NS(**dict(params, top_k=0, seed=123, ignore_eos=True)))
+    for key, bad in (("temperature", 0.0), ("temperature", float("nan")), ("top_p", 0.9),
+                     ("top_k", 10), ("min_p", 0.1), ("repetition_penalty", 1.1), ("presence_penalty", 1),
+                     ("frequency_penalty", 1), ("min_tokens", 2), ("bad_words", ["x"]), ("logit_bias", {1: 2}),
+                     ("allowed_token_ids", [1]), ("watermarking", True), ("thinking_token_budget", 0),
+                     ("structured_outputs", object()), ("trace_decode_token_ids", [2])):
+        with pytest.raises(ValueError, match=key):
+            joint.validate_sampling(NS(**dict(params, **{key: bad})))
+
+
 @pytest.mark.parametrize("arm", ["int8", "bf16"])
 @pytest.mark.parametrize("sampler", joint.SAMPLERS)
 @pytest.mark.parametrize("length", [4096, joint.LONG])
@@ -136,13 +295,15 @@ def test_dispatch_only_full_decode(monkeypatch, width):
         get_forward_context=lambda: ctx, is_forward_context_available=lambda: True))
     dispatch = verifier_dispatch.Dispatch(joint.TABLE)
     dispatch.widths = joint.WIDTHS
-    dispatch.directory = "enabled"
+    dispatch.enable_serving(joint.TABLE, joint.WIDTHS)
     with dispatch.target(width):
         assert dispatch.expert(width, True) == "packed_both"
         assert dispatch.expert(width, False) == "control"
     md.is_prefill = True
     with dispatch.target(width):
         assert dispatch.expert(width, True) == "control"
+    dispatch.flush()
+    assert dispatch.directory is None
 
 
 def test_live_proof(tmp_path):

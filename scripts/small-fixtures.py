@@ -11,7 +11,7 @@ from cdna2.compat import check_release
 from cdna2.io import digest, save, sha
 from cdna2.layouts import SMALL
 from cdna2.models import git_blob_id, models
-from cdna2.runtime import runtime
+from cdna2.runtime import runtime, source_dir
 
 
 def build(out, assets, source):
@@ -95,6 +95,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--assets", type=Path, default=Path("staging/mini-fcd43a4"))
-    parser.add_argument("--source", type=Path, default=Path("staging/vllm-0.35.0"))
+    parser.add_argument("--source", type=Path, default=source_dir())
     args = parser.parse_args()
     build(args.output, args.assets, args.source)

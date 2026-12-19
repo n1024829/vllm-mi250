@@ -50,6 +50,10 @@ def test_reader_dispatch(parity, arm):
 
         def __getitem__(self, grid):
             def record(*args, **kw):
+                expected = {"mfma16": 16, "kq16": 16, "kq32": 32}.get(self.name)
+                assert kw.get("matrix_instr_nonkdim") == expected
+                if expected:
+                    assert kw["num_warps"] == 4 and kw["BLOCK_N"] == 64
                 calls.append((self.name, grid, kw["BLOCK_Q"], args[4].allocation, args[5].allocation))
             return record
 
@@ -88,7 +92,7 @@ def test_reader_dispatch(parity, arm):
             assert name == (arm if selected else "original")
             assert grid == ((n, splits, kv) if selected and arm == "adjacent" else (splits, kv, n))
             if not draft:
-                assert q == (8 if selected and arm == "q8" else 16)
+                assert q == (8 if selected and arm in ("q8", "kq16", "kq32") else 16)
                 assert allocation == ("empty" if selected and arm == "empty" else "zero")
                 assert mass == float("-inf")
 

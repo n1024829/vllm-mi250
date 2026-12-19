@@ -41,6 +41,7 @@ class Dispatch:
     def __init__(self, table):
         self.table = table
         self.directory = None
+        self.serving = False
         self.seen = set()
         self.saved = set()
 
@@ -49,10 +50,15 @@ class Dispatch:
             raise ValueError("Mismatched verifier launch plan")
         self.directory = directory
 
+    def enable_serving(self, table, widths):
+        if self.table != table or self.widths != widths or self.directory is not None:
+            raise ValueError("Unexpected packed Mini DSpark launch plan")
+        self.serving = True
+
     @contextmanager
     def target(self, tokens):
         from vllm.forward_context import get_forward_context, is_forward_context_available
-        enabled = (self.directory is not None and tokens in self.widths and is_forward_context_available()
+        enabled = ((self.serving or self.directory is not None) and tokens in self.widths and is_forward_context_available()
                    and eligible(get_forward_context(), tokens, self.widths))
         reset = _active.set(tokens if enabled else 0)
         try:

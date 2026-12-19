@@ -4,7 +4,7 @@
 
 **Desktop CPU results, 18 December 2026.** Both preview checkpoints now have complete three-step draft heads and all 262,144 vocabulary rows. All 512 draft experts per model ran on CPU. The draft replays still use synthetic target hidden states. End-to-end target generation, genuine acceptance rates, GPU correctness and throughput remain unverified.
 
-**Next MI210 session.** [Stage 7](TASKS.md#nano-after-small-and-ergo) schedules Nano after Mini, Small and Ergo. The [30-minute procedure](prompts/mi210-nano.md) checks the two MXFP8 decoders, one ten-expert route, recurrent state updates and three full-vocabulary greedy decisions. The [CPU rehearsal](runs/nano-mi210/final/rehearsal/summary.json) reproduced every control exactly. Flash remains CPU-only.
+**MI210 plan.** [Stage one 58.98 GiB checkpoint](prompts/mi210-nano.md#disk-and-gpu-memory) during untimed Mini tests. After Mini qualifies and Small and Ergo finish, [stages 7–9](TASKS.md#nano-after-small-and-ergo) cover the four components, sparse cache and full text target at 4K. Measure draft acceptance only after target parity. The [CPU rehearsal](runs/nano-mi210/final/rehearsal/summary.json) reproduced all four component controls. Flash remains CPU-only.
 
 ## Full draft and vocabulary
 

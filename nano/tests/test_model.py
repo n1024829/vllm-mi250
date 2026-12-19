@@ -9,6 +9,40 @@ from cdna2 import mistral5_cpu as cpu
 from cdna2_nano import layout, model, weights
 
 
+def test_precise_bf16_projection_rounding():
+    x = torch.ones(1, 3072, dtype=cpu.BF)
+    matrix = torch.zeros(1025, 3072, dtype=cpu.BF)
+    matrix[:, 0] = 1
+    matrix[:, 1] = 2**-8
+    matrix[-1, 2] = 2**-21
+    y = weights.precise_bf16(x, matrix)
+    assert y.shape == (1, 1025) and y.dtype == cpu.BF
+    assert (y[0, :-1] == 1).all() and y[0, -1] == 1+2**-7
+    with pytest.raises(ValueError):
+        weights.precise_bf16(x.repeat(2, 1), matrix)
+
+
+def test_serial_projections_cover_activation_and_router():
+    bank = weights.Bank("cpu", 0, 1, False)
+    bank.values = {"test.weight": torch.ones(8, 8, dtype=cpu.BF),
+                   "gate.weight": torch.zeros(512, 8), "router_biases": torch.zeros(512),
+                   "routed_expert_norm.weight": torch.ones(8)}
+    x = torch.ones(7, 8, dtype=cpu.BF)
+    with patch.object(cpu, "linear", side_effect=lambda x, *_: x) as called:
+        bank.linear(x, "test")
+        assert called.call_count == 1
+        bank.serial_projections = True
+        called.reset_mock()
+        result = bank.linear(x, "test", activate=True)
+        assert [len(c.args[0]) for c in called.call_args_list] == [1]*7
+        assert torch.equal(result, cpu.activate(x, 16., routed=False))
+    with (patch.object(bank, "linear", side_effect=lambda x, *_: x),
+          patch.object(bank, "partial", side_effect=lambda x, *_: x) as calls):
+        y, ids = model.routed(bank, "", x, lambda a: a)
+        assert y.shape == x.shape and ids.tolist() == [list(range(10))]*7
+        assert [len(c.args[0]) for c in calls.call_args_list] == [1]*7
+
+
 def test_inventory_and_no_nvidia_imports():
     import ast
     from pathlib import Path

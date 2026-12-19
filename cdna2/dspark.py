@@ -240,6 +240,9 @@ def verify_draft(directory, variant="original"):
     files = assets()
     lock = draft_lock(variant)
     names = {p.name for p in root.iterdir()}
+    if WEIGHT not in names:
+        raise ValueError(f"Missing {WEIGHT} in {root}. Add the pinned Mini draft or set "
+                         "speculative_config.model to its directory.")
     required = {"config.json", WEIGHT}
     if names != required:
         # The publisher layout is specific to the original draft. Keep
@@ -263,12 +266,17 @@ def verify_draft(directory, variant="original"):
 
 def snapshot_loaders(target, draft, spec, draft_path):
     """Check the effective loader restrictions, separately from file integrity."""
-    if (spec.target_model_config.model != "/model" or spec.model != "/model"
-            or draft_path != "/model"
-            or getattr(target, "allow_patterns_overrides", None) != [TARGET_WEIGHT]
-            or getattr(draft, "allow_patterns_overrides", None) != [WEIGHT]):
-        raise ValueError("Expected independent Mini target and draft loaders at /model")
-    return dict(root="/model", target=TARGET_WEIGHT, draft=WEIGHT)
+    root = spec.target_model_config.model
+    if root != spec.model or draft_path != root:
+        raise ValueError("Expected the same Mini snapshot for both loaders")
+    check_loaders(target, draft)
+    return dict(root=root, target=TARGET_WEIGHT, draft=WEIGHT)
+
+
+def check_loaders(target, draft):
+    for model, name in ((target, TARGET_WEIGHT), (draft, WEIGHT)):
+        if getattr(model, "allow_patterns_overrides", None) != [name] or getattr(model, "secondary_weights", ()):
+            raise ValueError(f"Expected a single Mini weight file {name}")
 
 
 def runtime_draft(directory):
