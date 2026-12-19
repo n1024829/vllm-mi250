@@ -1,0 +1,195 @@
+{
+  "active_site": "043a833364853b580f4abda7edd66fc8a2ff9f93c833c04314f9557473954837",
+  "burst": {
+    "aggregate_tps": 49.95217145682022,
+    "overlap_s": 15.302877477000038,
+    "requests": [
+      {
+        "cached": 262144,
+        "decode_tps": 25.983593552243395,
+        "finish": "length",
+        "prompt": 262186,
+        "seconds": 20.4981571469998,
+        "tokens": 512,
+        "ttft_s": 0.8318290830002297
+      },
+      {
+        "cached": 262144,
+        "decode_tps": 33.392412686308454,
+        "finish": "length",
+        "prompt": 262184,
+        "seconds": 19.165580930999567,
+        "tokens": 512,
+        "ttft_s": 3.8626442239992684
+      }
+    ]
+  },
+  "cache_bindings_verified": true,
+  "chats_per_replica": 2,
+  "cold": [
+    {
+      "cached": 0,
+      "correct": true,
+      "decode_tps": 39.33600664229856,
+      "finish": "stop",
+      "prompt": 262144,
+      "seconds": 472.6669750590004,
+      "tokens": 201,
+      "ttft_s": 467.5824563399997
+    },
+    {
+      "cached": 0,
+      "correct": true,
+      "decode_tps": 43.110206363577305,
+      "finish": "stop",
+      "prompt": 262144,
+      "seconds": 465.946812831,
+      "tokens": 207,
+      "ttft_s": 461.16827034199923
+    }
+  ],
+  "passed": true,
+  "preemptions": 0.0,
+  "q8local_widths": [
+    1,
+    2
+  ],
+  "reader": {
+    "exact": {
+      "burst": true,
+      "late": true,
+      "padded": true,
+      "short1": true,
+      "short2": true,
+      "solo": true
+    },
+    "replays": 5,
+    "seed": 1219,
+    "selected": "q8local",
+    "sites": {
+      "original": "7f535d994ebbb2cb2c70334086e6f46e2800313cd332de8d1426deaa739939c2",
+      "q8local": "043a833364853b580f4abda7edd66fc8a2ff9f93c833c04314f9557473954837"
+    },
+    "timings": {
+      "burst": [
+        {
+          "original": 6.45660400390625,
+          "q8local": 5.069551086425781
+        },
+        {
+          "original": 6.458364105224609,
+          "q8local": 5.078447341918945
+        },
+        {
+          "original": 6.457051849365234,
+          "q8local": 5.076079177856445
+        },
+        {
+          "original": 6.4648277282714846,
+          "q8local": 5.081455230712891
+        },
+        {
+          "original": 6.469851684570313,
+          "q8local": 5.083727264404297
+        },
+        {
+          "original": 6.456699371337891,
+          "q8local": 5.073007202148437
+        },
+        {
+          "original": 6.450395965576172,
+          "q8local": 5.073455047607422
+        },
+        {
+          "original": 6.453403472900391,
+          "q8local": 5.084527206420899
+        },
+        {
+          "original": 6.463356018066406,
+          "q8local": 5.084079360961914
+        },
+        {
+          "original": 6.460732269287109,
+          "q8local": 5.084911346435547
+        },
+        {
+          "original": 6.446907806396484,
+          "q8local": 5.07652702331543
+        },
+        {
+          "original": 6.466236114501953,
+          "q8local": 5.088815307617187
+        }
+      ],
+      "solo": [
+        {
+          "original": 3.0162839889526367,
+          "q8local": 2.3047252655029298
+        },
+        {
+          "original": 3.013851547241211,
+          "q8local": 2.305045318603516
+        },
+        {
+          "original": 2.980795669555664,
+          "q8local": 2.290517234802246
+        },
+        {
+          "original": 2.98162784576416,
+          "q8local": 2.275701141357422
+        },
+        {
+          "original": 2.969115447998047,
+          "q8local": 2.2823572158813477
+        },
+        {
+          "original": 2.970747375488281,
+          "q8local": 2.2787090301513673
+        },
+        {
+          "original": 2.9717716217041015,
+          "q8local": 2.283028793334961
+        },
+        {
+          "original": 2.972603607177734,
+          "q8local": 2.277909278869629
+        },
+        {
+          "original": 2.9760913848876953,
+          "q8local": 2.2868051528930664
+        },
+        {
+          "original": 2.9729875564575194,
+          "q8local": 2.2781009674072266
+        },
+        {
+          "original": 2.972859573364258,
+          "q8local": 2.2875732421875
+        },
+        {
+          "original": 2.976923370361328,
+          "q8local": 2.280693244934082
+        }
+      ]
+    },
+    "triton": "3.8.0+git669b31ac.rocm10.1.0"
+  },
+  "replicas_tested": 1,
+  "reported_cache_tokens": 553800,
+  "sampled_peak_bytes": 66589286400,
+  "solo": {
+    "aggregate_tps": 60.277088775985085,
+    "overlap_s": 6.965176765999786,
+    "requests": [
+      {
+        "cached": 262144,
+        "decode_tps": 73.36497222790163,
+        "finish": "length",
+        "prompt": 262185,
+        "seconds": 8.494106308000482,
+        "tokens": 512,
+        "ttft_s": 1.528877284000373
+      }
+    ]
+  }
+}
