@@ -12,6 +12,7 @@ from cdna2 import dspark, dspark_cpu, hf_reference
 from cdna2.compat import check_release
 from cdna2.io import digest, save, sha
 from cdna2.models import MINI, checkpoint_check, models
+from cdna2.runtime import source_dir
 from scripts.dspark_trajectories import Greedy, PackedCPU
 from scripts.mini_dspark_stage import prepare
 from scripts.prefetch_forward import MappedCheckpoint
@@ -226,7 +227,7 @@ def replay(target, engine, head, prompt, mixed, probabilistic, seed, cap):
 def run(args):
     if not __debug__ or args.output.exists() or not 8 <= args.tokens <= 128:
         raise ValueError("Run with assertions, a fresh output and 8-128 continuation tokens")
-    sites = prepare(args.builds)
+    sites = prepare(args.builds, bf16_only=args.bf16_only)
     torch.set_num_threads(6)
     head = pinned_head(args.root)
     lock = dspark.verify_draft(args.mtp)
@@ -247,7 +248,7 @@ def run(args):
         report = dict(device_execution=False, builds=sites, torch=torch.__version__, script=sha(__file__),
                       target=shard["sha256"], draft=lock["sha256"], source=source, temperature=1.,
                       cases={}, complete=False)
-        for arm in ("int8", "bf16"):
+        for arm in (("bf16",) if args.bf16_only else ("int8", "bf16")):
             engine, weights = dspark_cpu.load_draft(args.mtp, args.builds/arm/"site",
                                                    target.text.embed_tokens, model.lm_head.weight)
             del weights
@@ -278,8 +279,9 @@ if __name__ == "__main__":
     cli.add_argument("output", type=Path)
     cli.add_argument("--checkpoint", type=Path, default=Path("staging/mini-fcd43a4"))
     cli.add_argument("--mtp", type=Path, default=Path("staging/dspark-mini-mtp"))
-    cli.add_argument("--root", type=Path, default=Path("staging/vllm-0.35.0"))
+    cli.add_argument("--root", type=Path, default=source_dir())
     cli.add_argument("--library", type=Path)
+    cli.add_argument("--bf16-only", action="store_true", help="Replay the serving build without an INT8 site")
     cli.add_argument("--tokens", type=int, default=16)
     cli.add_argument("--seed", type=int, default=1217)
     run(cli.parse_args())

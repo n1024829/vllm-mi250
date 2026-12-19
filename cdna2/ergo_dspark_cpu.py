@@ -10,6 +10,7 @@ from safetensors import safe_open
 from .cpu_drafts import spec, verify
 from .ergo_dspark import configuration, shapes
 from .io import digest, read, save
+from .runtime import source_dir
 
 LOCK = spec("ergo")
 BF = torch.bfloat16
@@ -228,7 +229,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("directory", type=Path)
     cli.add_argument("output", type=Path)
-    cli.add_argument("--source", type=Path, default=Path("staging/vllm-0.35.0"))
+    cli.add_argument("--source", type=Path, default=source_dir())
     args = cli.parse_args()
     if args.output.exists():
         cli.error("Choose a fresh report path")

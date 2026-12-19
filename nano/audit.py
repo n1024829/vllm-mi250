@@ -6,9 +6,10 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from cdna2 import mistral5 as m5
-from cdna2.compat import check_release
+from cdna2.compat import check_nano, check_release
 from cdna2.io import read
 from cdna2.models import git_blob_id
+from cdna2.runtime import source_dir
 from cdna2_nano.layout import VISION, schema, hf_config
 
 HERE = Path(__file__).parent
@@ -63,24 +64,13 @@ def headers(root):
 
 def abi(root):
     check_release(root)
-    imports = set()
-    for py in (HERE/"cdna2_nano").glob("*.py"):
-        for n in ast.walk(ast.parse(py.read_bytes())):
-            if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "vllm":
-                path = root.joinpath(*n.module.split("."))
-                path = path/"__init__.py" if path.is_dir() else path.with_suffix(".py")
-                text = path.read_text(encoding="utf-8")
-                for a in n.names:
-                    if a.name not in text:
-                        raise ValueError(f"Missing {a.name} from {path}")
-                    imports.add((n.module, a.name))
-    return dict(stock_symbols=len(imports))
+    return dict(stock_symbols=check_nano(root, HERE/"cdna2_nano"))
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--source", type=Path, default=Path("staging/nano-port"))
-    cli.add_argument("--stock", type=Path, default=Path("staging/vllm-0.35.0"))
+    cli.add_argument("--stock", type=Path, default=source_dir())
     cli.add_argument("--weights", type=Path, default=Path("staging/mistral5/nano"))
     cli.add_argument("--fetch-source", action="store_true")
     cli.add_argument("--config", type=Path, help="Write an isolated HF config to a fresh path")

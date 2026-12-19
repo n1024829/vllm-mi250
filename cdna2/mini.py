@@ -40,7 +40,8 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             raise ValueError("CDNA 2 Mini requires the plugin quantisation method")
         validate_loop_config(vllm_config.model_config.hf_config.text_config)
         from . import mini_kv_dspark as joint
-        if joint.ARM is not None:
+        direct = joint.direct(vllm_config.speculative_config)
+        if direct or joint.ARM is not None:
             joint.validate_target(vllm_config)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
         if not all(isinstance(layer.mlp, Cdna2MoE) for layer in self.model.layers):
@@ -51,6 +52,8 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             raise ValueError("Expected BF16 model and KV cache")
         visits = inspect_pass_caches(self.model.layers, self.text_config)
         from cdna2_inkling.ops import cdna2 as ops
+        if direct and joint.ARM == "bf16":
+            ops.verifier_launches.enable_serving(joint.TABLE, joint.WIDTHS)
         fusion = getattr(ops, "MINI_FUSION", None)
         requested = os.environ.get("CDNA2_DSPARK_FUSION")
         if fusion or requested is not None:

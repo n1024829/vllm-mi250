@@ -1,6 +1,31 @@
 # Nano on gfx90a
 
-**Desktop status · 18 December 2026.** An opt-in text-only vLLM 0.35.0 plugin and a small standalone page replay are ready for device investigation. The original [Nano component package](../prompts/mi210-nano.md) and the [Mini diagnostic plan](../prompts/mini-1218-followup.md) are unchanged. The new replay is separate from the timed stage 7 package. Neither the adapter nor a complete Nano target has run in a live vLLM engine.
+**Status · 19 December 2026.** The [matched-runtime CPU rehearsal](../runs/nano-cpu19/REPORT.md) passed 40/40 archived decisions with the serial adapter. Its maximum score gap was 0.05748. Use `runs/nano-cpu19/guest` for the next serial trace comparison. The [first live run](../runs/overnight1218/REPORT.md) missed device parity, which still needs a fresh test. Use the [recheck guide](../prompts/mi210-recheck.md) and [five current archives](../runs/nano19/release/SHA256SUMS). Keep the original reference and the serving defaults.
+
+[precision_replay.py](precision_replay.py) accepts either `--stable-cpu` for the independent reproducibility diagnostic or `--precise-gdp` to widen recurrent updates on top of precise unscaled projections. The full widened CPU mode is ineligible as a device trace control. [recurrent_check.py](recurrent_check.py) isolates the first layer, [readout_check.py](readout_check.py) holds hidden rows fixed and [cpu_profile.py](cpu_profile.py) times a warmed CPU decode row by component. [mtp_opportunities.py](mtp_opportunities.py) uses shifted, real hidden states and the native MTP head. Depth zero disables token prediction. The GPU launcher accepts the native depths 1 through 3 with both the untraced target receipt and traced serial control. There is no Nano DSpark path.
+
+The optional `--serial-projections` mode gives prefill the same dense, routed and recurrent projection shapes as one-token decode. It is enabled after the large dummy memory probe. The original batched path remains available. `--trace` captures bounded per-layer fingerprints during the first pass. A traced receipt cannot admit drafts.
+
+### Replaying the original CPU arithmetic
+
+The [offline launcher](guest_cpu.sh) uses the CPU libraries from layers 7 and 8 of the [pinned vLLM image](../cdna2/data/runtime.lock.json), counted from zero. The original PyTorch 2.13.0+rocm10.1.0 uses ROCm OpenBLAS. The earlier Linux CPU-only build uses MKL. The launcher checks both library hashes, hides the GPU and runs [the serial differential](guest_cpu.py) on all five frozen histories. It compares every block, route and cache snapshot against the independent one-token implementation before scoring. Only the original sealed CPU reference can admit a GPU test.
+
+Run from the project root in Ubuntu under WSL with Python 3.14, zstd and the offline uv cache for safetensors 0.8.0. The two verified image layers are in `runs/nano-cpu19`. Use the existing isolated runtime or supply a fresh path on the Linux disk with about 9 GiB free for extraction. The command rechecks the checkpoint hashes by default. Use a fresh output directory each time.
+
+~~~bash
+bash nano/guest_cpu.sh runs/nano-cpu19 "$(cat runs/nano-cpu19/work.txt)" \
+  staging/mistral5/nano/cpu-734979ee runs/overnight1218/kit/nano-plan.json \
+  runs/overnight1218/reference.checked.json runs/guest-replay \
+  --sha256 eca24800b63b0af3372cf8626158bb222d90caf23e4f44354ab56a6fc11e5239
+~~~
+
+[rounding_probe.py](rounding_probe.py) changes individual arithmetic operations at layer 0 and checks both endpoints against the full traces. [router_probe.py](router_probe.py) applies both router calculations to the same captured inputs at the first three MoE blocks. The `--stable-cpu --native-conv-silu` experiment in [precision_replay.py](precision_replay.py) changes just the convolution activation across all 44 blocks. It regressed the aggregate score and remains diagnostic.
+
+The optional `--precise-bf16` diagnostic adds FP64 accumulation on unscaled dense projections. It requires both flags above. Reproduce the cross-platform rounding case with `python -B nano/projection_check.py <verified-model> <plan> <output.json>` from the same CPU environment as parity.py. For the full precision check run [precision_replay.py](precision_replay.py) with the same arguments as parity.py and a separate output folder. It saves the layer traces and summary before applying the original token and score checks. A failing check exits with an error.
+
+Run [parity.py](parity.py) from the repository root with the project and Nano directories on PYTHONPATH, CPU PyTorch and safetensors with pread support. Pass the checkpoint, transfer plan, frozen CPU summary, a fresh output directory and `--sha256` of that summary. It checks every checkpoint file, then compares the independent one-token reference with both adapter modes on identical histories. [trace_compare.py](trace_compare.py) reads the resulting directory and a collected traced GPU run. It stops each comparison after the first divergent output token.
+
+For the optional [gfx90a FP16 matrix scorer](../AMD-ATTENTION.md#nano-sparse-scoring), rebuild the probe below and set `CDNA2_NANO_INDEX=mfma` on ROCm. The scalar scorer remains the default. The archived results and ZIP below describe the original build.
 
 ## What we reused
 
@@ -14,7 +39,7 @@
 | Sparse attention | [Pager](cdna2_nano/sparse.py) and [Triton kernels](cdna2_nano/ops.py) use a 128-byte software E4M3FN key and an FP32 scale per token. KV takes 528 bytes for target FP8 or 1,024 bytes for draft BF16. Tiled causal selection retains 2,048 positions with chronological tie breaking. The attention kernel uses FP32 online softmax. |
 | vLLM | [Bindings](cdna2_nano/integration.py) opt into the hybrid cache, GDN metadata and a shared-head MTP speculator. Requires eager BF16 on gfx90a, TP1 or TP2, no prefix caching, ReplaySSM, PP, CP or EP. Recurrent dispatch reads metadata on the host. No graph or throughput claims. |
 
-## Desktop results
+## Desktop results from 18 December
 
 - **36 Nano tests**, 1,459 controller tests and 322 draft CPU tests passed. The binding tests use real Transformers config parsing and stand-ins for vLLM and ROCm. Static checks verified the pinned 3,745-file vLLM Python tree and looked up 22 imported symbols.
 - [CPU replay](replay.py) matched real target blocks 0 and 5 and all four GDP snapshots. For each of TP1 and simulated TP2 the full 512-expert draft bank reproduced six greedy decisions, routes, hidden states, BF16 KV and all 1,572,864 FP32 logits exactly. The two sequences were `1321 3365 1321` and `1044 1327 1418`. Target hidden inputs were synthetic. No collective ran.
@@ -48,7 +73,7 @@ python -B -m zipfile -e "$r/nano-probe.zip" "$r/check"
 
 ## Next hardware questions
 
-The [current sequence](../TASKS.md#nano-after-small-and-ergo) requires an audited Mini result through BF16 256K before the component stages. The existing four Nano controls cover projection decoding, experts, recurrence and vocabulary. If the additional page probe is included in a future authorised plan, verify the ZIP digest before extraction. Inside its fresh directory in the [pinned stock image](../cdna2/data/runtime.lock.json), use one visible gfx90a device.
+The [current sequence](../TASKS.md#nano-after-small-and-ergo) requires an audited Mini result through BF16 256K before the component stages. After the four Nano controls pass, run the [stage 8 page probe](../prompts/mi210-nano.md#sparse-cache-probe). Verify the ZIP digest above before extraction. Inside its fresh directory in the [pinned stock image](../cdna2/data/runtime.lock.json), use one visible gfx90a device.
 
 ```bash
 set -eu
@@ -59,4 +84,6 @@ python -B probe.py --rocm
 
 This additionally checks live plugin discovery and config parsing. A failure there should be investigated before allocating target weights. The experimental wheel depends on the project package. The probe carries an extracted wheel, local project sources and projected fixtures.
 
-For a later full-model trial use a separate model directory for the pinned Nano revision `734979ee6f2e51b194a223139ce58b00f7a6dde2`, complete consolidated shards, index, Tekken tokenizer and an isolated `config.json` from the audit. The intended options include `--config-format hf --load-format mistral --tokenizer-mode mistral --enforce-eager --no-enable-prefix-caching`. Verify the target alone before trying `cdna2_nano_mtp` with one to three proposals. Full loading, actual cache allocation, scheduler rollback, device numerics, distributed reduction, acceptance and serving performance remain open.
+For [stage 9](../prompts/mi210-nano.md#full-text-model), the [TP1 launcher](../scripts/mi210/nano_full.py) uses the [single staged copy](../prompts/mi210-nano.md#download-during-mini) of revision `734979ee6f2e51b194a223139ce58b00f7a6dde2` with the audited HF sidecar. It supplies frozen Tekken IDs directly to vLLM. Verify the target alone against the independent CPU scores before trying `cdna2_nano_mtp` with one to three proposals. Identical output tokens alone do not verify scheduler rollback.
+
+Build the controller with `python -B -m scripts.mi210.nano_package --launcher <new-directory>`. The [18 December archive](../runs/overnight1218/release/nano-launcher.zip) has SHA-256 `e2af4838993151a7cc798ff5f672d820179647775e8ceac336dadbc2020dca2b`. It uses the project and plugin from the verified stage 8 probe. It contains no weights.

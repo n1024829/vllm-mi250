@@ -88,6 +88,13 @@ def cohorts(cases, *, finalist=False):
         yield [cases[name] for name in group]
 
 
+def drain_probe(sampled):
+    # The 160 and 256 lanes finished one store apart on the probabilistic
+    # screen. Separate their tails without changing any application workload.
+    caps = (32, 96, 112, 256) if sampled else (32, 96, 160, 256)
+    return [dict(input_ids=[130+i]*32, max_tokens=k) for i, k in enumerate(caps)]
+
+
 def batch(items, seed, *, hits=None, probe=False, boundary=False):
     """Run a single C1/C4 cohort on a previously admitted loopback server."""
     n = len(items)
@@ -96,7 +103,7 @@ def batch(items, seed, *, hits=None, probe=False, boundary=False):
         require(n == 1 and hits is None and not probe and items[0]["max_tokens"] == 256
                 and len(items[0]["input_ids"]) in (3824, 3840), "Wrong boundary probe")
     elif probe:
-        require([x["max_tokens"] for x in items] == [32, 96, 160, 256] and hits in (None, 0),
+        require(items in (drain_probe(False), drain_probe(True)) and hits in (None, 0),
                 "Wrong shrinking batch")
     elif hits is not None:
         require(type(hits) is int and hits in (0, 16384, 262144), "Invalid history")
@@ -138,6 +145,9 @@ def batch(items, seed, *, hits=None, probe=False, boundary=False):
 def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=False):
     """Bind a cohort to the observed scheduler phase. Return timing and hashes only."""
     settings = read(directory / "mini-dspark.json")
+    if probe:
+        require(items == drain_probe(settings["sampler"] == "probabilistic") and seed == 121700,
+                "Wrong sampler probe or seed")
     from scripts.mini_headroom import WINDOW, save_outputs
     candidate = settings["length"] == WINDOW
     require((settings["length"] in (joint.LONG, WINDOW)) == (hits is not None), "Unexpected cache policy")

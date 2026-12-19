@@ -1,10 +1,25 @@
 """No ROCm imports or device accesses are needed to test the Nano handoff."""
 from types import SimpleNamespace
+import sys
 
 import pytest
 
 from cdna2.io import atomic, save, sha
 from scripts.mi210 import nano_study as nano
+
+
+def test_rocm_compiler_pin(monkeypatch):
+    module = SimpleNamespace(__version__="3.8.0")
+    monkeypatch.setitem(sys.modules, "triton", module)
+    monkeypatch.setattr(nano, "version", {"triton": "3.8.0+git669b31ac.rocm10.1.0"}.__getitem__)
+    assert tuple(nano.check_triton().values()) == nano.ROCM_TRITON
+    module.__version__ = "3.9.0"
+    with pytest.raises(ValueError, match="ROCm Triton"):
+        nano.check_triton()
+    module.__version__ = "3.8.0"
+    monkeypatch.setattr(nano, "version", lambda _: "3.8.0")
+    with pytest.raises(ValueError, match="ROCm Triton"):
+        nano.check_triton()
 
 
 def test_budget_keeps_setup_and_shutdown_protected():

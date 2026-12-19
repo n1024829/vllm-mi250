@@ -21,11 +21,26 @@ The table shows medians from five repeats per server start with greedy decoding.
 
 <a name="mini-with-sampling-at-4k"></a>
 
-With **four concurrent users**, Mini delivered **96 output tokens/s in total**. Median time to first token was 414 ms and median decode speed was 47 tokens/s per user. This [separate 4K sampling study](MINI-STUDY.md) used DSpark, experimental packed experts and a sampling temperature of 1.0. Half the replies reached their output limit.
+In an earlier [4K sampling study](MINI-STUDY.md) with **four concurrent users**, Mini delivered **96 output tokens/s in total**. Median time to first token was 414 ms and median decode speed was 47 tokens/s per user. This study used DSpark, experimental packed experts and a sampling temperature of 1.0. Half the replies reached their output limit.
+
+### MI210 results from 18–19 December 2026
+
+**Mini passed the shared 256K checks with BF16 KV and greedy DSpark drafting.** The target sampled at temperature 1. The cold 262,144-token prefix took 464.33 seconds to first token. With that prefix cached, median time to first token was 0.62 seconds for one user and 1.62 seconds for four concurrent users. Peak memory was 61.75 GiB.
+
+| Mini workload | One user, decode tokens/s | Four users, decode tokens/s per user | Four users, total output tokens/s |
+|---|---:|---:|---:|
+| 4K finalist, 48 requests | 65.93 | 46.62 | 91.94 |
+| Shared 256K prefix, 10 requests | 40.43 | 16.22 | 57.79 |
+
+Decode rates exclude the wait for the first token. Total throughput includes it. Half the short replies and all ten long replies reached their output caps.
+
+- **Fresh prompts.** The [combined prefill changes](MINI-CHUNKS.md) cut median time to first token by 17.4% at 1,024 tokens and 18.6–19.0% at 4,096 across both launch orders. At 4,096, Mini processed 1,851–1,854 input tokens/s. Regressions at 256 and 768 tokens kept the changes experimental.
+- **Shared context.** A separate [four-reader test](MINI-READERS.md) measured 17.16 decode tokens/s per reader, down from 41.18 with one reader. The KQ16 variant passed retrieval checks but changed the generated tokens, so we rejected the speed comparison.
+- **Drafting and decode.** Probabilistic drafting missed the required single-user graph replay. In the separate [100 tokens/s study](MINI-100.md), all five profiles produced identical tokens, but the combined build took 71 verification steps instead of 72 with four users. Because the workloads differed, we stopped before selecting or timing finalists.
 
 <a name="fixed-length-benchmark"></a>
 
-See the [full MI210 results](https://github.com/n1024829/vllm-mi250/blob/80f1addfec6b01816c5ecf9a93511057aaaf5c9f/README.md#mi210-results) for prefill, shared 256K context, fixed-length benchmarks and accuracy checks.
+See the [earlier MI210 results](https://github.com/n1024829/vllm-mi250/blob/80f1addfec6b01816c5ecf9a93511057aaaf5c9f/README.md#mi210-results) for previous prefill, shared 256K, fixed-length and accuracy checks.
 
 <a name="quick-start"></a>
 
@@ -128,7 +143,14 @@ Use `--mini-mode eager` for the other model suite. Omit `--mini-response-policy 
 
 ### Optional DSpark setup
 
-For the experimental 4K profile, follow [single-folder DSpark serving](PROBABILISTIC-DSPARK-SERVING.md). It verifies the bundled draft in the Mini directory and supports greedy or probabilistic drafting. The new layout awaits device validation.
+For **probabilistic drafting**, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
+
+```bash
+vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-4k.yaml \
+  --speculative-config '{"method":"dspark","draft_sample_method":"probabilistic"}'
+```
+
+This profile uses seven proposals, standard rejection, BF16 KV and four slots. It accepts temperature 1 with unrestricted sampling. The [live checks](PROBABILISTIC-DSPARK-SERVING.md#check-the-server) still need to pass on ROCm before production use.
 
 For the original benchmarks, stage the 54-tensor draft in a new directory outside the Mini snapshot. This downloads and verifies about 636 MB. Ordinary decoding needs only the target weights.
 
@@ -150,9 +172,9 @@ The [Intuit DSpark comparison](INTUIT-DSPARK.md) stages a second, separately ver
 
 ## MI210 follow-up
 
-See the [CPU audit follow-up and profiling plan](MINI-CHUNKS.md) and [open tasks](TASKS.md). The current target is **3,000 fresh input tokens/s** with **5,000 as the stretch goal**. The isolated 256/512 experiments, bounded 256K traces and sampler repeat have offline preparation only. The [18 December plan](prompts/mi210-next.md) is closed. Further GPU testing requires fresh authorisation.
+The MI210 is stopped. The [next run](prompts/mi210-recheck.md) requires fresh authorisation and starts with **Mistral 5 Nano**. All 58,504 target tensors loaded on one MI210 without CPU offload. The first GPU pass exceeded the 0.10 log-probability error limit on French token 3 and code token 6, then diverged from the reference on JSON token 4. A [CPU replay using the pinned runtime](nano/README.md#replaying-the-original-cpu-arithmetic) passed all 40 decisions with a maximum error of 0.05748. Two clean GPU passes and a cache rollback check are required before testing native token prediction at depth 1.
 
-Wider verifier tiles, four versus seven draft proposals and the grouped control remain open. The [Small and Ergo](prompts/mi210-components.md) and [Nano](prompts/mi210-nano.md) checks still await a qualified Mini study.
+For **Mini**, compare readers on identical cached pages, repeat the probabilistic replay check and fix the four-request admission order before comparing decode profiles. The [open targets](TASKS.md) are **100 decode tokens/s for one user** and **3,000 fresh input tokens/s** with 5,000 as the stretch goal. Serving defaults are unchanged.
 
 <a name="scope-and-evidence"></a>
 
@@ -160,15 +182,15 @@ Wider verifier tiles, four versus seven draft proposals and the grouped control 
 
 | Model | What passed | What remains |
 |---|---|---|
-| [Inkling 2 Small](SMALL-256K.md) | Synthetic component checks passed on MI210. [CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals with synthetic target inputs. | Check [NVFP4 and MXFP8 samples](prompts/mi210-components.md) on MI210 and [TP8 expert fusion](SMALL-FUSION.md) on MI250. |
-| [Amazon Ergo](ERGO-CPU.md) | All [256 experts in layer 1](ERGO-FULL.md) matched eager Transformers on synthetic inputs. [CPU kernel tests](ERGO-KERNELS.md) isolated drift in the shared branch. | Retest [Tiny Ergo’s MI210 mismatch](TINY-ERGO.md#mi210-replay-on-13-december-2026) with [corrected arithmetic](ERGO-EXACT.md) and check native MXFP4. Serving is disabled. |
-| [Mistral 5 Nano and Flash](MISTRAL-5.md) | CPU replays covered 512 draft experts and 262,144 vocabulary rows per model with synthetic target states. Sparse cache checks reached 256K. | [Nano component tests](prompts/mi210-nano.md) await MI210. Flash remains CPU-only. Serving is disabled and target acceptance is unmeasured. |
+| [Inkling 2 Small](SMALL-256K.md) | [NVFP4 and MXFP8 checkpoint samples](prompts/mi210-components.md) passed on MI210. [CPU DSpark replay](SMALL-DSPARK.md#numerical-investigation) matched 42/42 proposals with synthetic target inputs. | Test [TP8 expert fusion](SMALL-FUSION.md) on MI250. |
+| [Amazon Ergo](ERGO-CPU.md) | Native MXFP4 samples and all 19 Tiny Ergo cases passed on MI210 with [corrected arithmetic](ERGO-EXACT.md). | Full-model validation remains open. Serving is disabled. |
+| [Mistral 5 Nano and Flash](MISTRAL-5.md) | Nano passed all four MI210 component checks. Both target and draft sparse caches selected the expected 2,048 of 2,054 positions in order. | [Nano GPU parity](#mi210-follow-up) remains open. Draft acceptance is unmeasured on device. Flash remains CPU-only. Serving is disabled. |
 
 ## Runtime and patch policy
 
 The [plugin](cdna2/plugin.py) uses public registration hooks and leaves stock vLLM unchanged. [Staging](cdna2/stage.py) verifies the [source hashes](cdna2/data/backend.lock.json) and tunes the plugin in a temporary build directory. The `mini-parity` profile selects its own [attention implementation](plugin/profiles/mini_parity/ops/attention.py). No profile downloads or applies patches. Keep publisher weights and quantisation scales unchanged and report activation and KV precision separately.
 
-For upgrades, update vLLM, ROCm and the image digest together in the [runtime lock](cdna2/data/runtime.lock.json). Run the [compatibility checks](.github/workflows/compatibility.yml), then verify worker dispatch, numerical accuracy and isolation on `gfx90a`.
+Use the [vLLM upgrade guide](VLLM-UPGRADES.md) to check a release or commit against Mini and Nano, then prepare a separate [runtime lock](cdna2/data/runtime.lock.json) for a tagged ROCm build. Keep the working image and plugin together until the new build passes its own `gfx90a` checks.
 
 [Source provenance](PROVENANCE.md) · [Notices](licenses/NOTICE.txt) · [Review runbook](REVIEW-RUNBOOK.md) · [Open work](TASKS.md)
 

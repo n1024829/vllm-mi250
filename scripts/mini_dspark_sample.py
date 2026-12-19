@@ -13,6 +13,7 @@ from triton.runtime import interpreter as ti
 
 from cdna2.compat import check_release
 from cdna2.io import save
+from cdna2.runtime import source_dir
 from dspark_interpret import Buffer
 from scripts.mini_kv_replay import bf_words
 
@@ -121,7 +122,7 @@ def exercise(api):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path)
-    cli.add_argument("--root", type=Path, default=Path("staging/vllm-0.35.0"))
+    cli.add_argument("--root", type=Path, default=source_dir())
     args = cli.parse_args()
     if args.output.exists():
         raise ValueError("Use a fresh result")

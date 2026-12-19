@@ -7,12 +7,19 @@ from unittest.mock import patch
 
 import numpy as np
 import triton
+import triton.language as tl
 
 from cdna2.io import save, sha
 from cdna2.mistral5_launch import OPTIONS
 from cdna2_nano import ops
 
 PAGES = (16, 64, 1152, 1216, 1280, 1408)
+
+
+@triton.jit
+def _widen(X, Y):
+    idx = tl.arange(0, 256)
+    tl.store(Y+idx, ops._index_fp16(tl.load(X+idx)))
 
 
 def compile_cases():
@@ -26,23 +33,28 @@ def compile_cases():
             cases.append((ops.store_rows, "*u8 *i64 *bf16 *bf16 i32", dict(P=p, DRAFT=draft)))
             cases.append((ops.attend, "*u8 *bf16 *i32 *i32 *i32 *i32 *bf16 i32 i32",
                           dict(P=p, DRAFT=draft, TOP=2048, B=8)))
-        cases.append((ops.index_scores, "*u8 *bf16 *bf16 *i32 *i32 *i32 *fp32 i32 i32 i32 i32",
-                      dict(P=p, B=8)))
+        for mfma in (False, True):
+            cases.append((ops.index_scores, "*u8 *bf16 *bf16 *i32 *i32 *i32 *fp32 i32 i32 i32 i32",
+                          ops.index_config(p, mfma)))
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         for fn, types, constants in cases:
             name = fn.fn.__name__
             signature = dict(zip((a for a in fn.arg_names if a not in constants), types.split(), strict=True))
             src = ASTSource(fn, signature=signature, constexprs=constants)
-            obj = triton.compile(src, target=GPUTarget("hip", "gfx90a", 64), options=OPTIONS)
+            options = ops.index_options(constants.get("MFMA", False))
+            obj = triton.compile(src, target=GPUTarget("hip", "gfx90a", 64), options=options)
             stats = inspect(obj, Path(tmp)/name, name)
             if name == "partial_w2" and constants["BM"] > 1 and "v_mfma_" not in obj.asm["amdgcn"]:
                 raise ValueError("Missing MFMA in grouped W2")
+            if constants.get("MFMA"):
+                if "v_mfma_f32_16x16x16f16" not in obj.asm["amdgcn"]:
+                    raise ValueError("Missing FP16 MFMA in index scores")
             print(name, constants, stats["vgpr_count"], stats["scratch_ops"], flush=True)
             if any(stats[k] for k in ("vgpr_spill_count", "sgpr_spill_count",
                                       "private_segment_fixed_size", "scratch_ops")):
                 raise ValueError(stats)
-            results.append(dict(name=name, constants=constants, stats=stats))
+            results.append(dict(name=name, constants=constants, options=options, stats=stats))
     return results
 
 
@@ -68,8 +80,25 @@ def replay(fixtures):
 
     rng = np.random.default_rng(513)
     reports = []
+
+    def index(cache, meta, iq, w, page, width, mfma, start=0):
+        cfg = ops.index_config(page, mfma)
+        n = meta[1].a.size
+        sentinel = np.full(n*width+32, np.nan, np.float32)
+        out = buf(sentinel)
+        ops.index_scores[(n, triton.cdiv(width, cfg["B"]))](
+            cache, buf(iq, True), buf(w, True), *meta, out, start, cache.a.strides[0],
+            meta[0].a.shape[1], width, **cfg, **ops.index_options(mfma))
+        assert np.isnan(out.a[n*width:]).all()
+        return out.a[:n*width].reshape(n, width)
+
     with patch.object(ti.InterpreterBuilder, "cast_impl", cast), patch.object(
             ti.InterpreterBuilder, "create_dot", dot):
+        widened = buf(np.empty(256, np.float16))
+        _widen[(1,)](buf(np.arange(256, dtype=np.uint8)), widened)
+        finite = np.r_[widened.a[:127], widened.a[128:255]]
+        np.testing.assert_array_equal(finite.view(np.uint16),
+                                      np.r_[grid, -grid].astype(np.float16).view(np.uint16))
         # One output tile on a real TP2 geometry. Small integer inputs
         # make the FP32 result exact independent of the reduction tree.
         w = rng.integers(0, 256, (32, 1024), dtype=np.uint8)
@@ -121,13 +150,10 @@ def replay(fixtures):
                                      P=p, DRAFT=draft, **OPTIONS)
                 np.testing.assert_array_equal(cache.a, ref)
                 iq, w, q = raw((4, 4, 128)), raw((4, 4)), raw((4, 16, 256))
-                out = buf(np.zeros((4, 24), np.float32))
                 meta = (buf(pages), buf(req), buf(ends))
-                ops.index_scores[(4, 3)](cache, buf(iq, True), buf(w, True), *meta, out, 0, stride,
-                                         2, 24, P=p, B=8, **OPTIONS)
                 ids = np.full((4, 2048), -1, np.int32)
                 target = np.zeros(q.shape, np.float32)
-                scores = np.full(out.a.shape, -np.inf, np.float32)
+                scores = np.full((4, 24), -np.inf, np.float32)
                 for i, end in enumerate(ends[:3]):
                     s = 17 if i == 2 else 0
                     z = approx(iq[i], True) @ approx(keys[s:s+end], True).T
@@ -138,12 +164,16 @@ def replay(fixtures):
                     y = unpack(q[i]) @ k.T / 16.
                     a = np.exp(y-y.max(1, keepdims=True))
                     target[i] = a/a.sum(1, keepdims=True) @ v
-                np.testing.assert_allclose(out.a, scores, atol=2e-6, rtol=1e-5)
+                for mfma in (False, True):
+                    actual = index(cache, meta, iq, w, p, 24, mfma)
+                    np.testing.assert_allclose(actual, scores, atol=2e-6, rtol=1e-5)
+                    tail = index(cache, meta, iq, w, p, 16, mfma, start=8)
+                    np.testing.assert_array_equal(tail, actual[:, 8:])
                 result = buf(np.full(q.shape, 65535, np.uint16), True)
                 ops.attend[(4, 16)](cache, buf(q, True), *meta, buf(ids), result, stride, 2,
                                     P=p, DRAFT=draft, TOP=2048, B=8, **OPTIONS)
                 np.testing.assert_allclose(unpack(result.a), target, atol=2e-5, rtol=.005)
-                reports.append(dict(page=p, draft=draft, bytes=ref.size, scores=scores.size,
+                reports.append(dict(page=p, draft=draft, bytes=ref.size, scores=scores.size, mfma=True,
                                     output_words=result.a.size))
         for draft in (False, True):
             path = fixtures/("draft.npz" if draft else "target.npz")
@@ -151,23 +181,23 @@ def replay(fixtures):
                 continue
             with np.load(path, allow_pickle=False) as f:
                 cache = buf(f["cache"])
-                stride = cache.a.strides[0]
                 meta = (buf(np.array([[0, 1]], np.int32)), buf(np.array([0], np.int32)),
                         buf(np.array([2054], np.int32)))
-                scores = buf(np.zeros((1, 2056), np.float32))
-                ops.index_scores[(1, 257)](cache, buf(f["iq"], True), buf(f["weights"], True),
-                                           *meta, scores, 0, stride, 2, 2056, P=1280, B=8, **OPTIONS)
-                np.testing.assert_allclose(scores.a, f["scores"], rtol=1.e-4, atol=2.e-5)
-                ids = np.argsort(-scores.a, kind="stable")[:, :2048].astype(np.int32)
-                np.testing.assert_array_equal(np.sort(ids), np.sort(f["ids"]))
-                result = buf(np.full((1, 16, 256), 65535, np.uint16), True)
-                ops.attend[(1, 16)](cache, buf(f["q"], True), *meta, buf(ids), result, stride, 2,
-                                    P=1280, DRAFT=draft, TOP=2048, B=8, **OPTIONS)
-                ref, actual = unpack(f["expected"]), unpack(result.a)
-                np.testing.assert_allclose(actual, ref, atol=2.e-5, rtol=.009)
-                reports.append(dict(fixture=sha(path), draft=draft, selected=2048, scores=2054,
-                                    reordered=int(np.count_nonzero(ids != f["ids"])),
-                                    maximum_error=float(np.abs(ref-actual).max())))
+                report = dict(fixture=sha(path), draft=draft, selected=2048, scores=2054)
+                for mfma in (False, True):
+                    scores = index(cache, meta, f["iq"], f["weights"], 1280, 2056, mfma)
+                    np.testing.assert_allclose(scores, f["scores"], rtol=1.e-4, atol=2.e-5)
+                    ids = np.argsort(-scores, kind="stable")[:, :2048].astype(np.int32)
+                    np.testing.assert_array_equal(np.sort(ids), np.sort(f["ids"]))
+                    result = buf(np.full((1, 16, 256), 65535, np.uint16), True)
+                    ops.attend[(1, 16)](cache, buf(f["q"], True), *meta, buf(ids), result,
+                                        cache.a.strides[0], 2, P=1280, DRAFT=draft, TOP=2048, B=8, **OPTIONS)
+                    ref, actual = unpack(f["expected"]), unpack(result.a)
+                    np.testing.assert_allclose(actual, ref, atol=2.e-5, rtol=.009)
+                    report["mfma" if mfma else "scalar"] = dict(
+                        reordered=int(np.count_nonzero(ids != f["ids"])),
+                        maximum_error=float(np.abs(ref-actual).max()))
+                reports.append(report)
                 print("real projections", "draft" if draft else "target", reports[-1], flush=True)
     return reports
 

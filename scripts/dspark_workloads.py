@@ -4,6 +4,7 @@ import asyncio
 import re
 
 from cdna2.io import canonical, digest, read, sha
+from cdna2.runtime import source_dir
 
 
 def request(row):
@@ -49,7 +50,7 @@ def render(manifest, upstream, checkpoint, *, held_out=False):
 
 def inputs(tokenizer, controls, checkpoint, manifest, upstream, case):
     if manifest:
-        cases = render(manifest, upstream or checkpoint.parent / "vllm-0.35.0", checkpoint)
+        cases = render(manifest, upstream or source_dir(checkpoint.parent), checkpoint)
     else:
         cases = {key: dict(input_ids=tokenizer.encode(text, add_special_tokens=False).ids)
                  for key, text in controls.items()}

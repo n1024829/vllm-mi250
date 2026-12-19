@@ -56,6 +56,9 @@ class Device(Protocol):
                 self.stack.close()
                 self.stack = None
 
+    def server_path(self, site):
+        return str(site)
+
     def open(self):
         cfg, out = self.settings, self.directory.resolve()
         site = Path(cfg["site"]).resolve()
@@ -66,7 +69,7 @@ class Device(Protocol):
         stream = self.stack.enter_context(self.log.open("xb"))
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CDNA2_", "VLLM_"))}
         env.update(cfg["env"])
-        env.update(PYTHONPATH=str(site), CDNA2_EVIDENCE_DIR=str(out), ROCR_VISIBLE_DEVICES="0",
+        env.update(PYTHONPATH=self.server_path(site), CDNA2_EVIDENCE_DIR=str(out), ROCR_VISIBLE_DEVICES="0",
                    TRITON_CACHE_DIR=str(out/"triton"), VLLM_CACHE_ROOT=str(out/"vllm"),
                    TORCHINDUCTOR_CACHE_DIR=str(out/"inductor"))
         with socket.socket() as sock:

@@ -13,6 +13,7 @@ from .cpu_drafts import verify
 from .ergo_dspark import configuration
 from .ergo_dspark_cpu_pin import pinned
 from .io import read, save
+from .runtime import source_dir
 
 
 def _pair(c):
@@ -267,7 +268,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("directory", type=Path)
     cli.add_argument("output", type=Path)
-    cli.add_argument("--source", type=Path, default=Path("staging/vllm-0.35.0"))
+    cli.add_argument("--source", type=Path, default=source_dir())
     args = cli.parse_args()
     if args.output.exists():
         cli.error("Choose a fresh report path")

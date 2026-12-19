@@ -8,7 +8,7 @@ from cdna2 import dspark_observe as obs
 from cdna2.io import append, digest, read, rows, save, sha
 from cdna2.models import ROOT
 from cdna2.runtime import verified_site
-from scripts import mini_load_sites, mini_study_package as package
+from scripts import mini_load_sites, mini_reader, mini_study_package as package
 from scripts.dspark_pair import require
 from scripts.mi210 import reader_report, reader_study
 from scripts.mi210.reader_sites import ARMS
@@ -16,7 +16,7 @@ from scripts.mini_study import INPUTS
 from scripts.mini_study_dry import Synthetic
 
 NAME = "mini-readers.zip"
-EXTRA = ["mini_load.py", "mini_load_sites.py", "prefetch_variants.py",
+EXTRA = ["mini_load.py", "mini_load_sites.py", "mini_reader.py", "prefetch_variants.py",
          "mi210/chunk_sites.py", "mi210/chunk_report.py", "mi210/reader_study.py",
          "mi210/reader_report.py", "mi210/reader_sites.py", "mi210/reader_package.py"]
 
@@ -32,9 +32,20 @@ def offline(plan, work, prior):
         if mode == "compile":
             objects = data["objects"]
             require(set(objects) == {f"{a}_{i}" for a in ARMS for i in (0, 1)} |
+                    {f"{a}_{i}_c4" for a in mini_reader.KQ for i in (0, 1)} |
                     {"combine_0", "combine_1", "wide_mm_1", "wide_mm_8"}, "Missing reader objects")
             for k, obj in objects.items():
                 stats = obj["stats"]
+                arm = k.split("_")[0]
+                if k.startswith("mfma16_"):
+                    mini_reader.check_reader(stats)
+                if arm in mini_reader.KQ:
+                    matrix = mini_reader.KQ[arm]
+                    strides = mini_reader.kq_strides(32, 12 if k.endswith("_c4") else 24)
+                    require(obj["warps"] == 4 and obj["options"] == dict(matrix_instr_nonkdim=matrix)
+                            and obj["constants"]["BLOCK_Q"] == 8 and obj["aligned"] == (k.split("_")[1] == "1")
+                            and all(obj["constants"][s] == v for s, v in strides.items()), "Wrong KQ layout")
+                    mini_reader.check_reader(stats, 8, matrix)
                 require(sha(path.parent/(k+".hsaco")) == obj["sha256"] and stats["wavefront_size"] == 64
                         and not stats["private_segment_fixed_size"] and not stats["vgpr_spill_count"]
                         and (stats["mfma"] or k.startswith("combine")), "Invalid gfx90a object")

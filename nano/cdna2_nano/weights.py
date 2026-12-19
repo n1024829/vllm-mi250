@@ -6,6 +6,7 @@ from torch import nn
 
 from cdna2 import mistral5_cpu as cpu, mistral5_fast as fast
 from .layout import VISION, schema, shard
+from . import stable
 
 DTYPES = {"U8": torch.uint8, "BF16": cpu.BF, "F32": torch.float32}
 
@@ -15,6 +16,20 @@ class MX:
     raw: torch.Tensor
     codes: torch.Tensor
     variant: str
+
+
+def precise_bf16(x, matrix):
+    """Accumulate real BF16 products in FP64 before one FP32 to BF16 rounding.
+
+    Diagnostic only. Tile the output dimension to bound temporary memory,
+    preserving the full inner dimension on both CPU and ROCm.
+    """
+    if (x.ndim != 2 or len(x) != 1 or matrix.ndim != 2 or matrix.shape[1] != x.shape[1]
+            or x.dtype != cpu.BF or matrix.dtype not in (cpu.BF, torch.float32)):
+        raise ValueError("Expected a single unscaled BF16 projection")
+    vector = x[0].double()
+    result = [torch.mv(tile.double(), vector).float().to(cpu.BF) for tile in matrix.split(1024)]
+    return torch.cat(result)[None]
 
 
 def unpack_key(name):
@@ -75,6 +90,12 @@ class Bank(nn.Module):
     def __init__(self, device, rank, tp, draft):
         super().__init__()
         self.device, self.rank, self.tp, self.draft = device, rank, tp, draft
+        # Explicit parity runs only. The normal prefill path stays batched.
+        self.serial_projections = False
+        self.precise_bf16 = False
+        self.precise_gdp = False
+        self.stable_cpu = False
+        self.observer = None
         self.values = {}
         self.register_buffer("clamp", fast.activation_table(routed=True, device="cpu").to(device))
         self.register_buffer("shared", fast.activation_table(routed=False, device="cpu").to(device))
@@ -95,7 +116,23 @@ class Bank(nn.Module):
         return self.values[key]
 
     def linear(self, x, name, activate=False):
+        if self.serial_projections and len(x) > 1:
+            # Keep the same reduction as decode, including at the 4/5-row
+            # GEMV/MFMA boundary and before quantising the shared activation.
+            return torch.cat([self.linear(row, name, activate) for row in x.split(1)])
         w = self[name+".weight"]
+        if self.stable_cpu:
+            if x.is_cuda or len(x) != 1 or self.tp != 1 or not self.precise_bf16:
+                raise ValueError("Expected precise serial TP1 CPU mode")
+            if activate:
+                x = stable.activate(x, False)
+                activate = False
+            if isinstance(w, fast.MXLinear):
+                return stable.mx_linear(x, w)
+        if self.precise_bf16 and isinstance(w, (torch.Tensor, fast.BFLinear)):
+            if activate:
+                x = cpu.activate(x, 16., routed=False)
+            return precise_bf16(x, w.weight if isinstance(w, fast.BFLinear) else w)
         if not x.is_cuda:
             if activate:
                 x = cpu.activate(x, 16., routed=False)
@@ -114,6 +151,8 @@ class Bank(nn.Module):
         def pair(key):
             return (self[prefix+"experts."+key+".weight"], self[prefix+"experts."+key+".weight_scale"])
         up, down = pair("w1"), pair("w2")
+        if self.stable_cpu:
+            return stable.experts(x, ids, gains, up, down)
         if not x.is_cuda:
             rows = []
             for a, route in zip(cpu.mx_input(x), ids.tolist()):

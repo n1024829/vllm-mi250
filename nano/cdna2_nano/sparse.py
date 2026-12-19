@@ -1,5 +1,6 @@
 """Shared Nano sparse path. CPU reference and device launches use the same pages."""
 from dataclasses import dataclass
+import os
 
 import torch
 
@@ -57,6 +58,9 @@ class Paged:
         self.cache = cache
         self.p = cache.shape[1]
         self.draft = draft
+        self.index_mode = os.environ.get("CDNA2_NANO_INDEX", "scalar")
+        if self.index_mode not in ("scalar", "mfma"):
+            raise ValueError("Expected CDNA2_NANO_INDEX=scalar or mfma")
         raw = cache.flatten(1)
         self.keys = raw[:, :128*self.p].view(len(raw), self.p, 128)
         self.scales = raw[:, 128*self.p:132*self.p].view(torch.float32)
@@ -135,17 +139,16 @@ class Paged:
         for i in range(0, n, 16):
             sl = slice(i, i+16)
             part = Batch(m.table, m.slots[sl], m.requests[sl], m.ends[sl], m.maximum)
+            if self.cache.is_cuda:
+                from .ops import launch_index
+                queries, coeff = q[sl].contiguous(), weights[sl].contiguous()
             best, ids = None, None
             for start in range(0, m.maximum, TILE):
                 width = min(TILE, (m.maximum-start+7)//8*8)
                 if self.cache.is_cuda:
-                    from cdna2.mistral5_launch import OPTIONS
-                    from .ops import index_scores
                     out = torch.empty((len(part.slots), width), dtype=torch.float32, device=device)
-                    index_scores[(len(out), width//8)](
-                        self.cache, q[sl].contiguous(), weights[sl].contiguous(), m.table, part.requests,
-                        part.ends, out, start, self.cache.stride(0), m.table.stride(0), width,
-                        P=self.p, B=8, **OPTIONS)
+                    launch_index(self.cache, queries, coeff, m.table, part.requests, part.ends,
+                                 out, start, self.p, self.index_mode == "mfma")
                 else:
                     out = self._cpu_scores(part, q[sl], weights[sl], start, width)
                 pos = torch.arange(start, start+width, device=device, dtype=torch.int32).expand(len(out), -1)
@@ -155,7 +158,9 @@ class Paged:
             result[sl] = ids
         return result
 
-    def forward(self, m, q, kv, iq, key, weights):
+    def forward(self, m, q, kv, iq, key, weights, *, stable_cpu=False):
+        if stable_cpu and (q.is_cuda or m.maximum > TOP):
+            raise ValueError("Stable replay requires CPU and a full short history")
         n = len(m.slots)
         if (q.shape != (n, 16, 256) or iq.shape != (n, 4, 128) or weights.shape != (n, 4)
                 or any(t.device != self.cache.device or t.dtype != cpu.BF for t in (q, iq, weights))):
@@ -176,5 +181,8 @@ class Paged:
                     rows = self.kv[m.table[r, pos//self.p], pos%self.p]
                     values = rows.view(cpu.BF).float() if self.draft else cpu.unpack_rows(rows)
                     k, v = values.chunk(2, -1)
-                    y[i] = (q[i].float() @ k.T / 16).softmax(-1) @ v
+                    if stable_cpu:
+                        y[i] = ((q[i].double() @ k.double().T / 16).softmax(-1) @ v.double()).float()
+                    else:
+                        y[i] = (q[i].float() @ k.T / 16).softmax(-1) @ v
         return y, ids

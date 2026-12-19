@@ -48,7 +48,7 @@ def simulate(root, method):
         if driver.spec:
             save(out / "draft.json", dspark.expected_dispatch())
             driver.simulation = Simulation(out, cfg["mode"])
-        worker = dict(rank=0, rocr="0", method=method, vllm="0.35.0+synthetic", device_name="synthetic MI210",
+        worker = dict(rank=0, rocr="0", method=method, vllm=runtime()["vllm"] + "+synthetic", device_name="synthetic MI210",
                       formats=["nvfp4"]*20 + ["mxfp8"]*4, visits=[1]*6 + [3]*12 + [1]*6, loop_passes=3,
                       model="cdna2.mini", experts="cdna2_inkling.moe", activation="nvfp4/mxfp8", kv="bfloat16",
                       fusion_enabled=False, site_sha256="synthetic")

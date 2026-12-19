@@ -18,25 +18,24 @@ from .runtime import runtime, verified_site
 from .serve import serve_command
 
 
+def source_identity(upstream):
+    tree = {p.relative_to(upstream).as_posix(): sha(p) for p in (upstream / "vllm").rglob("*.py")}
+    if not tree:
+        raise ValueError(f"No vLLM Python sources in {upstream}")
+    return len(tree), digest(tree)
+
+
 def check_release(upstream):
     lock = runtime()
-    tree = {p.relative_to(upstream).as_posix(): sha(p) for p in (upstream / "vllm").rglob("*.py")}
-    if digest(tree) != lock["vllm_python_sha256"]:
+    count, fingerprint = source_identity(upstream)
+    if fingerprint != lock["vllm_python_sha256"]:
         raise ValueError(f"Expected exact vLLM {lock['vllm']} Python sources at {lock['vllm_commit']}. "
                          "Use --drift only to inspect a different release.")
-    print(f"Verified {len(tree)} Python files for vLLM {lock['vllm']} ({lock['vllm_commit']}).")
+    print(f"Verified {count} Python files for vLLM {lock['vllm']} ({lock['vllm_commit']}).")
+    return fingerprint
 
 
-def check_source(upstream, site, *, drift=False):
-    if not drift:
-        check_release(upstream)
-    verified_site(site)
-    plugins = [ep.value for dist in metadata.distributions(path=[str(site)])
-               for ep in dist.entry_points if ep.group == "vllm.general_plugins" and ep.name == "cdna2"]
-    if plugins != ["cdna2.plugin:register"]:
-        raise ValueError("Expected exactly one installed CDNA 2 general plugin")
-    errors = []
-
+def source_reader(upstream, errors):
     @cache
     def source(module):
         path = upstream.joinpath(*module.split("."))
@@ -45,12 +44,17 @@ def check_source(upstream, site, *, drift=False):
             errors.append(f"Missing module {module}")
             return ""
         return file.read_text(encoding="utf-8")
+    return source
 
+
+def check_imports(source, packages, errors):
     # Include imports in lazy functions and the generated backend. Some
     # upstream packages export names lazily through module __getattr__.
     imports = set()
-    for package in ("cdna2", "cdna2_inkling"):
-        for file in (site / package).rglob("*.py"):
+    for package in packages:
+        if not (package / "__init__.py").is_file():
+            raise ValueError(f"Missing plugin package {package}")
+        for file in package.rglob("*.py"):
             for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
                 if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "vllm":
                     imports.update((node.module, alias.name) for alias in node.names)
@@ -60,6 +64,54 @@ def check_source(upstream, site, *, drift=False):
             exports += "\n" + source(f"{module}.{submodule}")
         if not re.search(rf"\b{re.escape(symbol)}\b", exports):
             errors.append(f"Review {module}.{symbol}")
+    return len(imports)
+
+
+# Nano also consumes metadata by attribute, including dynamically selected
+# speculative/non-speculative fields. Import checks alone cannot cover these.
+NANO_FIELDS = {
+    ("vllm.v1.attention.backend", "CommonAttentionMetadata"): (
+        "num_actual_tokens", "num_reqs", "query_start_loc", "seq_lens", "slot_mapping",
+        "block_table_tensor", "max_seq_len"),
+    ("vllm.v1.attention.backends.gdn_attn", "GDNAttentionMetadata"): (
+        "has_initial_state", "num_accepted_tokens", "spec_state_indices_tensor",
+        "non_spec_state_indices_tensor", "spec_query_start_loc", "non_spec_query_start_loc",
+        "spec_token_indx", "non_spec_token_indx"),
+    ("vllm.v1.kv_cache_interface", "AttentionSpec"): ("state_content_bytes", "max_tp_shards"),
+}
+
+
+def check_nano(upstream, package):
+    errors = []
+    source = source_reader(upstream, errors)
+    count = check_imports(source, [package], errors)
+    if not count or not (package / "integration.py").is_file():
+        raise ValueError(f"Missing Nano bindings in {package}")
+    for (module, name), fields in NANO_FIELDS.items():
+        declared = {item.target.id for cls in ast.parse(source(module)).body
+                    if isinstance(cls, ast.ClassDef) and cls.name == name
+                    for item in cls.body if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)}
+        errors.extend(f"Review {module}.{name}.{field}" for field in fields if field not in declared)
+    if errors:
+        raise ValueError("\n".join(sorted(set(errors))))
+    print(f"Nano static check passed for {count} vLLM imports and {sum(map(len, NANO_FIELDS.values()))} cache fields.")
+    return count
+
+
+def check_source(upstream, site, *, drift=False):
+    if not drift:
+        fingerprint = check_release(upstream)
+    else:
+        count, fingerprint = source_identity(upstream)
+        print(f"Unqualified candidate ({count} Python files), vllm_python_sha256={fingerprint}")
+    verified_site(site)
+    plugins = [ep.value for dist in metadata.distributions(path=[str(site)])
+               for ep in dist.entry_points if ep.group == "vllm.general_plugins" and ep.name == "cdna2"]
+    if plugins != ["cdna2.plugin:register"]:
+        raise ValueError("Expected exactly one installed CDNA 2 general plugin")
+    errors = []
+    source = source_reader(upstream, errors)
+    imports = check_imports(source, [site / "cdna2", site / "cdna2_inkling"], errors)
 
     required = {
         "vllm.models.inkling2.speculator": ("model.attach_target(", "self.model.compute_f_rnn("),
@@ -100,8 +152,11 @@ def check_source(upstream, site, *, drift=False):
         for marker in markers:
             if marker not in source(module):
                 errors.append(f"Review {module} for {marker}")
-    if not drift:
-        print(check_registry(source("vllm.model_executor.models.registry"), source("vllm.config.speculative")))
+    registry = source("vllm.model_executor.models.registry")
+    try:
+        check_registry(registry, source("vllm.config.speculative"))
+    except ValueError as exc:
+        errors.append(str(exc))
     flags = source("vllm.engine.arg_utils") + source("vllm.entrypoints.common.cli_args")
     for profile in ({"mode": "eager"}, {"prefix_cache": True}, {"mode": "graph"},
                     {"method": "dflash2", "draft": str(site.resolve())},
@@ -115,11 +170,14 @@ def check_source(upstream, site, *, drift=False):
         print("Review upstream AMD Inkling support. Retire plugin components after matching gfx90a tests.")
     if 'TODO: constrain required and named tool choices to tool calls.' not in source("vllm.parser.inkling"):
         print("WARNING: Review Inkling adjust_request and rerun the live tool-choice matrix.")
-    if "ErgoForCausalLM" in source("vllm.model_executor.models.registry"):
+    if "ErgoForCausalLM" in registry:
         print("Ergo is registered upstream. Check its platform dispatch and expert formats before reuse.")
+    if "Mistral5ForCausalLM" in registry or "MistralLarge5ForCausalLM" in registry:
+        print("Mistral 5 is registered upstream. Verify gfx90a dispatch separately from model registration.")
     if errors:
         raise ValueError("\n".join(sorted(set(errors))))
-    print(f"Static check passed for {len(imports)} vLLM imports, plugin metadata, API markers and serve flags.")
+    print(f"Static check passed for {imports} vLLM imports, plugin metadata, API markers and serve flags.")
+    return fingerprint
 
 
 def check_metadata():
@@ -138,13 +196,20 @@ def check_metadata():
         print(f"{model['id']} verified expert layers {dict(Counter(formats))}")
 
 
+def registry_digest(tag):
+    with urllib.request.urlopen(f"https://hub.docker.com/v2/repositories/vllm/vllm/tags/{tag}", timeout=30) as response:
+        value = json.load(response)["digest"]
+    if not re.fullmatch("sha256:[0-9a-f]{64}", value):
+        raise ValueError(f"Invalid registry digest for {tag}")
+    return value
+
+
 def check_digest():
     lock = runtime()
     tag = f"v{lock['vllm']}-rocm"
-    with urllib.request.urlopen(f"https://hub.docker.com/v2/repositories/vllm/vllm/tags/{tag}", timeout=30) as response:
-        digest = json.load(response)["digest"]
-    if lock["stock_image"].split("@")[1] != digest:
-        raise ValueError(f"Review changed registry digest for {tag}: {digest}")
+    value = registry_digest(tag)
+    if lock["stock_image"].split("@")[1] != value:
+        raise ValueError(f"Review changed registry digest for {tag}: {value}")
     print(f"Verified registry digest for {tag}")
 
 
@@ -152,11 +217,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("upstream", type=Path)
     parser.add_argument("--site", type=Path, default=Path("staging/plugin/site"))
+    parser.add_argument("--nano", type=Path, help="Also inspect the separate cdna2_nano package")
     parser.add_argument("--drift", action="store_true", help="Inspect an unpinned release without certifying it")
     parser.add_argument("--registry", action="store_true")
     parser.add_argument("--metadata", action="store_true")
     args = parser.parse_args()
     check_source(args.upstream, args.site, drift=args.drift)
+    if args.nano:
+        check_nano(args.upstream, args.nano)
     if args.registry:
         check_digest()
     if args.metadata:

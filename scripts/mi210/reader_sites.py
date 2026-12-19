@@ -7,12 +7,12 @@ from zipfile import ZipFile
 from cdna2.fusion import replace
 from cdna2.io import digest, read, save
 from cdna2.runtime import verified_site
-from scripts import mini_dspark_bench as bench, mini_headroom, mini_load_sites as sites
+from scripts import mini_dspark_bench as bench, mini_headroom, mini_load_sites as sites, mini_reader
 from scripts.dspark_pair import require
 from scripts.prefetch_variants import section
 from scripts.prefill_stage import wheel_payload, write_wheel
 
-ARMS = ("control", "empty", "adjacent", "q8", "wide")
+ARMS = ("control", "empty", "adjacent", "q8", "wide", "mfma16", *mini_reader.KQ)
 ATTN = "cdna2_inkling/ops/attention.py"
 OBS = "cdna2/dspark_observe.py"
 
@@ -23,11 +23,18 @@ def eligible(window, max_seqlen_q, num_tokens, num_reqs, tiles, group, head_dim)
             and num_tokens == 8*num_reqs and tiles >= 4096 and group == 3 and head_dim == 128)
 
 
+def query_tile(arm):
+    return 8 if arm == "q8" or arm in mini_reader.KQ else 16
+
+
 def attention(op, arm):
     require(arm in ARMS, "Unknown reader build")
     # Give the selected reader a distinct trace symbol even on the control.
     name = "_reader_"+arm
     kernel = section(op, "_rel_attention_kernel").replace("def _rel_attention_kernel(", "def "+name+"(")
+    if arm == "mfma16" or arm in mini_reader.KQ:
+        kernel = mini_reader.specialize(kernel, kq=arm in mini_reader.KQ)
+        op = mini_reader.matrix_launch(op, mini_reader.KQ.get(arm, 16))
     if arm == "adjacent":
         kernel = replace(kernel, "    kv_head = tl.program_id(1)\n    req = tl.program_id(2)",
                          "    kv_head = tl.program_id(2)\n    req = tl.program_id(0)")
@@ -40,7 +47,7 @@ def attention(op, arm):
     code = """        selected = eligible(window, max_seqlen_q, num_tokens, num_reqs, tiles, group, head_dim)
         if selected:
             reader = """+name+"\n"
-    if arm == "q8":
+    if query_tile(arm) == 8:
         code += "            block_m, block_q = 32, 8\n"
     if arm == "empty":
         # LSE stays initialized to -inf. The combiner only loads positive-weight parts.

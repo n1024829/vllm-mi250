@@ -4,6 +4,7 @@ import torch.nn.functional as F
 
 from cdna2 import mistral5_cpu as cpu
 from .layout import config, layers
+from . import stable
 
 
 def route(x, bias):
@@ -15,13 +16,22 @@ def route(x, bias):
 
 
 def routed(w, p, shortcut, reduce):
-    logits = F.linear(shortcut.float(), w[p+"gate.weight"].float())
-    gains, ids = route(logits, w[p+"router_biases"])
+    if getattr(w, "serial_projections", False) and len(shortcut) > 1:
+        # Route and mix with the same shape as a single decode step. Splitting
+        # only W1 leaves both the router and the packed W2 on a different path.
+        results = [routed(w, p, row, reduce) for row in shortcut.split(1)]
+        return tuple(torch.cat(part) for part in zip(*results))
+    audit = getattr(w, "stable_cpu", False)
+    if audit:
+        gains, ids = stable.route(shortcut, w[p+"gate.weight"], w[p+"router_biases"])
+    else:
+        logits = F.linear(shortcut.float(), w[p+"gate.weight"].float())
+        gains, ids = route(logits, w[p+"router_biases"])
     latent = w.linear(shortcut, p+"routed_expert_down_proj")
     mixed = reduce(w.partial(latent, ids, gains, p)).to(cpu.BF)
     if w.tp == 2:
         mixed = (mixed.float()*gains[..., None]).sum(1).to(cpu.BF)
-    normed = cpu.rms(mixed, w[p+"routed_expert_norm.weight"])
+    normed = (stable if audit else cpu).rms(mixed, w[p+"routed_expert_norm.weight"])
     return w.linear(normed, p+"routed_expert_up_proj"), ids
 
 
@@ -34,6 +44,9 @@ def attention(w, p, x, pages, batch):
     idx = a+"indexer."
 
     def norm(t, name):
+        if getattr(w, "stable_cpu", False):
+            return F.layer_norm(t.double(), (t.size(-1),), w[idx+name+".weight"].double(),
+                                w[idx+name+".bias"].double(), 1.e-6).float().to(cpu.BF)
         return F.layer_norm(t.float(), (t.size(-1),), w[idx+name+".weight"].float(),
                             w[idx+name+".bias"].float(), 1.e-6).to(cpu.BF)
 
@@ -46,7 +59,8 @@ def attention(w, p, x, pages, batch):
         y = torch.zeros_like(q)
     else:
         n = len(batch.slots)
-        y, _ = pages.forward(batch, q[:n], kv[:n], iq[:n], key[:n], weights[:n])
+        opts = {"stable_cpu": True} if getattr(w, "stable_cpu", False) else {}
+        y, _ = pages.forward(batch, q[:n], kv[:n], iq[:n], key[:n], weights[:n], **opts)
         if len(q) > n:
             y = F.pad(y, (0, 0, 0, 0, 0, len(q)-n))
     return w.linear(y.flatten(1), a+"wo")
@@ -73,7 +87,11 @@ def gdp_window(w, a, x, conv, state):
     raw = torch.cat([w.linear(x, a+"w"+part) for part in "qkv"], -1)
     history = torch.cat((conv, raw))
     kernel = torch.cat([w[a+part+"_conv1d.weight"] for part in "qkv"])
-    mixed = F.silu((history.unfold(0, 4, 1).float()*kernel.float()).sum(-1)).to(cpu.BF)
+    audit = getattr(w, "stable_cpu", False)
+    if audit:
+        mixed = F.silu((history.unfold(0, 4, 1).double()*kernel.double()).sum(-1)).float().to(cpu.BF)
+    else:
+        mixed = F.silu((history.unfold(0, 4, 1).float()*kernel.float()).sum(-1)).to(cpu.BF)
     q, k, v = mixed.split((3072, 9216, 4608), -1)
     q = q.reshape(-1, 24, 128).contiguous()
     k = k.reshape(-1, 24, 3, 128).contiguous()
@@ -84,7 +102,12 @@ def gdp_window(w, a, x, conv, state):
         return cpu.decay_logits(w[a+"decay.A_log"], logits, w[a+"decay.dt_bias"], None)
     states = state.new_empty((len(x), *state.shape))
     out = x.new_empty((len(x), 24, 64))
-    if x.is_cuda:
+    if audit or getattr(w, "precise_gdp", False):
+        for i in range(len(x)):
+            y, state = stable.recurrent(state, q[i], k[i], v[i], beta[i], decay[i],
+                                        w[a+"decay.A_log"], w[a+"decay.dt_bias"])
+            states[i], out[i] = state, y
+    elif x.is_cuda:
         from cdna2.mistral5_launch import recurrent
         beta, decay = beta.sigmoid(), log_decay(decay)
         for start, end in ([(0, 2), (2, 3)] if len(x) == 3 else [(0, len(x))]):
@@ -96,7 +119,8 @@ def gdp_window(w, a, x, conv, state):
             y, state = cpu.gdp_step(state, q[i], k[i], v[i], beta[i].sigmoid(), log_decay(decay[i]))
             states[i], out[i] = state, y
     gate = w.linear(x, a+"wo_gate").float().view(-1, 24, 64)
-    y = cpu.rms(out.float()*F.silu(gate), w[a+"o_norm.weight"].view(24, 64))
+    gated = out.float() * (F.silu(gate.double()).float() if audit else F.silu(gate))
+    y = (stable if audit else cpu).rms(gated, w[a+"o_norm.weight"].view(24, 64))
     return w.linear(y.flatten(1), a+"wo"), history[1:], states
 
 
@@ -134,8 +158,9 @@ def gdp(w, p, x, pool, meta):
                 memory[ids[0]].zero_()
             past = conv[ids[0], offset:offset+3]
             state = memory[ids[offset]]
-            for start in range(lo, hi, 4):
-                sl = slice(start, min(start+4, hi))
+            window = 1 if not speculative and getattr(w, "serial_projections", False) else 4
+            for start in range(lo, hi, window):
+                sl = slice(start, min(start+window, hi))
                 dst = sl if token_idx is None else token_idx[sl].long()
                 output, history, states = gdp_window(w, p+"attention.", x[dst], past, state)
                 y[dst] = output
@@ -151,11 +176,13 @@ def gdp(w, p, x, pool, meta):
 
 
 def block(w, p, kind, moe, streams, cache, meta, reduce):
+    routes = None
+    math = stable if getattr(w, "stable_cpu", False) else cpu
     def read(reader, norm):
-        return cpu.wide_read(streams, w[p+reader+".read_logit"], w[p+norm+".weight"], 1.e-5)
+        return math.wide_read(streams, w[p+reader+".read_logit"], w[p+norm+".weight"], 1.e-5)
 
     def write(update, connection):
-        return cpu.wide_write(streams, update, w, p+connection, .1)
+        return math.wide_write(streams, update, w, p+connection, .1)
 
     if moe:
         shortcut = read("shortcut_moe_reader", "shortcut_moe_pre_norm")
@@ -167,9 +194,11 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
         x = read("ffn_connection.reader", "ffn_norm")
         update = ffn(w, p+("shared_experts" if moe else "ffn.ffn"), x)
         if moe:
-            expert, _ = routed(w, p, shortcut, reduce)
+            expert, routes = routed(w, p, shortcut, reduce)
             update = update.float()+expert.float()
         streams = write(update, "ffn_connection")
+    if getattr(w, "observer", None) is not None:
+        w.observer(p, kind, streams, routes, cache, meta)
     return streams
 
 
@@ -178,5 +207,6 @@ def target(w, embeddings, lookup, reduce):
     for i, kind, moe in layers():
         cache, meta = lookup(i) if kind != "-" else (None, None)
         streams = block(w, f"layers.{i}.", kind, moe, streams, cache, meta, reduce)
-    return cpu.wide_read(streams, w["wide_residual_readout.read_logit"], w["norm.weight"],
-                         config()["norm_eps"])
+    math = stable if getattr(w, "stable_cpu", False) else cpu
+    return math.wide_read(streams, w["wide_residual_readout.read_logit"], w["norm.weight"],
+                          config()["norm_eps"])

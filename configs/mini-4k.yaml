@@ -1,0 +1,33 @@
+# vLLM 0.35.0 on one gfx90a. Choose the sampler on the command line.
+host: 127.0.0.1
+tokenizer-mode: inkling
+reasoning-parser: inkling
+tool-call-parser: inkling
+enable-auto-tool-choice: true
+model-impl: vllm
+load-format: safetensors
+distributed-executor-backend: mp
+tensor-parallel-size: 1
+disable-custom-all-reduce: true
+limit-mm-per-prompt:
+  image: 0
+dtype: bfloat16
+kv-cache-dtype: bfloat16
+block-size: 32
+max-model-len: 4096
+max-num-batched-tokens: 512
+max-num-seqs: 4
+enable-chunked-prefill: true
+enable-hybrid-kv-cache-manager: true
+disable-extensible-kv-cache: true
+no-enable-prefix-caching: true
+compilation-config:
+  mode: 0
+  cudagraph_mode: FULL_DECODE_ONLY
+  decode_cudagraph_capture_request_sizes: [1, 2, 3, 4]
+  prefill_cudagraph_capture_token_sizes: []
+generation-config: vllm
+override-generation-config:
+  temperature: 1.0
+  top_p: 1.0
+  top_k: -1

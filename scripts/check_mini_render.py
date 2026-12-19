@@ -11,6 +11,7 @@ import pytest
 from cdna2 import serve
 from cdna2.io import digest, read
 from cdna2.mini_frames import MODEL, THINK, END, EOS, TEXT, CALL, HELIUM_NAME, summary
+from cdna2.runtime import source_dir
 from inkling_helpers.inkling_api_contract import tool_choice
 from inkling_helpers.mini_cases import fixtures, candidate
 from inkling_helpers import mini_probe as probe
@@ -19,7 +20,7 @@ from scripts.mini_reasoning import matrix
 
 BASE = Path(__file__).parents[1]
 ROOT = Path(os.environ["MINI_INPUT_ROOT"]) / "staging"
-frontend = Frontend(ROOT / "vllm-0.35.0", ROOT / "mini-fcd43a4")
+frontend = Frontend(source_dir(ROOT), ROOT / "mini-fcd43a4")
 v = frontend.v
 t = frontend.tokenizer
 items = fixtures()

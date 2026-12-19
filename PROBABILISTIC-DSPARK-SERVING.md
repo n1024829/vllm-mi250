@@ -1,6 +1,80 @@
-# Experimental Mini DSpark serving
+# Mini DSpark serving
 
-Use this profile to test greedy or probabilistic drafting from one read-only Mini snapshot on one MI210. The new launch path still needs device validation. Ordinary serving continues to use ordinary decoding. Existing benchmarks retain their separate `/mtp` mount.
+The stock vLLM CLI can select probabilistic drafting directly on the CDNA 2 plugin. The direct path has offline coverage. **Keep it off production traffic until the device and service checks pass.** Earlier MI210 measurements used a benchmark build and a separate draft mount.
+
+## Serve with the vLLM CLI
+
+Use the [pinned Mini download](README.md#verify-mini-and-run-the-model-tests) on a single MI210. If the original download excluded the draft, add it once to the same directory. Use regular files and keep the snapshot read-only while serving.
+
+```bash
+hf download thinkingmachines/Inkling-2-Mini mtp.safetensors \
+  --revision fcd43a4241eb71e9f56f5f4d4bb125438cc613d9 \
+  --local-dir "$INKLING2_MINI_CHECKPOINT"
+```
+
+From the checkout, build once into a fresh directory. Skip this step if you already staged this revision with the [installation guide](README.md#build-the-plugin-and-check-the-runtime). A controller-only editable install lacks the AMD model package.
+
+```bash
+python -m cdna2.stage --profile mini-parity --output staging/mini-serve
+export CDNA2_PLUGIN_SITE="$PWD/staging/mini-serve/site"
+```
+
+In a Linux environment with stock vLLM 0.35.0 and ROCm 10.1 installed, enable the plugin and start the server. Keep benchmark environment variables such as `CDNA2_EVIDENCE_DIR` and `CDNA2_MINI_KV_DSPARK` unset.
+
+```bash
+export PYTHONPATH="$CDNA2_PLUGIN_SITE" CDNA2_INKLING=1 VLLM_PLUGINS=cdna2
+export ROCR_VISIBLE_DEVICES=0 VLLM_ROCM_USE_AITER=0 HF_HUB_OFFLINE=1
+export VLLM_USE_RUST_FRONTEND=0 VLLM_SERVER_DEV_MODE=0
+vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-4k.yaml \
+  --speculative-config '{"method":"dspark","draft_sample_method":"probabilistic"}'
+```
+
+For the [pinned Docker image](cdna2/data/runtime.lock.json), the equivalent command from the host is
+
+```bash
+source scripts/runtime.sh
+docker run --rm --init --pull never --shm-size 8g --device /dev/kfd --device /dev/dri \
+  -p 127.0.0.1:8000:8000 \
+  --mount "type=bind,src=$INKLING2_MINI_CHECKPOINT,dst=/model,readonly" \
+  --mount "type=bind,src=$CDNA2_PLUGIN_SITE,dst=/opt/cdna2,readonly" \
+  --mount "type=bind,src=$PWD/configs/mini-4k.yaml,dst=/mini-4k.yaml,readonly" \
+  -e PYTHONPATH=/opt/cdna2 -e CDNA2_INKLING=1 -e VLLM_PLUGINS=cdna2 \
+  -e ROCR_VISIBLE_DEVICES=0 -e VLLM_ROCM_USE_AITER=0 -e HF_HUB_OFFLINE=1 \
+  -e VLLM_USE_RUST_FRONTEND=0 -e VLLM_SERVER_DEV_MODE=0 \
+  --entrypoint vllm "$(lock_value stock_image)" serve /model --config /mini-4k.yaml \
+  --host 0.0.0.0 --speculative-config '{"method":"dspark","draft_sample_method":"probabilistic"}'
+```
+
+The [profile](configs/mini-4k.yaml) sets a 4,096-token context, four slots, 512-token chunks, BF16 caches and decode graphs. Prefix caching is off. The Mini config supplies seven proposals. The plugin clears the target-only quantiser that stock DSpark copies to the bundled draft, selects Triton draft attention and checks the model hashes, worker bindings and BF16 probability buffer. To use a verified standalone Mini draft directory, include its absolute path as `"model"` in the JSON. Use paths visible to the server process.
+
+For the packed NVFP4 verifier, stage the BF16 site as shown [below](#prepare-and-preview-offline) and point `CDNA2_PLUGIN_SITE` and the server's `PYTHONPATH` at that site. The direct server needs no launch markers, per-step traces or writable results directory. The INT8 wheel remains benchmark-only.
+
+### Request settings and rollback
+
+The probabilistic profile validates the sampled target at request admission. Omit sampling overrides or use temperature 1, top-p 1, top-k 0 or −1, min-p 0, neutral penalties and min-tokens 0. Seeds, streaming, output caps and natural stops remain available. Requests with incompatible settings, forced thinking budgets, grammar constraints, logit bias, token filters or watermarking fail before scheduling. Keep the Python frontend enabled.
+
+To change only the draft sampler, restart with `"draft_sample_method":"greedy"` and keep the same target defaults. For ordinary decoding use the standard mini-parity site and omit `--speculative-config`. The packed site requires DSpark.
+
+## Check the server
+
+Look for `Mini DSpark loaded with probabilistic drafting` and logits shape `[4, 7, 200058]`. On a fresh, idle server at localhost port 8000, use the following from a second terminal in the checkout.
+
+```bash
+python -m scripts.mini_serve_smoke
+```
+
+This checks rejection of a temperature-zero request, a known chat answer and natural stop, a stream disconnect, four overlapping completions with different caps, prompt and output token accounting, verification and acceptance at all seven positions, rejection, preemptions and health. Use `--rounds 20` to repeat the fixed requests. Other traffic invalidates the counter differences. The probe sends real requests and prints aggregate counters only.
+
+On the first live proposal, the worker logs the result of the BF16 cache checks and which execution path it used. This line can describe prefill. Confirm sustained graph replay separately before routing traffic.
+
+Run the additional checks in the pinned image with the [test prerequisites](README.md#build-the-plugin-and-check-the-runtime) and the standard mini-parity site. The second command requires a GPU.
+
+```bash
+bash scripts/rocm-python.sh --cpu -m pytest --tier runtime_cpu tests/tiers/runtime_cpu/test_mini_serve.py
+bash scripts/rocm-python.sh -m pytest --tier gpu tests/tiers/gpu/test_mini_sampling.py
+```
+
+The device test compares the first emitted token and first-step rejection frequency with the exact distributions for equal, disjoint, overlapping and near-equal logits. It uses 65,536 seeds per case, 0.012 absolute tolerance and a tighter 0.001 tolerance on the near-equal rejection rate. It also checks residual support and the all-accepted bonus. These checks complement the [remaining release criteria](#before-production-traffic).
 
 ## What the comparison showed
 
@@ -17,15 +91,7 @@ The 6.6% first-token increase exceeded the 5% limit. One fewer natural stop per 
 
 ## Prepare and preview offline
 
-Use the [installation prerequisites](README.md#installation) and a fresh build directory. The ordinary Mini download excludes the draft. To complete that same local snapshot, run the following once with network access. Skip the download if both weight files are already present. Use regular files in a local directory, including the config and quantisation sidecar.
-
-```bash
-hf download thinkingmachines/Inkling-2-Mini mtp.safetensors \
-  --revision fcd43a4241eb71e9f56f5f4d4bb125438cc613d9 \
-  --local-dir "$INKLING2_MINI_CHECKPOINT"
-```
-
-With build dependencies cached, run from the checkout root.
+For the separate instrumented experiment, use the complete snapshot above and a fresh build directory. With build dependencies cached, run from the checkout root.
 
 ```bash
 builds=staging/mini-snapshot

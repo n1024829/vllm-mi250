@@ -17,6 +17,7 @@ from jinja2 import TemplateError
 from cdna2 import serve
 from cdna2.io import digest, read, save, sha
 from cdna2.mini_frames import EOS, END, MODEL, TEXT, HELIUM_NAME
+from cdna2.runtime import source_dir
 from inkling_helpers.mini_cases import (
     CHOICES, ARMS, ANSWERS, candidate, fixtures, difference,
 )
@@ -278,7 +279,7 @@ async def run(root, out):
     assert __debug__ and os.environ.get("HF_HUB_OFFLINE") == "1"
     mini = root / "staging/mini-fcd43a4"
     out.mkdir(parents=True)
-    f = Frontend(root / "staging/vllm-0.35.0", mini)
+    f = Frontend(source_dir(root / "staging"), mini)
     items = fixtures()
     check_tool_fixtures(items)
     records, prompts, locks = await matrix(f, items)

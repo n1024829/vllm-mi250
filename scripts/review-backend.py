@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import torch
 
 from cdna2 import layouts, stage
-from cdna2.runtime import verified_site
+from cdna2.runtime import source_dir, verified_site
 
 
 def isolate(path, name, context):
@@ -72,7 +72,7 @@ def planner(root):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("site", type=Path)
-    cli.add_argument("--source",type=Path,default=Path("staging/vllm-0.35.0"))
+    cli.add_argument("--source",type=Path,default=source_dir())
     args = cli.parse_args()
     site = args.site
     verified_site(site)
