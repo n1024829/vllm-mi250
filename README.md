@@ -1,6 +1,6 @@
 # vLLM on AMD Instinct MI210 and MI250
 
-Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) and test [Mistral 5 Nano](#mistral-5-nano) on AMD CDNA 2 (`gfx90a`) with **stock vLLM 0.35.0 and ROCm 10.1**. The plugin handles NVFP4 and MXFP8 experts without rebuilding vLLM. All measurements here used one 64 GiB MI210.
+Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) and test [Mistral 5 Nano](#mistral-5-nano) on AMD CDNA 2 (`gfx90a`) with **stock vLLM 0.35.0 and ROCm 10.1**. The plugin handles NVFP4 and MXFP8 experts without rebuilding vLLM. All measurements here used one 64 GiB MI210. [Check the 19 December benchmark results offline](docs/benchmarks/mi210-2026-12-19/README.md).
 
 [Mini results](#inkling-2-mini) · [Nano results](#mistral-5-nano) · [Installation](#installation) · [DSpark setup](#optional-dspark-setup) · [Other models](#other-models) · [Tests](TESTING.md)
 
@@ -20,7 +20,7 @@ Run [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) and
 
 All three turns reused 262,144 cached tokens and reached the 512-token output cap. The two users generated together for 15.30 seconds. The slower request finished in 20.50 seconds. Decode excludes the first token. Total throughput includes first-token delay and counts both replies over the same wall-clock interval.
 
-**What ran.** One TP1 replica used probabilistic DSpark drafting, seven proposals, standard rejection, target temperature 1.0, packed NVFP4 W13 and W2, fused W13 activation, BF16 target and draft KV and decode graphs. A lone request could prefill 4,096 tokens per step. With two active requests, the scheduler capped each at 64.
+**What ran.** One [TP1 replica](configs/mini-chats-256k.yaml) used probabilistic DSpark drafting, seven proposals, standard rejection, target temperature 1.0, packed NVFP4 W13 and W2, fused W13 activation, BF16 target and draft KV and decode graphs. A lone request could prefill 4,096 tokens per step. With two active requests, the scheduler capped each at 64.
 
 **Attention reader.** `q8local` matched all six cases bit for bit and won 12/12 timing trials at each load. Median attention time fell from 2.97 to 2.28 ms for one user and from 6.46 to 5.08 ms for two.
 
@@ -82,7 +82,7 @@ At temperature 1, the [paired 4K screen](PROBABILISTIC-DSPARK-SERVING.md#what-th
 
 **Nano matched all 40 greedy token IDs and all five stops twice.** Each pass started with 72 cleared and verified cache tensors. Scores repeated exactly. The largest absolute log probability gap against the [original CPU reference](nano/README.md#replaying-the-original-cpu-arithmetic) was **0.093875 nats** on code token 6, within the unchanged 0.10 limit. JSON token 8 now matched the reference at 1338, resolving the earlier 39/40 result.
 
-**What changed.** The experimental path follows the CPU reduction order for normalisation and projections, divides the recurrent readout by the rounded square root and combines four partial sums for each expert projection. The GPU router reproduced the CPU sigmoid, expert choices and weights across 1,048,576 test scores. The CPU prepares fixed tables once. All 58,504 target tensors fit on the MI210.
+**What changed.** The [experimental path](nano/ORDERED-MI210.md) follows the CPU reduction order for normalisation and projections, divides the recurrent readout by the rounded square root and combines four partial sums for each expert projection. The GPU router reproduced the CPU sigmoid, expert choices and weights across 1,048,576 test scores. The CPU prepares fixed tables once. All 58,504 target tensors fit on the MI210.
 
 ### Single-user decode with GPU graphs
 
@@ -198,7 +198,7 @@ Use `--mini-mode eager` for the other model suite. Omit `--mini-response-policy 
 
 ### Optional DSpark setup
 
-The [256K two-chat test](#two-independent-256k-chats-on-one-mi210--19-december-2026) used a separate long-context build. For **4K**, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
+For the [256K two-chat test](#two-independent-256k-chats-on-one-mi210--19-december-2026), follow the [replica setup and reader check](PROBABILISTIC-DSPARK-SERVING.md#one-final-mi210-check-for-one-replica). For **4K**, [add the bundled `mtp.safetensors` and enable the freshly staged plugin](PROBABILISTIC-DSPARK-SERVING.md#serve-with-the-vllm-cli). In the pinned Linux vLLM environment, run
 
 ```bash
 vllm serve "$INKLING2_MINI_CHECKPOINT" --config configs/mini-4k.yaml \

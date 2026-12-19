@@ -6,11 +6,11 @@ Use the [project decision audit prompt](prompts/project-decision-audit.md) befor
 
 ## Current decision · 19 December 2026
 
-**The retained MI210 is stopped.** The [overnight study](runs/overnight1218/REPORT.md) passed Mini BF16 greedy at 256K, the Small and Ergo components, and Nano components and sparse cache. The full Nano target loaded and ran, then failed the first parity pass. No further boot is authorised. Keep serving defaults unchanged.
+The [19 December MI210 checks](docs/benchmarks/mi210-2026-12-19/README.md) passed for the experimental Nano target and one Mini replica with two independent histories. Keep serving defaults unchanged.
 
-1. **Nano first.** The [matched-runtime CPU rehearsal](runs/nano-cpu19/REPORT.md) passed 40/40 frozen token and score checks, including JSON 8 and maths 4. Maximum gap 0.05748. Use `runs/nano-cpu19/guest` as the serial trace control and retain the original frozen reference and 0.10 bound. GPU parity remains open. Follow the [revised GPU plan](prompts/mi210-recheck.md) and [unchanged release](runs/nano19/release/SHA256SUMS). Test native MTP depth 1 only after clean serial checks. Keep depths 2 and 3 conditional on real rollback, acceptance and speed. DSpark stays on Mini.
-2. **Mini.** Run the fixed-page reader comparison before another long reader benchmark. Recheck the probabilistic sampler with the one-start screen. Compare fresh BF16 and combined D100 profiles with ordered C4 admission and identical per-request work before any further timings. The [greedy study](runs/overnight1218/mini.checked.json) remains qualified. Investigate the separate dispatch gaps around the 768-token prefill boundary.
-3. **Budget.** The provider confirmed Stop at 04:22:37 UTC. Charge 319 minutes to the previous 578-minute estimate, leaving about 259 project minutes pending billing. The one-boot 12-hour approval is spent.
+1. **Nano first.** Expand the independent reference beyond eight decisions per prompt and isolate the remaining decay differences. Check real rollback before measuring native MTP. Keep depths 2 and 3 conditional on acceptance and speed. DSpark stays on Mini.
+2. **Mini.** Stress the two-chat profile with longer multi-turn traffic and verify both dies on MI250. Keep the shared-document comparison separate. Recheck the probabilistic sampler with the one-start screen. Compare fresh BF16 and combined D100 profiles with ordered C4 admission and identical per-request work before any further timings. The greedy study remains qualified. Investigate the separate dispatch gaps around the 768-token prefill boundary.
+3. **Hardware access.** No further start is authorised. Check the private ledger before planning any new run.
 
 ### Experiment register from 18 December, updated with device results
 
@@ -30,9 +30,12 @@ Use the [project decision audit prompt](prompts/project-decision-audit.md) befor
 - [ ] **L/R** capture early, middle and late cold chunks and unprofiled changed branches. Require full hits. **Q** covers L1 and Q1–Q7 including independent scores, cancellation, blind answers and installed qualification. Q8 remains an owner decision before redistribution.
 - [ ] **M** run the D8 balanced sampler repeat only with separate controls. **V** covers D10–D12 loader, distribution and serial cache safety. Defer D9 probabilistic long turns until M and R pass. Keep K1–K4 deferred until other development is complete.
 - [ ] **W** revisit W3/W4 and D14 after longer steady C4 controls are ready. D15 wide dispatch and D2/D3 width experiments depend on stable concurrency. Graph startup memory G1 does not qualify G2/G3 traffic.
+- [x] **Batch-size speculative decoding · CPU.** [Replay the native vLLM schedule](MINI-LOAD.md#batch-size-speculative-decoding) for Mini. All 16 changes between batch sizes 1–4 passed. Over 1,000 shuffled four-client runs the median fell from 2,256 to 1,613 logical verification rows but rose from 86 to 93 decode steps. No speed claim.
+- [x] **Batch-size speculative decoding · isolated plugin.** Built [packed BF16 wheels](scripts/mini_batch_sites.py) for scheduled verification and fixed trim-four alongside the unchanged seven-token control. The [CPU planner check](scripts/mini_batch_graphs.py) reproduced the 20-row cap and confirmed the shared grid covers 32 draft rows. All 12 packed projection checks matched. The private release and CPU report cover 36 synthetic phases. No serving defaults changed.
+- [ ] **Batch-size speculative decoding · MI210.** After stable four-client controls, follow the [device checks](MINI-LOAD.md#batch-size-speculative-decoding). Require actual target and draft replay through growth, shrink and refill. Compare fixed seven, fixed trim-four and scheduled verification at 4K. Keep this separate from Nano, the 256K reader comparison and confidence-based verification.
 - [ ] After S, compare E5 packed plus ahead128 directly with packing. E6/E7 need a latency repair before more combined trials. Leave E12/E13 gated on Q. H1/H2 require physical multi-die hardware. Keep retired ModelOpt closed and the deleted Large 4 Quark study archived unless requested.
 - [x] **Stage Nano.** [Verified one copy](runs/overnight1218/stage.checked.json) on the retained disk. Recheck every hash on reuse. The 72 GiB transfer allowance was specific to this session.
-- [ ] **Mistral 5 Nano target parity.** [Components and cache passed](#nano-after-small-and-ergo). Repair full-model parity before measuring acceptance.
+- [x] **Mistral 5 Nano target parity.** The [short MI210 check](nano/ORDERED-MI210.md) passed twice at the original 0.10 nat limit.
 
 ### Historical pre-run estimate through Mistral 5 Nano
 
@@ -59,7 +62,7 @@ The [combined queue](prompts/mi210-next.md) and the additional prefill compariso
 ### P0 · Correctness
 
 - [x] **Reproduce the 256K prefix miss on CPU.** The [allocator replay](runs/mini-cache-prep-1218/HANDOFF.md) reproduced 245,760 hits with zero evictions. Retaining the draft tail at the shared boundary restored 262,144 hits for all ten simulated branches.
-- [x] **Verify the fix on MI210.** Retain `drafttail1` for further qualification. The warm 512-token suffix and all ten 32-token branches reused the full shared history. Keep the [earlier miss](runs/wiline-mi210-20261218T122100Z-long/REPORT.md) as a regression case.
+- [x] **Verify the fix on MI210.** Retain `drafttail1` for further qualification. The warm 512-token suffix and all ten 32-token branches reused the full shared history. Keep the earlier miss as a regression case.
 - [x] **Measure [graph memory](GRAPH-MEMORY.md).** All eight startup configurations completed. The [CPU comparison](runs/mi210-combined/graphs.json) separates capture memory from KV capacity. Eight-client service and MI250 scaling remain open.
 - [x] **Benchmark both [wave64 routers](MINI-WAVE64.md).** Both serving orders passed greedy parity at one, two and four clients. Keep the incumbent. Four-client application throughput changed direction between orders. Revisit with longer refill intervals and more independent starts.
 - [x] **Measure end-to-end prefill.** Both orders of the [uncached comparison](MINI-LOAD.md) passed dispatch and greedy output checks. The candidate improved 1K and 4K but missed 3,000 fresh input tokens/s. Keep it experimental.
@@ -90,7 +93,7 @@ The [combined queue](prompts/mi210-next.md) and the additional prefill compariso
 
 ## Mini MI210 results · 16–17 December 2026
 
-**Closed at 04:58 UTC on 17 December.** WiLine confirmed Stopped on the retained instance after one start. See the [session report](MI210-RESULTS-1216.md), [private evidence](runs/wiline-mi210-20261216T195200Z-seven/REPORT.md) and [job list](runs/wiline-mi210-20261216T195200Z-seven/TESTS.md). The estimated project balance is 16 h 51 min pending billing. Keep Mini GPU work paused for several weeks. No further start is authorised.
+**17 December.** See the [session report](MI210-RESULTS-1216.md).
 
 - [x] **Jobs 1–19.** The original build passed all 18 mandatory checks. The separate zero-budget diagnostic failed on a raw CALL. The isolated repair passed both 14-request arms, including five controls, seven positive budgets and both zeros.
 - [x] **Jobs 20–24.** Captured both route sets, repaired stock compiler checks and measured eligible grouped experts against fresh seven-proposal controls. Packing W13 and W2 together improved paired decode 23.11% at C1 and 28.45% at C2.
@@ -157,7 +160,7 @@ Time a 512-token C1 turn and separate matched C1 and C4 turns with distinct 32-t
 - [x] **Rehearse the supervised runner before booking.** The [controller](scripts/mini_study.py) and [offline rehearsal](scripts/mini_study_dry.py) cover selection, deadline refusal, interrupted jobs, recovery, 32/24/16/8-row replay, a 16K reuse check and shared 256K branches. The fixtures inject missing replay, preemption, recovery errors, missed hits, excess scheduled rows and failed retrieval. All timings and hardware receipts in this rehearsal are synthetic.
 - [x] **Freeze two separate packages.** The [dual-cache bundle](runs/mini-study-1217/dual/mini-study.zip) includes both ordinary safety sites. The [BF16 fallback](runs/mini-study-1217/bf16/mini-study.zip) excludes all INT8 and ordinary sites. Keep the [private inputs](runs/mini-study-1217/inputs.private.json) separate. Use the [handoff](MINI-STUDY.md) for checksums, plans and rehearsal commands.
 - [ ] **Protect each measurement.** Verify build, weights, actual KV pages, worker, replay, recovery and an untimed known answer. Check sampled framing and stops without requiring identical text. Reject errors, preemption, fallback, missed hits and serialised C4 runs. Keep failure records. Skip C2, unpacked baselines, controller and kernel sweeps, alternate drafts, eager traces and duplicate model suites. Independent quality review, isolation and sustained load remain separate release work.
-- [ ] **Profile only to choose the next optimisation.** Trace the winning short C1 and warm shared C4 paths outside timing if useful. The [44.16% expert share](runs/wiline-mi210-20261215T203532Z-overnight/REPORT.md#shared-backend-profile) predates packing. Measure expert, attention, draft, sampling, rejection and host time per emitted token. Stop when no remaining test can change a decision.
+- [ ] **Profile only to choose the next optimisation.** Trace the winning short C1 and warm shared C4 paths outside timing if useful. The 44.16% expert share predates packing. Measure expert, attention, draft, sampling, rejection and host time per emitted token. Stop when no remaining test can change a decision.
 
 #### Verified offline packages · 17 December
 
@@ -191,7 +194,7 @@ The [completed 256K audit](runs/overnight1218/mini.checked.json) admitted the in
 - [x] Verify every recurrent state and output at widths 1, 2 and 4. Check full-vocabulary scores for the three winners. Audit all four [device results](prompts/mi210-nano.md#device-procedure) and report timings and peak allocation separately.
 
 - [x] **N3 · Sparse cache.** Run the [page probe](nano/README.md#next-hardware-questions) in its own container. Keep its results separate from the four stage 7 controls.
-- [ ] **Full Nano text model.** The target loaded all 58,504 tensors and generated 40 tokens. JSON diverged at position four. French and code exceeded the score tolerance. Repeat both complete passes after repair. Require target parity before testing speculative acceptance. Keep Flash on CPU.
+- [x] **Full Nano text model.** All 58,504 tensors loaded. The ordered target passed both complete short comparisons. Speculative acceptance and Flash remain separate.
 
 ### Original package for reproduction only
 
@@ -208,7 +211,7 @@ Regenerate offline with `python3 -B -m scripts.decode_package "$parent" "$out"` 
 
 ## Overnight MI210 plan · 15–16 December 2026
 
-**Closed at 02:49:22 UTC on 16 December.** WiLine confirmed the retained MI210 stopped. The [morning report](runs/wiline-mi210-20261215T203532Z-overnight/REPORT.md) and [benchmark data](runs/wiline-mi210-20261215T203532Z-overnight/summary.json) cover 25 passes, one failed screen and six blocked jobs in the first queue. A fresh two-way screen and six subsequent jobs passed on the same boot. The additional 50 minutes were unused. The estimated allowance is 1,542 minutes, subject to billing reconciliation. All session permissions and the guest fallback have expired.
+**16 December.** The first queue recorded 25 passes, one failed screen and six blocked jobs. A fresh two-way screen and six subsequent jobs passed.
 
 - [x] **Validate bundled seven against ordinary Mini.** Direct four missed both bracketing controls. All 384 paired requests matched on tokens and stops across twelve tasks. Five-repeat median paired speedups were 1.594× at one client and 1.563× at two. Of those 384 pairs, 128 reached the output cap. Independent accuracy review remains open.
 - [x] **Profile the shared backend.** Grouped W13 and W2 took 44.16% of measured DSpark kernel time. At 8 and 16 rows, about 71% and 78% of assignments could form same-expert pairs. Use uniform and skewed routing for paired-tile tests in NVFP4 and MXFP8. Keep the bundled seven baseline through end-to-end validation before revisiting Intuit.
@@ -222,7 +225,7 @@ Regenerate offline with `python3 -B -m scripts.decode_package "$parent" "$out"` 
 
 ### First eight hours
 
-**Target a provisional selection at T+1h45 and full finalist measurements at T+5h45.** All times are elapsed from the authorised start. Prepare and test offline first. The [last successful timings](runs/wiline-mi210-20261214T200755Z-native/REPORT.md) give 39m41s for the first nine checks, 68m49s for the remaining nine, 128m49s for four application comparisons and 15m20s for two profiles. The estimates scale four-start application jobs to five starts. Allow about ten minutes per untimed routing engine and eight per projection shape until measured.
+**Target a provisional selection at T+1h45 and full finalist measurements at T+5h45.** All times are elapsed from the authorised start. Prepare and test offline first. The last successful timings give 39m41s for the first nine checks, 68m49s for the remaining nine, 128m49s for four application comparisons and 15m20s for two profiles. The estimates scale four-start application jobs to five starts. Allow about ten minutes per untimed routing engine and eight per projection shape until measured.
 
 | Elapsed | Budget | Work on the same verified Mini build |
 |---|---:|---|
@@ -248,7 +251,7 @@ The [bundled plan](runs/mini-screen-1215/backend/overnight.json) has 23 required
 
 **When to revisit Intuit.** First establish a stable verifier width, correct greedy outputs, repeatable C1/C2 timings and a shared backend with no unresolved performance regressions. Then rebuild the [separate paired comparison](INTUIT-DSPARK.md#mi210-handoff) on that backend. Hold width, scheduling, workload, build and cache policy fixed while changing the draft weights. The existing driver supports seven proposals. If four wins, add matched four-proposal support and rehearse it first. Budget about 170 minutes for four five-start comparisons after fixed admission. Keep this outside the overnight allocation.
 
-Keep the following work in the backlog. Budget 25 minutes for setup, 110 for fixed draft admission or 75 for ordinary admission and 75 for shutdown on a fresh session. Verify the [last private ledger](runs/wiline-mi210-20261214T200755Z-native/ledger.md) before any new spend.
+Keep the following work in the backlog. Budget 25 minutes for setup, 110 for fixed draft admission or 75 for ordinary admission and 75 for shutdown on a fresh session. Verify the last private ledger before any new spend.
 
 | Future work | Estimated testing after admission | Dependency |
 |---|---:|---|
@@ -367,6 +370,8 @@ Use the [combined checksums and archive pair](runs/strata-ready/START.md) with t
 For both fusion comparisons keep seven proposals and prefix caching off. Use three repeats with fresh baseline → candidate → candidate → baseline starts. Require 72 paired batches at one client and 36 at two. Stop the affected comparison on any arithmetic, output ID, stop, recovery, acceptance or replay mismatch, missing pairs or silent fallback. Report paired total latency, throughput, TTFT, fixed decode, 95% intervals and peak HBM. Keep profiles out of timings. The [existing qualification rules](REVIEW-RUNBOOK.md#profile-decision) still apply.
 
 ### Adaptive verification
+
+This section covers confidence-based selection. The [batch-size experiment](MINI-LOAD.md#batch-size-speculative-decoding) uses vLLM's scheduler with `enable_adaptive_verification` off.
 
 The one- and two-client runs produced the same counts. To reproduce the table, use the four passing [application archives](scripts/verifier_history.py) and sum `pairs[].counters.pos0` through `pos6` from each job's `result.json` separately for each client count. Divide by the 6,032 measured verification steps per client count. Acceptance is counted before EOS and length trimming.
 

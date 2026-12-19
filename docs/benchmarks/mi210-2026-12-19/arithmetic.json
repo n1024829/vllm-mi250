@@ -1,0 +1,1173 @@
+{
+  "layer_zero": {
+    "code": [
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      }
+    ],
+    "english": [
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 1,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 1.862645149230957e-09,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 0,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 2.3283064365386963e-10,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      }
+    ],
+    "french": [
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 1,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 4.656612873077393e-10,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 0,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 5.820766091346741e-11,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 1,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 1.862645149230957e-09,
+        "rms": 0
+      }
+    ],
+    "json": [
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 1,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 4.656612873077393e-10,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 0,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 1.1641532182693481e-10,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 1,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 1.862645149230957e-09,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 1,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 2.3283064365386963e-10,
+        "rms": 0
+      }
+    ],
+    "maths": [
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": false,
+        "dc": 1,
+        "device_ok": false,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 2.3283064365386963e-10,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      },
+      {
+        "cpu_ok": true,
+        "dc": 0,
+        "device_ok": true,
+        "device_y": 0,
+        "isolated_mem": 0,
+        "max_abs": 0,
+        "rms": 0
+      }
+    ]
+  },
+  "router": {
+    "gains": 0,
+    "ids": 0,
+    "samples": 1048576,
+    "sigmoid": 0
+  },
+  "writer": {
+    "checks": [
+      {
+        "changed": false,
+        "count": 0,
+        "expanded": false,
+        "fp32": false,
+        "label": "eager"
+      },
+      {
+        "changed": false,
+        "count": 0,
+        "expanded": false,
+        "fp32": false,
+        "label": "fused"
+      },
+      {
+        "changed": true,
+        "count": 0,
+        "expanded": false,
+        "fp32": false,
+        "label": "eager"
+      },
+      {
+        "changed": true,
+        "count": 0,
+        "expanded": false,
+        "fp32": false,
+        "label": "fused"
+      },
+      {
+        "changed": false,
+        "count": 0,
+        "expanded": false,
+        "fp32": true,
+        "label": "eager"
+      },
+      {
+        "changed": false,
+        "count": 0,
+        "expanded": false,
+        "fp32": true,
+        "label": "fused"
+      },
+      {
+        "changed": true,
+        "count": 0,
+        "expanded": false,
+        "fp32": true,
+        "label": "eager"
+      },
+      {
+        "changed": true,
+        "count": 0,
+        "expanded": false,
+        "fp32": true,
+        "label": "fused"
+      },
+      {
+        "changed": false,
+        "count": 0,
+        "expanded": true,
+        "fp32": false,
+        "label": "eager"
+      },
+      {
+        "changed": false,
+        "count": 0,
+        "expanded": true,
+        "fp32": false,
+        "label": "fused"
+      },
+      {
+        "changed": true,
+        "count": 0,
+        "expanded": true,
+        "fp32": false,
+        "label": "eager"
+      },
+      {
+        "changed": true,
+        "count": 0,
+        "expanded": true,
+        "fp32": false,
+        "label": "fused"
+      },
+      {
+        "changed": false,
+        "count": 0,
+        "expanded": true,
+        "fp32": true,
+        "label": "eager"
+      },
+      {
+        "changed": false,
+        "count": 0,
+        "expanded": true,
+        "fp32": true,
+        "label": "fused"
+      },
+      {
+        "changed": true,
+        "count": 0,
+        "expanded": true,
+        "fp32": true,
+        "label": "eager"
+      },
+      {
+        "changed": true,
+        "count": 0,
+        "expanded": true,
+        "fp32": true,
+        "label": "fused"
+      }
+    ],
+    "kernels": [
+      {
+        "expanded": false,
+        "fp32": false,
+        "regs": 13,
+        "scratch": 0,
+        "spills": 0
+      },
+      {
+        "expanded": false,
+        "fp32": true,
+        "regs": 13,
+        "scratch": 0,
+        "spills": 0
+      },
+      {
+        "expanded": true,
+        "fp32": false,
+        "regs": 14,
+        "scratch": 0,
+        "spills": 0
+      },
+      {
+        "expanded": true,
+        "fp32": true,
+        "regs": 14,
+        "scratch": 0,
+        "spills": 0
+      }
+    ],
+    "timings": [
+      {
+        "expanded": false,
+        "fp32": false,
+        "rows": 1,
+        "trials_us": [
+          [
+            162.65094757080078,
+            165.08296966552734,
+            166.79079055786133,
+            171.79405212402344,
+            169.3108367919922,
+            167.1933937072754,
+            167.78059005737305,
+            166.95980072021484,
+            165.9501838684082,
+            165.03337860107422,
+            165.9741973876953,
+            166.69099807739258
+          ],
+          [
+            106.4632797241211,
+            105.19607543945312,
+            104.40605163574219,
+            109.40132141113281,
+            105.9048843383789,
+            105.1912784576416,
+            104.50806617736816,
+            107.43928909301758,
+            106.29849433898926,
+            104.09526824951172,
+            104.94808197021484,
+            103.59286308288574
+          ]
+        ]
+      },
+      {
+        "expanded": false,
+        "fp32": true,
+        "rows": 1,
+        "trials_us": [
+          [
+            136.91953659057617,
+            138.16914558410645,
+            139.32435989379883,
+            138.2192325592041,
+            137.31362342834473,
+            138.99954795837402,
+            137.75155067443848,
+            142.14677810668945,
+            138.2635498046875,
+            137.25555419921875,
+            139.27315711975098,
+            138.49876403808594
+          ],
+          [
+            107.22009658813477,
+            103.06646347045898,
+            105.69849014282227,
+            105.44764518737793,
+            104.26203727722168,
+            104.00282859802246,
+            104.34646606445312,
+            103.47765922546387,
+            104.40727233886719,
+            104.85527038574219,
+            104.27927017211914,
+            102.78005599975586
+          ]
+        ]
+      },
+      {
+        "expanded": true,
+        "fp32": false,
+        "rows": 1,
+        "trials_us": [
+          [
+            161.21095657348633,
+            160.42213439941406,
+            161.41414642333984,
+            163.1101417541504,
+            163.98855209350586,
+            159.41412925720215,
+            164.14056777954102,
+            164.02856826782227,
+            161.2893295288086,
+            160.6253433227539,
+            165.52297592163086,
+            166.48618698120117
+          ],
+          [
+            116.31136894226074,
+            116.27297401428223,
+            116.7609691619873,
+            116.75777435302734,
+            117.95138359069824,
+            116.74337387084961,
+            119.36099052429199,
+            117.03137397766113,
+            117.10817337036133,
+            116.01056098937988,
+            117.66657829284668,
+            116.44097328186035
+          ]
+        ]
+      },
+      {
+        "expanded": true,
+        "fp32": true,
+        "rows": 1,
+        "trials_us": [
+          [
+            139.2507553100586,
+            140.8043670654297,
+            140.76116561889648,
+            138.737154006958,
+            139.90676879882812,
+            138.52596282958984,
+            139.33555603027344,
+            142.26518630981445,
+            141.6907787322998,
+            141.50036811828613,
+            139.9083709716797,
+            139.30835723876953
+          ],
+          [
+            119.80899810791016,
+            115.64895629882812,
+            116.24736785888672,
+            115.51615715026855,
+            115.76576232910156,
+            115.42495727539062,
+            115.57536125183105,
+            116.03615760803223,
+            116.42017364501953,
+            116.17217063903809,
+            117.71456718444824,
+            116.35936737060547
+          ]
+        ]
+      },
+      {
+        "expanded": false,
+        "fp32": false,
+        "rows": 8,
+        "trials_us": [
+          [
+            160.84613800048828,
+            161.07013702392578,
+            163.33736419677734,
+            160.64613342285156,
+            161.77095413208008,
+            160.00293731689453,
+            161.78855895996094,
+            160.20132064819336,
+            161.1597442626953,
+            160.02052307128906,
+            160.83654403686523,
+            159.78532791137695
+          ],
+          [
+            104.5352840423584,
+            104.56567764282227,
+            103.39925765991211,
+            103.45686912536621,
+            104.44887161254883,
+            103.53046417236328,
+            103.75125885009766,
+            103.31445693969727,
+            104.51127052307129,
+            103.47286224365234,
+            103.27125549316406,
+            103.30965995788574
+          ]
+        ]
+      },
+      {
+        "expanded": false,
+        "fp32": true,
+        "rows": 8,
+        "trials_us": [
+          [
+            138.39956283569336,
+            136.23473167419434,
+            136.21233940124512,
+            136.94514274597168,
+            137.789945602417,
+            136.64434432983398,
+            138.18514823913574,
+            137.51154899597168,
+            136.58034324645996,
+            135.83633422851562,
+            136.9387435913086,
+            136.05552673339844
+          ],
+          [
+            104.1768741607666,
+            102.88886070251465,
+            103.91766548156738,
+            102.89365768432617,
+            104.82007026672363,
+            103.38006019592285,
+            103.65206718444824,
+            103.02966117858887,
+            105.70808410644531,
+            103.34165573120117,
+            104.09366607666016,
+            103.0168628692627
+          ]
+        ]
+      },
+      {
+        "expanded": true,
+        "fp32": false,
+        "rows": 8,
+        "trials_us": [
+          [
+            161.62054061889648,
+            159.40611839294434,
+            161.09573364257812,
+            161.07973098754883,
+            161.84614181518555,
+            160.4477310180664,
+            160.49894332885742,
+            160.47014236450195,
+            160.74213027954102,
+            160.6765365600586,
+            160.29094696044922,
+            163.0445671081543
+          ],
+          [
+            116.78816795349121,
+            116.42017364501953,
+            117.81698226928711,
+            116.24897003173828,
+            117.69058227539062,
+            115.90657234191895,
+            117.79938697814941,
+            116.66177749633789,
+            117.90338516235352,
+            116.10177040100098,
+            116.73856735229492,
+            116.59618377685547
+          ]
+        ]
+      },
+      {
+        "expanded": true,
+        "fp32": true,
+        "rows": 8,
+        "trials_us": [
+          [
+            137.09874153137207,
+            137.50353813171387,
+            137.66035079956055,
+            136.79473876953125,
+            137.41554260253906,
+            136.8571376800537,
+            137.0875358581543,
+            137.31313705444336,
+            138.4155559539795,
+            137.20274925231934,
+            137.44274139404297,
+            137.77074813842773
+          ],
+          [
+            117.45697975158691,
+            116.53536796569824,
+            118.38817596435547,
+            115.86337089538574,
+            117.15778350830078,
+            116.11616134643555,
+            117.58658409118652,
+            116.14975929260254,
+            116.63778305053711,
+            115.58497428894043,
+            117.35777854919434,
+            116.43775939941406
+          ]
+        ]
+      },
+      {
+        "expanded": false,
+        "fp32": false,
+        "rows": 65,
+        "trials_us": [
+          [
+            159.6285343170166,
+            157.42691040039062,
+            159.14052963256836,
+            157.31170654296875,
+            158.4717082977295,
+            156.63330078125,
+            158.96612167358398,
+            158.28611373901367,
+            158.66372108459473,
+            158.1581211090088,
+            159.87333297729492,
+            157.19171524047852
+          ],
+          [
+            103.03285598754883,
+            102.79126167297363,
+            102.90005683898926,
+            102.55125045776367,
+            102.5992488861084,
+            102.23444938659668,
+            103.23125839233398,
+            102.2376537322998,
+            102.8536605834961,
+            102.76885032653809,
+            102.70646095275879,
+            102.48725891113281
+          ]
+        ]
+      },
+      {
+        "expanded": false,
+        "fp32": true,
+        "rows": 65,
+        "trials_us": [
+          [
+            137.26195335388184,
+            138.52596282958984,
+            137.1979522705078,
+            138.06835174560547,
+            138.02194595336914,
+            138.4171485900879,
+            137.84435272216797,
+            138.43795776367188,
+            137.70673751831055,
+            137.4411392211914,
+            137.9291534423828,
+            138.9163589477539
+          ],
+          [
+            103.34486961364746,
+            102.90164947509766,
+            103.71127128601074,
+            105.25527000427246,
+            102.97045707702637,
+            103.90645980834961,
+            102.99285888671875,
+            104.30967330932617,
+            102.99446105957031,
+            103.21846008300781,
+            103.37045669555664,
+            101.94005012512207
+          ]
+        ]
+      },
+      {
+        "expanded": true,
+        "fp32": false,
+        "rows": 65,
+        "trials_us": [
+          [
+            158.6861228942871,
+            160.66694259643555,
+            158.29571723937988,
+            156.07171058654785,
+            158.90213012695312,
+            159.3021297454834,
+            159.68132972717285,
+            158.8061237335205,
+            158.4093189239502,
+            158.25571060180664,
+            158.67491722106934,
+            157.75811195373535
+          ],
+          [
+            116.02656364440918,
+            115.08735656738281,
+            115.69856643676758,
+            115.15135765075684,
+            115.86176872253418,
+            116.11777305603027,
+            118.5193920135498,
+            114.88574981689453,
+            116.51936531066895,
+            115.23455619812012,
+            115.71135520935059,
+            115.2889633178711
+          ]
+        ]
+      },
+      {
+        "expanded": true,
+        "fp32": true,
+        "rows": 65,
+        "trials_us": [
+          [
+            137.2347354888916,
+            135.8427333831787,
+            136.19474411010742,
+            134.33551788330078,
+            136.93553924560547,
+            134.7067165374756,
+            137.99474716186523,
+            135.71152687072754,
+            136.20912551879883,
+            134.23791885375977,
+            136.77072525024414,
+            135.06672859191895
+          ],
+          [
+            115.77056884765625,
+            115.53695678710938,
+            115.93536376953125,
+            115.40736198425293,
+            115.70176124572754,
+            115.28575897216797,
+            116.37857437133789,
+            114.56254959106445,
+            115.71295738220215,
+            115.75616836547852,
+            117.17058181762695,
+            114.86656188964844
+          ]
+        ]
+      }
+    ]
+  }
+}
