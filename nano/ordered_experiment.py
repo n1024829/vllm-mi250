@@ -1,0 +1,130 @@
+"""Experimental single-token TP1 arithmetic. Only used by standalone studies."""
+from contextlib import ExitStack, contextmanager
+from unittest.mock import patch
+
+import torch
+from torch.nn import functional as F
+
+from cdna2 import mistral5_cpu as cpu
+from cdna2_nano import model
+from cdna2_nano.weights import Bank
+from ordered_fp32 import coefficients, write
+
+
+def _index(t):
+    return t.contiguous().view(torch.int16).int() & 65535
+
+
+def decay_table(a_log, bias, grid):
+    """Evaluate one 24-head row at a time, including the CPU vector tail.
+
+    A contiguous 65536 by 24 array can be flattened into one vectorised
+    operation. Padded output strides keep the original row boundaries.
+    """
+    if a_log.numel() != 24 or bias.numel() != 24 or grid.shape != (65536,):
+        raise ValueError("Expected all BF16 words and 24 decay heads")
+    x = grid[:, None] + bias.float()
+    scratch = x.new_empty((len(grid), 25))[:, :24]
+    torch.ops.aten.softplus.out(x, 1, 20, out=scratch)
+    logs = -a_log.float().exp() * scratch
+    torch.exp(logs, out=scratch)
+    return scratch.contiguous()
+
+
+class Tables:
+    """Uniform functions of BF16 inputs, generated from model weights on the CPU."""
+    def __init__(self, values, *, convolution="native"):
+        if convolution not in ("native", "divide", "cpu_control"):
+            raise ValueError("Unknown convolution arithmetic")
+        self.convolution = convolution
+        self.divide_readout = False
+        device = next(v.device for v in values.values() if isinstance(v, torch.Tensor))
+        grid = torch.arange(65536, dtype=torch.int32, device="cpu").short().view(cpu.BF).float()
+        self.gate = F.silu(grid).to(device)
+        # Beta is evaluated on 24 x 3 logits, with a shorter last SIMD group.
+        beta = grid.new_empty((len(grid), 73))[:, :72]
+        torch.sigmoid(grid[:, None].expand(-1, 72).contiguous(), out=beta)
+        self.beta = beta.contiguous().to(device)
+        self.beta_column = torch.arange(72, device=device)
+        self.decay = {}
+        self.writer = {}
+        self.reader = {}
+        self.head = torch.arange(24, device=device)
+        for k, v in values.items():
+            if k.endswith(".writer.write_logit"):
+                p = k.removesuffix(".writer.write_logit")
+                self.writer[p] = coefficients(v.cpu(), values[p+".writer.discount.retention_logit"].cpu()).to(device)
+            if k.endswith(".read_logit"):
+                self.reader[v.data_ptr()] = v.cpu().float().sigmoid().to(cpu.BF).to(device)
+            if k.endswith("decay.A_log"):
+                p = k.removesuffix("decay.A_log")
+                bias = values[p+"decay.dt_bias"].cpu()
+                self.decay[p] = decay_table(v.cpu(), bias, grid).to(device)
+
+    def read(self, streams, logits, weight, eps):
+        import ordered_device as ordered
+        gain = self.reader[logits.data_ptr()]
+        a, b, c = (streams.float()*gain.float()[:, None]).unbind(-2)
+        return ordered.rms((a+b+c).bfloat16(), weight, eps)
+
+    def write(self, streams, update, bank, key, limit):
+        if limit != .1:
+            raise ValueError("Unexpected retention")
+        return write(streams, update, self.writer[key])
+
+    def window(self, w, a, x, conv, state):
+        import ordered_device as ordered
+        if len(x) != 1 or not x.is_cuda:
+            raise ValueError("Only single-token GDP is supported")
+        raw = torch.cat([w.linear(x, a+"w"+part) for part in "qkv"], -1)
+        history = torch.cat((conv, raw))
+        kernel = torch.cat([w[a+part+"_conv1d.weight"] for part in "qkv"])
+        terms = (history.T.float()*kernel.float()).unbind(-1)
+        z = terms[0]+terms[1]+terms[2]+terms[3]
+        if self.convolution == "divide":
+            # Round exp and the denominator independently before division.
+            denom = 1. + (-z.double()).exp().float()
+            mixed = (z.double()/denom.double()).float().bfloat16()
+        elif self.convolution == "cpu_control":
+            mixed = F.silu(z.cpu()).bfloat16().to(z.device)
+        else:
+            mixed = F.silu(z).bfloat16()
+        q, k, v = mixed.split((3072, 9216, 4608), -1)
+        beta = self.beta[_index(w.linear(x, a+"w_beta")[0]), self.beta_column].view(24, 3)
+        decay = self.decay[a][_index(w.linear(x, a+"w_decay")[0]), self.head]
+        y, memory = ordered.recurrent(state, q.view(24,128), k.view(24,3,128),
+                                      v.view(24,3,64), beta, decay, divide=self.divide_readout)
+        gate = self.gate[_index(w.linear(x, a+"wo_gate"))].view(24,64)
+        z = ordered.rms(y.float()*gate, w[a+"o_norm.weight"].view(24,64))
+        return w.linear(z.view(1,-1), a+"wo"), history[1:], memory[None]
+
+
+@contextmanager
+def experiment(bank, tables, *, ordered_projection=True, ordered_step=True):
+    import ordered_device as ordered
+    from ordered_mv import project
+    if not bank.serial_projections or bank.tp != 1 or bank.draft:
+        raise ValueError("Only serial TP1 target diagnostics are supported")
+    original = Bank.linear
+
+    def linear(self, x, name, activate=False):
+        if len(x)>1:
+            return torch.cat([linear(self,t,name,activate) for t in x.split(1)])
+        weight = self[name+".weight"]
+        if isinstance(weight,torch.Tensor):
+            if activate:
+                x = cpu.activate(x,16.,routed=False)
+            return project(x,weight)
+        return original(self,x,name,activate)
+
+    with ExitStack() as st:
+        st.enter_context(patch.object(cpu, "wide_write", tables.write))
+        st.enter_context(patch.object(cpu, "wide_read", tables.read))
+        st.enter_context(patch.object(cpu, "rms", ordered.rms))
+        if ordered_step:
+            st.enter_context(patch.object(model, "gdp_window", tables.window))
+        if ordered_projection:
+            st.enter_context(patch.object(Bank, "linear", linear))
+        else:
+            st.enter_context(patch.object(bank, "precise_bf16", True))
+        yield
