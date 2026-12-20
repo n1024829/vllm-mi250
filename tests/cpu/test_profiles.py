@@ -12,16 +12,48 @@ from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 def test_profile(monkeypatch, name, warps, projection):
     monkeypatch.setenv("VLLM_CDNA2_PROFILE", name)
     monkeypatch.delenv("VLLM_CDNA2_FUSION", raising=False)
-    runtime.linear_settings.cache_clear()
-    try:
-        tuning = runtime.profile()
-        assert tuning.warps == warps and tuning.projection == projection
-        assert tuning.fusion is None
-        assert runtime.linear_settings().get((0, 8600, 2304)) == (
-            (32, 2, False) if name == "default" else None
-        )
-    finally:
-        runtime.linear_settings.cache_clear()
+    tuning = runtime.profile()
+    assert tuning.warps == warps and tuning.projection == projection
+    assert tuning.fusion is None
+    assert runtime.linear_settings().get((0, 8600, 2304)) == ((32, 2, False) if name == "default" else None)
+
+
+@pytest.mark.parametrize("first,second", [("default", "untuned"), ("untuned", "default")])
+def test_switch_profiles_without_reset(monkeypatch, first, second):
+    monkeypatch.delenv("VLLM_CDNA2_FUSION", raising=False)
+    monkeypatch.setenv("VLLM_CDNA2_PROFILE", first)
+    from vllm_cdna2.kernels.common import attention
+
+    names = (
+        "rel_attention",
+        "rel_decode_attention",
+        "plan_decode_attention",
+        "gated_rel_attention",
+        "gate_sink",
+        "block_decode_attention",
+        "compute_log_scaling_tau",
+    )
+    calls = {name: getattr(attention, name) for name in names}
+    for module, factor in (("parity", 2), ("untuned", 4)):
+        reader = NS(**{name: lambda x, *, y, f=factor, n=name: (n, f * x + y) for name in names})
+        monkeypatch.setattr(attention, module, reader, raising=False)
+
+    for name in (first, second, first):
+        monkeypatch.setenv("VLLM_CDNA2_PROFILE", name)
+        tuned = name == "default"
+        settings = runtime.linear_settings()
+        if tuned:
+            assert settings[0, 8600, 2304] == (32, 2, False)
+        else:
+            assert settings == {}
+        assert attention.attention is (attention.parity if tuned else attention.untuned)
+        for op, call in calls.items():
+            assert call(3, y=1) == (op, 7 if tuned else 13)
+
+    monkeypatch.setenv("VLLM_CDNA2_PROFILE", "invalid")
+    for resolve in (runtime.linear_settings, attention.gate_sink):
+        with pytest.raises(ValueError, match="VLLM_CDNA2_PROFILE"):
+            resolve()
 
 
 @pytest.mark.parametrize("flag", ["A", "B", "activation"])
