@@ -1,6 +1,7 @@
 """Offline gfx90a compilation and CPU execution of the prefill kernels."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -73,25 +74,25 @@ def test_prefill_model_contract(monkeypatch, flag, base, depth, draft, valid):
     assert target.model.ordered.prefill is (flag == "1")
 
 
-@pytest.mark.parametrize("width", [64, 2048])
+@pytest.mark.parametrize("width", [64, 128, 256, 512, 1024, 2048])
 def test_compile_prefill_attention(width):
     from vllm_cdna2.models.mistral5_nano.prefill_attention import _product, _unpack
 
-    compile_kernel(
-        _unpack,
-        dict(
-            KV="*u8",
-            Blocks="*i64",
-            Offsets="*i64",
-            Lengths="*i32",
-            Lut="*fp32",
-            Keys="*fp32",
-            Values="*fp32",
-            stride="i32",
-        ),
-        N=width,
-    )
     for score in (True, False):
+        compile_kernel(
+            _unpack,
+            dict(
+                KV="*u8",
+                Blocks="*i64",
+                Offsets="*i64",
+                Lengths="*i32",
+                Lut="*fp32",
+                Scratch="*fp32",
+                stride="i32",
+            ),
+            N=width,
+            KEY=score,
+        )
         compile_kernel(
             _product,
             dict(
@@ -128,13 +129,23 @@ def compile_kernel(fn, signature, **constants):
 
     from vllm_cdna2.models.mistral5_nano.ordered_device import OPTS
 
-    compiled = triton.compile(
-        ASTSource(fn=fn, signature=signature, constexprs=constants),
-        target=GPUTarget("hip", "gfx90a", 64),
-        options=OPTS,
-    )
-    assert compiled.asm["hsaco"]
-    assert ".amdhsa_private_segment_fixed_size 0" in compiled.asm["amdgcn"]
+    # Include aligned pointers with a 504-token tail as well as T=512
+    # or the packed page stride divisible by 16.
+    pointers = sum(t.startswith("*") for t in signature.values())
+    for count in sorted({0, pointers, len(signature)}):
+        attrs = {(i,): [["tt.divisibility", 16]] for i in range(count)}
+        compiled = triton.compile(
+            ASTSource(fn=fn, signature=signature, constexprs=constants, attrs=attrs),
+            target=GPUTarget("hip", "gfx90a", 64),
+            options=OPTS,
+        )
+        assert compiled.asm["hsaco"]
+        fields = dict(re.findall(r"^\s+(?:-\s+)?\.(\w+):\s+(\d+)$", compiled.asm["amdgcn"], re.MULTILINE))
+        registers = {k: v for k, v in fields.items() if k.endswith("gpr_count")}
+        print(fn.__name__, constants, count, "aligned arguments", registers)
+        assert fields["wavefront_size"] == "64"
+        assert fields["private_segment_fixed_size"] == "0"
+        assert fields["sgpr_spill_count"] == fields["vgpr_spill_count"] == "0"
 
 
 def test_prefill_interpreter():

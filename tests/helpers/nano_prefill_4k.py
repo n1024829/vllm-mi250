@@ -3,7 +3,7 @@
 import torch
 
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
-from vllm_cdna2.models.mistral5_nano.ordered_device import OPTS
+from vllm_cdna2.models.mistral5_nano.ordered_device import OPTS, _step, normalize
 from vllm_cdna2.models.mistral5_nano.prefill import _chunk
 from vllm_cdna2.models.mistral5_nano.prefill_attention import _product, _unpack, attention_chunk
 from vllm_cdna2.models.mistral5_nano.sparse import Batch, Paged, page_bytes
@@ -52,6 +52,38 @@ def check_memory():
         state = final
 
 
+def check_serial_steps():
+    # First eligible prefill length. Use real normalized keys, all 64 value
+    # lanes of one head, a nonzero incoming state and the eager step kernels.
+    n = 17
+    state = torch.randn(1, 64, 128)
+    q = torch.randn(n, 24, 128).bfloat16()
+    k = torch.randn(n, 24, 3, 128).bfloat16()
+    q[5, 0].zero_()
+    k[8, 0, 1].zero_()
+    v = torch.randn(n, 24, 3, 64).bfloat16()
+    beta = torch.rand(n, 24, 3)
+    decay = torch.rand(n, 24)
+    out = torch.empty(n, 24, 64, dtype=torch.bfloat16)
+    final = torch.empty_like(state)
+    # Only head zero runs. Keep the full token strides in the chunk inputs.
+    queries, keys = q.float(), k.float()
+    queries[:, 0] = normalize(q[:, 0])
+    keys[:, 0] = normalize(k[:, 0])
+    _chunk[(1,)](state, queries, keys, v, beta, decay, out, final, n, **OPTS)
+    for t in range(n):
+        state = state * decay[t, 0]
+        key = normalize(k[t, 0])
+        for j in range(3):
+            updated = torch.empty_like(state)
+            _step[(1, 4)](state, key, v[t], beta[t], updated, j, **OPTS)
+            state = updated
+        expected = torch.empty(64, dtype=torch.bfloat16)
+        _step[(1, 4)](state, normalize(q[t, 0]), v[t], beta[t], expected, 3, True, **OPTS)
+        assert torch.equal(expected.view(torch.int16), out[t, 0].view(torch.int16))
+    assert torch.equal(final.view(torch.int32), state.view(torch.int32))
+
+
 def check_unpack():
     # Non-contiguous page stride, poisoned padding page, all four scales.
     pages = Paged(torch.full((5, 16, page_bytes(False)), 255, dtype=torch.uint8)[::2], False)
@@ -62,15 +94,18 @@ def check_unpack():
     blocks[1].zero_()
     lengths = torch.tensor([31, 0], dtype=torch.int32)
     lut = torch.arange(256, dtype=torch.uint8).view(cpu.FP8).float()
-    keys = torch.full((2, 256, 128), torch.nan)
-    values = torch.full((2, 128, 256), torch.nan)
-    _unpack[(2, 8, 16)](
-        pages.kv, blocks, order % 16, lengths, lut, keys, values, pages.kv.stride(0), 128, **OPTS
-    )
-    unpacked = torch.cat((keys.transpose(1, 2), values), 2)
-    assert torch.equal(unpacked[0, :31], cpu.unpack_rows(data[order[0, :31]]))
-    assert not unpacked[0, 31:64].any()
-    assert unpacked[0, 64:].isnan().all() and unpacked[1].isnan().all()
+    scratch = torch.full((2, 128, 256), torch.nan)
+    keys, values = cpu.unpack_rows(data[order[0, :31]]).chunk(2, -1)
+    for key, expected in ((True, keys), (False, values)):
+        _unpack[(2, 8, 16)](
+            pages.kv, blocks, order % 16, lengths, lut, scratch, pages.kv.stride(0), 128, key, **OPTS
+        )
+        unpacked = scratch.view(2, 256, 128).transpose(1, 2) if key else scratch
+        assert torch.equal(unpacked[0, :31], expected)
+        assert not unpacked[0, 31:64].any()
+        assert unpacked[1].isnan().all()
+        if key:
+            assert unpacked[0, 64:].isnan().all()
 
 
 def check_mixed_attention():
@@ -95,6 +130,17 @@ def check_mixed_attention():
     actual = attention_chunk(pages, batch, q, ids, 64, lut)
     expected = torch.stack((data[:64, 256:].mean(0), data[64, 256:], torch.zeros(256)))
     assert torch.equal(actual.float(), expected[:, None, :].expand_as(actual))
+
+    # Uniform weights alone would miss an overwritten key buffer. Compare
+    # nonuniform probabilities and BF16 results with the original ordered path.
+    from vllm_cdna2.models.mistral5_nano.candidate import gather
+    from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
+
+    q.normal_()
+    rows, live = gather(pages, batch, ids, 0, 64)
+    expected = attend_rows(q, rows, live, lut, mode="ordered")
+    actual = attention_chunk(pages, batch, q, ids, 64, lut)
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
 
 
 def check_product(width, length, score):
@@ -137,6 +183,7 @@ def check_product(width, length, score):
 
 
 check_memory()
+check_serial_steps()
 check_unpack()
 check_mixed_attention()
 for width, length in ((64, 25), (128, 7), (512, 256), (512, 257), (2048, 1), (2048, 2048)):

@@ -29,7 +29,31 @@ The CPU interpreter tests use NaNs in skipped tiles and masked values, include l
 - [GDP](../../src/vllm_cdna2/models/mistral5_nano/prefill.py) handles one non-speculative request window of 17–512 rows. Each of 64 lanes owns 128 FP32 words. It applies decay once, performs three successive error updates and divides the readout by rounded √128. Only dot products use explicit FMA. The original convolution, vector SiLU, table lookup including the Linux softplus tail, gate and RMS stay shared. The existing scheduler commits the final memory and last three convolution rows per request.
 - One memory is 0.75 MiB. Twelve state reads/writes per old step amount to about 1,150 GiB, versus 384 MiB for chunk entry and exit, excluding cache copies. Normalized Q and K together cost 24 MiB at 512 rows. The original 16,896-wide convolution processes 2.21 billion values. One full FP64 temporary costs 66 MiB per chunk, 17.68 GB summed across layers and chunks. Avoid replacing this arithmetic before profiling it.
 - [Attention](../../src/vllm_cdna2/models/mistral5_nano/prefill_attention.py) takes batches above 16 rows with padded width ≥64. It uses the same causal locations as decode. Short peers keep chronological keys, pads have a single zero value and paired sums depend on each row's live length. Above 256 live keys the corrected serial convention remains. Each score wave reads adjacent transposed keys instead of a 512-float stride. At full width the score grid grows from 128 waves to 32,768 and the value mix from 128 to 4,096.
-- At 64 × 2,048, K and V total 256 MiB, each score or probability tensor 8 MiB and each full FP64 softmax temporary 16 MiB. Budget 0.6 GiB for this stage including overlapping temporaries, then measure allocated and reserved peaks. A1 reported 54.16 GiB allocated at peak and 4.35 GiB free at the end. The latter does not guarantee peak headroom. Check for allocator growth and fragmentation with both slots active.
+- At 64 × 2,048, score consumes transposed K before the same stream unpacks V into the same 128 MiB buffer. Each score or probability tensor costs 8 MiB and each full FP64 softmax temporary 16 MiB. Release probabilities after mix. This saves one 128 MiB allocation at the cost of a second page address lookup and one extra launch per group (512 extra launches for 4,088 tokens).
+
+## GPU risk review on CPU
+
+The pinned Triton interpreter matched the original ordered kernels bit for bit on a 17-token GDP window with nonzero initial state, normalized inputs and zero-vector cases (all 64 lanes of one head, every BF16 readout and final FP32 memory). Nonuniform attention also matched the original gather and ordered products with 64, one and zero live keys side by side. Poisoned scratch checks cover both layouts. The compiler lowered the readout division to FP32 in both GDP kernels with the same rounded divisor. Keep the explicit ordered FMAs and separate update operations. Interpreter rounding and device instruction behavior still require comparison on hardware.
+
+The [offline compiler test](../../tests/runtime_cpu/test_nano_prefill_4k.py) covers generic and aligned gfx90a specializations across all six attention widths and GDP. All 63 code objects reported wave64, zero private segment bytes and zero scalar and vector register spills. The table shows the aligned pointer cases.
+
+| Kernel | Vector registers | Scalar registers |
+|---|---:|---:|
+| GDP chunk | 270 including 14 accumulator registers | 39 |
+| Key unpack / value unpack, generic stride | 46 / 18 | 28 / 28 |
+| Key unpack / value unpack, stride divisible by 16 | 32 / 20 | 28 / 28 |
+| Score / mix | 23–24 / 16 | 24–26 / 36–40 |
+
+GDP has only 24 waves per launch. The accumulator moves, long dependency chains and limited parallelism can still dominate even with zero reported spills. Trying different cache policies and volatile key reloads did not lower the count. Keep the original recurrence and measure wave utilization and latency before tuning further. With generic stride and aligned pointers, key unpack grew from 37 vector registers for the previous combined unpack to 46. Check both unpack times together and verify the actual runtime specializations.
+
+Estimated peaks count unique live storage in PyTorch meta tensor simulations of the indicated operations. Both include the existing vector exponential and FP64 temporaries. The attention simulation includes two successive full groups, scores, output, page indices and live mask. The convolution simulation starts at the projected rows and includes history, kernel, four terms and SiLU.
+
+| Region | Before | After | What changed |
+|---|---:|---:|---|
+| Attention through softmax | 392.1 MiB | 256.1 MiB | Share KV scratch and release the previous probability tensor |
+| Convolution through SiLU, 512 rows | 734.5 MiB | 586.0 MiB | Release 132 MiB of terms and 16.5 MiB of projected rows after summation |
+
+The summed FP32 activation also releases 33 MiB before recurrence. The regional peaks occur at different times and exclude the rest of the model, caches, allocator overhead and concurrent work. A1 reported 54.16 GiB allocated at peak and 4.35 GiB free at the end. The latter does not guarantee peak headroom. Measure allocated and reserved peaks and check for fragmentation with both slots active.
 
 ## Handoff and verification
 
