@@ -30,4 +30,6 @@ Set VLLM_CDNA2_PROFILE=untuned for grouped control. VLLM_CDNA2_ENABLE=0 skips re
 
 ## Other models
 
+The [Nano 4K qualification guide](../research/2026-12-20-nano-4k.md) describes the experimental TP1 profile, offline checks and the time-limited launcher. It requires separate approval for each hardware run.
+
 Nano is opt-in via VLLM_CDNA2_NANO=1 and still requires independent rollback evidence. Flash, Small and Ergo have no qualified serving command. See the [roadmap](../../ROADMAP.md) before requesting hardware. Use the [Apptainer](../../deploy/apptainer/README.md) or [Charliecloud](../../deploy/charliecloud/README.md) instructions on read-only hosts.

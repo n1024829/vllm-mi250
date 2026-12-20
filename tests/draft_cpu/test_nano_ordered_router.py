@@ -64,6 +64,33 @@ def test_vector_sigmoid_accuracy_and_guards(router):
     torch.testing.assert_close(gains.sum(-1), torch.full((len(logits),), 3.16))
 
 
+def test_vector_convolution_and_masked_attention():
+    from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import vector_silu, vector_softmax
+
+    gen = torch.Generator().manual_seed(310)
+    x = torch.randn((64, 16896), generator=gen) * 3
+    exact = torch.backends.cpu.get_cpu_capability() == "AVX2" and torch.__version__ == "2.13.0+rocm10.1.0"
+    expected = torch.nn.functional.silu(x)
+    if exact:
+        assert torch.equal(vector_silu(x), expected)
+    else:
+        torch.testing.assert_close(vector_silu(x), expected, atol=1e-6, rtol=3e-7)
+    for n in (16, 128, 2048):
+        counts = (1, 3, 7, 8, 9, min(47, n), n - 1, n)
+        score = torch.randn((len(counts), 16, n), generator=gen) * 2
+        live = torch.arange(n)[None, :] < torch.tensor(counts)[:, None]
+        score.masked_fill_(~live[:, None, :], torch.nan)
+        result = vector_softmax(score, live)
+        for i, count in enumerate(counts):
+            ref = score[i, :, :count].contiguous().softmax(-1)
+            actual = result[i, :, :count]
+            if exact:
+                assert torch.equal(actual, ref)
+            else:
+                torch.testing.assert_close(actual, ref, rtol=3e-6, atol=1e-7)
+            assert not result[i, :, count:].any()
+
+
 def test_ordered_target_rejects_unsupported_bank(router):
     from types import SimpleNamespace
 

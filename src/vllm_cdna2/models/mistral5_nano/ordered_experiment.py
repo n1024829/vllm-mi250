@@ -1,4 +1,4 @@
-"""Experimental single-token TP1 arithmetic. Only used by standalone studies."""
+"""Ordered TP1 tables and recurrence shared by studies and the opt-in 4K candidate."""
 
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
@@ -16,7 +16,25 @@ def _index(t):
     return t.contiguous().view(torch.int16).int() & 65535
 
 
-def decay_table(a_log, bias, grid):
+def _reference_softplus_tail(x):
+    """Match the scalar AVX2 tail in the Linux 4K reference at table construction.
+
+    The reference rounds expf before log1p. The older runtime's log1pf
+    differs at some inputs. Evaluate log1p in FP64 before rounding to FP32.
+    Only the distinct arguments in the active FP32 range need scalar expf.
+    """
+    import ctypes
+
+    expf = ctypes.CDLL("libm.so.6").expf
+    expf.argtypes = [ctypes.c_float]
+    expf.restype = ctypes.c_float
+    values, inverse = torch.unique(x.nan_to_num().clamp(-104, 20), return_inverse=True)
+    exponent = torch.tensor([expf(v) for v in values.tolist()], dtype=torch.float32, device="cpu")
+    result = torch.log1p(exponent.double()).float()[inverse]
+    return torch.where((x > 20) | x.isnan(), x, result)
+
+
+def decay_table(a_log, bias, grid, *, reference_tail=False):
     """Evaluate one 24-head row at a time, including the CPU vector tail.
 
     A contiguous 65536 by 24 array can be flattened into one vectorised
@@ -27,6 +45,9 @@ def decay_table(a_log, bias, grid):
     x = grid[:, None] + bias.float()
     scratch = x.new_empty((len(grid), 25))[:, :24]
     torch.ops.aten.softplus.out(x, 1, 20, out=scratch)
+    if reference_tail:
+        # AVX2 processes pairs of eight-wide vectors, then eight scalar heads.
+        scratch[:, 16:] = _reference_softplus_tail(x[:, 16:])
     logs = -a_log.float().exp() * scratch
     torch.exp(logs, out=scratch)
     return scratch.contiguous()
@@ -35,8 +56,8 @@ def decay_table(a_log, bias, grid):
 class Tables:
     """Uniform functions of BF16 inputs, generated from model weights on the CPU."""
 
-    def __init__(self, values, *, convolution="native"):
-        if convolution not in ("native", "divide", "cpu_control"):
+    def __init__(self, values, *, convolution="native", reference_tail=False):
+        if convolution not in ("native", "divide", "cpu_control", "vector"):
             raise ValueError("Unknown convolution arithmetic")
         self.convolution = convolution
         self.divide_readout = False
@@ -63,7 +84,7 @@ class Tables:
             if k.endswith("decay.A_log"):
                 p = k.removesuffix("decay.A_log")
                 bias = values[p + "decay.dt_bias"].cpu()
-                self.decay[p] = decay_table(v.cpu(), bias, grid).to(device)
+                self.decay[p] = decay_table(v.cpu(), bias, grid, reference_tail=reference_tail).to(device)
 
     def read(self, streams, logits, weight, eps):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
@@ -80,36 +101,47 @@ class Tables:
     def window(self, w, a, x, conv, state):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
 
-        if len(x) != 1 or not x.is_cuda:
-            raise ValueError("Only single-token GDP is supported")
+        if not x.is_cuda or (
+            len(x) != 1 and not (getattr(w, "ordered", None) is self and 16 < len(x) <= 512)
+        ):
+            raise ValueError("Expected single-token GDP or ordered prefill")
         raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
         history = torch.cat((conv, raw))
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
-        terms = (history.T.float() * kernel.float()).unbind(-1)
+        terms = (history.unfold(0, 4, 1).float() * kernel.float()).unbind(-1)
         z = terms[0] + terms[1] + terms[2] + terms[3]
         if self.convolution == "divide":
             # Round exp and the denominator independently before division.
             denom = 1.0 + (-z.double()).exp().float()
             mixed = (z.double() / denom.double()).float().bfloat16()
+        elif self.convolution == "vector":
+            from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import vector_silu
+
+            mixed = vector_silu(z).bfloat16()
         elif self.convolution == "cpu_control":
             mixed = F.silu(z.cpu()).bfloat16().to(z.device)
         else:
             mixed = F.silu(z).bfloat16()
         q, k, v = mixed.split((3072, 9216, 4608), -1)
-        beta = self.beta[_index(w.linear(x, a + "w_beta")[0]), self.beta_column].view(24, 3)
-        decay = self.decay[a][_index(w.linear(x, a + "w_decay")[0]), self.head]
-        y, memory = ordered.recurrent(
-            state,
-            q.view(24, 128),
-            k.view(24, 3, 128),
-            v.view(24, 3, 64),
-            beta,
-            decay,
-            divide=self.divide_readout,
-        )
-        gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(24, 64)
-        z = ordered.rms(y.float() * gate, w[a + "o_norm.weight"].view(24, 64))
-        return w.linear(z.view(1, -1), a + "wo"), history[1:], memory[None]
+        beta = self.beta[_index(w.linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
+        decay = self.decay[a][_index(w.linear(x, a + "w_decay")), self.head]
+        # Only independent projections batch. Advance recurrence in order, keeping
+        # just the last state for prefill. Multi-token verification uses window() per row.
+        outputs = []
+        for i in range(len(x)):
+            y, state = ordered.recurrent(
+                state,
+                q[i].view(24, 128),
+                k[i].view(24, 3, 128),
+                v[i].view(24, 3, 64),
+                beta[i],
+                decay[i],
+                divide=self.divide_readout,
+            )
+            outputs.append(y)
+        gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(-1, 24, 64)
+        z = ordered.rms(torch.stack(outputs).float() * gate, w[a + "o_norm.weight"].view(24, 64))
+        return w.linear(z.view(len(x), -1), a + "wo"), history[1:], state[None]
 
 
 @contextmanager

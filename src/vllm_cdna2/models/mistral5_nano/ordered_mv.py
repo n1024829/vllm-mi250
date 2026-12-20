@@ -1,4 +1,4 @@
-"""Single-row unscaled BF16 projections with the CPU reference's 8 FP32 partial sums."""
+"""Unscaled BF16 projections with eight independent FP32 partial sums per row."""
 
 import triton
 import triton.language as tl
@@ -6,12 +6,13 @@ import triton.language as tl
 
 @triton.jit
 def ordered_mv(X, W, Y, M, K: tl.constexpr):
+    token = tl.program_id(1)
     rows = tl.program_id(0) * 8 + tl.arange(0, 8)
     lane = tl.arange(0, 8)
     acc = tl.full((8, 8), 0.0, tl.float32)
     for i in range(K // 8):
         col = i * 8 + lane
-        a = tl.load(X + col)
+        a = tl.load(X + token * K + col)
         w = tl.load(W + rows[:, None] * K + col[None, :], mask=rows[:, None] < M, other=0)
         af = (a.to(tl.uint32) << 16).to(tl.float32, bitcast=True)
         wf = (w.to(tl.uint32) << 16).to(tl.float32, bitcast=True)
@@ -19,7 +20,7 @@ def ordered_mv(X, W, Y, M, K: tl.constexpr):
     lo, hi = tl.split(tl.permute(tl.reshape(acc, (8, 2, 4)), (0, 2, 1)))
     one, two = tl.split(tl.reshape(lo + hi, (8, 2, 2)))
     p, q = tl.split(one + two)
-    tl.store(Y + rows, p + q, mask=rows < M)
+    tl.store(Y + token * M + rows, p + q, mask=rows < M)
 
 
 def project(x, w):
@@ -28,15 +29,17 @@ def project(x, w):
     if not (
         x.is_cuda
         and w.device == x.device
-        and x.shape == (1, w.shape[1])
+        and x.ndim == 2
+        and 0 < len(x) <= 512
+        and x.shape[1] == w.shape[1]
         and w.ndim == 2
         and w.is_contiguous()
         and x.dtype == w.dtype == torch.bfloat16
         and w.shape[1] in (768, 1536, 3072)
     ):
         raise ValueError("Unsupported ordered projection")
-    out = torch.empty((1, len(w)), device=x.device, dtype=torch.float32)
-    ordered_mv[(triton.cdiv(len(w), 8),)](
+    out = torch.empty((len(x), len(w)), device=x.device, dtype=torch.float32)
+    ordered_mv[(triton.cdiv(len(w), 8), len(x))](
         x.contiguous().view(torch.uint16),
         w.view(torch.uint16),
         out,

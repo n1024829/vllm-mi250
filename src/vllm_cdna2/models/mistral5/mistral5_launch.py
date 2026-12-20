@@ -61,7 +61,7 @@ def project(x, w, s, ids, out, mode, *, repeat=1, routing=None):
     ops.prefill[(blocks, grid_n)](x, w, s, slots, owners, end, out, r, **params, **OPTIONS)
 
 
-def linear(x, weight, scales, out, mode, *, scratch=None, activation=None):
+def linear(x, weight, scales, out, mode, *, scratch=None, activation=None, projector=None):
     """Dense projection. For shared W2 pass the table built with routed=False.
 
     Use a validated MXLinear's byte buffers and variant together. BF16
@@ -80,10 +80,10 @@ def linear(x, weight, scales, out, mode, *, scratch=None, activation=None):
             mx=mode != "bf16",
         )
         x = scratch
-    project(x, weight, scales, scales, out, mode)
+    (projector or project)(x, weight, scales, scales, out, mode)
 
 
-def expert_block(x, ids, gains, up, down, table, scratch, out, *, routing=None):
+def expert_block(x, ids, gains, up, down, table, scratch, out, *, routing=None, projector=None):
     """Four reusable BF16 buffers. For padded prefill, initialize y1 to
     zero before first use and set inactive gains to zero on every replay.
     """
@@ -98,9 +98,10 @@ def expert_block(x, ids, gains, up, down, table, scratch, out, *, routing=None):
     ):
         raise ValueError("Incompatible expert bank or route shapes")
     prepare(x, table, a)
-    project(a, *up, ids, y1, "packed", repeat=10, routing=routing)
+    run = projector or project
+    run(a, *up, ids, y1, "packed", repeat=10, routing=routing)
     prepare(y1, table, hidden, activate=True)
-    project(hidden, *down, ids, y2, "packed", routing=routing)
+    run(hidden, *down, ids, y2, "packed", routing=routing)
     ops.combine[(rows, (latent + 255) // 256)](y2, gains, out, H=latent, B=256, **OPTIONS)
 
 

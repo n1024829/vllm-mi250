@@ -71,8 +71,7 @@ def _expert_four(X, W, S, Ids, Y, K: tl.constexpr, N: tl.constexpr, REPEAT: tl.c
     tl.store(Y + token * N + rows, (a0 + a1 + a2 + a3).to(tl.bfloat16))
 
 
-@contextmanager
-def ordered_mx(*, experts=False, panels=False, four=False):
+def projector(*, experts=False, panels=False, four=False, max_rows=1):
     if four and not experts:
         raise ValueError("Four-lane accumulation is specific to the expert bmm")
     base = launch.project
@@ -84,17 +83,19 @@ def ordered_mx(*, experts=False, panels=False, four=False):
         packed = mode == "packed"
         if (
             routing is not None
-            or len(out) != (10 if packed else 1)
+            or not 1 <= len(out) <= max_rows * (10 if packed else 1)
             or k % 32
             or n % 8
             or len(x) * repeat != len(out)
             or mode not in ("trunc_signed", "lookup", "packed")
             or w.shape[-2:] != (n, k // 2 if packed else k)
             or s.shape[-2:] != (n, k // 32)
-            or (packed and (w.shape[0] != 512 or ids.shape != (1, 10)))
+            or (
+                packed and (w.shape[0] != 512 or ids.shape != (len(out) // 10, 10) or ids.numel() != len(out))
+            )
             or not all(v.is_contiguous() and v.is_cuda for v in (x, w, s, ids, out))
         ):
-            raise ValueError("Expected single-token TP1 projection")
+            raise ValueError("Invalid ordered TP1 projection")
         if packed and four:
             if n % 16:
                 raise ValueError("Expected complete expert tiles")
@@ -110,5 +111,10 @@ def ordered_mx(*, experts=False, panels=False, four=False):
             x, w, s, ids, out, k, n, mode, repeat, 8, num_warps=1, num_stages=1, enable_fp_fusion=False
         )
 
-    with patch.object(launch, "project", project):
+    return project
+
+
+@contextmanager
+def ordered_mx(*, experts=False, panels=False, four=False):
+    with patch.object(launch, "project", projector(experts=experts, panels=panels, four=four)):
         yield

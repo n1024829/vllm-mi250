@@ -11,7 +11,7 @@ else
   opts+=(-e "VLLM_CDNA2_ENABLE=${VLLM_CDNA2_ENABLE:-1}")
 fi
 opts+=(-e "VLLM_CDNA2_PROFILE=${VLLM_CDNA2_PROFILE:-default}")
-for key in VLLM_CDNA2_NANO VLLM_CDNA2_FUSION VLLM_CDNA2_DSPARK_FUSION ROCR_VISIBLE_DEVICES; do
+for key in VLLM_CDNA2_NANO VLLM_CDNA2_NANO_4K ATEN_CPU_CAPABILITY VLLM_CDNA2_FUSION VLLM_CDNA2_DSPARK_FUSION ROCR_VISIBLE_DEVICES; do
   if [[ -n ${!key:-} ]]; then opts+=(-e "$key"); fi
 done
 exec docker run "${opts[@]}" "$image" "$@"

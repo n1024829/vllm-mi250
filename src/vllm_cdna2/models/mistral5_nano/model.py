@@ -17,13 +17,25 @@ def route(x, bias):
 
 
 def routed(w, p, shortcut, reduce):
-    if getattr(w, "serial_projections", False) and len(shortcut) > 1:
+    if (
+        getattr(w, "serial_projections", False)
+        and len(shortcut) > 1
+        and not (getattr(w, "ordered", None) and len(shortcut) > 16)
+    ):
         # Route and mix with the same shape as a single decode step. Splitting
         # only W1 leaves both the router and the packed W2 on a different path.
         results = [routed(w, p, row, reduce) for row in shortcut.split(1)]
         return tuple(torch.cat(part) for part in zip(*results))
     audit = getattr(w, "stable_cpu", False)
-    if audit:
+    ordered = getattr(w, "ordered", None)
+    if ordered:
+        from vllm_cdna2.models.mistral5_nano.ordered_panel import router_logits
+        from vllm_cdna2.models.mistral5_nano.ordered_router import ordered_route
+
+        gains, ids = ordered_route(
+            router_logits(shortcut, w[p + "gate.weight"]), w[p + "router_biases"], vector_exp=True
+        )
+    elif audit:
         gains, ids = stable.route(shortcut, w[p + "gate.weight"], w[p + "router_biases"])
     else:
         logits = F.linear(shortcut.float(), w[p + "gate.weight"].float())
@@ -32,7 +44,7 @@ def routed(w, p, shortcut, reduce):
     mixed = reduce(w.partial(latent, ids, gains, p)).to(cpu.BF)
     if w.tp == 2:
         mixed = (mixed.float() * gains[..., None]).sum(1).to(cpu.BF)
-    normed = (stable if audit else cpu).rms(mixed, w[p + "routed_expert_norm.weight"])
+    normed = (ordered or (stable if audit else cpu)).rms(mixed, w[p + "routed_expert_norm.weight"])
     return w.linear(normed, p + "routed_expert_up_proj"), ids
 
 
@@ -75,7 +87,10 @@ def attention(w, p, x, pages, batch):
     else:
         n = len(batch.slots)
         opts = {"stable_cpu": True} if getattr(w, "stable_cpu", False) else {}
-        y, _ = pages.forward(batch, q[:n], kv[:n], iq[:n], key[:n], weights[:n], **opts)
+        if getattr(w, "ordered", None):
+            y = w.ordered.attend(pages, batch, q[:n], kv[:n], iq[:n], key[:n], weights[:n])
+        else:
+            y, _ = pages.forward(batch, q[:n], kv[:n], iq[:n], key[:n], weights[:n], **opts)
         if len(q) > n:
             y = F.pad(y, (0, 0, 0, 0, 0, len(q) - n))
     return w.linear(y.flatten(1), a + "wo")
@@ -97,6 +112,8 @@ def draft_step(w, embeddings, hidden, pages, batch, reduce):
 
 def gdp_window(w, a, x, conv, state):
     """Short windows with ordered convolution and all recurrent snapshots."""
+    if getattr(w, "ordered", None):
+        return w.ordered.window(w, a, x, conv, state)
     if not 1 <= len(x) <= 4:
         raise ValueError("GDP window must contain 1–4 tokens")
     raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
@@ -185,6 +202,8 @@ def gdp(w, p, x, pool, meta):
             past = conv[ids[0], offset : offset + 3]
             state = memory[ids[offset]]
             window = 1 if not speculative and getattr(w, "serial_projections", False) else 4
+            if not speculative and getattr(w, "ordered", None) and width > 16:
+                window = width
             for start in range(lo, hi, window):
                 sl = slice(start, min(start + window, hi))
                 dst = sl if token_idx is None else token_idx[sl].long()
@@ -203,7 +222,7 @@ def gdp(w, p, x, pool, meta):
 
 def block(w, p, kind, moe, streams, cache, meta, reduce):
     routes = None
-    math = stable if getattr(w, "stable_cpu", False) else cpu
+    math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
 
     def read(reader, norm):
         return math.wide_read(streams, w[p + reader + ".read_logit"], w[p + norm + ".weight"], 1.0e-5)
@@ -215,7 +234,12 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
         shortcut = read("shortcut_moe_reader", "shortcut_moe_pre_norm")
     if kind != "-":
         x = read("attention_connection.reader", "attention_norm")
-        update = gdp(w, p, x, cache, meta) if kind == "M" else attention(w, p, x, cache, meta)
+        if kind == "M" and isinstance(meta, torch.Tensor):
+            from vllm_cdna2.models.mistral5_nano.ordered_graph import recurrent_one
+
+            update = recurrent_one(w, p, x, cache, meta)
+        else:
+            update = gdp(w, p, x, cache, meta) if kind == "M" else attention(w, p, x, cache, meta)
         streams = write(update, "attention_connection")
     if moe or kind == "-":
         x = read("ffn_connection.reader", "ffn_norm")
@@ -234,7 +258,7 @@ def target(w, embeddings, lookup, reduce):
     for i, kind, moe in layers():
         cache, meta = lookup(i) if kind != "-" else (None, None)
         streams = block(w, f"layers.{i}.", kind, moe, streams, cache, meta, reduce)
-    math = stable if getattr(w, "stable_cpu", False) else cpu
+    math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
     return math.wide_read(
         streams, w["wide_residual_readout.read_logit"], w["norm.weight"], config()["norm_eps"]
     )
