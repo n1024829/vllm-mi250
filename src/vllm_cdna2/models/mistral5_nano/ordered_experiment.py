@@ -110,6 +110,10 @@ class Tables:
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
         terms = (history.unfold(0, 4, 1).float() * kernel.float()).unbind(-1)
         z = terms[0] + terms[1] + terms[2] + terms[3]
+        if prefill is not None:
+            # The unbound views pin all four FP32 planes through vector SiLU.
+            # History already owns the projected rows needed for the next chunk.
+            del terms, raw
         if self.convolution == "divide":
             # Round exp and the denominator independently before division.
             denom = 1.0 + (-z.double()).exp().float()
@@ -128,6 +132,7 @@ class Tables:
         # Only independent projections batch. Advance recurrence in order, keeping
         # just the last state for prefill. Multi-token verification uses window() per row.
         if prefill is not None:
+            del z
             outputs, state = prefill(state, q, k, v, beta, decay)
         else:
             outputs = []

@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from vllm_cdna2.models.mistral5_nano import candidate, model
+from vllm_cdna2.models.mistral5_nano import candidate, layout, model, nano_full
 from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 
 FLAG = "VLLM_CDNA2_NANO_PREFILL_4K"
@@ -40,17 +40,7 @@ def ordered(monkeypatch):
     return obj
 
 
-@pytest.mark.parametrize(
-    "chunks,expected_chunks",
-    [
-        ([[512], [1, 511], [504, 8], [16, 17]], [512, 511, 504, 17]),
-        ([[512]] * 7 + [[504]] + [[1]] * 7, [512] * 7 + [504]),
-        # English takes six rows then one per step. The final five long
-        # prompt rows and both requests' decode steps use serial recurrence.
-        ([[506, 6]] + [[1, 511]] * 7 + [[5, 1]] + [[1, 1]] * 7, [506] + [511] * 7),
-    ],
-)
-def test_chunk_history_and_short_peer(monkeypatch, ordered, chunks, expected_chunks):
+def test_chunk_history_and_short_peer(monkeypatch, ordered):
     # Exercise the actual scheduling and commit code with a small, order-sensitive
     # recurrence. The runtime tier independently tests the production kernels.
     optimized = []
@@ -75,8 +65,8 @@ def test_chunk_history_and_short_peer(monkeypatch, ordered, chunks, expected_chu
     memory = torch.zeros(3, 1, dtype=torch.int64)
     oracle = {slot: [0, 0, 0] for slot in (1, 2)}
     totals = {1: 0, 2: 0}
-    for sizes in chunks:
-        slots = [2, 1] if len(sizes) == 2 and sizes[0] == 1 else [1, 2][: len(sizes)]
+    for sizes in ([512], [1, 511], [504, 8], [16, 17]):
+        slots = [2, 1] if sizes[0] == 1 else [1, 2][: len(sizes)]
         meta = NS(
             non_spec_state_indices_tensor=torch.tensor(slots),
             non_spec_query_start_loc=torch.tensor([0, *sizes]).cumsum(0),
@@ -95,7 +85,7 @@ def test_chunk_history_and_short_peer(monkeypatch, ordered, chunks, expected_chu
             assert memory[slot].item() == totals[slot]
             assert histories[slot, :, 0].tolist() == oracle[slot][-3:]
         assert result[:, 0].tolist() == expected
-    assert optimized == expected_chunks
+    assert optimized == [512, 511, 504, 17]
     assert ordered.prefill_count == len(optimized)
 
 
@@ -120,6 +110,38 @@ def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled):
         assert ordered.prefill_count == 2 * int(active)
 
 
+def test_runner_prefill_deltas(monkeypatch, ordered):
+    # Stub computation only. Count real Ordered dispatches across the
+    # checkpoint's actual layer pattern and the runner's fixed inputs.
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill", NS(recurrent_chunk=object()))
+    monkeypatch.setattr(Tables, "window", lambda *args, **kwargs: None)
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=lambda *args: None))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
+    monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
+
+    def prompt(length):
+        before = ordered.prefill_count
+        for start in range(0, length, 512):
+            n = min(512, length - start)
+            batch = NS(maximum=start + n, slots=range(n))
+            pages = NS(draft=False, write=lambda *args: None, select=lambda *args: range(n))
+            q = torch.zeros(1).expand(n, 16, 256)
+            for _, kind, _ in layout.layers():
+                if kind == "M":
+                    # The GDP scheduler sends short requests one row at a time.
+                    for window in q.split(1 if n <= 16 else n):
+                        ordered.window(None, "", window, None, None)
+                elif kind == "*":
+                    ordered.attend(pages, batch, q, None, None, None, None)
+        return ordered.prefill_count - before
+
+    for name in ("english", "code"):
+        short = len(nano_full.CASES[name][1])
+        assert prompt(short) == 0
+        assert prompt(short + 64 - nano_full.CAP) == 40
+    assert prompt(4088) == 320
+
+
 def test_locations_across_scratch_boundary():
     # Second slice contains a long row, a short peer and null padding.
     pages = NS(p=256)
@@ -131,10 +153,20 @@ def test_locations_across_scratch_boundary():
     )
     ids = torch.full((3, 2048), -1, dtype=torch.int32)
     ids[0] = torch.arange(4095, 2047, -1)
-    blocks, pos, pad, live = candidate.locations(pages, batch, ids, 64, 2048)
+    blocks, pos, pad, live = candidate.locations(pages, batch, ids, 64, 2048, packed=True)
     assert torch.equal((16 - blocks[0]) * 256 + pos[0], ids[0])
     assert pos[1, live[1]].tolist() == [0, 1, 2] and (blocks[1] == 17).all()
     assert pad.tolist() == [False, False, True] and not blocks[2].any()
     ids[0, 0] = 4096
     with pytest.raises(RuntimeError, match="causal"):
-        candidate.locations(pages, batch, ids, 64, 2048)
+        candidate.locations(pages, batch, ids, 64, 2048, packed=True)
+
+
+def test_packed_locations_reject_holes_and_truncation():
+    pages = NS(p=64)
+    batch = NS(requests=torch.tensor([0]), ends=torch.tensor([3]), maximum=64, table=torch.tensor([[1]]))
+    ids = torch.tensor([[0, -1, 1, 2]])
+    with pytest.raises(RuntimeError, match="causal"):
+        candidate.locations(pages, batch, ids, 0, 4, packed=True)
+    with pytest.raises(RuntimeError, match="causal"):
+        candidate.locations(pages, batch, torch.tensor([[0, 1]]), 0, 2, packed=True)

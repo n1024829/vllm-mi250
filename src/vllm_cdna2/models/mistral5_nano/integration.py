@@ -197,7 +197,8 @@ class Nano(nn.Module):
         self.decode_graph = None
         from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
 
-        if prefill_enabled() and (not self.candidate or cfg.num_speculative_tokens):
+        self.prefill = prefill_enabled()
+        if self.prefill and (not self.candidate or cfg.num_speculative_tokens):
             raise ValueError("Nano prefill requires a 4K target without speculation")
         graph = os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0")
         if graph not in ("0", "1"):
@@ -232,7 +233,7 @@ class Nano(nn.Module):
             if self.candidate:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
-                self.model.ordered = Ordered(self.model)
+                self.model.ordered = Ordered(self.model, prefill=self.prefill)
                 self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()

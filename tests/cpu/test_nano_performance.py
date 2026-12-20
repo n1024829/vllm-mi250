@@ -607,3 +607,29 @@ def test_supervisor_plumbing_and_cleanup(monkeypatch, tmp_path, failure):
     else:
         run_4k.supervise(args)
         assert launched == ["verify", "eager-1", "graph-1", "graph-2", "eager-2"]
+
+
+@pytest.mark.parametrize("mode", ["graph", "prefill"])
+@pytest.mark.parametrize("phase", ["first", "warm"])
+@pytest.mark.parametrize("corrupt", [None, 0, 1])
+def test_isolated_4k_dispatch(tmp_path, mode, phase, corrupt):
+    def launch(name, *args):
+        row = mock_launch(name, *args)
+        if name == mode + "-2" and corrupt is not None:
+            # Reject a missing call or any dispatch through a disabled path.
+            counters = row["boundary_perf"][phase]["dispatch"][1]
+            counters[corrupt] = counters[corrupt] - 1 if counters[corrupt] else 1
+        return row
+
+    plan = "qualify-" + mode
+    if corrupt is None:
+        result = campaign(tmp_path, plan, launch=launch)
+        assert result["status"] == "complete"
+        assert result["orders"] == [["eager-1", mode + "-1"], [mode + "-2", "eager-2"]]
+        assert set(result["boundary_stats"]) == {"eager", mode}
+    else:
+        with pytest.raises(ValueError, match="dispatch"):
+            campaign(tmp_path, plan, launch=launch)
+        state = read(tmp_path / "status.json")
+        assert state["stage"] == mode + "-2" and state["status"] == "stopped"
+        assert "boundary_stats" not in state
