@@ -195,6 +195,10 @@ class Nano(nn.Module):
         ):
             raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
         self.decode_graph = None
+        from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
+
+        if prefill_enabled() and (not self.candidate or cfg.num_speculative_tokens):
+            raise ValueError("Nano prefill requires a 4K target without speculation")
         graph = os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0")
         if graph not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_GRAPH_4K=0 or 1")

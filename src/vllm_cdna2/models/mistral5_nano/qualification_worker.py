@@ -336,7 +336,8 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
         split = len(ref["tokens"]) - nf.CAP
         prompt = CASES[name][1] + ref["tokens"][:split]
         require(split > 0 and len(prompt) > 16, "Extended prefill fixture too short")
-        suffix = nf.generate(engine, prompt, arm + "-prefill-" + name, sampling(nf.CAP))
+        with measure():
+            suffix = nf.generate(engine, prompt, arm + "-prefill-" + name, sampling(nf.CAP))
         save(out / f"prefill-{name}.json", suffix)
         q.check_pair(
             suffix, dict(tokens=ref["tokens"][split:], scores=ref["scores"][split:], finish=ref["finish"])
@@ -360,7 +361,8 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
             if initial:
                 if mode:
                     boundary_before = performance.counters(target)
-                long = nf_generate_boundary(engine, arm)
+                with measure():
+                    long = nf_generate_boundary(engine, arm)
                 if mode:
                     report["dispatch"]["boundary"] = [boundary_before, performance.counters(target)]
                     performance.dispatch(mode, *report["dispatch"]["boundary"])
@@ -376,13 +378,14 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
                 control = read(control_dir / "boundary.json")
                 # Schedule the short prompt first, so the 4088-token prefill shares
                 # the initial chunk and reaches decode while the short request is live.
-                pair = simultaneous(
-                    engine,
-                    {"english": CASES["english"][1], "boundary": q.boundaries()},
-                    {"english": expected["english"], "boundary": control},
-                    arm + "-mixed",
-                    limit_case="boundary",
-                )
+                with measure():
+                    pair = simultaneous(
+                        engine,
+                        {"english": CASES["english"][1], "boundary": q.boundaries()},
+                        {"english": expected["english"], "boundary": control},
+                        arm + "-mixed",
+                        limit_case="boundary",
+                    )
                 long = pair["boundary"]
                 save(out / "mixed.json", pair)
             save(out / "boundary.json", long)
@@ -390,6 +393,14 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
             report["boundary_seconds"] = time.monotonic() - begin
     if mode and performance.MODES[mode][0]:
         require(captures, "Missing graph capture")
+        if not screen:
+            # The 4K boundary can evict the single resident short graph.
+            # Restore it outside the timer and verify the warmup output.
+            stage("rewarm")
+            reset()
+            with measure():
+                warm = nf.generate(engine, CASES["english"][1], arm + "-rewarm", sampling(nf.CAP))
+            q.check_pair(warm, baseline["english"])
     stage("timing")
     if mode:
         before = performance.counters(target)
@@ -399,9 +410,14 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
         for j in range(q.REPEATS):
             reset()
             count = len(captures)
+            if mode:
+                start_counts = performance.counters(target)
             with measure():
                 result = trial(engine, name, f"{arm}-{case}-{j}", expected[name], suffix=case != name)
             require(len(captures) == count, "Graph capture during warm timing")
+            if mode:
+                result["dispatch"] = [start_counts, performance.counters(target)]
+                performance.trial_dispatch(mode, case, result["length"], *result["dispatch"])
             report["trials"][case].append(result)
             save(out / "trials.json", report["trials"])
     if mode:

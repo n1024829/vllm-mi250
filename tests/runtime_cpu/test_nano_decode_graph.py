@@ -7,21 +7,27 @@ import torch
 
 
 @pytest.mark.parametrize(
-    "flag,base,depth,valid",
+    "flag,base,depth,valid,prefill",
     [
-        (None, "1", 0, True),
-        ("0", "0", 0, True),
-        ("1", "1", 0, True),
-        ("1", "0", 0, False),
-        ("1", "1", 1, False),
-        ("true", "1", 0, False),
-        ("", "1", 0, False),
+        (None, "1", 0, True, "0"),
+        ("0", "0", 0, True, "0"),
+        ("1", "1", 0, True, "0"),
+        ("1", "0", 0, False, "0"),
+        ("1", "1", 1, False, "0"),
+        ("true", "1", 0, False, "0"),
+        ("", "1", 0, False, "0"),
+        ("1", "1", 0, True, "1"),
+        ("0", "1", 0, True, "1"),
+        ("0", "0", 0, False, "1"),
+        ("0", "1", 1, False, "1"),
+        ("0", "1", 0, False, "true"),
     ],
 )
-def test_decode_graph_contract(monkeypatch, flag, base, depth, valid):
+def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
     from vllm_cdna2.models.mistral5_nano import integration as api
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", base)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", prefill)
     key = "VLLM_CDNA2_NANO_GRAPH_4K"
     if flag is None:
         monkeypatch.delenv(key, raising=False)
@@ -46,7 +52,7 @@ def test_decode_graph_contract(monkeypatch, flag, base, depth, valid):
         compilation_config=NS(static_forward_context={}),
     )
     if not valid:
-        with pytest.raises(ValueError, match="Nano graph|NANO_GRAPH"):
+        with pytest.raises(ValueError, match="Nano graph|NANO_GRAPH|Nano prefill|NANO_PREFILL"):
             api.CDNA2NanoForCausalLM(vllm_config=cfg)
         return
     target = api.CDNA2NanoForCausalLM(vllm_config=cfg)

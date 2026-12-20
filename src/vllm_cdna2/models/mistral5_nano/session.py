@@ -24,6 +24,9 @@ PATCHABLE = {
     PACKAGE + name + ".py"
     for name in (
         "candidate",
+        "decode_graph",
+        "prefill",
+        "prefill_attention",
         "integration",
         "model",
         "weights",
@@ -249,6 +252,18 @@ def campaign_queue(root, launch, release, left, campaign, fallback):
                 state["retest"] = "no approved fix"
             elif left() >= campaign_minutes(campaign) * MINUTE:
                 last = job("retry", campaign, fixed)
+            elif campaign == "screen-all" and left() >= 48 * MINUTE:
+                # After a late rejection compare just that candidate against
+                # fresh controls. Never promote this to a full matrix result.
+                mode, order = last["stage"].split("-")
+                require(
+                    mode in ("eager", "graph", "prefill", "combined") and order in ("1", "2"),
+                    "Invalid failed screen arm",
+                )
+                # If the control failed, rerun it with the first candidate.
+                plan = "screen-" + ("graph" if mode == "eager" else mode)
+                job("diagnostic", plan, fixed)
+                state["retest"] = plan + " only"
             elif campaign.startswith("qualify-") and left() >= 48 * MINUTE:
                 job("diagnostic", campaign.replace("qualify-", "screen-"), fixed)
                 state["retest"] = "screen only"

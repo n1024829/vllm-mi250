@@ -42,6 +42,7 @@ def mock_launch(name, limit, mode, level):
                 digest=digest(tokens),
                 finish="length",
                 length=len(tokens),
+                dispatch=[[0, 0], [graph * (len(tokens) - 1), prefill * 40 * case.startswith("suffix-")]],
                 elapsed=t,
                 ttft=1,
                 decode_tps=10,
@@ -121,6 +122,8 @@ def test_only_installed_paths(tmp_path, features, modes):
         "missing",
         "parity",
         "dispatch",
+        "partial-replay",
+        "partial-prefill",
         "timing",
         "boundary",
         "manifest",
@@ -146,6 +149,10 @@ def test_fail_closed(tmp_path, failure):
             row["passes"][0]["errors"]["english"] = 0.10001
         if failure == "dispatch":
             row["dispatch"]["timing"][1][0] = 0
+        if failure == "partial-replay":
+            row["trials"]["code"][1]["dispatch"][1][0] -= 1
+        if failure == "partial-prefill":
+            row["trials"]["suffix-code"][2]["dispatch"][1][1] -= 8
         if failure == "timing":
             row["trials"]["code"][1]["digest"] = "wrong"
         if failure == "boundary":
@@ -237,6 +244,41 @@ def test_no_fallback_on_crash(tmp_path):
     assert read(tmp_path / "session.json")["attempted_order"] == ["nano"]
 
 
+@pytest.mark.parametrize("arm", ["graph-1", "prefill-1", "combined-2", "eager-2"])
+@pytest.mark.parametrize("remaining", [47, 48, 97, 98])
+def test_screen_all_repair(tmp_path, arm, remaining):
+    calls = []
+    seconds = [110 * 60]
+
+    def launch(name, budget, *, fixed, plan):
+        calls.append((name, plan))
+        if name == "nano":
+            seconds[0] = remaining * 60
+            return dict(status="rejected", stage=arm)
+        assert fixed == "replacement" and budget <= seconds[0]
+        return dict(status="screened")
+
+    result = session.campaign_queue(
+        tmp_path, launch, lambda: "replacement", lambda: seconds[0], "screen-all", True
+    )
+    if remaining < 48:
+        assert calls == [("nano", "screen-all")]
+    elif remaining < 98:
+        mode = arm.split("-")[0].replace("eager", "graph")
+        assert calls[-1] == ("diagnostic", "screen-" + mode)
+        assert result["diagnostic"]["status"] == "screened"
+    else:
+        assert calls[-1] == ("retry", "screen-all")
+    assert result["status"] == ("screened" if remaining >= 98 else "rejected")
+
+
+def test_repairs_include_kernels_but_exclude_controller_and_oracles():
+    for name in ("decode_graph", "prefill", "prefill_attention"):
+        assert session.PACKAGE + name + ".py" in session.PATCHABLE
+    for name in ("session", "run_4k", "qualification_worker", "performance", "reference_4k", "mini_4k"):
+        assert session.PACKAGE + name + ".py" not in session.PATCHABLE
+
+
 def test_counter_contract_and_capture_isolation():
     target = NS(decode_graph=NS(replay_count=1), model=NS(ordered=NS(prefill_count=2)))
     before = perf.counters(target)
@@ -308,8 +350,8 @@ def test_mini_grid(monkeypatch, tmp_path):
     ]
 
 
-@pytest.mark.parametrize("broken", [False, True])
-def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monkeypatch, broken):
+@pytest.mark.parametrize("broken,full", [(False, False), (True, False), (False, True)])
+def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monkeypatch, broken, full):
     arm = "combined-1"
     (tmp_path / arm).mkdir()
     target = NS(
@@ -346,21 +388,45 @@ def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monke
     def generate(engine, prompt, tag, params, *, cap=8):
         assert params == cap
         advance()
+        if tag.endswith("-rewarm"):
+            assert seen[-1] == "boundary"
+            seen.append("rewarm")
+            with cuda.graph():
+                return worker.prefix(REF["english"])
         name = tag.split("-")[-1]
         seen.append(name)
         return REF[name] if cap == 64 else worker.prefix(REF[name])
 
     def trial(engine, name, tag, ref, *, suffix):
-        assert len(seen) == 12
-        advance()
+        if full:
+            assert seen[-2:] == ["boundary", "rewarm"]
+        else:
+            assert len(seen) == 12
+        target.decode_graph.replay_count += 7 if suffix else 63
+        target.model.ordered.prefill_count += 40 if suffix else 0
         case = ("suffix-" if suffix else "") + name
         return mock_launch(arm, 1, "combined", "screen")["trials"][case][0]
 
     monkeypatch.setattr(worker.nf, "generate", generate)
     monkeypatch.setattr(worker, "trial", trial)
+    if full:
+        boundary = dict(worker.prefix(REF["english"]), ttft=1, elapsed=2, decode_tps=7)
+        (tmp_path / "eager-1").mkdir()
+        session.save(tmp_path / "eager-1" / "boundary.json", boundary)
+
+        def long_request(*args):
+            advance()
+            seen.append("boundary")
+            with cuda.graph():
+                return boundary
+
+        monkeypatch.setattr(worker, "nf_generate_boundary", long_request)
+        monkeypatch.setattr(worker, "concurrent", lambda *a: dict(overlap=True, recovered=True))
+        monkeypatch.setattr(worker, "text_check", lambda *a: "same")
 
     def run():
-        worker.run("mock", None, tmp_path, arm, {}, mode="combined", level="screen", manifest="kit")
+        level = "qualify" if full else "screen"
+        worker.run("mock", None, tmp_path, arm, {}, mode="combined", level=level, manifest="kit")
 
     if broken:
         with pytest.raises(ValueError, match="dispatch"):
@@ -369,8 +435,9 @@ def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monke
     else:
         run()
         result = read(tmp_path / arm / "result.json")
-        assert perf.summary(result, "combined", False, REF, result)["capture_seconds"]
-        assert len(result["passes"]) == 1
+        summary = perf.summary(result, "combined", full, REF, result)
+        assert len(summary["capture_seconds"]) == (3 if full else 1)
+        assert len(result["passes"]) == (2 if full else 1)
 
 
 @pytest.mark.parametrize("failure", [None, "changed", "timeout", "missing"])

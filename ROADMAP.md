@@ -10,7 +10,7 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 
 ## M2 · Mistral 5 Nano
 
-- [ ] M2.7 Integrate and rehearse the 120-minute Nano optimisation screen (claimed on feat/m2.7-nano-screen-integration).
+- [ ] M2.7 [Integrate and rehearse the 120-minute Nano optimisation screen](docs/research/2026-12-20-nano-screen-integration.md) (claimed on feat/m2.7-nano-screen-integration).
 - [ ] M2.4 Qualify opt-in ordered 4K target decode graph replay (claimed on perf/m2.4-nano-decode-graphs).
 - [ ] M2.5 Accelerate ordered TP1 4K prefill behind an opt-in flag (claimed on perf/m2.5-nano-prefill).
 - [ ] M2.6 Rehearse bounded Nano target comparisons and qualification (claimed on feat/m2.6-nano-performance-runner).

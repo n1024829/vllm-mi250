@@ -1,5 +1,6 @@
 """Exercise the 4K controller with CPU caches and a frozen capture closure."""
 
+import sys
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -7,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from vllm_cdna2.models.mistral5_nano import candidate, model, ordered_graph, sparse
+from vllm_cdna2.models.mistral5_nano import candidate, model, ordered_graph, performance, sparse
 from vllm_cdna2.models.mistral5_nano import decode_graph as dg
 from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import vector_softmax
 
@@ -129,6 +130,54 @@ def test_boundaries_cancellation_and_slot_reuse(engine):
         assert g.replay_count == i + 1 - sum(end >= v for v in (126, 129, 2049))
     assert t.stream.syncs == 2 and g.head.calls == 9
     assert dg.DecodeGraph().replay_count == 0
+
+
+@pytest.mark.parametrize("mode", performance.MODES)
+def test_warm_screen_dispatch(engine, monkeypatch, mode):
+    """Use real routing and counters with CPU caches and stand-in device kernels."""
+    from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
+
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
+    for key, value in performance.flags(mode).items():
+        monkeypatch.setenv(key, value)
+    ordered = object.__new__(candidate.Ordered)
+    ordered.prefill = candidate.prefill_enabled()
+    ordered.prefill_count = 0
+    ordered.lut = None
+    engine.model.ordered = ordered
+    graph, prefill = performance.MODES[mode]
+    if not graph:
+        engine.decode_graph = None
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(Tables, "window", lambda *args, **kw: None)
+    package = candidate.__package__ + "."
+    monkeypatch.setitem(sys.modules, package + "prefill", NS(recurrent_chunk=object()))
+    monkeypatch.setitem(sys.modules, package + "prefill_attention", NS(attention_chunk=lambda *args: None))
+    monkeypatch.setitem(sys.modules, package + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
+    monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
+    pages = NS(draft=False, write=lambda *args: None, select=lambda m, *args: m.slots)
+    x = torch.ones(1, 1)
+    if graph:
+        engine.decode_graph(engine, x)
+        engine.decode_graph(engine, x)
+    for case in performance.CASES:
+        name = case.removeprefix("suffix-")
+        rows = len(performance.q.CASES[name][1]) + (56 if name != case else 0)
+        length = 8 if name != case else 64
+        before = performance.counters(engine)
+        meta = NS(maximum=rows, slots=range(rows))
+        q = torch.zeros(rows, 16, 256)
+        for _, kind, _ in dg.layers():
+            if kind == "M" and rows > 16:
+                ordered.window(None, "", q, None, None)
+            if kind == "*":
+                ordered.attend(pages, meta, q, None, None, None, None)
+        if graph:
+            for end in range(rows + 1, rows + length):
+                engine.s = batch(end)
+                engine.decode_graph(engine, x)
+        delta = performance.trial_dispatch(mode, case, length, before, performance.counters(engine))
+        assert delta == [graph * (length - 1), 40 * prefill * (rows > 16)]
 
 
 def test_prefill_mixed_two_slots_observer_and_invalidation(engine):
