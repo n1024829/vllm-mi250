@@ -1,7 +1,0 @@
-#!/bin/bash
-set -eu
-if [[ $1 == image && $2 == inspect ]]; then exec /usr/bin/docker "$@"; fi
-[[ $1 == run && $MI_TAG =~ ^mini-[a-f0-9]{16}$ && $MI_JOB =~ ^[a-zA-Z0-9_-]+$ ]] || exit 80
-shift
-[[ " $* " == *" --pull never "* && " $* " == *" --network none "* && " $* " != *"dst=/draft"* && " $* " != *"dst=/small"* ]] || exit 81
-exec /usr/bin/docker run --label "cdna2.parity=$MI_TAG" --label "cdna2.job=$MI_JOB" --name "$MI_TAG-$MI_JOB-$$" "$@"
