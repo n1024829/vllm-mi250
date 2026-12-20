@@ -2,11 +2,11 @@
 
 > Historical study. Commands and paths refer to the frozen pre-migration-2026-12-19 checkout.
 
-15 December 2026 · [Initial review](SMALL-ERGO-REVIEW.md) · [API](cdna2/packed.py) · [Triton kernel](cdna2/packed_ops.py) · [CPU reference](cdna2/packed_cpu.py)
+15 December 2026 · [Initial review](2026-12-16-small-ergo-review.md) · [API](../../src/vllm_cdna2/kernels/common/nvfp4/packed.py) · [Triton kernel](../../src/vllm_cdna2/kernels/common/nvfp4/packed_ops.py) · [CPU reference](../../src/vllm_cdna2/kernels/common/reference/packed_cpu.py)
 
 **Ready for a single-device correctness check.** The new backend is opt-in. The installed vLLM profiles, checkpoint locks and serving defaults are unchanged. All results here came from the desktop CPU. There are no device timings for this kernel yet.
 
-The [16 December follow-up](EXPERT-FEEDBACK.md) checks the Mini scale range, signed zeros, column order, larger prefill tiles and the cost of changing Ergo activation precision.
+The [16 December follow-up](2026-12-17-expert-feedback.md) checks the Mini scale range, signed zeros, column order, larger prefill tiles and the cost of changing Ergo activation precision.
 
 ## What can be reused
 
@@ -19,7 +19,7 @@ The grouped multiply reads a contiguous local expert bank, decodes only the curr
 | Native Ergo MXFP4 | E2M1, low nibble first | E8M0 per 32 | Use BF16 inputs directly. Squared ReLU and the separate RMS merges stay with Ergo. |
 | Mistral 5 Nano and Flash | E2M1, low nibble first | E8M0 per 32 | Use MXFP8 activations, clamped squared ReLU and top-ten sigmoid routing over a compressed latent representation. |
 
-Use `Projection(fmt, experts, n, k, repeat)` and `project` for already prepared Inkling or Ergo activations. Pass `inkling_project` the same arguments as the stock projection, optionally supplying `prepared` row maxima for pre-quantised W2. The GPU adapter imports the installed Inkling quantiser. `ergo_project` handles only the routed up or down projection. [Mistral 5 checks](MISTRAL-5.md) use the MXFP4 projection with separately prepared MXFP8 inputs. The results below cover Inkling and Ergo.
+Use `Projection(fmt, experts, n, k, repeat)` and `project` for already prepared Inkling or Ergo activations. Pass `inkling_project` the same arguments as the stock projection, optionally supplying `prepared` row maxima for pre-quantised W2. The GPU adapter imports the installed Inkling quantiser. `ergo_project` handles only the routed up or down projection. [Mistral 5 checks](2026-12-19-mistral-5.md) use the MXFP4 projection with separately prepared MXFP8 inputs. The results below cover Inkling and Ergo.
 
 - Weights have shape `[E, N, K / pack]`. Scales have shape `[E, N, K / group]`. Require complete groups and contiguous buffers. Both raw bytes and native E4M3FN views are accepted where appropriate.
 - The routing tuple holds int32 sorted slots, one local expert ID per 16 slots, and the padded length. The source row is `slot // repeat`. Use repeat ten for Mistral 5 up projections, eight for Inkling and Ergo up projections, and one for down. Remote slots stay zero. The CPU reference checks duplicate writes. Device dispatch trusts the aligner to produce unique live slots and never reads routing values back to the host.
@@ -74,7 +74,7 @@ The local reports under `runs/packed-1215/` are `cpu2.log`, `draft-final.log`, `
 
 ## First MI210 check
 
-Use a checkout containing these files, the verified stock plugin site and the existing pinned ROCm image. The [probe](cdna2/packed_probe.py) needs no full model weights. On gfx90a it adds the existing Inkling and Ergo control kernels and exercises the actual shared variants. It records the first differing slot and column if a numerical check fails.
+Use a checkout containing these files, the verified stock plugin site and the existing pinned ROCm image. The [probe](../../src/vllm_cdna2/models/inkling2_mini/packed_probe.py) needs no full model weights. On gfx90a it adds the existing Inkling and Ergo control kernels and exercises the actual shared variants. It records the first differing slot and column if a numerical check fails.
 
 ```bash
 CDNA2_RESULTS=runs/packed-mi210 bash scripts/rocm-python.sh \

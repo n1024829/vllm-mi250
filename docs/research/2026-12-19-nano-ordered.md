@@ -2,13 +2,13 @@
 
 > Historical study. Commands and paths refer to the frozen pre-migration-2026-12-19 checkout.
 
-**The ordered FP32 replay passed all 40 frozen decisions on CPU.** The subsequent [MI210 target experiment](ORDERED-MI210.md) passed the short autoregressive test twice. The CPU study below used local CPU, archived MI210 traces and an offline gfx90a compiler. No serving or release code uses these experiments.
+**The ordered FP32 replay passed all 40 frozen decisions on CPU.** The subsequent [MI210 target experiment](2026-12-19-nano-ordered-mi210.md) passed the short autoregressive test twice. The CPU study below used local CPU, archived MI210 traces and an offline gfx90a compiler. No serving or release code uses these experiments.
 
 ## Reproducing the pinned CPU
 
-[Ordered arithmetic](ordered_fp32.py) specifies the reduction order observed with the pinned AVX2 PyTorch 2.13.0 ROCm OpenBLAS runtime. It groups RMS sums in eight lanes, rounds the square root before the reciprocal and computes each recurrent dot with successive FP32 multiply-adds. The three memory updates remain ordered. The writer uses precomputed CPU sigmoid and retention coefficients. Its two FP32 products must round separately before addition and the final BF16 cast. The implementation is a CPU specification for these shapes. Other CPU builds can differ, especially in multiply-add contraction.
+[Ordered arithmetic](../../src/vllm_cdna2/models/mistral5_nano/ordered_fp32.py) specifies the reduction order observed with the pinned AVX2 PyTorch 2.13.0 ROCm OpenBLAS runtime. It groups RMS sums in eight lanes, rounds the square root before the reciprocal and computes each recurrent dot with successive FP32 multiply-adds. The three memory updates remain ordered. The writer uses precomputed CPU sigmoid and retention coefficients. Its two FP32 products must round separately before addition and the final BF16 cast. The implementation is a CPU specification for these shapes. Other CPU builds can differ, especially in multiply-add contraction.
 
-The [replay](ordered_replay.py) substituted those operations throughout the serial adapter. The existing projections, nonlinearities, router and experts stayed in place. There is no fitted coefficient or FP64 reduction in these substitutions. The pinned CPU trace is a stricter intermediate target than the final score tolerance.
+The [replay](../../src/vllm_cdna2/models/mistral5_nano/ordered_replay.py) substituted those operations throughout the serial adapter. The existing projections, nonlinearities, router and experts stayed in place. There is no fitted coefficient or FP64 reduction in these substitutions. The pinned CPU trace is a stricter intermediate target than the final score tolerance.
 
 | Check | Observed |
 |---|---|
@@ -18,11 +18,11 @@ The [replay](ordered_replay.py) substituted those operations throughout the seri
 | Vocabulary inputs | All five final tensors matched byte for byte |
 | Original reference | 40/40 greedy IDs and scores, matching stops, maximum gap 0.05748 nats |
 
-For the separate vocabulary check we re-scored the byte-identical saved hidden rows with the full 262,144-entry head. The two highest IDs and scores matched the earlier CPU replay exactly. JSON decision 8 again selected 1338 over 1291. This is a frozen-history CPU check. The [subsequent autoregressive check](ORDERED-MI210.md) passed on MI210. Rollback validation remains open.
+For the separate vocabulary check we re-scored the byte-identical saved hidden rows with the full 262,144-entry head. The two highest IDs and scores matched the earlier CPU replay exactly. JSON decision 8 again selected 1338 over 1291. This is a frozen-history CPU check. The [subsequent autoregressive check](2026-12-19-nano-ordered-mi210.md) passed on MI210. Rollback validation remains open.
 
 ## Explaining the archived device differences
 
-The [earlier CPU study](LAYER0.md) identified token 2061. The 11-row follow-up identified a possible one-FP32-step difference in the first residual write gain. The [diagnostic](rounding_followup.py) keeps that perturbation uniform across all prompts. It changes the CPU writer gain only to study sensitivity. Do not install the offset, use it for scoring or assume it was measured on the GPU.
+The [earlier CPU study](2026-12-19-nano-layer0.md) identified token 2061. The 11-row follow-up identified a possible one-FP32-step difference in the first residual write gain. The [diagnostic](../../src/vllm_cdna2/models/mistral5_nano/rounding_followup.py) keeps that perturbation uniform across all prompts. It changes the CPU writer gain only to study sensitivity. Do not install the offset, use it for scoring or assume it was measured on the GPU.
 
 Starting from the widened recurrence with 61/65 layer-zero residual matches, the following changes reproduced the four outstanding rows under both archived projection methods. Positions include BOS and start at one. Channels start at zero.
 
@@ -47,9 +47,9 @@ An FP32 Newton correction with a compensated product reproduced the directly rou
 
 ## What can be fused now
 
-[The isolated writer](ordered_writer.py) computes all three residual streams in one launch. It accepts dense or shared embedding rows and BF16 or FP32 updates. The six coefficients per writer come from the CPU weights. Prepare them once and copy them alongside the model, without changing the stored checkpoint. There are 72 writer sites. Disable product contraction for this kernel, including near cancellation.
+[The isolated writer](../../src/vllm_cdna2/models/mistral5_nano/ordered_writer.py) computes all three residual streams in one launch. It accepts dense or shared embedding rows and BF16 or FP32 updates. The six coefficients per writer come from the CPU weights. Prepare them once and copy them alongside the model, without changing the stored checkpoint. There are 72 writer sites. Disable product contraction for this kernel, including near cancellation.
 
-All four gfx90a variants compiled offline with Triton 3.9. Each used 17 VGPRs with zero reported spills or scratch. The [interpreter check](check_writer.py) matched all 599,040 frozen BF16 values for each layout and 110,592 synthetic values across four layout and update combinations. It uses the project's BF16 interpreter rounding shim. The [later ROCm Triton 3.8 test](../docs/benchmarks/mi210-2026-12-19/README.md) matched all 16 device comparisons. Dense BF16 single-row median time fell from 166.74 to 105.19 µs.
+All four gfx90a variants compiled offline with Triton 3.9. Each used 17 VGPRs with zero reported spills or scratch. The interpreter check matched all 599,040 frozen BF16 values for each layout and 110,592 synthetic values across four layout and update combinations. It uses the project's BF16 interpreter rounding shim. The [later ROCm Triton 3.8 test](2026-12-19-mi210-records/README.md) matched all 16 device comparisons. Dense BF16 single-row median time fell from 166.74 to 105.19 µs.
 
 Keep FP64 matrix operations available. In a separate gfx90a compile probe, a 16×128 by 128×16 FP64 product emitted `v_mfma_f64_16x16x4f64`. The four-column version emitted `v_fmac_f64_e32` vector operations. Both used one wave and neither spilled. This is a compiler observation for these shapes on the MI210/MI250 target. Evaluate FP64 matrix tiles for sufficiently wide independent work. Measure narrow decode separately. Scalar reciprocal square roots and a sequence of dependent updates cannot be assumed to receive the same matrix throughput.
 
@@ -57,7 +57,7 @@ Keep FP64 matrix operations available. In a separate gfx90a compile probe, a 16�
 
 ## Reproduce
 
-Use the [matched CPU runtime](README.md#replaying-the-original-cpu-arithmetic) and the private inputs. Choose new output paths. On a different mount omit `--ntfs` to rehash the checkpoint. The replay stops at the first failing block and requires a complete match through the hidden inputs. The follow-up reads only the layer-zero weights and selected embeddings after verification.
+Use the [matched CPU runtime](2026-12-19-nano-implementation.md#replaying-the-original-cpu-arithmetic) and the private inputs. Choose new output paths. On a different mount omit `--ntfs` to rehash the checkpoint. The replay stops at the first failing block and requires a complete match through the hidden inputs. The follow-up reads only the layer-zero weights and selected embeddings after verification.
 
 ~~~bash
 set -euo pipefail

@@ -4,28 +4,28 @@
 
 **16 December 2026, desktop CPU.** The full NumPy model of the desktop's accumulation order matched eager Transformers on **14,745,600 BF16 words** after routing. The Triton interpreter matched all **491,520** final words with the branch inputs fixed, plus every sampled projection and activation in the desktop-order check. The complete weight bank ran through the CPU models. The interpreter exercised selected full-length dots and complete merges. No device execution or timing took place.
 
-**Keep two comparisons for a future hardware run.** Use the [desktop-order kernels](cdna2/ergo_order_ops.py) to diagnose numerical drift. Test the [shorter decoders](cdna2/ergo_kernel_ops.py) against their original reduction order. The integer version avoids the FP16 subnormal dependency. The folded version has the smallest instruction count among the eight-row matvec candidates. Neither result establishes throughput or GPU parity. These experiments have no serving registration and leave the Mini GPU campaign unchanged.
+**Keep two comparisons for a future hardware run.** Use the [desktop-order kernels](../../src/vllm_cdna2/models/ergo/ergo_order_ops.py) to diagnose numerical drift. Test the [shorter decoders](../../src/vllm_cdna2/models/ergo/ergo_kernel_ops.py) against their original reduction order. The integer version avoids the FP16 subnormal dependency. The folded version has the smallest instruction count among the eight-row matvec candidates. Neither result establishes throughput or GPU parity. These experiments have no serving registration and leave the Mini GPU campaign unchanged.
 
 ## What ran
 
-The [full-layer run](ERGO-FULL.md) supplies six synthetic hidden-state cases and a verified eager trace. Each new replay checked the pinned shard SHA-256, the saved cases and the top-eight sets using FP64 router products. It reused the original slot order and BF16-rounded gains. This is a test of the feed-forward block after routing. It does not measure prompt quality or address the earlier [Tiny Ergo hardware result](TINY-ERGO.md#mi210-replay-on-13-december-2026).
+The [full-layer run](2026-12-17-ergo-full.md) supplies six synthetic hidden-state cases and a verified eager trace. Each new replay checked the pinned shard SHA-256, the saved cases and the top-eight sets using FP64 router products. It reused the original slot order and BF16-rounded gains. This is a test of the feed-forward block after routing. It does not measure prompt quality or address the earlier [Tiny Ergo hardware result](2026-12-13-tiny-ergo.md#mi210-replay-on-13-december-2026).
 
 * The trained 8.76 GiB block contains both 4 GiB routed projections, 536,870,912 scale bytes, the shared matrices, normalisation weights, gate and bias. The CPU models consumed all weights in both projection banks. The 32-row coverage case selects every expert once.
 * The cases have 60 input rows and 480 routes. The two NumPy models independently computed 352 routes each. For the repeated case each computed one row after checking all 17 copies for identical inputs and non-router arrays. The interpreter exercised all 17 rows including the second group of each expert.
-* The [wave model](scripts/ergo_kernel_model.py) uses a scalar-derived E2M1 table, 128 interleaved FP32 sums and the existing wave reduction. The shared branch adds groups of four. Each down projection consumes that model's own BF16 squared ReLU outputs.
-* The [desktop model](scripts/ergo_cpu_order.py) uses four interleaved FP32 sums for each routed dot and adds them in order. Shared dots accumulate 64 lanes, combine halves at distances 32, 16 and 8, then add the eight results serially. RMS sums use a 16 × 16 × 4 × 8 layout with the second axis reduced first. This describes the recorded AVX2 host and CPU dispatch. Recheck it when the library or hardware changes.
+* The [wave model](../../tests/helpers/ergo_kernel_model.py) uses a scalar-derived E2M1 table, 128 interleaved FP32 sums and the existing wave reduction. The shared branch adds groups of four. Each down projection consumes that model's own BF16 squared ReLU outputs.
+* The [desktop model](../../tests/helpers/ergo_cpu_order.py) uses four interleaved FP32 sums for each routed dot and adds them in order. Shared dots accumulate 64 lanes, combine halves at distances 32, 16 and 8, then add the eight results serially. RMS sums use a 16 × 16 × 4 × 8 layout with the second axis reduced first. This describes the recorded AVX2 host and CPU dispatch. Recheck it when the library or hardware changes.
 
 ## Numerical checks
 
 The wave model differed from eager at 39 routed up, 27 activation, 167 routed down, 171 shared up, 76 shared activation and 2,047 shared down values. These counts include the repeated rows and propagation through each branch. The desktop model was bit-exact across those six stages, both normalisations, the weighted sum and the final output.
 
-The [desktop-order interpreter](scripts/ergo_order_check.py) reproduced all 2,527 previously different coordinates. Its 5,767 selected values also included the first and last column of every row, using the original expert IDs and strides. It checked the same 1,728 additional dense-tile outputs at each of 16, 32 and 64 rows per tile on the decode case. These are fixed-input checks. Down uses eager activations. A separate pass checked all 540 FP32 inverse RMS factors and all 491,520 merged BF16 words with eager down inputs.
+The desktop-order interpreter reproduced all 2,527 previously different coordinates. Its 5,767 selected values also included the first and last column of every row, using the original expert IDs and strides. It checked the same 1,728 additional dense-tile outputs at each of 16, 32 and 64 rows per tile on the decode case. These are fixed-input checks. Down uses eager activations. A separate pass checked all 540 FP32 inverse RMS factors and all 491,520 merged BF16 words with eager down inputs.
 
-An [independent holdout](scripts/ergo_kernel_holdout.py) generated seven new BF16 rows with seed 88173, including zero, opposite signs, different magnitudes and sparse channels. The real gate selected 44 experts. The desktop model matched all **1,720,320** post-routing values including 57,344 final words. Using the wave projections with the same desktop normalisation and merge changed 59 final words, with a maximum absolute difference of 0.03125. This holdout used the NumPy reductions and a new eager forward.
+An independent holdout generated seven new BF16 rows with seed 88173, including zero, opposite signs, different magnitudes and sparse channels. The real gate selected 44 experts. The desktop model matched all **1,720,320** post-routing values including 57,344 final words. Using the wave projections with the same desktop normalisation and merge changed 59 final words, with a maximum absolute difference of 0.03125. This holdout used the NumPy reductions and a new eager forward.
 
 ### Where the earlier differences enter
 
-The [Triton replay](scripts/ergo_kernel_check.py) ran the existing rolled merge with four combinations of full-width branch inputs. Each row below compares 491,520 BF16 outputs with eager. In the two cases where both branches come from the same source, the two-kernel split with ordinary RMS matched the rolled merge bit for bit.
+The Triton replay ran the existing rolled merge with four combinations of full-width branch inputs. Each row below compares 491,520 BF16 outputs with eager. In the two cases where both branches come from the same source, the two-kernel split with ordinary RMS matched the rolled merge bit for bit.
 
 | Routed down | Shared down | Different final values | Maximum absolute error | Relative L2 error |
 |---|---|---:|---:|---:|
@@ -42,7 +42,7 @@ For each decoder the interpreter checked 11,520 direct matvec words against the 
 
 Each specialised weight decoder requires a bank check before use. The trained up scales span 99–123 and down scales span 113–125. The integer path constructs signed FP32 bits including negative zero for scale codes 2–252. The folded path rebiases E2M1 by adding 14 to the scale exponent for codes 2–240. It needs FP16 subnormal preservation when decoding ±0.5. The interpreter exhaustively matched the scalar decoder at 128,512 integer and 122,368 folded outputs, including sign bits. Use the existing general decoder for unsupported finite banks and reject reserved code 255.
 
-The [offline compiler](scripts/ergo_kernel_build.py) targets gfx90a wave64 with FP contraction disabled. The checkpoint offsets are 8 modulo 16. The tables use an eight-byte guarantee on all pointer arguments. Separate builds cover no alignment guarantee and 16-byte alignment. The latter requires suitably aligned storage.
+The offline compiler targets gfx90a wave64 with FP contraction disabled. The checkpoint offsets are 8 modulo 16. The tables use an eight-byte guarantee on all pointer arguments. Separate builds cover no alignment guarantee and 16-byte alignment. The latter requires suitably aligned storage.
 
 ### Direct routed matvec
 
@@ -74,13 +74,13 @@ Start with K = 64 for the lower register and LDS cost. At 16-byte alignment the 
 
 ### Desktop order and merge
 
-The [second compiler sweep](scripts/ergo_order_check.py) tested dense tiles of 16, 32 and 64 output rows with one, two and four waves. For a 32-row routed tile, one wave removes both loop barriers and uses 1 KiB of LDS versus 4 KiB at four waves. VGPR use increases from 42 to 60. The one-wave version still accesses LDS and carries a serial dependency through K. Start with that shape for checking desktop agreement. The shared 64-row, four-wave kernel uses 66 VGPRs and has no barriers in its 128-iteration loop.
+The second compiler sweep tested dense tiles of 16, 32 and 64 output rows with one, two and four waves. For a 32-row routed tile, one wave removes both loop barriers and uses 1 KiB of LDS versus 4 KiB at four waves. VGPR use increases from 42 to 60. The one-wave version still accesses LDS and carries a serial dependency through K. Start with that shape for checking desktop agreement. The shared 64-row, four-wave kernel uses 66 VGPRs and has no barriers in its 128-iteration loop.
 
 Splitting inverse RMS calculation from the ordered gain sum lets multiple workgroups process each token. At a 1,024-column tile the apply kernel uses 32 VGPRs. The ordinary inverse uses 37 and the desktop-order inverse uses 86, compared with 126 for the existing rolled merge. The split adds a launch, rereads nine BF16 vectors per token (144 KiB) and stores nine FP32 factors. It preserves the BF16 boundaries and the order of all eight gains.
 
 ## Reproduction
 
-Start from the [verified full-layer archives](ERGO-FULL.md#reproduce). All paths below are relative to the checkout. Use a fresh output root. Run the two complete numerical models on the same desktop NumPy environment as the original CPU reference.
+Start from the [verified full-layer archives](2026-12-17-ergo-full.md#reproduce). All paths below are relative to the checkout. Use a fresh output root. Run the two complete numerical models on the same desktop NumPy environment as the original CPU reference.
 
 ~~~sh
 r=runs/ergo-kernels-new
@@ -110,7 +110,7 @@ export TRITON_INTERPRET=1
 python3 -B -m scripts.ergo_kernel_report "$r" "$r/summary.json"
 ~~~
 
-The [report checker](scripts/ergo_kernel_report.py) compares both sets of 181 objects and their assembly, IR and manifests. It checks source hashes, references, interpreter coverage, bit comparisons and spill exclusions. The weights, builds and numerical archives remain in Git-ignored directories. No model or GPU campaign configuration is changed.
+The report checker compares both sets of 181 objects and their assembly, IR and manifests. It checks source hashes, references, interpreter coverage, bit comparisons and spill exclusions. The weights, builds and numerical archives remain in Git-ignored directories. No model or GPU campaign configuration is changed.
 
 The local evidence is under `runs/ergo-kernels-1216`. Windows and Ubuntu WSL independently produced identical `summary.json` bytes with SHA-256 `2b54b2b6815722ca64b763454e4f728e90d6ce1733c5f465fc60da4758471607`. The temporary Bash launcher was edited during the long replay and reported an error after the interpreter wrote its complete JSON. The current launcher passed both Bash syntax checks. The reproduction commands above invoke the scripts directly.
 

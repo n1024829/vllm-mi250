@@ -171,7 +171,7 @@ def check_source(upstream, site=None, *, drift=False):
         print("Mistral 5 is registered upstream. Verify gfx90a dispatch separately from model registration.")
     if errors:
         raise ValueError("\n".join(sorted(set(errors))))
-    print(f"Static check passed for {imports} vLLM imports, plugin metadata, API markers and serve flags.")
+    print(f"Static check passed for {imports} vLLM imports, API markers and serve flags.")
     return fingerprint
 
 

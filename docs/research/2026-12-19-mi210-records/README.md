@@ -7,12 +7,12 @@ One 64 GiB AMD Instinct MI210 (`gfx90a`), stock vLLM 0.35.0, ROCm 10.1, PyTorch 
 From the repository root, check the results with Python 3.10 or later. This uses the standard library and the three JSON files here.
 
 ~~~bash
-python docs/benchmarks/mi210-2026-12-19/verify.py
+python docs/research/2026-12-19-mi210-records/verify.py
 ~~~
 
 ## Mistral 5 Nano
 
-[Nano measurements](nano.json) · [Arithmetic and scope](../../../nano/ORDERED-MI210.md) · [Prompts and reference checks](../../../scripts/mi210/nano_full.py) · [Timing loop](../../../nano/ordered_bench.py)
+[Nano measurements](nano.json) · [Arithmetic and scope](../2026-12-19-nano-ordered-mi210.md) · [Prompts and reference checks](../../../src/vllm_cdna2/models/mistral5_nano/nano_full.py) · [Timing loop](../../../src/vllm_cdna2/models/mistral5_nano/ordered_bench.py)
 
 The target loaded 58,504 tensors, used serial projections and ran without drafting. The two clean passes each started with 72 verified cache clears. Both reproduced all 40 greedy IDs and all five stops. The largest absolute log probability gap was 0.093875 nats at code decision 6. The limit was 0.10 per decision.
 
@@ -33,7 +33,7 @@ Layer-zero rows follow input order including BOS. The fields `dc`, `isolated_mem
 
 ## Inkling 2 Mini
 
-[Mini measurements](mini.json) · [Setup](../../../PROBABILISTIC-DSPARK-SERVING.md#one-final-mi210-check-for-one-replica) · [Reader comparison](../../../scripts/mini_reader_gate.py) · [Request measurements](../../../scripts/mini_final.py)
+[Mini measurements](mini.json) · [Setup](../2026-12-19-probabilistic-dspark-serving.md#one-final-mi210-check-for-one-replica) · [Reader comparison](../../../tests/helpers/mini_reader_gate.py) · Request measurements
 
 One replica ran two independent 262,144-token synthetic histories with BF16 caches and seven probabilistic DSpark proposals at temperature 1. The reader matched six cases bitwise. The checker evaluates all 12 paired timings per width, using the median of the candidate/original ratios. Each timing averages five warmed graph replays. The first server lacked worker log evidence. The retry enabled worker logging and rechecked the original selection and build hashes before measuring requests.
 

@@ -7,7 +7,7 @@ import pytest
 
 from tests.helpers import mini_dspark_bench as bench
 from vllm_cdna2 import serve
-from vllm_cdna2.catalog import MINI, ROOT, models
+from vllm_cdna2.catalog import DATA, MINI, models
 from vllm_cdna2.io import append, digest, read, save
 from vllm_cdna2.models.inkling2 import dspark
 from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
@@ -157,7 +157,7 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
     monkeypatch.delenv("VLLM_CDNA2_EVIDENCE_DIR", raising=False)
     monkeypatch.setitem(sys.modules, "vllm.logger", NS(init_logger=logging.getLogger))
     monkeypatch.setitem(sys.modules, "vllm.models.inkling2.speculator", NS(Inkling2DSparkSpeculator=Stock))
-    module = importlib.util.spec_from_file_location("cdna2.test_worker", ROOT / "src/vllm_cdna2/models/inkling2_mini/dspark_worker.py")
+    module = importlib.util.spec_from_file_location("vllm_cdna2.test_worker", DATA.parent / "models/inkling2_mini/dspark_worker.py")
     implementation = importlib.util.module_from_spec(module)
     module.loader.exec_module(implementation)
     monkeypatch.setattr(implementation, "runtime_draft", lambda path: events.append(path))

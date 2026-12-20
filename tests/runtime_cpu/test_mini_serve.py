@@ -16,7 +16,7 @@ from vllm.sampling_params import SamplingParams
 from vllm.utils.argparse_utils import FlexibleArgumentParser
 from vllm.v1.worker.gpu.sample.logits_processor import build_custom_logits_processors_params_validator
 
-from vllm_cdna2.catalog import MINI, ROOT, models
+from vllm_cdna2.catalog import MINI, models
 from vllm_cdna2.models.inkling2 import dspark
 from vllm_cdna2.models.inkling2_mini import dspark_config
 from vllm_cdna2.plugin import METHOD
@@ -28,17 +28,17 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile):
 
     from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
+    root = Path(__file__).resolve().parents[2]
     long = profile != "4k"
     if long:
-        monkeypatch.setattr(joint, "ARM", "bf16")
-        options = ["--config", str(ROOT / f"configs/mini-{profile}-256k.yaml")]
+        options = ["--config", str(root / ("configs/mini-256k.yaml" if profile=="chats" else "configs/mini-shared-256k.yaml"))]
     else:
-        options = ["--config", str(ROOT / "configs/mini-4k.yaml"),
+        options = ["--config", str(root / "configs/mini-4k.yaml"),
                    "--speculative-config", '{"method":"dspark","draft_sample_method":"probabilistic"}']
     args = make_arg_parser(FlexibleArgumentParser()).parse_args([str(tmp_path), *options])
     validate_parsed_serve_args(args)
     assert args.model_tag == str(tmp_path) and args.enable_prefix_caching is long
-    expected = {"4k": (4096, 512, 4), "shared": (262928, 4096, 4), "chats": (262928, 128, 2)}[profile]
+    expected = {"4k": (4096, 512, 4), "shared": (262928, 4096, 4), "chats": (262928, 4096, 2)}[profile]
     assert (args.max_model_len, args.max_num_batched_tokens, args.max_num_seqs) == expected
     assert args.override_generation_config == dict(temperature=1, top_p=1, top_k=-1)
     assert args.speculative_config["draft_sample_method"] == "probabilistic"

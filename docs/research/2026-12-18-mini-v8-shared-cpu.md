@@ -2,11 +2,11 @@
 
 > Historical study. Commands and paths refer to the frozen pre-migration-2026-12-19 checkout.
 
-**Allocator choice deferred until KV cache testing resumes.** The CPU rehearsal recovers 1.864 GiB at 256K with 4,096 tokens in flight. It costs 80.18 MiB more than the [fixed split](MINI-V8-CPU.md) at that operating point. Any free block can change use without moving a live page. The total arena size stays fixed.
+**Allocator choice deferred until KV cache testing resumes.** The CPU rehearsal recovers 1.864 GiB at 256K with 4,096 tokens in flight. It costs 80.18 MiB more than the [fixed split](2026-12-18-mini-v8-cpu.md) at that operating point. Any free block can change use without moving a live page. The total arena size stays fixed.
 
 ## How the stock planner handled Mini
 
-I selected the block-first layouts BLHNC and BLNHC and supplied simplified Mini layer descriptors to the [pinned planner](staging/vllm-0.35.0/vllm/v1/core/kv_cache_planning.py#L760). Its default mixed-page grouping ran before page-size unification. The existing layer-first experiment used a different path that rounded all pages to the largest size.
+I selected the block-first layouts BLHNC and BLNHC and supplied simplified Mini layer descriptors to the pinned planner. Its default mixed-page grouping ran before page-size unification. The existing layer-first experiment used a different path that rounded all pages to the largest size.
 
 | Owners | Visits | Page | Visits per shared block | Groups |
 |---|---:|---:|---:|---:|
@@ -31,7 +31,7 @@ Each history includes a further 512 input and 256 output positions. Estimates co
 
 ## Dynamic pressure test
 
-The [rehearsal](scripts/mini_v8_shared_cpu.py) changed synthetic block demands in a single live pool. It kept existing IDs where possible, freed the tails and allocated the deficits through the pinned [BlockPool](staging/vllm-0.35.0/vllm/v1/core/block_pool.py#L681). These are stress cases derived from admission bounds. A live server does not change its configured maximum length or scheduler budget each turn.
+The rehearsal changed synthetic block demands in a single live pool. It kept existing IDs where possible, freed the tails and allocated the deficits through the pinned BlockPool. These are stress cases derived from admission bounds. A live server does not change its configured maximum length or scheduler budget each turn.
 
 | Positions / in flight | Fixed 9.880 GiB | Shared 9.880 GiB | Shared 9.958 GiB |
 |---|---|---|---|
@@ -48,13 +48,13 @@ The short CPU tensor checks wrote each owner in a distinct block of one backing 
 
 ## Maintenance considerations if the shared allocator is selected
 
-- Keep the current [model registration](cdna2/plugin.py) and vLLM's allocator, scheduler, grouping and cache eviction. General plugins can register out-of-tree models through the [vLLM plugin API](https://docs.vllm.ai/en/latest/design/plugin_system/). The [layout resolver](staging/vllm-0.35.0/vllm/v1/attention/backends/utils.py#L312) requires compatible backends. Check the resolved block-first order, shape, stride and group counts on every supported release.
+- Keep the current [model registration](../../src/vllm_cdna2/plugin.py) and vLLM's allocator, scheduler, grouping and cache eviction. General plugins can register out-of-tree models through the [vLLM plugin API](https://docs.vllm.ai/en/latest/design/plugin_system/). The layout resolver requires compatible backends. Check the resolved block-first order, shape, stride and group counts on every supported release.
 - A future opt-in plugin would still need the 388-byte full-attention descriptor, an eight-token convolution page, aligned K/V/scale views and fused value-only writes and reads. Check page copies, graph replay, numerical accuracy and latency with real workers. Keep BF16 as the fallback. No need for a platform override or custom grouping hook in this rehearsal.
-- Avoid separate resizable allocators. The [coordinator](staging/vllm-0.35.0/vllm/v1/core/kv_cache_coordinator.py#L110) constructs a common pool. Replacing that contract would couple the plugin to allocation, admission and worker addressing. The CPU harness extracts hash-checked vLLM definitions to avoid importing the engine. Its test scaffolding stays out of serving.
+- Avoid separate resizable allocators. The coordinator constructs a common pool. Replacing that contract would couple the plugin to allocation, admission and worker addressing. The CPU harness extracts hash-checked vLLM definitions to avoid importing the engine. Its test scaffolding stays out of serving.
 
 ## Reproduce
 
-Use the pinned vLLM 0.35.0 tree and CPU PyTorch. Choose a fresh JSON path. The [saved local results](runs/mini-v8-shared/verified.json) include exact sizes, pool transitions and layout checks. The [focused tests](tests/tiers/cpu/test_mini_v8_shared_cpu.py) include 500 seeded table changes and a complete block exchange.
+Use the pinned vLLM 0.35.0 tree and CPU PyTorch. Choose a fresh JSON path. The saved local results include exact sizes, pool transitions and layout checks. The focused tests include 500 seeded table changes and a complete block exchange.
 
 ```powershell
 .\staging\dflash-cpu\Scripts\python.exe -B -m scripts.mini_v8_shared_cpu runs/mini-v8-shared/new.json

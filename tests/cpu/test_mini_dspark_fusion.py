@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from vllm_cdna2.catalog import ROOT
+from vllm_cdna2.catalog import DATA
 from vllm_cdna2.io import read
 from vllm_cdna2.models.inkling2 import dspark
 from vllm_cdna2.plugin import METHOD
@@ -40,7 +40,7 @@ def mini_worker(monkeypatch, tmp_path):
     }
     for key, value in modules.items():
         monkeypatch.setitem(sys.modules, key, value)
-    spec = spec_from_file_location("cdna2._test_mini", ROOT / "src/vllm_cdna2/models/inkling2_mini/mini.py")
+    spec = spec_from_file_location("vllm_cdna2._test_mini", DATA.parent / "models/inkling2_mini/mini.py")
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "validate_loop_config", lambda config: None)

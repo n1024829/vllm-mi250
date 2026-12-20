@@ -1,4 +1,4 @@
-"""Device helpers for explicitly staged ordinary Mini TP1 builds only."""
+"""Device helpers for opt-in Mini TP1 fusion variants."""
 import torch
 from vllm.triton_utils import tl, triton
 

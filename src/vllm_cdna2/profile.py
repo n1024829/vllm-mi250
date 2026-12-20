@@ -205,7 +205,7 @@ def render(result):
                   "  GPU share   Total ms    Calls  Operation and kernel"]
         for row in data["kernels"][:5]:
             source = KERNEL_FILES.get(row["name"].removesuffix(".kd"))
-            location = f"  (cdna2_inkling/ops/{source}.py)" if source else ""
+            location = f"  (vllm_cdna2/models/inkling2/backend/ops/{source}.py)" if source else ""
             lines.append(f"  {row['share_pct']:7.1f}% {row['total_ms']:10.2f} {row['calls']:8d}  "
                          f"{row['operation']}  {row['name']}{location}")
         if "uncovered_pct" in data:

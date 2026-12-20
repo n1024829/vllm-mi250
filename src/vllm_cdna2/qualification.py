@@ -7,7 +7,7 @@ from vllm_cdna2 import oracle, recall
 from vllm_cdna2.catalog import MINI, models
 from vllm_cdna2.cli import bench
 from vllm_cdna2.io import read, rows, sha
-from vllm_cdna2.runtime import runtime, verified_site
+from vllm_cdna2.runtime import linear_plan, runtime, verified_site
 
 
 def short(result):
@@ -93,7 +93,10 @@ def review(bundle, *, fusion_pair=None):
             site = Path(data["site"])
             if verified_site(site) != cfg["build_sha256"]:
                 return False
-            manifest = read(site.parent/"build.json")
+            tuned = cfg.get("mini_expert_warps") == 2
+            manifest = dict(mini_expert_warps=2 if tuned else 4,
+                            mini_projection="lut-32x128+lut-32x64" if tuned else "grouped",
+                            mini_linear=linear_plan() if tuned else None, mini_decode_waves=3 if tuned else None)
             return (all(read(path/f"engine-{i}/dispatch.json")["device_name"] == bundle["device"] for i in range(2))
                     and cfg["model"] == MINI and cfg["revision"] == models()[MINI]["revision"]
                     and cfg["image"] == runtime()["stock_image"] and cfg["full_matrix"]

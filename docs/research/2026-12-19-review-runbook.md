@@ -2,11 +2,11 @@
 
 > Historical study. Commands and paths refer to the frozen pre-migration-2026-12-19 checkout.
 
-See [the checklist and observed numbers](REVIEW.md), [open outcomes](TASKS.md) and [test contract](TESTING.md). Use a fresh directory for each experiment. Shell examples below use Bash at the project root, a local Python environment and pre-existing assets. The device sections require explicit hardware authorisation. None of the commands provisions a host, pulls an image or downloads weights.
+See [the checklist and observed numbers](2026-12-14-review.md), [open outcomes](../../ROADMAP.md) and [test contract](../guides/testing.md). Use a fresh directory for each experiment. Shell examples below use Bash at the project root, a local Python environment and pre-existing assets. The device sections require explicit hardware authorisation. None of the commands provisions a host, pulls an image or downloads weights.
 
 ## Offline builds
 
-Use Python 3.10+ with the test dependencies, uv and a populated uv cache with the same interpreter, setuptools and wheel build tools for both builds. Preserve `uv --version`, `python -V` and the wheel's WHEEL metadata. Use one LF checkout. Set `UV_CACHE_DIR` to the prepared cache if necessary. The [plugin sources](plugin/) ship with the checkout and source distribution. Staging works without Git or access to GitLab. The compatibility checks require the pinned vLLM source tree at `staging/vllm-0.35.0`. CI builds the controller wheel to populate the Python tool cache before offline assembly.
+Use Python 3.10+ with the test dependencies, uv and a populated uv cache with the same interpreter, setuptools and wheel build tools for both builds. Preserve `uv --version`, `python -V` and the wheel's WHEEL metadata. Use one LF checkout. Set `UV_CACHE_DIR` to the prepared cache if necessary. The [plugin sources](../../plugin) ship with the checkout and source distribution. Staging works without Git or access to GitLab. The compatibility checks require the pinned vLLM source tree at `staging/vllm-0.35.0`. CI builds the controller wheel to populate the Python tool cache before offline assembly.
 
 ~~~sh
 set -euo pipefail
@@ -41,7 +41,7 @@ for name in ("stock", "graph-control", "measured"):
 PY
 ~~~
 
-For source-only and numerical diagnostics use a separate environment with the draft extra, local Torch CPU, Transformers 5.25.1, the exact Mini snapshot and the two pinned draft directories. Use [the draft checks](TESTING.md#reproduce-the-offline-checks) and [DFlash2 controls](TESTING.md#desktop-tests) with the rebuilt measured site. Avoid writing any results into a site.
+For source-only and numerical diagnostics use a separate environment with the draft extra, local Torch CPU, Transformers 5.25.1, the exact Mini snapshot and the two pinned draft directories. Use [the draft checks](../guides/testing.md) and [DFlash2 controls](../guides/testing.md) with the rebuilt measured site. Avoid writing any results into a site.
 
 ~~~sh
 export HF_HUB_OFFLINE=1
@@ -65,13 +65,13 @@ python scripts/dflash-compile.py staging/vllm-0.35.0 --output runs/dflash-new.js
 python scripts/review-compile.py "$S" runs/target-new.json
 ~~~
 
-**Updating the backend.** Review changes against the [source map](licenses/NOTICE.txt) and [original hashes](cdna2/data/upstream.lock.json). Record changed files and notices. Update [stock and measured hashes](cdna2/data/backend.lock.json) only for reviewed changes. Run both builds per profile and compare the modules with the prior site. Repeat import and parser checks, both drafts, production arithmetic, Q0–Q5, graph replay, batch isolation and matched timings before promotion. Retain the previous site and matching controller for rollback. See the [redistribution review](PROVENANCE.md).
+**Updating the backend.** Review changes against the [source map](../../NOTICE) and [original hashes](../../src/vllm_cdna2/data/upstream.lock.json). Record changed files and notices. Update stock and measured hashes only for reviewed changes. Run both builds per profile and compare the modules with the prior site. Repeat import and parser checks, both drafts, production arithmetic, Q0–Q5, graph replay, batch isolation and matched timings before promotion. Retain the previous site and matching controller for rollback. See the [redistribution review](../guides/provenance.md).
 
 ## Independent reference
 
 P06 requires independently reviewed publisher semantics, source, checkpoint identity and calibration of per-stage errors on actual shapes. Review arithmetic for both activation inputs, scale direction, rounding, three loop passes, routing, accumulation, FP32 head and softcap. Validate EOS 200006 without padding or continuation past EOS. Include external stage fixtures, margins and held-out greedy traces. Confirm provenance outside the validator.
 
-Copy [the template](configs/oracle.example.json) to a private path `oracle.private.json`. Preserve both historical token arrays and at least one disjoint held-out sequence. Populate the exact greedy IDs, implementation, source digest and reviewer evidence. `review.producer_sha256` binds the reviewed source. `review.calibration_sha256` identifies the separately checked calibration file. Compute `review.greedy_sha256` over the ordered case IDs, prompts and continuations with the helper below. Only an authenticated, calibrated producer warrants `independent=true` and `review.calibrated=true`. Keep local CPU diagnostics excluded.
+Copy the template to a private path `oracle.private.json`. Preserve both historical token arrays and at least one disjoint held-out sequence. Populate the exact greedy IDs, implementation, source digest and reviewer evidence. `review.producer_sha256` binds the reviewed source. `review.calibration_sha256` identifies the separately checked calibration file. Compute `review.greedy_sha256` over the ordered case IDs, prompts and continuations with the helper below. Only an authenticated, calibrated producer warrants `independent=true` and `review.calibrated=true`. Keep local CPU diagnostics excluded.
 
 ~~~sh
 python -c 'from cdna2.oracle import greedy_hash; from cdna2.io import read; print(greedy_hash(read("oracle.private.json")["cases"]))'
@@ -88,7 +88,7 @@ export CDNA2_REFERENCE_SHA256="${REVIEWED_OUTPUT_SHA256:?supply the reviewed has
 
 ## Host preflight
 
-Requires an authorised isolated Linux system, cached [stock image](cdna2/data/runtime.lock.json), matching source checkout, Docker, read access to ROCm devices, sufficient host RAM, disk and a verified local Mini. Reserve time for export and set a hard job deadline. Each Docker process has a private network and reads the checkpoint and plugin. Use `CDNA2_TEST_WHEELS` for a local pytest/jsonschema wheelhouse if needed. The runtime CPU tier also needs the pinned image. Stop on a failed prerequisite. Keep failing results and run independent diagnostics separately.
+Requires an authorised isolated Linux system, cached [stock image](../../src/vllm_cdna2/data/runtime.lock.json), matching source checkout, Docker, read access to ROCm devices, sufficient host RAM, disk and a verified local Mini. Reserve time for export and set a hard job deadline. Each Docker process has a private network and reads the checkpoint and plugin. Use `CDNA2_TEST_WHEELS` for a local pytest/jsonschema wheelhouse if needed. The runtime CPU tier also needs the pinned image. Stop on a failed prerequisite. Keep failing results and run independent diagnostics separately.
 
 ~~~sh
 export A="$PWD/staging/verify-graph-control-1/site"
@@ -157,7 +157,7 @@ A failed original test must remain failed. After a failure, enter independent co
 
 ## Speculative decoding
 
-P11 uses one MI210, the measured profile and both local drafts. The [ordered launcher](TESTING.md#first-dspark-run-on-one-mi210) checks the installed target, drafts and bindings, then smoke, recovery, eager and gated graph trials. Keep all seven proposals, BF16 KV, greedy TP1 and prefix reuse off.
+P11 uses one MI210, the measured profile and both local drafts. The [ordered launcher](../guides/testing.md) checks the installed target, drafts and bindings, then smoke, recovery, eager and gated graph trials. Keep all seven proposals, BF16 KV, greedy TP1 and prefix reuse off.
 
 ~~~sh
 export CDNA2_PLUGIN_SITE="$E" ROCR_VISIBLE_DEVICES=0
@@ -171,7 +171,7 @@ Do not continue to graph timing after failed eager parity. Inspect first-diverge
 
 ## Traffic and profiling
 
-Run after correctness and capacity checks. P12 uses the existing [queue](READINESS.md#launch-on-the-authorised-rental) for normal runs with its original early stops. The four-user spot check is one observation. These disposable instrumented runs use the same HTTP serving path and are always diagnostic. P13 has a single 120-second experiment budget after startup, no retries and a 15-second progress limit. Check disk and RAM before starting. Map memory samples to the correct BDF.
+Run after correctness and capacity checks. P12 uses the existing [queue](2026-12-17-readiness.md#launch-on-the-authorised-rental) for normal runs with its original early stops. The four-user spot check is one observation. These disposable instrumented runs use the same HTTP serving path and are always diagnostic. P13 has a single 120-second experiment budget after startup, no retries and a 15-second progress limit. Check disk and RAM before starting. Map memory samples to the correct BDF.
 
 ~~~sh
 export CDNA2_PLUGIN_SITE="$E" CDNA2_RESULTS="$BASE/traffic" ROCR_VISIBLE_DEVICES=0
@@ -182,7 +182,7 @@ run_rocm -m cdna2.bench mixed --checkpoint /model --output /results/mixed
 
 Check `capacity.json`, `reserved-*.json`, `schedule.jsonl`, `hbm.jsonl` and the final status. The block estimate conservatively counts every group at full length. Per-group maximums cannot be added. Record successfully observed lengths and minimum free blocks separately. Require distinct, overlapping complete streams, raw 128-token outputs, per-shape FULL logs, first-use records and sampled peaks. Zero counts are unverified. For mixed traffic compare control outputs, inter-event gaps and both prefill arrivals against live decode intervals and scheduled request IDs. Reject any preemption, eviction, recomputation, restart or missing observation. A skip is an unmeasured point.
 
-P15–P17 use E with the same device, cache and clock policy. After the [architecture checks](#host-preflight) and unchanged application checks, run each shape in a new process.
+P15–P17 use E with the same device, cache and clock policy. After the [architecture checks](2026-12-19-review-runbook.md#host-preflight) and unchanged application checks, run each shape in a new process.
 
 ~~~sh
 export CDNA2_RESULTS="$BASE/profiles"
@@ -201,16 +201,16 @@ Compare `waves-3` with `waves-3-nv16` only for count one on both NV projections.
 
 Keep 1M out of the routine queue. The initial request was cancelled during prefill after 52 minutes. Only memory admission was demonstrated. Revisit after an improvement in long prefill or KV capacity. Keep cancellations distinct from memory skips.
 
-Use the [two-configuration Mini plan](TESTING.md#mini-kv-precision) separately from P12–P14 and speculative decoding. The [launcher](cdna2/serve.py) defaults to 4,096. The [long-context diagnostic](prompts/mi210-diagnostics.md#inkling-follow-ups) explicitly selects 262,912 or 1,048,576. The [cache adapter](cdna2/cache.py) still requires BF16. Record INT8 as blocked until its storage and fused conversion path exist.
+Use the [two-configuration Mini plan](../guides/testing.md) separately from P12–P14 and speculative decoding. The [launcher](../../src/vllm_cdna2/serve.py) defaults to 4,096. The long-context diagnostic explicitly selects 262,912 or 1,048,576. The [cache adapter](../../src/vllm_cdna2/models/inkling2/cache.py) still requires BF16. Record INT8 as blocked until its storage and fused conversion path exist.
 
-1. Preserve the 4K correctness tests at the original 512-token budget. Run the [short prefill sweep](prompts/mi210-diagnostics.md#prefill-budget-scan) before testing 256K. Require an explicit scheduler budget above 512 at 256K. Within each workload, compare fresh engines on the same model, device, mode, chunk budget and memory policy. Verify the effective context limit, storage dtype, scales where applicable and executed kernel. Check the prefix hit count against the live block alignment. Reject truncated histories and unexpected recomputation from warm timings.
+1. Preserve the 4K correctness tests at the original 512-token budget. Run the short prefill sweep before testing 256K. Require an explicit scheduler budget above 512 at 256K. Within each workload, compare fresh engines on the same model, device, mode, chunk budget and memory policy. Verify the effective context limit, storage dtype, scales where applicable and executed kernel. Check the prefix hit count against the live block alignment. Reject truncated histories and unexpected recomputation from warm timings.
 2. For each 1M configuration on MI210, check the engine's available cache budget after model and workspace allocation against its requirement for one 1,048,576-token sequence. Account for full attention, sliding-window reuse, convolution state, scales and page padding. Save the configuration, capacity figures, device memory samples and engine log. The conservative P13 estimate counts every group at full length and cannot establish that 1M will exceed VRAM.
 3. If the budget is insufficient or a confirmed GPU out-of-memory error prevents 1M, record `skipped_vram` for that configuration and continue with any other eligible work. Preserve the evidence. Do not shorten the case or change precision to make it fit. Timeouts, incorrect answers and other errors keep their own failure status.
 4. A memory skip leaves 1M unverified for that configuration. It does not invalidate 256K results or relax required tests in any pytest tier. If only one configuration fits, report it on its own without a paired speedup or accuracy claim against the missing control.
 
 ## Profile decision
 
-P14 keeps `stock`, A (`graph-control`) and E (`measured`) distinct. E uses two warps, `lut-32x128+lut-32x64`, [the linear plan](scripts/mini-mi210-linear.json) and three decode waves. Check `build.json` and `server-command.json`. Require identical runtime, model, device and workload. No speculation. Collect BDF-labelled HBM records across both starts. Example for an isolated Linux system with readable DRM sysfs.
+P14 keeps `stock`, A (`graph-control`) and E (`measured`) distinct. E uses two warps, `lut-32x128+lut-32x64`, [the linear plan](../../src/vllm_cdna2/data/mini-mi210-linear.json) and three decode waves. Check `build.json` and `server-command.json`. Require identical runtime, model, device and workload. No speculation. Collect BDF-labelled HBM records across both starts. Example for an isolated Linux system with readable DRM sysfs.
 
 ~~~sh
 export CDNA2_RESULTS="$BASE/pairs" ROCR_VISIBLE_DEVICES=0
@@ -232,7 +232,7 @@ pair_start "$E" E 1
 pair_start "$A" A 1
 ~~~
 
-Review on the host. Start with [the empty example](configs/review.example.json) and use absolute paths. `device` must match the actual worker name. `run` points to A or E inside the pairs directory, `site` to that verified site. Each arm's `review` is a separate private JSON file. Its `review_sha256` is the SHA-256 of the completed review file. Use `python3 -m cdna2.qualification review.private.json` from the checkout. Non-zero exit lists unmet checks. This is a read-only review, with human authentication of source, hardware and evidence still required.
+Review on the host. Start with the empty example and use absolute paths. `device` must match the actual worker name. `run` points to A or E inside the pairs directory, `site` to that verified site. Each arm's `review` is a separate private JSON file. Its `review_sha256` is the SHA-256 of the completed review file. Use `python3 -m cdna2.qualification review.private.json` from the checkout. Non-zero exit lists unmet checks. This is a read-only review, with human authentication of source, hardware and evidence still required.
 
 * Include `device`, `build_sha256`, observed `peak_hbm_bytes` for the selected die, and both fields `scores_sha256` and `checks` from the model tier's reviewed `reference.json`.
 * Under `short` use keys `eager` and `decode-graph` with the corresponding normal model-tier `short.json` objects. Exclude probe results. Attach raw traces for audit.
@@ -241,7 +241,7 @@ Review on the host. Start with [the empty example](configs/review.example.json) 
 
 ## Two dies and MI250
 
-P07, P18 and P22. For an authorised MI250 host use a **separate** results root and redo [preflight](#host-preflight). Replace the example indices below after confirming physical identity. Prepare `inventory.json` following [the synthetic example](configs/mi250.example.json) with `synthetic=false` and real BDF, die, package, ROCr, NUMA, memory, link, driver, ROCm and RCCL records. Verify package membership from the operator's card map or serials. Consecutive indices or XGMI alone cannot establish it. A single die can run TP1 only. On a two-MI210 host omit MI250-specific pairing and replica steps.
+P07, P18 and P22. For an authorised MI250 host use a **separate** results root and redo [preflight](2026-12-19-review-runbook.md#host-preflight). Replace the example indices below after confirming physical identity. Prepare `inventory.json` following the synthetic example with `synthetic=false` and real BDF, die, package, ROCr, NUMA, memory, link, driver, ROCm and RCCL records. Verify package membership from the operator's card map or serials. Consecutive indices or XGMI alone cannot establish it. A single die can run TP1 only. On a two-MI210 host omit MI250-specific pairing and replica steps.
 
 ~~~sh
 export CDNA2_PLUGIN_SITE="$E" CDNA2_RESULTS="$BASE/pair-host"
@@ -310,7 +310,7 @@ Evaluate [vLLM #63226](https://github.com/vllm-project/vllm/pull/63226) separate
 
 ## Small and Ergo
 
-P20 requires the [architecture gate](#host-preflight) including `test_expert_paths.py`. For a focused repeat on one approved gfx90a device run `bash scripts/rocm-python.sh -m pytest --tier architecture tests/tiers/architecture/test_expert_paths.py -s -v`. Use the [bounded samples](READINESS.md#small-and-ergo-before-rental) and existing campaign only with staged prefixes. Keep official sample, synthetic and full-shape evidence separate. No Ergo serving command is supported.
+P20 requires the [architecture gate](2026-12-19-review-runbook.md#host-preflight) including `test_expert_paths.py`. For a focused repeat on one approved gfx90a device run `bash scripts/rocm-python.sh -m pytest --tier architecture tests/tiers/architecture/test_expert_paths.py -s -v`. Use the [bounded samples](2026-12-17-readiness.md#small-and-ergo-before-rental) and existing campaign only with staged prefixes. Keep official sample, synthetic and full-shape evidence separate. No Ergo serving command is supported.
 
 P19 is separate from the one/two-die queue. Only with an authorised existing eight-die snapshot, recorded source and adequate measured memory, run the following. Review the preflight before loading. Confirm every visible die, topology, driver, RCCL and per-rank identity. Keep isolated per-bus telemetry during load as well as worker allocator peaks.
 

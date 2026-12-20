@@ -2,7 +2,7 @@
 
 > Historical study. Commands and paths refer to the frozen pre-migration-2026-12-19 checkout.
 
-This CPU experiment generates a standalone [candidate module](cdna2/small_fusion.py). The serving plugin and stock launch commands stay unchanged. The candidate covers both native expert formats, 4,608 hidden channels, 2,304 intermediate channels and eight ranks owning 48 experts each.
+This CPU experiment generates a standalone [candidate module](../../src/vllm_cdna2/models/inkling2_small/small_fusion.py). The serving plugin and stock launch commands stay unchanged. The candidate covers both native expert formats, 4,608 hidden channels, 2,304 intermediate channels and eight ranks owning 48 experts each.
 
 ## What changes
 
@@ -12,9 +12,9 @@ This CPU experiment generates a standalone [candidate module](cdna2/small_fusion
 
 ## Offline findings on 14 December 2026
 
-The [CPU fixture generator](scripts/small_fusion_cpu.py) compared stable top-eight selection and gains against scalar routing, checked all possible BF16 table inputs and compared the PyTorch quantiser against NumPy and sampled scalar calculations. The 65-token case covered all 384 experts. Other cases exercised empty ranks, ties, reversed visits to the same experts, uneven traffic and poisoned padding.
+The CPU fixture generator compared stable top-eight selection and gains against scalar routing, checked all possible BF16 table inputs and compared the PyTorch quantiser against NumPy and sampled scalar calculations. The 65-token case covered all 384 experts. Other cases exercised empty ranks, ties, reversed visits to the same experts, uneven traffic and poisoned padding.
 
-The [Triton interpreter](scripts/small_fusion_triton.py) matched all 96 combinations of six token counts (1, 8, 15, 16, 17, 65), two formats and eight simulated ranks. It compared the prepared operands, NVFP4 maxima, signed one-hot projections and per-rank BF16 outputs exactly. Remote W13 slots contained NaNs to expose accidental reads. The eight-token case also ran the actual stock packed W2 kernel for the first 32 output channels with full local-bank strides. Changing the gain order or shard start caused a detectable mismatch for both formats.
+The Triton interpreter matched all 96 combinations of six token counts (1, 8, 15, 16, 17, 65), two formats and eight simulated ranks. It compared the prepared operands, NVFP4 maxima, signed one-hot projections and per-rank BF16 outputs exactly. Remote W13 slots contained NaNs to expose accidental reads. The eight-token case also ran the actual stock packed W2 kernel for the first 32 output channels with full local-bank strides. Changing the gain order or shard start caused a detectable mismatch for both formats.
 
 The CPU interpreter uses explicit BF16 round-to-nearest-even conversions and a signed unit dot-product adapter. The tests use synthetic W13 output and a synthetic local alignment. They cannot determine native matrix-instruction accumulation behaviour, launch latency, collective correctness or model accuracy. No checkpoint or device is needed for this experiment.
 

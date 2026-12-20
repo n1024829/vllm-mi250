@@ -1,1 +1,1 @@
-"""CDNA 2 experiment runner. Hardware modules are imported on demand."""
+"""AMD CDNA 2 model integrations for vLLM. Device imports are opt-in."""

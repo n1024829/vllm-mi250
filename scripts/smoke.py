@@ -4,6 +4,7 @@ import json
 
 from vllm_cdna2 import plugin, runtime
 
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpu", action="store_true")

@@ -85,3 +85,17 @@ def test_independent_profile(monkeypatch):
         with monkeypatch.context() as patch, pytest.raises(ValueError, match="independent"):
             patch.setattr(obj, key, bad)
             joint.validate_chats(cfg)
+
+
+def test_flash_cpu_snapshot():
+    from vllm_cdna2.models.mistral5_flash import snapshot
+
+    assert snapshot(draft=True)
+
+
+def test_package_data():
+    from vllm_cdna2.catalog import DATA
+
+    assert (DATA / "dspark-workloads.json").is_file()
+    assert (DATA / "nano-upstream.lock.json").is_file()
+    assert (DATA.parent / "models/mistral5_nano/LICENSE-SLEEF.txt").is_file()

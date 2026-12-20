@@ -27,6 +27,6 @@ apptainer build cdna2.sif docker-daemon://vllm-cdna2:0.2.0
 ch-convert -i docker -o dir vllm-cdna2:0.2.0 cdna2-root
 ~~~
 
-[Deployment](docs/guides/deployment.md) · [Architecture](docs/guides/architecture.md) · [Upgrades](docs/guides/vllm-upgrades.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Attributions](THIRD_PARTY.md)
+[Deployment](docs/guides/deployment.md) · [Architecture](docs/guides/architecture.md) · [Upgrades](docs/guides/vllm-upgrades.md) · [Research index](docs/guides/workflow.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Attributions](THIRD_PARTY.md)
 
 Other model reports cover [Flash](docs/models/mistral5-flash.md), [Small](docs/models/inkling2-small.md) and [Ergo](docs/models/ergo.md).

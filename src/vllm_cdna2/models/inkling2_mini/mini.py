@@ -52,8 +52,6 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             raise ValueError("Expected BF16 model and KV cache")
         visits = inspect_pass_caches(self.model.layers, self.text_config)
         from vllm_cdna2.models.inkling2.backend.ops import cdna2 as ops
-        if direct and joint.ARM == "bf16":
-            ops.verifier_launches.enable_serving(joint.TABLE, joint.WIDTHS)
         fusion = getattr(ops, "MINI_FUSION", None)
         requested = os.environ.get("VLLM_CDNA2_DSPARK_FUSION")
         if fusion or requested is not None:

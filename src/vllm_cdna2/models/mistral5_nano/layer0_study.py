@@ -36,9 +36,9 @@ HERE = Path(__file__).resolve().parent
 
 def sources():
     files = [HERE / name for name in ("layer0_study.py", "layer0_probe.py", "gdp_probe.py",
-                                      "ordered_mv.py", "parity.py", "cdna2_nano/model.py",
-                                      "cdna2_nano/weights.py")]
-    files.extend(HERE.parent/"vllm_cdna2"/f"mistral5_{name}.py" for name in ("cpu", "ops", "launch", "fast"))
+                                      "ordered_mv.py", "parity.py", "model.py",
+                                      "weights.py")]
+    files.extend(HERE.parent/"mistral5"/f"mistral5_{name}.py" for name in ("cpu", "ops", "launch", "fast"))
     return {p.relative_to(HERE.parent).as_posix(): sha(p) for p in files}
 
 

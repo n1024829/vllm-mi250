@@ -4,7 +4,7 @@
 
 15 December 2026 · CPU experiments for the locked Mini parity build · gfx90a offline target
 
-**Device follow-up on 17 December.** The [two sizes passed](MI210-RESULTS-1216.md#component-results-and-regressions) after isolated compiler and JIT specialisation repairs. The best NVFP4 component times fell 49.19% at 512 tokens and 45.02% at 256 tokens. Extra lookahead on the paired kernel regressed both formats. Real-prompt end-to-end prefill remains open. The original CPU study follows.
+**Device follow-up on 17 December.** The [two sizes passed](2026-12-16-mi210-results.md#component-results-and-regressions) after isolated compiler and JIT specialisation repairs. The best NVFP4 component times fell 49.19% at 512 tokens and 45.02% at 256 tokens. Extra lookahead on the paired kernel regressed both formats. Real-prompt end-to-end prefill remains open. The original CPU study follows.
 
 ## 1. Double-buffered expert reads
 

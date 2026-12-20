@@ -48,7 +48,7 @@ The stress run uses 2,048 seeds, with eight expert slots per seed for the CPU or
 
 ## Combined DSpark diagnostic
 
-On 14–15 December 2026, one MI210 ran the [two fixed prompts](README.md#fixed-length-benchmark) against fresh graph controls. Each comparison used ten timed pairs across four engine starts. Output IDs matched in every pair.
+On 14–15 December 2026, one MI210 ran the [two fixed prompts](2026-12-19-mi210-results.md) against fresh graph controls. Each comparison used ten timed pairs across four engine starts. Output IDs matched in every pair.
 
 | Decoder | Variant | Control (tokens/s) | Fused (tokens/s) | Paired decode gain |
 |---|---|---:|---:|---:|
@@ -56,17 +56,17 @@ On 14–15 December 2026, one MI210 ran the [two fixed prompts](README.md#fixed-
 | Ordinary | B · output reduction | 35.25 | 36.27 | 2.91% |
 | DSpark | A · input preparation and quantisation | 112.03 | 117.09 | 4.43% |
 
-With DSpark, A reduced median time to first token from 682 to 642 ms and median request time from 1.820 to 1.730 s. Both arms accepted 1,065 of 1,505 draft tokens. B has only been measured with ordinary decoding. The next comparison is DSpark with and without A on the [12 application prompts](configs/dspark-workloads.json).
+With DSpark, A reduced median time to first token from 682 to 642 ms and median request time from 1.820 to 1.730 s. Both arms accepted 1,065 of 1,505 draft tokens. B has only been measured with ordinary decoding. The next comparison is DSpark with and without A on the [12 application prompts](../../src/vllm_cdna2/data/dspark-workloads.json).
 
 ### Repeating the comparison
 
 First compare A and B separately against fresh ordinary controls. Rank the candidates that pass output parity and dispatch checks by paired full-model decode speedup. A single surviving candidate can be screened with DSpark, but that result cannot establish which candidate is fastest. DSpark verifies eight target positions together, so the ranking may differ from ordinary one-token decode.
 
-Stage a fresh control and the selected variant from the same source. In the dedicated diagnostic driver inside the container, set `CDNA2_DSPARK_FUSION` to `A` or `B` before launching only the matching DSpark candidate. Leave it unset for the control and for ordinary runs. The [Mini target](cdna2/mini.py) rejects a mismatched selection, prefix caching, multiple ranks and unsupported draft settings. With the variable absent, speculative decoding keeps fusion disabled. The ordinary fusion qualification procedure below remains separate.
+Stage a fresh control and the selected variant from the same source. In the dedicated diagnostic driver inside the container, set `CDNA2_DSPARK_FUSION` to `A` or `B` before launching only the matching DSpark candidate. Leave it unset for the control and for ordinary runs. The [Mini target](../../src/vllm_cdna2/models/inkling2_mini/mini.py) rejects a mismatched selection, prefix caching, multiple ranks and unsupported draft settings. With the variable absent, speculative decoding keeps fusion disabled. The ordinary fusion qualification procedure below remains separate.
 
 Compare fresh DSpark-only and DSpark-plus-fusion engines in both launch orders using the same 1,024/128 requests, warmups, seven proposals and cache-off settings. Verify output IDs and recovery, all seven acceptance counters, actual draft replay and width-eight FULL target graphs. Record the selected site hash, `method=dspark`, `fusion_enabled=true` and matching `mini_fusion` and `dspark_fusion` on the candidate worker. Require a separate decode trace showing the selected kernel on all 48 expert visits per target step and no other fusion variant. Count retired graph launches in GPU work only. Keep traces out of request timings. Report paired speedup against DSpark alone, time to first token, total latency, acceptance and sampled peak memory.
 
-The [CPU tests](tests/tiers/cpu/test_mini_dspark_fusion.py) exercise worker selection and rejection with simulated dependencies. Each new build still needs device measurements and independent accuracy checks.
+The [CPU tests](../../tests/cpu/test_mini_dspark_fusion.py) exercise worker selection and rejection with simulated dependencies. Each new build still needs device measurements and independent accuracy checks.
 
 ## After a Mini fix
 
@@ -74,7 +74,7 @@ Use a new reviewed base and bring over the isolated fusion changes. Rebuild both
 
 ## Future authorised device session only
 
-Use the [existing protected-host preflight](REVIEW-RUNBOOK.md#host-preflight), offline pinned ROCm 10.1 image, one idle MI210, verified Mini weights and [calibrated independent scores](REVIEW-RUNBOOK.md#independent-reference). Complete ordinary Mini parity and investigate any open accuracy failures first. Preserve the other campaign and use a separate supervised session with fresh authorisation, deadline and shutdown protection. Never reuse its queue. The commands below run one local job at a time. Inspect each exit and the evidence before admitting the next job. Stop the affected comparison on failure, skip or missing proof.
+Use the [existing protected-host preflight](2026-12-19-review-runbook.md#host-preflight), offline pinned ROCm 10.1 image, one idle MI210, verified Mini weights and [calibrated independent scores](2026-12-19-review-runbook.md#independent-reference). Complete ordinary Mini parity and investigate any open accuracy failures first. Preserve the other campaign and use a separate supervised session with fresh authorisation, deadline and shutdown protection. Never reuse its queue. The commands below run one local job at a time. Inspect each exit and the evidence before admitting the next job. Stop the affected comparison on failure, skip or missing proof.
 
 Set absolute paths for `FUSION_BUILDS` (the verified builds above), `FUSION_RESULTS`, `FUSION_CACHE`, `INKLING2_MINI_CHECKPOINT`, `CDNA2_REFERENCE_SCORES` and its `CDNA2_REFERENCE_SHA256` value. Make the cache and results roots private and fresh. Set `CDNA2_TEST_WHEELS` if the offline image needs test packages. Run once with `p=A` and independently with `p=B`, including new controls. The jobs invoke the existing test tiers, probe, profiler and serial benchmark. All runs use TP1 and ordinary Mini.
 
@@ -93,7 +93,7 @@ bash scripts/fusion-hardware.sh "$p" control start1
 python3 scripts/fusion_bench.py "$FUSION_BUILDS" "$p" review "$FUSION_RESULTS/$p/review.private.json"
 ```
 
-Use the [review bundle and attestations](REVIEW-RUNBOOK.md#profile-decision) for the last command. Add the selected device BDF as `bus`. Each arm's `run` points to its `timing` subdirectory. Bind both reviewed peak byte counts to the maximum for that BDF over both HBM logs. Verify the two engine starts per arm, held-out prompt, separate profiler traces, device identity and original log windows manually.
+Use the [review bundle and attestations](2026-12-19-review-runbook.md#profile-decision) for the last command. Add the selected device BDF as `bus`. Each arm's `run` points to its `timing` subdirectory. Bind both reviewed peak byte counts to the maximum for that BDF over both HBM logs. Verify the two engine starts per arm, held-out prompt, separate profiler traces, device identity and original log windows manually.
 
 The live probe compares eager and replay digests across builds, including inputs, IDs, gamma, W13, activation, operands, NV maxima, W2 and sum. The sampler must cover all requests on the same host monotonic clock with gaps at most three seconds at a one-second cadence.
 

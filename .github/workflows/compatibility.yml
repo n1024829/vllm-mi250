@@ -13,30 +13,65 @@ on:
 permissions:
   contents: read
 jobs:
-  cpu:
+  hygiene:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - name: Test the controller, plugin contracts and shell scripts
+      - run: python -m pip install ruff==0.14.10 pre-commit
+      - run: pre-commit run --all-files
+      - run: for script in scripts/*.sh; do bash -n "$script"; done
+  wheel-and-cpu:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install uv
+      - run: uv build
+      - run: python .github/check_wheel.py
+      - name: Import every controller module with no dependencies
         run: |
-          python -m pip install '.[test]'
-          python -m pytest --tier cpu
-          for script in scripts/*.sh; do bash -n "$script"; done
-          python scripts/rehearse.py runs/ci-rehearsal
-      - name: Build the controller and cache Python build tools
+          python -m venv .venv
+          .venv/bin/python -m pip install --no-deps dist/*.whl
+          .venv/bin/python .github/check_imports.py
+          .venv/bin/vllm-cdna2 --help
+          .venv/bin/vllm-cdna2 doctor
+      - name: Exercise the installed wheel
         run: |
-          python -m pip install uv
-          uv build --wheel --out-dir staging/controller
-      - name: Build the plugin offline from local sources
-        run: |
-          python -m cdna2.stage --offline
-          python -m cdna2.stage --offline --profile measured --output staging/measured
-          python -m cdna2.stage --offline --profile mini-parity --output staging/mini-parity
-          echo "VLLM_TAG=v$(python -c 'from cdna2.runtime import runtime; print(runtime()["vllm"])')" >> "$GITHUB_ENV"
-          echo "VLLM_COMMIT=$(python -c 'from cdna2.runtime import runtime; print(runtime()["vllm_commit"])')" >> "$GITHUB_ENV"
+          .venv/bin/python -m pip install "$(echo dist/*.whl)[test]"
+          .venv/bin/python -m pytest --tier cpu
+          python docs/research/2026-12-19-mi210-records/verify.py
+  draft_cpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python -m pip install 'torch>=2.10,<3' --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -e '.[test,draft,mistral5]'
+      - run: python -m pytest --tier draft_cpu
+        env:
+          OMP_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: |
+          python -m pip install --no-deps .
+          echo "VLLM_TAG=v$(python -c 'from vllm_cdna2.runtime import runtime; print(runtime()["vllm"])')" >> "$GITHUB_ENV"
+          echo "VLLM_COMMIT=$(python -c 'from vllm_cdna2.runtime import runtime; print(runtime()["vllm_commit"])')" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           repository: vllm-project/vllm
@@ -47,7 +82,7 @@ jobs:
       - name: Check pinned APIs, ROCm digest and expert metadata
         run: |
           test "$(git -C staging/upstream rev-parse HEAD)" = "$VLLM_COMMIT"
-          python -m cdna2.compat staging/upstream --nano nano/cdna2_nano --registry --metadata
+          vllm-cdna2 compat staging/upstream --registry --metadata
       - name: Compare an upstream revision without changing the lock
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
@@ -65,4 +100,4 @@ jobs:
           git -C staging/upstream fetch --depth 1 origin "$ref"
           git -C staging/upstream checkout --detach FETCH_HEAD
           git -C staging/upstream rev-parse HEAD
-          python -m cdna2.compat staging/upstream --site staging/mini-parity/site --nano nano/cdna2_nano --drift
+          vllm-cdna2 compat staging/upstream --drift
