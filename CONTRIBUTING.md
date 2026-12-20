@@ -1,0 +1,28 @@
+# Contributing
+
+Claim an ID in [ROADMAP.md](ROADMAP.md) and branch from main. Use one item per branch with feat/<id>-<slug>, perf/<id>-<slug>, fix/<id>-<slug>, docs/<slug> or models/<name>/<slug>. Agents can claim work, maintain the roadmap and open draft PRs. Keep results, checkpoints and private inputs outside Git.
+
+## Before review
+
+Use Python 3.11 or later. Install CPU PyTorch first for draft tests. From the checkout run
+
+~~~sh
+python -m pip install -e '.[test,draft,mistral5,dev]'
+pre-commit install
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+ruff check
+ruff format --check
+python -m pytest --tier cpu
+python -m pytest --tier draft_cpu
+uv build
+~~~
+
+Run runtime_cpu in the pinned image when available. Use --tier for collection isolation. Report missing coverage, uncertainties, pass thresholds, rollback and estimated GPU minutes before marking an item ready-gpu. Docs-only changes need no GPU.
+
+Only start a remote GPU run with explicit approval for that run. Use the pinned image and wheel. Check correctness first, then compare matched inputs in both launch orders. Report median, spread, hardware, profile flags, rejected alternatives and remaining uncertainties. Link dated evidence in the PR.
+
+## Review and merge
+
+Require the CPU, draft, lint, import, build, hygiene and pinned API checks plus one reviewer before squash merge. Require GPU evidence for device claims and production changes. Keep main wheel-buildable. Separate mechanical moves, numerical changes and formatting.
+
+New models need architecture, locked weights, tokenizer, precision, a CPU oracle, speculative status and a model page. Keep serving disabled until two clean GPU passes and rollback. Start with common kernels. Document a measured gap for model-specific fusion. Preserve numerical bounds and put experiments behind explicit flags. Change defaults only after qualification.

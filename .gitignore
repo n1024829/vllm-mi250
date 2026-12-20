@@ -12,3 +12,9 @@ oracle.private.json
 *.private.jsonl
 inputs.private.json
 *.safetensors
+dist/
+build/
+*.whl
+.ruff_cache/
+*.sif
+*.sqfs
