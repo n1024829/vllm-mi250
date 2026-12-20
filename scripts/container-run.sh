@@ -4,7 +4,7 @@ image=${VLLM_CDNA2_IMAGE:-vllm-cdna2:0.2.0}
 opts=(--rm --ipc=host)
 if [[ ${1:-} == --cpu ]]; then
   shift
-  opts+=(--entrypoint python -e VLLM_CDNA2_ENABLE=0)
+  opts+=(--entrypoint python -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu)
 else
   : "${WEIGHTS:?Set WEIGHTS to the local model directory}"
   opts+=(--device=/dev/kfd --device=/dev/dri -v "$WEIGHTS:/models:ro" -p 127.0.0.1:8000:8000)
