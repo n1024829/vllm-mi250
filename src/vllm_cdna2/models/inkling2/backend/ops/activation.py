@@ -6,7 +6,7 @@ input quantization (MXFP8)."""
 import torch
 from vllm.triton_utils import tl, tldevice, triton
 
-from vllm_cdna2.models.inkling2.backend.ops.mxfp8 import _mxfp8_block, _store_mxfp8_block
+from vllm_cdna2.kernels.common.mxfp8.activation import _mxfp8_block, _store_mxfp8_block
 
 FP32_MAX = tl.constexpr(3.4028234663852886e38)
 

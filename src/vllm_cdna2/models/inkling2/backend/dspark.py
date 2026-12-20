@@ -35,7 +35,7 @@ from vllm.v1.attention.backends.triton_attn import (
     TritonAttentionMetadata,
 )
 
-from vllm_cdna2.models.inkling2.backend.ops.attention import block_decode_attention, plan_decode_attention
+from vllm_cdna2.kernels.common.attention import block_decode_attention, plan_decode_attention
 from vllm_cdna2.models.inkling2.backend.ops.dspark import (
     add_softcap,
     dspark_argmax,

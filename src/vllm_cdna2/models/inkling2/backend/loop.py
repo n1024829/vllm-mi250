@@ -309,7 +309,7 @@ class Inkling2LoopModel(Inkling2Model):
         stack[0].copy_(inputs_embeds)
         tau = None
         if self.config.log_scaling_n_floor is not None:
-            from vllm_cdna2.models.inkling2.backend.ops.attention import compute_log_scaling_tau
+            from vllm_cdna2.kernels.common.attention import compute_log_scaling_tau
 
             tau = compute_log_scaling_tau(
                 positions,

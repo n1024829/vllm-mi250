@@ -21,7 +21,7 @@ def load_module(path):
 
 @pytest.fixture(scope="module")
 def backend(tmp_path_factory):
-    root = DATA.parent / "models/inkling2/backend"
+    root = DATA.parent / "kernels/common/attention"
     triton = SimpleNamespace(
         jit=lambda fn=None, **kw: fn or (lambda f: f),
         cdiv=lambda a, b: -(-a // b),
@@ -39,7 +39,7 @@ def backend(tmp_path_factory):
         )
         mp.setitem(sys.modules, "vllm.utils.platform_utils", SimpleNamespace(num_compute_units=None))
         yield (
-            load_module(root / "ops/parity.py"),
+            load_module(root / "parity.py"),
             load_module(Path(__file__).parents[1] / "gpu/test_attention.py"),
         )
 

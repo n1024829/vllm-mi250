@@ -48,7 +48,7 @@ _sigmoid_approx = _activation._sigmoid_approx
 swiglu_quantize = _activation.swiglu_quantize
 linear_k_groups = import_module(f"{_PACKAGE}.ops.linear").linear_k_groups
 route = import_module(f"{_PACKAGE}.ops.moe").route
-mxfp8_quantize = import_module(f"{_PACKAGE}.ops.mxfp8").mxfp8_quantize
+mxfp8_quantize = import_module("vllm_cdna2.kernels.common.mxfp8.activation" if _is_rocm else f"{_PACKAGE}.ops.mxfp8").mxfp8_quantize
 
 # ROCm runs MXFP8 experts only, in the checkpoint's layout (rows not shuffled,
 # weight scales not swizzled), on token tiles of 16 rows or more.

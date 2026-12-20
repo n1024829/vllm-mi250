@@ -3,7 +3,8 @@
 import triton
 import triton.language as tl
 
-from vllm_cdna2.models.mistral5.mistral5_ops import _e4m3_rne, _weights
+from vllm_cdna2.kernels.common.mxfp4.weights import _weights
+from vllm_cdna2.models.mistral5.mistral5_ops import _e4m3_rne
 
 
 def index_config(page, mfma):

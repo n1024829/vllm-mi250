@@ -47,9 +47,9 @@ from vllm.v1.worker.encoder_cudagraph_defs import (
     EncoderItemSpec,
 )
 
+from vllm_cdna2.kernels.common.attention import compute_log_scaling_tau
 from vllm_cdna2.models.inkling2.backend.attention import Inkling2Attention
 from vllm_cdna2.models.inkling2.backend.moe import Cdna2MoE, Inkling2MoE
-from vllm_cdna2.models.inkling2.backend.ops.attention import compute_log_scaling_tau
 from vllm_cdna2.models.inkling2.backend.ops.attn_res import attn_res
 from vllm_cdna2.models.inkling2.backend.ops.norm import rms_norm
 from vllm_cdna2.models.inkling2.backend.sconv import (

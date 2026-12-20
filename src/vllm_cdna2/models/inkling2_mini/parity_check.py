@@ -123,7 +123,7 @@ def convolution_history(torch, path):
 def main():
     import torch
 
-    from vllm_cdna2.models.inkling2.backend.ops import attention as op
+    from vllm_cdna2.kernels.common.attention import attention as op
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)

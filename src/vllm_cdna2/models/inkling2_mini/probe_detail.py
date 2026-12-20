@@ -4,8 +4,8 @@
 def install(current, observe, directory):
     import torch
 
+    from vllm_cdna2.kernels.common.attention import attention as ops
     from vllm_cdna2.models.inkling2.backend import attention, sconv
-    from vllm_cdna2.models.inkling2.backend.ops import attention as ops
 
     by_layer = {}
     launch = ops._launch

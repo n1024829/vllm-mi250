@@ -29,7 +29,7 @@ def test_hook_rows_across_page_boundary(monkeypatch, tmp_path, page):
     attn = SimpleNamespace(rel_decode_attention=kernel, gated_rel_attention=kernel)
     conv = SimpleNamespace(short_conv=lambda x, *args: x)
     monkeypatch.setitem(sys.modules,"vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attn, sconv=conv))
-    monkeypatch.setitem(sys.modules,"vllm_cdna2.models.inkling2.backend.ops", SimpleNamespace(attention=ops))
+    monkeypatch.setitem(sys.modules,"vllm_cdna2.kernels.common.attention", SimpleNamespace(attention=ops))
     install(state, observe, tmp_path)
     # Absolute position 128 is the first token of a new page in both configurations.
     table = torch.arange(256//page).flip(0).view(1,-1)
@@ -75,7 +75,7 @@ def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path):
     attention = SimpleNamespace(rel_decode_attention=None, gated_rel_attention=None)
     conv = SimpleNamespace(short_conv=None)
     monkeypatch.setitem(sys.modules, "vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attention, sconv=conv))
-    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.inkling2.backend.ops", SimpleNamespace(attention=ops))
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.kernels.common.attention", SimpleNamespace(attention=ops))
     install(state, lambda *args, **kwargs: None, tmp_path)
     (tmp_path / "compare.ready").touch()
     for positions in [*[torch.tensor([i]) for i in range(128, 143)], torch.arange(144)]:

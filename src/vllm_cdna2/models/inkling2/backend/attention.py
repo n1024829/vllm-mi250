@@ -30,7 +30,7 @@ from vllm.v1.attention.backends.flash_attn import (
     FlashAttentionMetadataBuilder,
 )
 
-from vllm_cdna2.models.inkling2.backend.ops.attention import (
+from vllm_cdna2.kernels.common.attention import (
     gated_rel_attention,
     plan_decode_attention,
     rel_decode_attention,

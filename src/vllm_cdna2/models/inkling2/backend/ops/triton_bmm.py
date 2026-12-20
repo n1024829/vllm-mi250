@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import torch
 from vllm.triton_utils import tl, triton
 
-from vllm_cdna2.models.inkling2.backend.ops.mxfp8 import _scale_offsets
+from vllm_cdna2.kernels.common.mxfp8.activation import _scale_offsets
 
 # Token tile by batch size (tokens up to the first entry); the smallest is one
 # 16-row MFMA tile.

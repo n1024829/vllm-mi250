@@ -57,7 +57,7 @@ def test_mini_draft_math(gfx90a):
 def test_paged_context_and_noncause_block(gfx90a, page, splits, window):
     from vllm.v1.attention.ops.triton_reshape_and_cache_flash import triton_reshape_and_cache_flash
 
-    from vllm_cdna2.models.inkling2.backend.ops.attention import block_decode_attention
+    from vllm_cdna2.kernels.common.attention import block_decode_attention
 
     torch, _ = gfx90a
     # Two disjoint requests. An old key should drop out only on local layers.
