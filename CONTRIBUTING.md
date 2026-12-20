@@ -25,4 +25,6 @@ Only start a remote GPU run with explicit approval for that run. Use the pinned 
 
 Require the CPU, draft, lint, import, build, hygiene and pinned API checks plus one reviewer before squash merge. Require GPU evidence for device claims and production changes. Keep main wheel-buildable. Separate mechanical moves, numerical changes and formatting.
 
+For a formatting-only or move-only PR, add the full SHA of the resulting squash commit on main to `.git-blame-ignore-revs` in a follow-up PR. Include a comment describing the change. Leave mixed commits visible so blame retains functional changes. Verify the file with `git blame --ignore-revs-file .git-blame-ignore-revs -- CONTRIBUTING.md`.
+
 New models need architecture, locked weights, tokenizer, precision, a CPU oracle, speculative status and a model page. Keep serving disabled until two clean GPU passes and rollback. Start with common kernels. Document a measured gap for model-specific fusion. Preserve numerical bounds and put experiments behind explicit flags. Change defaults only after qualification.
