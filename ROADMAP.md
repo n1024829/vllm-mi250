@@ -4,7 +4,7 @@ Claim a task by ID in a PR. Hardware work requires separate approval. The [contr
 
 ## D1 · Container deployment
 
-- [x] D1.1 Select the CPU for local runtime checks and [verify Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md) ([PR #5](https://github.com/n1024829/vllm-mi250/pull/5)). GPU qualification remains separate.
+- [x] D1.1 Select the CPU for local runtime checks and [verify Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md). GPU qualification remains separate.
 
 ## M1 · Finalise Inkling 2 Mini DSpark
 
