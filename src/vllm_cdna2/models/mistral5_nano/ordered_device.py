@@ -125,6 +125,7 @@ def recurrent(state, q, k, v, beta, decay_factor, *, snapshots=None, divide=Fals
             y,
             final,
             1,
+            RELOAD=True,
             **OPTS,
         )
         return y, final

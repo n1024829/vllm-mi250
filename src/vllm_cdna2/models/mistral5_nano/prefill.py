@@ -8,7 +8,7 @@ from vllm_cdna2.models.mistral5_nano.ordered_device import OPTS, normalize
 
 
 @triton.jit
-def _chunk(M, Q, K, V, Beta, Decay, Y, Final, T):
+def _chunk(M, Q, K, V, Beta, Decay, Y, Final, T, RELOAD: tl.constexpr = False):
     # One wave per head. Each lane owns one independent 128-word memory
     # row across the entire chunk. Only the final state goes back to HBM.
     h = tl.program_id(0)
@@ -33,7 +33,10 @@ def _chunk(M, Q, K, V, Beta, Decay, Y, Final, T):
             step = tl.load(Beta + k) * err
             updated = ()
             for c in tl.static_range(128):
-                updated += (memory[c] + step * tl.load(K + k * 128 + c),)
+                # On gfx90a the wider index lets LLVM reload the first five 16-word
+                # groups instead of spilling keys across the dot. Both offsets are exact.
+                key = K + k.to(tl.int64) * 128 if RELOAD and c < 80 else K + k * 128
+                updated += (memory[c] + step * tl.load(key + c),)
             memory = updated
         read = tl.full((64,), 0.0, tl.float32)
         for c in tl.static_range(128):

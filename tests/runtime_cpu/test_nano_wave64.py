@@ -51,11 +51,17 @@ def test_wave64_compile_decode():
     aligned = {(i,): [["tt.divisibility", 16]] for i in range(len(signature))}
     for attrs in ({}, aligned):
         compiled = triton.compile(
-            ASTSource(fn=_chunk, signature=signature, constexprs={"T": 1}, attrs=attrs),
+            ASTSource(fn=_chunk, signature=signature, constexprs={"T": 1, "RELOAD": True}, attrs=attrs),
             target=GPUTarget("hip", "gfx90a", 64),
             options=OPTS,
         )
         assert compiled.asm["hsaco"]
+        fields = dict(
+            line.strip().split(": ", 1)
+            for line in compiled.asm["amdgcn"].splitlines()
+            if "_spill_count: " in line
+        )
+        assert int(fields[".sgpr_spill_count"]) == int(fields[".vgpr_spill_count"]) == 0
         assert ".amdhsa_private_segment_fixed_size 0" in compiled.asm["amdgcn"]
 
 
