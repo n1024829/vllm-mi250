@@ -1,0 +1,22 @@
+# Apptainer
+
+Convert the Docker build on a host with the daemon, or transfer a Docker save archive and build from it on a daemonless host. See the [Apptainer image guide](https://apptainer.org/docs/user/latest/docker_and_oci.html).
+
+~~~sh
+apptainer build cdna2.sif docker-daemon://vllm-cdna2:0.2.0
+# Alternative archive workflow
+docker save -o cdna2.tar vllm-cdna2:0.2.0
+apptainer build cdna2-offline.sif docker-archive://cdna2.tar
+~~~
+
+Set WEIGHTS to the checkpoint directory and SCRATCH to a private writable directory on the compute node. With device approval and host ROCm access, use a fresh job cache.
+
+~~~sh
+mkdir -p "$SCRATCH"
+export TRITON_CACHE_DIR=/scratch/triton TORCHINDUCTOR_CACHE_DIR=/scratch/inductor
+export VLLM_CACHE_ROOT=/scratch/vllm HF_HOME=/scratch/hf
+apptainer exec --rocm --bind "$WEIGHTS:/models:ro,$SCRATCH:/scratch" cdna2.sif \
+  vllm serve /models --config /opt/cdna2/configs/mini-4k.yaml
+~~~
+
+Use --env VLLM_CDNA2_ENABLE=0 before the SIF name for the stock comparison. Confirm group access to /dev/kfd and /dev/dri on the host.
