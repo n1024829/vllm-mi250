@@ -1,5 +1,7 @@
 """Per-target ordered TP1 candidate. No global model or kernel replacements."""
 
+import os
+
 import torch
 
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
@@ -7,7 +9,16 @@ from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def gather(pages, batch, selection, start, count):
+def prefill_enabled():
+    flag = os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
+    if flag not in ("0", "1"):
+        raise ValueError("Expected VLLM_CDNA2_NANO_PREFILL_4K=0 or 1")
+    if flag == "1" and os.getenv("VLLM_CDNA2_NANO_4K") != "1":
+        raise ValueError("Nano prefill requires VLLM_CDNA2_NANO_4K=1")
+    return flag == "1"
+
+
+def locations(pages, batch, selection, start, count):
     """Read only this request's logical rows, never unused block-table entries."""
     end = start + len(selection)
     req = batch.requests[start:end].long()
@@ -26,7 +37,12 @@ def gather(pages, batch, selection, start, count):
     pos = chosen.clamp_min(0).long()
     blocks = batch.table[req.clamp_min(0)[:, None], pos // pages.p].long()
     blocks.masked_fill_(pad[:, None], 0)
-    rows = pages.kv[blocks, pos % pages.p].contiguous()
+    return blocks, pos % pages.p, pad, live
+
+
+def gather(pages, batch, selection, start, count):
+    blocks, offsets, pad, live = locations(pages, batch, selection, start, count)
+    rows = pages.kv[blocks, offsets].contiguous()
     # One zero value gives padding a defined softmax even with stale null-page data.
     rows.masked_fill_(pad[:, None, None], 0)
     live[:, 0] |= pad
@@ -38,6 +54,8 @@ class Ordered(Tables):
     wide_write = Tables.write
 
     def __init__(self, bank):
+        self.prefill = prefill_enabled()
+        self.prefill_count = 0
         from vllm_cdna2.models.mistral5_nano.ordered_device import rms
         from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
 
@@ -52,6 +70,12 @@ class Ordered(Tables):
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
     def window(self, w, a, x, conv, state):
+        if 16 < len(x) <= 512 and self.prefill and not torch.cuda.is_current_stream_capturing():
+            from vllm_cdna2.models.mistral5_nano.prefill import recurrent_chunk
+
+            result = super().window(w, a, x, conv, state, prefill=recurrent_chunk)
+            self.prefill_count += 1
+            return result
         if len(x) == 1 or 16 < len(x) <= 512:
             return super().window(w, a, x, conv, state)
         if not 1 < len(x) <= 4:
@@ -74,6 +98,17 @@ class Ordered(Tables):
         pages.write(batch, key, kv)
         ids = pages.select(batch, iq, weights)
         count = min(TOP, 1 << (max(16, batch.maximum) - 1).bit_length())
+        if (
+            16 < len(ids) <= 512
+            and count >= 64
+            and self.prefill
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk
+
+            result = attention_chunk(pages, batch, q, ids, count, self.lut)
+            self.prefill_count += 1
+            return result
         outputs = []
         # Bound the expanded FP32 KV scratch even during long chunked prefills.
         for i in range(0, len(ids), 8):
