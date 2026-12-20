@@ -1,0 +1,37 @@
+"""Offline wave64 compilation and ordered MXFP4 interpreter checks."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+@pytest.mark.parametrize("k,n,repeat", [(768, 4096, 10), (4096, 768, 1)])
+@pytest.mark.parametrize("tile,paired", [(8, False), (16, False), (32, False), (16, True)])
+def test_compile_experts(k, n, repeat, tile, paired):
+    import triton
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+
+    from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_four, _expert_pairs
+
+    routes = dict(Owners="*i32", Slots="*i64") if paired else dict(Ids="*i32")
+    compiled = triton.compile(
+        ASTSource(
+            fn=_expert_pairs if paired else _expert_four,
+            signature=dict(X="*bf16", W="*u8", S="*u8", **routes, Y="*bf16"),
+            constexprs=dict(K=k, N=n, REPEAT=repeat, B=tile),
+        ),
+        target=GPUTarget("hip", "gfx90a", 64),
+        options=dict(num_warps=1, num_stages=1, enable_fp_fusion=False),
+    )
+    assert compiled.asm["hsaco"]
+
+
+def test_expert_interpreter():
+    helper = Path(__file__).parents[1] / "helpers" / "nano_experts.py"
+    subprocess.run(
+        [sys.executable, str(helper)], env={**os.environ, "TRITON_INTERPRET": "1"}, check=True, timeout=180
+    )

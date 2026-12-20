@@ -57,6 +57,14 @@ def gather(pages, batch, selection, start, count):
     return rows, live
 
 
+def expert_options():
+    tile = os.getenv("VLLM_CDNA2_NANO_EXPERT_TILE", "16")
+    reuse = os.getenv("VLLM_CDNA2_NANO_EXPERT_REUSE", "0")
+    if tile not in ("8", "16", "32") or reuse not in ("0", "1"):
+        raise ValueError("Expected expert tile 8/16/32 and reuse 0/1")
+    return int(tile), reuse == "1"
+
+
 class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
@@ -76,6 +84,8 @@ class Ordered(Tables):
         self.divide_readout = True
         self.rms = rms
         self.petit_dispatch = Counter()
+        tile, self.expert_reuse = expert_options()
+        self.expert_dispatch = Counter()
         self.project = projector(
             experts=True,
             panels=True,
@@ -84,8 +94,20 @@ class Ordered(Tables):
             tiles=bank.tiles,
             single=single_widths(bank.tiles),
             dispatch=self.petit_dispatch if any(bank.tiles) else None,
+            expert_tile=tile,
+            reuse=self.expert_reuse,
+            expert_dispatch=self.expert_dispatch,
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
+
+    def expert_routes(self, ids):
+        # Sort once for both projections. Decode and verification never sort,
+        # allocate grouping scratch or inspect route values on the host.
+        if self.expert_reuse and 16 < len(ids) <= 512:
+            routes = torch.sort(ids.flatten(), stable=True)
+            self.expert_dispatch["sort"] += 1
+            return routes
+        return None
 
     def window(self, w, a, x, conv, state):
         if 16 < len(x) <= 512 and self.prefill and not torch.cuda.is_current_stream_capturing():

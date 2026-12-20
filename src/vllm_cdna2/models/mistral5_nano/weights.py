@@ -233,7 +233,9 @@ class Bank(nn.Module):
         y1 = x.new_zeros((n * 10, launch.expert_width(up[0])))
         hidden = torch.empty_like(y1)
         routing = None
-        if n > 4 and self.ordered is None:
+        if self.ordered is not None:
+            routing = self.ordered.expert_routes(ids)
+        elif n > 4:
             from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
 
             routing = moe_align_block_size(ids, 32 if n >= 256 else 16, 512, pad_sorted_ids=True)
