@@ -13,6 +13,7 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 - [ ] M2.3 Prepare the opt-in TP1 4K candidate and bounded qualification run (claimed on models/nano/4k-qualification). Includes the local M2.1 reference extension and M2.2 rollback fixtures.
 - [ ] M2.1 Extend independent traces past eight decisions per prompt. Isolate decay and routing differences.
 - [ ] M2.2 Prove native rollback before depth-one MTP timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
+- [ ] M2.5 Accelerate ordered TP1 4K prefill behind an opt-in flag (claimed on perf/m2.5-nano-prefill).
 
 ## M3 · Mistral 5 Flash
 
