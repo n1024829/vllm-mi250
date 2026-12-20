@@ -1,6 +1,8 @@
 # Experimental text qualification profile. Requires the locked HF sidecar and Tekken.
 config-format: hf
 load-format: mistral
+# The renderer auto-detects params.json independently of the model config format.
+tokenizer: /nano-tokenizer
 tokenizer-mode: mistral
 skip-tokenizer-init: false
 dtype: bfloat16

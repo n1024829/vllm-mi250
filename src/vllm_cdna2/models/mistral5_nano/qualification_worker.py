@@ -156,7 +156,6 @@ def run(model, kit, root, arm, identity):
     from vllm.plugins import load_general_plugins
 
     from vllm_cdna2.models.mistral5_nano.integration import CDNA2NanoForCausalLM
-    from vllm_cdna2.models.mistral5_nano.ordered_graph import CandidateGraph
 
     out = root / arm
     depth = int(arm.startswith("mtp"))
@@ -182,10 +181,19 @@ def run(model, kit, root, arm, identity):
         trials={},
     )
 
+    started = time.monotonic()
+    report["stage_seconds"] = {}
+
     def stage(name):
+        nonlocal started
+        now = time.monotonic()
+        if "stage" in report:
+            report["stage_seconds"][report["stage"]] = now - started
+        started = now
         print(arm, name, flush=True)
         report["stage"] = name
         report["peak_bytes"] = torch.cuda.max_memory_allocated()
+        report["free_bytes"], report["total_bytes"] = torch.cuda.mem_get_info()
         save(out / "progress.json", report)
 
     report["identity"] = digest(identity)
@@ -254,15 +262,6 @@ def run(model, kit, root, arm, identity):
     reset()
     short = cases("original", nf.CAP)
     nf.compare(short, baseline)
-    for rep in range(2):
-        stage(f"extended-{rep}")
-        reset()
-        rows = cases(f"long-{rep}", DECISIONS)
-        gaps = nf.compare(rows, expected, cap=DECISIONS)
-        signature = digest({n: [r["tokens"], r["scores"], r["finish"]] for n, r in rows.items()})
-        if rep:
-            require(signature == report["passes"][0]["digest"], "Non-repeatable clean passes")
-        report["passes"].append(dict(errors=gaps, digest=signature))
     if arm in ("target-1", "mtp-1", "mtp-2"):
         stage("trace")
         reset()
@@ -281,6 +280,15 @@ def run(model, kit, root, arm, identity):
             }
             save(out / "windows.json", windows)
             report["rollback"] = q.rollback_gate(windows)
+    for rep in range(2):
+        stage(f"extended-{rep}")
+        reset()
+        rows = cases(f"long-{rep}", DECISIONS)
+        gaps = nf.compare(rows, expected, cap=DECISIONS)
+        signature = digest({n: [r["tokens"], r["scores"], r["finish"]] for n, r in rows.items()})
+        if rep:
+            require(signature == report["passes"][0]["digest"], "Non-repeatable clean passes")
+        report["passes"].append(dict(errors=gaps, digest=signature))
     stage("prefill")
     # Replay the final eight decisions from a longer prefill to exercise the
     # multirow kernels against the independent autoregressive history.
@@ -308,6 +316,7 @@ def run(model, kit, root, arm, identity):
     if not depth:
         stage("4096")
         reset()
+        begin = time.monotonic()
         if arm == "target-1":
             long = nf_generate_boundary(engine, arm)
         else:
@@ -325,35 +334,7 @@ def run(model, kit, root, arm, identity):
             save(out / "mixed.json", pair)
         save(out / "boundary.json", long)
         report["boundary"] = digest(long["tokens"])
-    if arm == "target-1":
-        stage("graph")
-        reset()
-        graph = CandidateGraph()
-        target.decode_graph = graph
-        try:
-            replay = cases("graph", DECISIONS)
-            for name, row in replay.items():
-                require(
-                    all(row[k] == rows[name][k] for k in ("tokens", "scores", "finish", "top_two")),
-                    "Graph drift",
-                )
-            calls = sum(len(r["tokens"]) for r in rows.values())
-            require(
-                graph.body.calls == calls - len(CASES) and graph.head.calls == calls, "Missing graph calls"
-            )
-            report["graph_calls"] = [graph.body.calls, graph.head.calls]
-            # A graph is an independent optimisation. Time only after exact parity.
-            report["graph_trials"] = {}
-            for name in q.TIMED:
-                report["graph_trials"][name] = []
-                for j in range(q.REPEATS):
-                    reset()
-                    report["graph_trials"][name].append(
-                        trial(engine, name, f"graph-{name}-{j}", expected[name])
-                    )
-        finally:
-            target.decode_graph = None
-        del graph
+        report["boundary_seconds"] = time.monotonic() - begin
 
     stage("timing")
     for name in q.TIMED:

@@ -29,6 +29,7 @@ ENV = dict(
     VLLM_ROCM_USE_AITER="0",
     VLLM_NO_USAGE_STATS="1",
     VLLM_USE_RUST_FRONTEND="0",
+    VLLM_HOST_IP="127.0.0.1",
     HF_HUB_OFFLINE="1",
     TRANSFORMERS_OFFLINE="1",
     ATEN_CPU_CAPABILITY="avx2",
@@ -87,47 +88,85 @@ def verify(kit, checksum):
     verify_wheel(kit / wheel)
 
 
-def schedule(launch, root, deadline, clock=time.monotonic, *, http=False):
+# Keep enough time for an independent second target even if MTP runs slowly.
+TARGET_RESERVE = 16 * 60
+HTTP_MIN = 12 * 60
+MTP_MIN = 12 * 60
+CLEANUP = 30
+
+
+def schedule(launch, root, deadline, clock=time.monotonic):
     outputs = {}
-    status = dict(status="running", order=[], production_enabled=False, seconds={})
-    try:
-        for name in ("verify", *q.ARMS):
-            remaining = deadline - clock()
-            require(
-                remaining > 0 and (name == "verify" or remaining >= 480),
-                "Insufficient time for a fresh launch",
-            )
-            status.update(stage=name, remaining_seconds=int(remaining))
-            save(root / "status.json", status)
-            result = launch(name, remaining)
+    status = dict(
+        status="running",
+        order=[],
+        production_enabled=False,
+        seconds={},
+        target_checks="pending",
+        http="pending",
+        mtp="pending",
+    )
+
+    def execute(name, reserve=0, cap=None):
+        started = clock()
+        remaining = deadline - started
+        limit = min(remaining - reserve, cap if cap is not None else remaining)
+        status.update(stage=name, remaining_seconds=int(remaining), timeout_seconds=int(limit))
+        save(root / "status.json", status)
+        minimum = {"verify": 1, "http": HTTP_MIN}.get(name, 480)
+        require(limit >= minimum, f"Insufficient time for {name}")
+        try:
+            result = launch(name, limit)
+        finally:
             completed = clock()
-            status["seconds"][name] = completed - (deadline - remaining)
-            require(completed <= deadline and result["stage"] == "complete", "Incomplete or late stage")
-            if name != "verify":
-                require(
-                    result["arm"] == name
-                    and len(result["passes"]) == 2
-                    and result["passes"][0]["digest"] == result["passes"][1]["digest"],
-                    "Missing repeatable passes",
-                )
-                if name.startswith("mtp"):
-                    require(result["rollback"]["accepted"] > 0, "Missing native rollback")
-                outputs[name] = result
-            status["order"].append(name)
-        status.update(q.paired(outputs))
-        if http:
-            remaining = deadline - clock()
-            status.update(stage="http", remaining_seconds=int(remaining), http="insufficient time")
-            if remaining >= 720:
-                status.update(http="starting")
-                save(root / "status.json", status)
-                result = launch("http", remaining)
-                completed = clock()
-                status["seconds"]["http"] = completed - (deadline - remaining)
-                require(result["stage"] == "complete" and completed <= deadline, "Incomplete loopback smoke")
-                status["order"].append("http")
-                status.update(http="passed")
-        status.update(status="incomplete" if http and status["http"] != "passed" else "complete")
+            status["seconds"][name] = completed - started
+        require(completed <= started + limit, f"Late stage: {name}")
+        if name.startswith("mtp") and result["stage"] == "rejected":
+            status.update(mtp="rejected", mtp_failure=result["failure"])
+            return False
+        require(result["stage"] == "complete", f"Incomplete stage: {name}")
+        if name in q.ARMS:
+            require(
+                result["arm"] == name
+                and len(result["passes"]) == 2
+                and result["passes"][0]["digest"] == result["passes"][1]["digest"],
+                "Missing repeatable passes",
+            )
+            if name.startswith("mtp"):
+                require(result["rollback"]["accepted"] > 0, "Missing native rollback")
+            outputs[name] = result
+        status["order"].append(name)
+        return True
+
+    try:
+        execute("verify", reserve=480 + TARGET_RESERVE + HTTP_MIN, cap=600)
+        execute("target-1", reserve=TARGET_RESERVE + HTTP_MIN)
+        execute("http", reserve=TARGET_RESERVE, cap=1200)
+        status["http"] = "passed"
+        # Only start the comparison if both directions fit. A cleanly rejected
+        # draft never gets a second attempt. Fatal device/process errors propagate.
+        pool = deadline - clock() - TARGET_RESERVE - CLEANUP
+        if pool >= 2 * MTP_MIN:
+            status["mtp"] = "running"
+            try:
+                if execute("mtp-1", reserve=TARGET_RESERVE + CLEANUP, cap=pool / 2):
+                    if execute("mtp-2", reserve=TARGET_RESERVE + CLEANUP):
+                        status["mtp"] = "paired"
+            except subprocess.TimeoutExpired:
+                # launch() has terminated and reaped the isolated process.
+                status.update(mtp="timed out", mtp_failure=status["stage"])
+        else:
+            status["mtp"] = "insufficient time for both orders"
+        execute("target-2")
+        first, second = outputs["target-1"], outputs["target-2"]
+        require(first["boundary"] == second["boundary"], "Cross-launch 4K drift")
+        require(first["passes"][0]["digest"] == second["passes"][0]["digest"], "Cross-launch target drift")
+        status.update(target_checks="passed", boundary=first["boundary"])
+        if status["mtp"] == "paired":
+            status.update(q.paired(outputs))
+            status.update(status="complete")
+        else:
+            status.update(status="incomplete")
     except BaseException as exc:
         status.update(status="stopped", failure=str(exc))
         raise
@@ -184,11 +223,14 @@ def supervise(args):
                         process.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
-                        process.wait(timeout=10)
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired as exc:
+                            raise RuntimeError("Worker could not be reaped") from exc
         return read(stage / "result.json")
 
-    status = schedule(launch, args.out, start + budget, http=True)
-    require(status["status"] == "complete", "Ran out of time for the loopback check")
+    status = schedule(launch, args.out, start + budget)
+    require(status["status"] == "complete", f"Target checks passed. MTP comparison {status['mtp']}")
 
 
 def main():
@@ -222,10 +264,9 @@ def main():
         if args.mode == "check":
             q.inputs(args.kit, args.model, verify=True)
             if os.getenv("VLLM_TARGET_DEVICE") == "cpu":
-                from vllm.tokenizers.mistral import MistralTokenizer
-
-                q.check_tokenizer(MistralTokenizer.from_pretrained(str(args.model)))
-                print("Verified Tekken and chat template.")
+                q.check_mount(args.model)
+                q.check_renderers(args.model)
+                print("Verified both engine configurations, completion and chat renderers.")
             print("Verified kit, runtime lock, checkpoint and reference. No device execution.")
             return
         require(
@@ -234,9 +275,10 @@ def main():
         )
         if args.arm == "verify":
             _, _, identity = q.inputs(args.kit, args.model, verify=True)
-            from vllm.tokenizers.mistral import MistralTokenizer
+            from vllm.tokenizers.registry import get_tokenizer
 
-            q.check_tokenizer(MistralTokenizer.from_pretrained(str(args.model)))
+            q.check_mount(args.model)
+            q.check_tokenizer(get_tokenizer(str(q.TOKENIZER), tokenizer_mode="mistral"))
             save(
                 args.out / "verify" / "result.json",
                 dict(stage="complete", identity=identity, manifest=args.sha256),
@@ -251,7 +293,17 @@ def main():
             return
         from vllm_cdna2.models.mistral5_nano.qualification_worker import run
 
-        run(args.model, args.kit, args.out, args.arm, receipt["identity"])
+        try:
+            run(args.model, args.kit, args.out, args.arm, receipt["identity"])
+        except ValueError as exc:
+            if not args.arm.startswith("mtp"):
+                raise
+            # Only a validation failure in this disposable draft process can
+            # leave the independent target eligible. Preserve the traceback.
+            import traceback
+
+            traceback.print_exc()
+            save(args.out / args.arm / "result.json", dict(stage="rejected", failure=str(exc)))
 
 
 if __name__ == "__main__":

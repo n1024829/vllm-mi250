@@ -1,4 +1,4 @@
-"""Optional stock vLLM loopback smoke, inside the disconnected qualification container."""
+"""Target-only serving checks inside the disconnected qualification container."""
 
 import json
 import os
@@ -6,27 +6,27 @@ import subprocess
 import time
 from http.client import HTTPConnection
 
-from vllm_cdna2.io import read, save
+from vllm_cdna2.io import digest, read, save
 from vllm_cdna2.models.mistral5_nano.nano_full import CASES, require
-from vllm_cdna2.models.mistral5_nano.qualification import inputs
+from vllm_cdna2.models.mistral5_nano.qualification import boundaries, inputs
 
 PORT = 18081
 
 
-def post(path, **fields):
-    client = HTTPConnection("127.0.0.1", PORT, timeout=120)
+def post(path, *, expected_status=200, timeout=120, **fields):
+    client = HTTPConnection("127.0.0.1", PORT, timeout=timeout)
     try:
         body = dict(model="nano-4k", temperature=0, return_token_ids=True, **fields)
         client.request("POST", "/v1/" + path, json.dumps(body), {"Content-Type": "application/json"})
         response = client.getresponse()
         data = json.loads(response.read())
-        require(response.status == 200, f"HTTP {response.status}: {data}")
+        require(response.status == expected_status, f"HTTP {response.status}: {str(data)[:512]}")
         return data
     finally:
         client.close()
 
 
-def exercise(baseline, chat):
+def exercise(baseline, chat, boundary):
     names = ("english", "code")
     result = post("completions", prompt=[CASES[n][0] for n in names], max_tokens=8)
     choices = sorted(result["choices"], key=lambda c: c["index"])
@@ -42,10 +42,34 @@ def exercise(baseline, chat):
     response = post("chat/completions", messages=[{"role": "user", "content": "What is 2+2?"}], max_tokens=32)
     (choice,) = response["choices"]
     require(
-        choice["token_ids"] == chat["tokens"] and choice["finish_reason"] == chat["finish"],
+        digest(response["prompt_token_ids"]) == chat["template"]
+        and choice["token_ids"] == chat["tokens"]
+        and choice["finish_reason"] == chat["finish"]
+        and choice["message"]["content"] == chat["text"],
         "HTTP chat differs from direct target",
     )
-    return dict(completions=choices, chat=choice)
+    prompt = boundaries()
+    started = time.perf_counter()
+    response = post(
+        "completions", prompt=prompt, max_tokens=8, ignore_eos=True, add_special_tokens=False, timeout=600
+    )
+    elapsed = time.perf_counter() - started
+    (long,) = response["choices"]
+    require(
+        long["prompt_token_ids"] == prompt
+        and long["token_ids"] == boundary["tokens"]
+        and long["finish_reason"] == boundary["finish"] == "length"
+        and response["usage"]["total_tokens"] == 4096,
+        "HTTP 4K mismatch",
+    )
+    rejected = post(
+        "completions", prompt=prompt + [1] * 9, max_tokens=1, add_special_tokens=False, expected_status=400
+    )
+    reason = str(rejected.get("error", rejected).get("message", ""))
+    require("4096" in reason or "4097" in reason, "Unexpected over-limit rejection")
+    return dict(
+        completions=choices, chat=choice, boundary=long["token_ids"], seconds_4k=elapsed, over_limit=reason
+    )
 
 
 def smoke(model, kit, root, identity):
@@ -79,7 +103,8 @@ def smoke(model, kit, root, identity):
             finally:
                 client.close()
             time.sleep(2)
-        results = exercise(baseline, chat)
+        results = exercise(baseline, chat, read(root / "target-1" / "boundary.json"))
+        require(server.poll() is None, "Server exited during loopback checks")
     finally:
         if server.poll() is None:
             server.terminate()

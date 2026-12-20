@@ -187,7 +187,7 @@ def test_mixed_context_keeps_real_request_limits(monkeypatch):
 
 def successful(arm, remaining):
     assert 0 < remaining <= 5100
-    if arm == "verify":
+    if arm in ("verify", "http"):
         return dict(stage="complete")
     trials = {
         name: [
@@ -204,14 +204,19 @@ def successful(arm, remaining):
         for name in q.TIMED
     }
     return dict(
-        arm=arm, stage="complete", passes=[dict(digest="same")] * 2, rollback=dict(accepted=2), trials=trials
+        arm=arm,
+        stage="complete",
+        boundary="4k",
+        passes=[dict(digest="same")] * 2,
+        rollback=dict(accepted=2),
+        trials=trials,
     )
 
 
 def test_two_orders_and_spreads(tmp_path):
     result = run_4k.schedule(successful, tmp_path, 5100, lambda: 0)
     assert result["status"] == "complete" and not result["production_enabled"]
-    assert result["order"] == ["verify", "target-1", "mtp-1", "mtp-2", "target-2"]
+    assert result["order"] == ["verify", "target-1", "http", "mtp-1", "mtp-2", "target-2"]
     assert result["mtp_faster_in_both_orders"]
     assert result["orders"][1]["cases"]["code"]["mtp-2"]["elapsed"] == dict(minimum=5, maximum=7, median=6)
     reports = {a: successful(a, 5100) for a in q.ARMS}
@@ -220,7 +225,7 @@ def test_two_orders_and_spreads(tmp_path):
         q.paired(reports)
 
 
-@pytest.mark.parametrize("bad", ["verify", "target-1", "mtp-1", "mtp-2", "target-2"])
+@pytest.mark.parametrize("bad", ["verify", "target-1", "http", "mtp-1", "mtp-2", "target-2"])
 def test_no_dependent_work_on_failure(bad, tmp_path):
     called = []
 
@@ -236,23 +241,76 @@ def test_no_dependent_work_on_failure(bad, tmp_path):
     assert called[-1] == bad and read(tmp_path / "status.json")["status"] == "stopped"
 
 
-def test_no_http_start_without_time_and_correct_arms(tmp_path):
+@pytest.mark.parametrize("overhead,paired", [(0, True), (1, True), (150, True), (1500, False)])
+def test_paid_clock_reserves_http_and_second_target(tmp_path, overhead, paired):
+    now = [overhead]
+    durations = {"verify": 5, "target-1": 20, "http": 12, "mtp-1": 14, "mtp-2": 14, "target-2": 16}
+
     def launch(name, remaining):
-        if name == "http":
-            return dict(stage="complete")
+        seconds = durations[name] * 60
+        assert remaining >= seconds
+        now[0] += seconds
         return successful(name, remaining)
 
-    assert run_4k.schedule(launch, tmp_path, 720, lambda: 0, http=True)["http"] == "passed"
-    status = run_4k.schedule(launch, tmp_path, 719, lambda: 0, http=True)
-    assert status["status"] == "incomplete"
-    assert status["http"] == "insufficient time" and "http" not in status["order"]
+    status = run_4k.schedule(launch, tmp_path, 5100, lambda: now[0])
+    assert status["target_checks"] == status["http"] == "passed"
+    assert ("orders" in status) == paired
+    assert status["status"] == ("complete" if paired else "incomplete")
+    assert now[0] <= 5100
+
+
+@pytest.mark.parametrize("failure", ["rejected", "timeout"])
+def test_optional_mtp_has_no_second_attempt(tmp_path, failure):
+    import subprocess
+
+    now = [0]
+
+    def launch(name, remaining):
+        if name == "mtp-1":
+            if failure == "timeout":
+                now[0] += remaining + 20
+                raise subprocess.TimeoutExpired(name, remaining)
+            return dict(stage="rejected", failure="rollback drift")
+        return successful(name, remaining)
+
+    status = run_4k.schedule(launch, tmp_path, 5100, lambda: now[0])
+    assert status["order"] == ["verify", "target-1", "http", "target-2"]
+    assert status["status"] == "incomplete" and status["target_checks"] == "passed"
+    assert "orders" not in status and "mtp_failure" in status
+
+
+def test_no_4k_credit_for_different_restarts(tmp_path):
+    def launch(name, remaining):
+        row = successful(name, remaining)
+        if name == "target-2":
+            row["boundary"] = "different"
+        return row
+
+    with pytest.raises(ValueError, match="4K drift"):
+        run_4k.schedule(launch, tmp_path, 5100, lambda: 0)
+    assert read(tmp_path / "status.json")["status"] == "stopped"
+
+
+def test_tokenizer_only_sees_two_verified_files(tmp_path):
+    folder = tmp_path / "tokenizer"
+    folder.mkdir()
+    for name in ("config.json", "tekken.json"):
+        (tmp_path / name).write_bytes(b"test")
+        (folder / name).write_bytes(b"test")
+    q.check_mount(folder, folder)
+    with pytest.raises(ValueError, match="mount"):
+        q.check_mount(tmp_path, folder)
+    (folder / "params.json").write_bytes(b"{}")
+    with pytest.raises(ValueError, match="mount"):
+        q.check_mount(folder, folder)
 
 
 def test_http_output_identity(monkeypatch):
     from vllm_cdna2.models.mistral5_nano import http_4k
 
     cpu = read(ARCHIVE)["cpu"]
-    chat = dict(tokens=[4], finish="stop")
+    chat = dict(tokens=[4], finish="stop", template=digest([1, 2]), text="4")
+    boundary = dict(tokens=[4] * 8, finish="length")
     choices = [
         dict(
             index=i,
@@ -266,19 +324,35 @@ def test_http_output_identity(monkeypatch):
 
     def respond(path, **kwargs):
         if path == "completions":
+            if kwargs.get("expected_status") == 400:
+                assert len(kwargs["prompt"]) == 4097
+                return dict(error={"message": "Maximum length is 4096"})
+            if kwargs.get("ignore_eos"):
+                assert len(kwargs["prompt"]) == 4088 and not kwargs["add_special_tokens"]
+                return dict(
+                    choices=[
+                        dict(prompt_token_ids=kwargs["prompt"], token_ids=[4] * 8, finish_reason="length")
+                    ],
+                    usage=dict(total_tokens=4096),
+                )
             return dict(choices=choices[::-1])
-        return dict(choices=[dict(token_ids=[4], finish_reason="stop")])
+        return dict(
+            prompt_token_ids=[1, 2],
+            choices=[dict(token_ids=[4], finish_reason="stop", message={"content": "4"})],
+        )
 
     monkeypatch.setattr(http_4k, "post", respond)
-    assert http_4k.exercise(cpu, chat)["completions"] == choices
+    assert http_4k.exercise(cpu, chat, boundary)["completions"] == choices
+    with pytest.raises(ValueError, match="4K"):
+        http_4k.exercise(cpu, chat, dict(tokens=[5] * 8, finish="length"))
     choices[1]["prompt_token_ids"] = choices[0]["prompt_token_ids"]
     with pytest.raises(ValueError):
-        http_4k.exercise(cpu, chat)
+        http_4k.exercise(cpu, chat, boundary)
 
 
 def test_timeout_and_expired_run(tmp_path):
     now = iter([0, 1, 2, 5101])
-    with pytest.raises(ValueError, match="late"):
+    with pytest.raises(ValueError, match="Late"):
         run_4k.schedule(successful, tmp_path, 5100, lambda: next(now))
     assert read(tmp_path / "status.json")["order"] == ["verify"]
     with pytest.raises(ValueError):

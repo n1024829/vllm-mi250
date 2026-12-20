@@ -1,6 +1,7 @@
 """Offline admission checks and paired reporting for the Nano 4K run."""
 
 import math
+from pathlib import Path
 from statistics import median
 
 from vllm_cdna2.io import digest, read, sha
@@ -15,6 +16,7 @@ ARMS = ("target-1", "mtp-1", "mtp-2", "target-2")
 WORK_SECONDS = 85 * 60
 TIMED = ("english", "code")
 REPEATS = 3
+TOKENIZER = Path("/nano-tokenizer")
 
 
 def settings(model, depth):
@@ -23,6 +25,7 @@ def settings(model, depth):
         model=str(model),
         config_format="hf",
         load_format="mistral",
+        tokenizer=str(TOKENIZER),
         tokenizer_mode="mistral",
         skip_tokenizer_init=False,
         trust_remote_code=False,
@@ -61,6 +64,60 @@ def check_tokenizer(tokenizer):
         "Invalid chat tokens",
     )
     return digest(template)
+
+
+def check_mount(model, folder=TOKENIZER):
+    # vLLM re-detects params.json even with model config_format="hf". Only
+    # expose the two already verified files in the tokenizer namespace.
+    names = {"config.json", "tekken.json"}
+    require(
+        {p.name for p in folder.iterdir()} == names
+        and all((folder / name).samefile(model / name) for name in names),
+        "Wrong tokenizer mount",
+    )
+
+
+def check_renderers(model):
+    """Exercise vLLM's loader and chat renderer without constructing an engine."""
+    from vllm.engine.arg_utils import EngineArgs
+    from vllm.entrypoints.openai.completion.protocol import CompletionRequest
+    from vllm.exceptions import VLLMValidationError
+    from vllm.renderers import renderer_from_config
+    from vllm.renderers.params import ChatParams
+
+    from vllm_cdna2.models.mistral5_nano import register
+
+    register()
+    for depth in (0, 1):
+        config = EngineArgs(**settings(model, depth)).create_engine_config()
+        require(
+            config.num_speculative_tokens == depth and config.model_config.max_model_len == 4096,
+            "Changed engine configuration",
+        )
+        renderer = renderer_from_config(config)
+        template = check_tokenizer(renderer.get_tokenizer())
+        _, (chat,) = renderer.render_chat(
+            [[{"role": "user", "content": "What is 2+2?"}]],
+            ChatParams(chat_template_kwargs={"add_generation_prompt": True}),
+        )
+        require(digest(list(chat["prompt_token_ids"])) == template, "Chat template drift")
+        prompts = renderer.render_cmpl([{"prompt": text} for text, _ in CASES.values()])
+        require(
+            [list(p["prompt_token_ids"]) for p in prompts] == [ids for _, ids in CASES.values()],
+            "Completion renderer drift",
+        )
+        prompt = boundaries()
+        params = CompletionRequest(
+            model="nano-4k", prompt=prompt, add_special_tokens=False, max_tokens=8, ignore_eos=True
+        ).build_tok_params(config.model_config)
+        (rendered,) = renderer.render_cmpl([{"prompt_token_ids": prompt.copy()}], params)
+        require(list(rendered["prompt_token_ids"]) == prompt, "4K prompt altered")
+        try:
+            renderer.render_cmpl([{"prompt_token_ids": prompt + [1] * 9}], params)
+        except VLLMValidationError as exc:
+            require("4096" in str(exc), "Unexpected context limit")
+        else:
+            raise ValueError("Renderer accepted over-length prompt")
 
 
 def boundaries():
@@ -181,13 +238,7 @@ def paired(reports):
         for order in orders
         for pair in order["cases"].values()
     )
-    result = dict(orders=orders, mtp_faster_in_both_orders=faster)
-    if "graph_trials" in reports["target-1"]:
-        result["graph_diagnostic"] = {
-            name: {k: distribution([r[k] for r in rows]) for k in ("ttft", "decode_tps", "elapsed")}
-            for name, rows in reports["target-1"]["graph_trials"].items()
-        }
-    return result
+    return dict(orders=orders, mtp_faster_in_both_orders=faster)
 
 
 def rollback_gate(windows):

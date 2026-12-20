@@ -32,7 +32,9 @@ image=${manifest[0]}
 [[ $image =~ ^docker.io/vllm/vllm@sha256:[a-f0-9]{64}$ ]] || exit 1
 opts=(--rm --pull never --network none --entrypoint bash --shm-size 2g
       -e VLLM_CDNA2_ENABLE=0 -e VLLM_NO_USAGE_STATS=1 -e HF_HUB_OFFLINE=1
-      -v "$model:/models:ro" -v "$kit:/kit:ro")
+      -v "$model:/models:ro" -v "$kit:/kit:ro"
+      -v "$model/tekken.json:/nano-tokenizer/tekken.json:ro"
+      -v "$model/config.json:/nano-tokenizer/config.json:ro")
 if [[ $mode == check && $# == 4 ]]; then
     # Also permit the locally built project image on a CPU-only workstation.
     if ! docker image inspect "$image" >/dev/null 2>&1; then
@@ -40,7 +42,9 @@ if [[ $mode == check && $# == 4 ]]; then
         [[ $base == "${image#*@}" ]] || exit 1
         image=vllm-cdna2:0.2.0
     fi
-    opts+=(-e VLLM_TARGET_DEVICE=cpu -e ATEN_CPU_CAPABILITY=avx2)
+    opts+=(-e VLLM_TARGET_DEVICE=cpu -e ATEN_CPU_CAPABILITY=avx2 -e VLLM_CDNA2_NANO=1
+           -e VLLM_ENABLE_V1_MULTIPROCESSING=0 -e OMP_NUM_THREADS=1
+           -e CUDA_VISIBLE_DEVICES= -e HIP_VISIBLE_DEVICES= -e ROCR_VISIBLE_DEVICES=)
     cmd=(check /models /kit "$checksum")
     limit=1800
 elif [[ $mode == approved-run && $# == 7 ]]; then
