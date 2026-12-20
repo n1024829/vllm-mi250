@@ -1,5 +1,7 @@
 """Per-target ordered TP1 candidate. No global model or kernel replacements."""
 
+import os
+
 import torch
 
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
@@ -33,6 +35,15 @@ def gather(pages, batch, selection, start, count):
     return rows, live
 
 
+def fusion_enabled(name):
+    flag = os.getenv(name, "0")
+    if flag not in ("0", "1"):
+        raise ValueError(f"Expected {name}=0 or 1")
+    if flag == "1" and os.getenv("VLLM_CDNA2_NANO_4K") != "1":
+        raise ValueError(f"{name} requires VLLM_CDNA2_NANO_4K=1")
+    return flag == "1"
+
+
 class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
@@ -47,6 +58,8 @@ class Ordered(Tables):
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
         self.divide_readout = True
+        self.fuse_conv = fusion_enabled("VLLM_CDNA2_NANO_CONV_SILU")
+        self.fuse_rms = fusion_enabled("VLLM_CDNA2_NANO_GATED_RMS")
         self.rms = rms
         self.project = projector(experts=True, panels=True, four=True, max_rows=512)
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
