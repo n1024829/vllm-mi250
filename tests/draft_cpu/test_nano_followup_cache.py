@@ -1,6 +1,5 @@
 """Failure handling for the one-load diagnostics, MTP and the profile review."""
 
-
 import pytest
 import torch
 
