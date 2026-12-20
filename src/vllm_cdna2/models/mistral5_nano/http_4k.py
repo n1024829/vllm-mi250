@@ -8,7 +8,7 @@ from http.client import HTTPConnection
 
 from vllm_cdna2.io import digest, read, save
 from vllm_cdna2.models.mistral5_nano.nano_full import CASES, require
-from vllm_cdna2.models.mistral5_nano.qualification import boundaries, inputs
+from vllm_cdna2.models.mistral5_nano.qualification import boundaries, worker_inputs
 
 PORT = 18081
 
@@ -73,8 +73,7 @@ def exercise(baseline, chat, boundary):
 
 
 def smoke(model, kit, root, identity):
-    baseline, _, now = inputs(kit, model, verify=False)
-    require(identity == now, "Changed HTTP inputs")
+    baseline, _ = worker_inputs(kit, model, identity)
     chat = read(root / "target-1" / "result.json")["chat"]
     cmd = [
         "vllm",
@@ -92,7 +91,8 @@ def smoke(model, kit, root, identity):
     server = subprocess.Popen(cmd, env={**os.environ, "VLLM_ENABLE_V1_MULTIPROCESSING": "1"})
     try:
         while True:
-            require(server.poll() is None, "vLLM server exited before readiness")
+            if server.poll() is not None:
+                raise RuntimeError("vLLM server exited before readiness")
             client = HTTPConnection("127.0.0.1", PORT, timeout=3)
             try:
                 client.request("GET", "/health")
@@ -104,7 +104,8 @@ def smoke(model, kit, root, identity):
                 client.close()
             time.sleep(2)
         results = exercise(baseline, chat, read(root / "target-1" / "boundary.json"))
-        require(server.poll() is None, "Server exited during loopback checks")
+        if server.poll() is not None:
+            raise RuntimeError("Server exited during loopback checks")
     finally:
         if server.poll() is None:
             server.terminate()

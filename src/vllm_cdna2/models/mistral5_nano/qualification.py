@@ -168,6 +168,17 @@ def inputs(kit, model, *, verify):
     )
 
 
+def worker_inputs(kit, model, identity):
+    """A changed checkpoint or reference invalidates the session, including any retry."""
+    try:
+        baseline, expected, now = inputs(kit, model, verify=False)
+    except ValueError as exc:
+        raise RuntimeError("Invalid qualification inputs") from exc
+    if now != identity:
+        raise RuntimeError("Changed qualification inputs")
+    return baseline, expected
+
+
 def archive_comparison(archive, cases):
     require(archive["plan"] == PLAN_SHA256 and archive["prompts"] == digest(CASES), "Wrong archive")
     matches = {}

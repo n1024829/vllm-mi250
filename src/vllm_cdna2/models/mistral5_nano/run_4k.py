@@ -95,7 +95,7 @@ MTP_MIN = 12 * 60
 CLEANUP = 30
 
 
-def schedule(launch, root, deadline, clock=time.monotonic):
+def schedule(launch, root, deadline, clock=time.monotonic, *, focus=None):
     outputs = {}
     status = dict(
         status="running",
@@ -139,6 +139,23 @@ def schedule(launch, root, deadline, clock=time.monotonic):
         return True
 
     try:
+        if focus:
+            # A diagnostic must exercise the originally affected stage with
+            # fresh controls. Never combine two builds into one qualification.
+            require(focus in (*q.ARMS, "http"), "Invalid diagnostic focus")
+            status["focus"] = focus
+            execute("verify", reserve=480, cap=600)
+            execute("target-1", reserve=0 if focus == "target-1" else (HTTP_MIN if focus == "http" else 480))
+            if focus != "target-1":
+                require(execute(focus), "Draft rejected during diagnostic")
+            if focus == "target-2":
+                require(
+                    outputs[focus]["passes"][0]["digest"] == outputs["target-1"]["passes"][0]["digest"]
+                    and outputs[focus]["boundary"] == outputs["target-1"]["boundary"],
+                    "Restart drift",
+                )
+            status.update(status="diagnostic", diagnostic_passed=True)
+            return status
         execute("verify", reserve=480 + TARGET_RESERVE + HTTP_MIN, cap=600)
         execute("target-1", reserve=TARGET_RESERVE + HTTP_MIN)
         execute("http", reserve=TARGET_RESERVE, cap=1200)
@@ -229,14 +246,16 @@ def supervise(args):
                             raise RuntimeError("Worker could not be reaped") from exc
         return read(stage / "result.json")
 
-    status = schedule(launch, args.out, start + budget)
+    status = schedule(launch, args.out, start + budget, focus=args.focus)
+    if status["status"] == "diagnostic":
+        return
     require(status["status"] == "complete", f"Target checks passed. MTP comparison {status['mtp']}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
-    for name in ("prepare", "check", "run", "worker"):
+    for name in ("prepare", "check", "run", "worker", "mini", "check-mini"):
         p = sub.add_parser(name)
         p.add_argument("model", type=Path)
         p.add_argument("kit", type=Path)
@@ -247,9 +266,10 @@ def main():
             p.add_argument("--profile", type=Path, default=Path("configs/nano-4k.yaml"))
             continue
         p.add_argument("sha256")
-        if name in ("run", "worker"):
+        if name in ("run", "worker", "mini"):
             p.add_argument("out", type=Path)
         if name == "run":
+            p.add_argument("--focus", choices=(*q.ARMS, "http"))
             p.add_argument("--approved-run", required=True)
             p.add_argument("--stop-epoch", required=True, type=int)
         elif name == "worker":
@@ -261,6 +281,14 @@ def main():
         supervise(args)
     else:
         verify(args.kit, args.sha256)
+        if args.mode in ("mini", "check-mini"):
+            from vllm_cdna2.models.mistral5_nano import mini_4k
+
+            if args.mode == "check-mini":
+                mini_4k.preflight(args.model)
+            else:
+                mini_4k.run(args.model, args.out)
+            return
         if args.mode == "check":
             q.inputs(args.kit, args.model, verify=True)
             if os.getenv("VLLM_TARGET_DEVICE") == "cpu":
@@ -286,24 +314,32 @@ def main():
             return
         receipt = read(args.out / "verify" / "result.json")
         require(receipt["manifest"] == args.sha256, "Changed manifest")
-        if args.arm == "http":
-            from vllm_cdna2.models.mistral5_nano.http_4k import smoke
-
-            smoke(args.model, args.kit, args.out, receipt["identity"])
-            return
-        from vllm_cdna2.models.mistral5_nano.qualification_worker import run
-
         try:
-            run(args.model, args.kit, args.out, args.arm, receipt["identity"])
-        except ValueError as exc:
-            if not args.arm.startswith("mtp"):
-                raise
-            # Only a validation failure in this disposable draft process can
-            # leave the independent target eligible. Preserve the traceback.
+            if args.arm == "http":
+                from vllm_cdna2.models.mistral5_nano.http_4k import smoke
+
+                smoke(args.model, args.kit, args.out, receipt["identity"])
+            else:
+                from vllm_cdna2.models.mistral5_nano.qualification_worker import run
+
+                run(args.model, args.kit, args.out, args.arm, receipt["identity"])
+        except (ValueError, ImportError, AssertionError) as exc:
+            # An explicit, inspectable rejection is distinct from an unknown
+            # process exit, a hung kernel or a lost device.
             import traceback
 
             traceback.print_exc()
-            save(args.out / args.arm / "result.json", dict(stage="rejected", failure=str(exc)))
+            save(
+                args.out / args.arm / "result.json",
+                dict(
+                    stage="rejected",
+                    arm=args.arm,
+                    failure=f"{type(exc).__name__}: {exc}",
+                    manifest=args.sha256,
+                ),
+            )
+            if not args.arm.startswith("mtp"):
+                raise
 
 
 if __name__ == "__main__":

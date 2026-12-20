@@ -213,6 +213,47 @@ def successful(arm, remaining):
     )
 
 
+@pytest.mark.parametrize("focus", [*q.ARMS, "http"])
+def test_diagnostic_rerun_needs_new_controls_and_is_never_qualified(tmp_path, focus):
+    result = run_4k.schedule(successful, tmp_path, 2400, lambda: 0, focus=focus)
+    expected = ["verify", "target-1"] + ([] if focus == "target-1" else [focus])
+    assert result["order"] == expected
+    assert result["status"] == "diagnostic" and result["diagnostic_passed"]
+    assert result["target_checks"] == "pending" and not result["production_enabled"]
+
+
+def test_session_must_stop_on_changed_inputs(monkeypatch):
+    monkeypatch.setattr(q, "inputs", lambda *a, **kw: ("original", "expected", "new"))
+    with pytest.raises(RuntimeError, match="Changed qualification"):
+        q.worker_inputs(None, None, "old")
+    assert q.worker_inputs(None, None, "new") == ("original", "expected")
+
+    def invalid(*args, **kwargs):
+        raise ValueError("reference changed")
+
+    monkeypatch.setattr(q, "inputs", invalid)
+    with pytest.raises(RuntimeError, match="Invalid qualification"):
+        q.worker_inputs(None, None, "new")
+
+
+def test_session_must_stop_on_wrong_device_or_compiler(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
+
+    monkeypatch.setattr(worker, "version", lambda _: worker.runtime.rocm_build())
+    cuda = NS(device_count=lambda: 1, get_device_properties=lambda _: NS(gcnArchName="gfx942"))
+    torch = NS(cuda=cuda, version=NS(hip=True), __version__="2.13.0+rocm10.1.0")
+    with pytest.raises(RuntimeError, match="Invalid qualification environment"):
+        worker.check_environment(torch)
+
+    def wrong_compiler():
+        raise ValueError("wrong compiler")
+
+    cuda.get_device_properties = lambda _: NS(gcnArchName="gfx90a")
+    monkeypatch.setattr(worker, "check_triton", wrong_compiler)
+    with pytest.raises(RuntimeError, match="Invalid qualification environment"):
+        worker.check_environment(torch)
+
+
 def test_two_orders_and_spreads(tmp_path):
     result = run_4k.schedule(successful, tmp_path, 5100, lambda: 0)
     assert result["status"] == "complete" and not result["production_enabled"]

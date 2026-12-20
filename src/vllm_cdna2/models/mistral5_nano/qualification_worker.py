@@ -150,6 +150,21 @@ def trial(engine, name, tag, ref):
     )
 
 
+def check_environment(torch):
+    try:
+        require(
+            version("vllm") == runtime.rocm_build()
+            and torch.__version__ == "2.13.0+rocm10.1.0"
+            and torch.version.hip
+            and torch.cuda.device_count() == 1
+            and torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] == "gfx90a",
+            "Wrong device or runtime",
+        )
+        return check_triton()
+    except (ValueError, ImportError) as exc:
+        raise RuntimeError("Invalid qualification environment") from exc
+
+
 def run(model, kit, root, arm, identity):
     import torch
     from vllm import LLM
@@ -159,23 +174,15 @@ def run(model, kit, root, arm, identity):
 
     out = root / arm
     depth = int(arm.startswith("mtp"))
-    baseline, expected, now = q.inputs(kit, model, verify=False)
-    require(now == identity, "Changed qualification inputs")
-    require(
-        version("vllm") == runtime.rocm_build()
-        and torch.__version__ == "2.13.0+rocm10.1.0"
-        and torch.version.hip
-        and torch.cuda.device_count() == 1
-        and torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] == "gfx90a",
-        "Wrong device or runtime",
-    )
+    baseline, expected = q.worker_inputs(kit, model, identity)
+    environment = check_environment(torch)
     load_general_plugins()
     settings = q.settings(model, depth)
     report = dict(
         arm=arm,
         device=torch.cuda.get_device_name(0),
         settings=settings,
-        **check_triton(),
+        **environment,
         passes=[],
         clears=[],
         trials={},
