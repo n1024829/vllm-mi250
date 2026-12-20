@@ -1,0 +1,18 @@
+# Experimental text qualification profile. Requires the locked HF sidecar and Tekken.
+config-format: hf
+load-format: mistral
+tokenizer-mode: mistral
+skip-tokenizer-init: false
+dtype: bfloat16
+distributed-executor-backend: uni
+tensor-parallel-size: 1
+pipeline-parallel-size: 1
+enforce-eager: true
+max-model-len: 4096
+max-num-batched-tokens: 512
+max-num-seqs: 2
+enable-chunked-prefill: true
+no-enable-prefix-caching: true
+gpu-memory-utilization: 0.94
+generation-config: vllm
+seed: 121818

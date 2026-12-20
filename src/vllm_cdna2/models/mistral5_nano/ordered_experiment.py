@@ -1,4 +1,4 @@
-"""Experimental single-token TP1 arithmetic. Only used by standalone studies."""
+"""Ordered TP1 tables and recurrence shared by studies and the opt-in 4K candidate."""
 
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
@@ -80,12 +80,14 @@ class Tables:
     def window(self, w, a, x, conv, state):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
 
-        if len(x) != 1 or not x.is_cuda:
-            raise ValueError("Only single-token GDP is supported")
+        if not x.is_cuda or (
+            len(x) != 1 and not (getattr(w, "ordered", None) is self and 16 < len(x) <= 512)
+        ):
+            raise ValueError("Expected single-token GDP or ordered prefill")
         raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
         history = torch.cat((conv, raw))
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
-        terms = (history.T.float() * kernel.float()).unbind(-1)
+        terms = (history.unfold(0, 4, 1).float() * kernel.float()).unbind(-1)
         z = terms[0] + terms[1] + terms[2] + terms[3]
         if self.convolution == "divide":
             # Round exp and the denominator independently before division.
@@ -96,20 +98,25 @@ class Tables:
         else:
             mixed = F.silu(z).bfloat16()
         q, k, v = mixed.split((3072, 9216, 4608), -1)
-        beta = self.beta[_index(w.linear(x, a + "w_beta")[0]), self.beta_column].view(24, 3)
-        decay = self.decay[a][_index(w.linear(x, a + "w_decay")[0]), self.head]
-        y, memory = ordered.recurrent(
-            state,
-            q.view(24, 128),
-            k.view(24, 3, 128),
-            v.view(24, 3, 64),
-            beta,
-            decay,
-            divide=self.divide_readout,
-        )
-        gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(24, 64)
-        z = ordered.rms(y.float() * gate, w[a + "o_norm.weight"].view(24, 64))
-        return w.linear(z.view(1, -1), a + "wo"), history[1:], memory[None]
+        beta = self.beta[_index(w.linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
+        decay = self.decay[a][_index(w.linear(x, a + "w_decay")), self.head]
+        # Only independent projections batch. Advance recurrence in order, keeping
+        # just the last state for prefill. Multi-token verification uses window() per row.
+        outputs = []
+        for i in range(len(x)):
+            y, state = ordered.recurrent(
+                state,
+                q[i].view(24, 128),
+                k[i].view(24, 3, 128),
+                v[i].view(24, 3, 64),
+                beta[i],
+                decay[i],
+                divide=self.divide_readout,
+            )
+            outputs.append(y)
+        gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(-1, 24, 64)
+        z = ordered.rms(torch.stack(outputs).float() * gate, w[a + "o_norm.weight"].view(24, 64))
+        return w.linear(z.view(len(x), -1), a + "wo"), history[1:], state[None]
 
 
 @contextmanager

@@ -1,4 +1,4 @@
-"""Bounded short-context target attention controls for Nano diagnostics."""
+"""Ordered attention kernels and short-context diagnostic controls."""
 
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -70,22 +70,27 @@ def attention(mode):
             for item, cache, end in zip(q.cpu(), rows.cpu(), m.ends.tolist()):
                 y.append(cpu.sparse_mqa(item, cache, torch.arange(end), end))
             return torch.stack(y).to(q.device), ids
-        scale = rows[:, :, 512:].contiguous().view(torch.float32)
-        values = lut[rows[:, :, :512].long()] * scale.repeat_interleave(128, -1)
-        grid = n, 16
-        opts = dict(num_warps=1, num_stages=1, enable_fp_fusion=False)
-        if mode == "matmul":
-            score = torch.bmm(q.float(), values[:, :, :256].transpose(1, 2)) / 16
-        else:
-            score = torch.empty(n, 16, count, device=q.device, dtype=torch.float32)
-            _score[grid](q.contiguous(), values, score, count, **opts)
-        prob = score.masked_fill(~live[:, None, :], -torch.inf).softmax(-1)
-        if mode == "matmul":
-            y = torch.bmm(prob, values[:, :, 256:]).to(cpu.BF)
-        else:
-            y = torch.empty_like(q, memory_format=torch.contiguous_format)
-            _mix[grid](prob, values, y, count, **opts)
-        return y, ids
+        return attend_rows(q, rows, live, lut, mode), ids
 
     with patch.object(Paged, "forward", forward):
         yield
+
+
+def attend_rows(q, rows, live, lut, mode="sequential"):
+    n, count = live.shape
+    scale = rows[:, :, 512:].contiguous().view(torch.float32)
+    values = lut[rows[:, :, :512].long()] * scale.repeat_interleave(128, -1)
+    grid = n, 16
+    opts = dict(num_warps=1, num_stages=1, enable_fp_fusion=False)
+    if mode == "matmul":
+        score = torch.bmm(q.float(), values[:, :, :256].transpose(1, 2)) / 16
+    else:
+        score = torch.empty(n, 16, count, device=q.device, dtype=torch.float32)
+        _score[grid](q.contiguous(), values, score, count, **opts)
+    prob = score.masked_fill(~live[:, None, :], -torch.inf).softmax(-1)
+    if mode == "matmul":
+        y = torch.bmm(prob, values[:, :, 256:]).to(cpu.BF)
+    else:
+        y = torch.empty_like(q, memory_format=torch.contiguous_format)
+        _mix[grid](prob, values, y, count, **opts)
+    return y

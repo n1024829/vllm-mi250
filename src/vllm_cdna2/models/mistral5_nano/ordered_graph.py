@@ -128,6 +128,18 @@ class Replay:
         return self.output.clone()
 
 
+class CandidateGraph:
+    """Single-user short decode only, attached to one already warmed target."""
+
+    def __init__(self):
+        self.inputs, self.body, self.head = Buffers(), Replay(), Replay()
+
+    def __call__(self, target, x):
+        check(target.candidate and target.model.observer is None, "Unexpected graph target")
+        meta = self.inputs.update(target.lookup)
+        return self.body.run(lambda buf: model.target(target.model, buf, meta.__getitem__, target.reduce), x)
+
+
 @contextmanager
 def replay(target):
     check(
@@ -153,8 +165,7 @@ def replay(target):
         meta = inputs.update(lookup)
 
         def forward(buf):
-            with patch.object(model, "gdp", recurrent_one):
-                return original(bank, buf, meta.__getitem__, reduce)
+            return original(bank, buf, meta.__getitem__, reduce)
 
         return body.run(forward, embeddings)
 

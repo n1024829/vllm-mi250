@@ -107,7 +107,9 @@ def project(x, w, s, ids, out, mode, repeat=1):
 
 def router_logits(x, weight):
     if (
-        x.shape != (1, 3072)
+        x.ndim != 2
+        or not 1 <= len(x) <= 512
+        or x.shape[1] != 3072
         or weight.shape != (512, 3072)
         or weight.device != x.device
         or not x.is_cuda
@@ -116,6 +118,6 @@ def router_logits(x, weight):
         or x.dtype != torch.bfloat16
     ):
         raise ValueError("Unexpected router input")
-    out = torch.empty((1, 512), device=x.device, dtype=torch.float32)
+    out = torch.empty((len(x), 512), device=x.device, dtype=torch.float32)
     project(x.contiguous(), weight, weight, weight, out, "bf16")
     return out

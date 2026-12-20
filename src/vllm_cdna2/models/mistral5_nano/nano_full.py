@@ -38,7 +38,7 @@ def inventory(model, plan, *, verify):
     return stamps
 
 
-def compare(observed, expected):
+def compare(observed, expected, *, cap=CAP):
     require(set(observed) == set(expected) == set(CASES), "Missing case")
     errors = {}
     for name, ref in expected.items():
@@ -46,10 +46,10 @@ def compare(observed, expected):
         ids = ref["tokens"]
         require(
             ids
-            and len(ids) <= CAP
+            and len(ids) <= cap
             and all(type(i) is int and 0 <= i < 262144 for i in ids)
             and 2 not in ids[:-1]
-            and (ids[-1] == 2 or len(ids) == CAP)
+            and (ids[-1] == 2 or len(ids) == cap)
             and row["tokens"] == ids
             and row["finish"] == ref["finish"] == ("stop" if ids[-1] == 2 else "length"),
             "Greedy mismatch: " + name,
@@ -61,7 +61,7 @@ def compare(observed, expected):
     return errors
 
 
-def layer_observer(records):
+def layer_observer(records, *, decisions=CAP):
     """Bounded, opt-in diagnostic for one real, unpadded TP1 target request."""
     from hashlib import sha256
 
@@ -71,7 +71,10 @@ def layer_observer(records):
         return sha256(tensor.detach().contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest()
 
     def observe(prefix, kind, streams, routes, cache, meta):
-        require(len(records) < 44 * CAP and len(streams) <= 16, "Unexpected trace geometry")
+        require(
+            1 <= decisions <= 64 and len(records) < 44 * decisions and len(streams) <= 16,
+            "Unexpected trace geometry",
+        )
         row = dict(
             layer=int(prefix.split(".")[1]),
             residual=[fingerprint(t) for t in streams],
@@ -86,13 +89,16 @@ def layer_observer(records):
         elif kind == "*":
             slots = meta.slots
             require(len(slots) == len(streams) and bool((slots >= 0).all()), "Invalid KV slots")
-            row["kv"] = fingerprint(cache.kv[slots // cache.p, slots % cache.p])
+            block, offset = slots // cache.p, slots % cache.p
+            row["kv"] = fingerprint(cache.kv[block, offset])
+            row["keys"] = fingerprint(cache.keys[block, offset])
+            row["scales"] = fingerprint(cache.scales[block, offset])
         records.append(row)
 
     return observe
 
 
-def generate(engine, prompt, request_id, params, *, profile_out=None):
+def generate(engine, prompt, request_id, params, *, profile_out=None, cap=CAP):
     start = time.perf_counter()
     engine.add_request(request_id, {"prompt_token_ids": list(prompt)}, params)
     tokens, scores, times, candidates = [], [], [], []
@@ -125,7 +131,7 @@ def generate(engine, prompt, request_id, params, *, profile_out=None):
             if row.finished:
                 finish = out.finish_reason
     require(
-        finish and tokens and len(tokens) <= CAP and (profile_out is None or profiled), "Incomplete request"
+        finish and tokens and len(tokens) <= cap and (profile_out is None or profiled), "Incomplete request"
     )
     return dict(
         tokens=tokens,
@@ -167,7 +173,7 @@ def cache_is_zero(tensors):
     return not torch.stack(flags).any().item()
 
 
-def clear_state(engine, target):
+def clear_state(engine, target, *, draft=None):
     import torch
 
     from vllm_cdna2.models.mistral5_nano.layout import layers
@@ -187,7 +193,7 @@ def clear_state(engine, target):
         if kind == "M":
             conv, memory = pool
             require(
-                conv.shape[1:] == (3, 16896)
+                conv.shape[1:] == (3 + int(draft is not None), 16896)
                 and memory.shape[1:] == (24, 64, 128)
                 and conv.dtype == torch.bfloat16
                 and memory.dtype == torch.float32,
@@ -201,6 +207,11 @@ def clear_state(engine, target):
             )
             tensors.append(pool.cache)
     require(len(tensors) == 72 and all(t.is_cuda and len(t) for t in tensors), "Missing device cache")
+    if draft is not None:
+        require(draft.is_draft_layer, "Missing MTP cache")
+        pool = draft.pool()
+        require(pool.draft and pool.cache.is_cuda and pool.cache.shape[-1] == 1156, "Invalid draft cache")
+        tensors.append(pool.cache)
     with torch.inference_mode():
         torch.cuda.synchronize()
         for t in tensors:

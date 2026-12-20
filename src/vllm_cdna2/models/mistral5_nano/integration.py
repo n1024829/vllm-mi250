@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Experimental stock-vLLM 0.35.0 bindings. Only imported by the Nano plugin."""
 
+import os
 from math import lcm
 
 import torch
@@ -178,6 +179,19 @@ class Nano(nn.Module):
             or torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] != "gfx90a"
         ):
             raise RuntimeError("Nano runtime requires ROCm gfx90a")
+        flag = os.getenv("VLLM_CDNA2_NANO_4K", "0")
+        if flag not in ("0", "1"):
+            raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
+        self.candidate = flag == "1" and not self.draft
+        if self.candidate and (
+            self.tp != 1
+            or cfg.model_config.max_model_len > 4096
+            or cfg.num_speculative_tokens > 1
+            or cfg.scheduler_config.max_num_batched_tokens > 512
+            or cfg.scheduler_config.max_num_seqs > 2
+        ):
+            raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
+        self.decode_graph = None
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft)
         self.model.embed_tokens = None
         self.lm_head = None
@@ -199,6 +213,11 @@ class Nano(nn.Module):
         if not self.draft:
             self.model.embed_tokens = Vocabulary(self.model["tok_embeddings.weight"])
             self.lm_head = Vocabulary(self.model["output.weight"])
+            if self.candidate:
+                from vllm_cdna2.models.mistral5_nano.candidate import Ordered
+
+                self.model.ordered = Ordered(self.model)
+                self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()
 
@@ -211,6 +230,13 @@ class Nano(nn.Module):
         return self.model.embed_tokens(input_ids)
 
     def compute_logits(self, hidden_states):
+        if self.candidate and len(hidden_states) > 1:
+            return torch.cat([self.compute_logits(row) for row in hidden_states.split(1)])
+        if self.decode_graph is not None:
+            return self.decode_graph.head.run(self._logits, hidden_states)
+        return self._logits(hidden_states)
+
+    def _logits(self, hidden_states):
         x = hidden_states.float()
         return torch.cat([F.linear(x, tile.float()) for tile in self.lm_head.weight.split(4096)], -1)
 
@@ -248,6 +274,8 @@ class CDNA2NanoForCausalLM(Nano, HasInnerState, IsHybrid):
 
     def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None):
         x = self.embed_input_ids(input_ids) if inputs_embeds is None else inputs_embeds
+        if self.decode_graph is not None and len(x) == 1:
+            return self.decode_graph(self, x)
         return model.target(self.model, x, self.lookup, self.reduce)
 
 

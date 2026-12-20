@@ -165,6 +165,26 @@ def test_shared_embedding_precedes_mtp_and_full_logits(binding):
     assert torch.equal(logits, hidden.float() @ w.flip(1).float().T)
 
 
+def test_4k_candidate_scope(binding, monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
+    c = cfg(1)
+    c.model_config.max_model_len = 4096
+    c.scheduler_config = NS(max_num_batched_tokens=512, max_num_seqs=2)
+    target = binding.CDNA2NanoForCausalLM(vllm_config=c)
+    assert target.candidate and not binding.CDNA2NanoMTP(vllm_config=c).candidate
+    for obj, key in [
+        (c.model_config, "max_model_len"),
+        (c.scheduler_config, "max_num_batched_tokens"),
+        (c.scheduler_config, "max_num_seqs"),
+        (c, "num_speculative_tokens"),
+    ]:
+        old = getattr(obj, key)
+        setattr(obj, key, old + 1)
+        with pytest.raises(ValueError, match="Nano 4K"):
+            binding.CDNA2NanoForCausalLM(vllm_config=c)
+        setattr(obj, key, old)
+
+
 def test_reject_unverified_modes(binding):
     c = cfg(3)
     c.cache_config.enable_prefix_caching = True

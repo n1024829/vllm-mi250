@@ -104,6 +104,7 @@ class Bank(nn.Module):
         self.device, self.rank, self.tp, self.draft = device, rank, tp, draft
         # Explicit parity runs only. The normal prefill path stays batched.
         self.serial_projections = False
+        self.ordered = None
         self.precise_bf16 = False
         self.precise_gdp = False
         self.stable_cpu = False
@@ -128,11 +129,15 @@ class Bank(nn.Module):
         return self.values[key]
 
     def linear(self, x, name, activate=False):
-        if self.serial_projections and len(x) > 1:
+        if self.serial_projections and len(x) > 1 and not (self.ordered and len(x) > 16):
             # Keep the same reduction as decode, including at the 4/5-row
             # GEMV/MFMA boundary and before quantising the shared activation.
             return torch.cat([self.linear(row, name, activate) for row in x.split(1)])
         w = self[name + ".weight"]
+        if self.ordered is not None and isinstance(w, torch.Tensor):
+            from vllm_cdna2.models.mistral5_nano.ordered_mv import project
+
+            return project(cpu.activate(x, 16.0, routed=False) if activate else x, w)
         if self.stable_cpu:
             if x.is_cuda or len(x) != 1 or self.tp != 1 or not self.precise_bf16:
                 raise ValueError("Expected precise serial TP1 CPU mode")
@@ -164,6 +169,7 @@ class Bank(nn.Module):
             mode,
             scratch=torch.empty_like(x.contiguous()),
             activation=self.shared if activate else None,
+            projector=self.ordered.project if self.ordered else None,
         )
         return out
 
@@ -205,7 +211,7 @@ class Bank(nn.Module):
         y1 = x.new_zeros((n * 10, up[0].size(1)))
         hidden = torch.empty_like(y1)
         routing = None
-        if n > 4:
+        if n > 4 and self.ordered is None:
             from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
 
             routing = moe_align_block_size(ids, 32 if n >= 256 else 16, 512, pad_sorted_ids=True)
@@ -214,7 +220,16 @@ class Bank(nn.Module):
             y2 = x.new_zeros((n * 10, x.size(1)))
             mixed = torch.empty_like(x)
             launch.expert_block(
-                x, ids, gains, up, down, self.clamp, (a, y1, hidden, y2), mixed, routing=routing
+                x,
+                ids,
+                gains,
+                up,
+                down,
+                self.clamp,
+                (a, y1, hidden, y2),
+                mixed,
+                routing=routing,
+                projector=self.ordered.project if self.ordered else None,
             )
             return mixed
         # Reduce each W2 slot before BF16 conversion or applying the gain.

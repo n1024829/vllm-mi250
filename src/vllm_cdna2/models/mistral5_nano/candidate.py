@@ -1,0 +1,82 @@
+"""Per-target ordered TP1 candidate. No global model or kernel replacements."""
+
+import torch
+
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
+from vllm_cdna2.models.mistral5_nano.sparse import TOP
+
+
+def gather(pages, batch, selection, start, count):
+    """Read only this request's logical rows, never unused block-table entries."""
+    end = start + len(selection)
+    req = batch.requests[start:end].long()
+    lengths = batch.ends[start:end]
+    chosen = selection[:, :count]
+    # A long peer must not change the order for a shorter request.
+    if batch.maximum > TOP:
+        positions = torch.arange(count, device=chosen.device, dtype=chosen.dtype)
+        causal = torch.where(positions < lengths[:, None], positions, -1)
+        chosen = torch.where((lengths <= TOP)[:, None], causal, chosen)
+    live = chosen >= 0
+    pad = (req == -1) & (lengths == 0)
+    ok = ((req >= 0) & (lengths > 0)) | pad
+    ok &= (live.sum(1) == lengths.clamp_max(TOP)) & (chosen < lengths[:, None]).all(1)
+    torch._assert_async(ok.all(), "Missing causal rows")
+    pos = chosen.clamp_min(0).long()
+    blocks = batch.table[req.clamp_min(0)[:, None], pos // pages.p].long()
+    blocks.masked_fill_(pad[:, None], 0)
+    rows = pages.kv[blocks, pos % pages.p].contiguous()
+    # One zero value gives padding a defined softmax even with stale null-page data.
+    rows.masked_fill_(pad[:, None, None], 0)
+    live[:, 0] |= pad
+    return rows, live
+
+
+class Ordered(Tables):
+    wide_read = Tables.read
+    wide_write = Tables.write
+
+    def __init__(self, bank):
+        from vllm_cdna2.models.mistral5_nano.ordered_device import rms
+        from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
+
+        if bank.draft or bank.tp != 1 or torch.backends.cpu.get_cpu_capability() != "AVX2":
+            raise ValueError("Expected AVX2 and one TP1 target")
+        super().__init__(bank.values)
+        if len(self.writer) != 72 or len(self.decay) != 32:
+            raise ValueError("Incomplete ordered target")
+        self.divide_readout = True
+        self.rms = rms
+        self.project = projector(experts=True, panels=True, four=True, max_rows=512)
+        self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
+
+    def window(self, w, a, x, conv, state):
+        if len(x) == 1 or 16 < len(x) <= 512:
+            return super().window(w, a, x, conv, state)
+        if not 1 < len(x) <= 4:
+            raise ValueError("Invalid speculation width")
+        # Keep every accepted-prefix snapshot, even when only one row commits.
+        outputs, history, states = [], [conv[1:]], []
+        for row in x.split(1):
+            out, conv, snapshot = super().window(w, a, row, conv, state)
+            outputs.append(out)
+            history.append(conv[-1:])
+            states.append(snapshot)
+            state = snapshot[0]
+        return torch.cat(outputs), torch.cat(history), torch.cat(states)
+
+    def attend(self, pages, batch, q, kv, iq, key, weights):
+        from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
+
+        if pages.draft or not 0 < batch.maximum <= 4096 or q.shape != (len(batch.slots), 16, 256):
+            raise ValueError("Expected TP1 target queries within 4096 positions")
+        pages.write(batch, key, kv)
+        ids = pages.select(batch, iq, weights)
+        count = min(TOP, 1 << (max(16, batch.maximum) - 1).bit_length())
+        outputs = []
+        # Bound the expanded FP32 KV scratch even during long chunked prefills.
+        for i in range(0, len(ids), 8):
+            rows, live = gather(pages, batch, ids[i : i + 8], i, count)
+            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut))
+        return torch.cat(outputs)
