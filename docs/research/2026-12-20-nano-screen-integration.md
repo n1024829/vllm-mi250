@@ -1,5 +1,7 @@
 # M2.7 · Nano performance screen on one MI210
 
+**Update.** The [MI210 screen](2026-12-20-nano-screen-mi210.md) completed in both launch orders. The combined path advances to 4K qualification under separate approval.
+
 **Local preparation only, 20 December 2026.** The integration branch combines [decode graphs](2026-12-20-nano-decode-graphs.md) at `dfae312`, [prefill](2026-12-20-nano-prefill-4k.md) at `396e2ab` and the [runner](2026-12-20-nano-performance-runner.md) at `7ece9bd` on main `23d00c9`. The [prior eager results](2026-12-20-nano-4k-mi210.md) set context only. Keep serving on Mini.
 
 ## Prepared inputs
