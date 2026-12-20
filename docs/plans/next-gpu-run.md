@@ -2,7 +2,7 @@
 
 **Draft · 20 December 2026 · One 64 GiB MI210 (gfx90a) · Awaiting CPU evidence and separate run approval**
 
-First check whether the unified wheel reproduces the earlier [Mini](../research/2026-12-19-mi210-results.md) and [Nano](../research/2026-12-19-nano-ordered-mi210.md) results. Then measure which parts of Mini could benefit from splitting work across two MI250 dies. Those earlier measurements used a different build.
+First check whether the unified wheel reproduces the earlier [Mini](../research/2026-12-19-mi210-results.md) and [Nano](../research/2026-12-19-nano-ordered-mi210.md) results. Measure which parts of Nano and Mini could benefit from splitting work across two MI250 dies. Those earlier measurements used a different build.
 
 [Roadmap](../../ROADMAP.md) · [Testing](../guides/testing.md) · [Deployment](../guides/deployment.md) · [Review requirements](../../CONTRIBUTING.md)
 
@@ -22,7 +22,8 @@ Allow **210 minutes including startup and shutdown**. These are estimates from t
 | 0–10 | 10 min | Check the allocation, shutdown protection and image identity. Run the GPU smoke test for each selected profile. | Pending host checks |
 | 10–35 | 25 min | P0 · [M1.1](../../ROADMAP.md#m1--finalise-inkling-2-mini-dspark) · Mini parity on the new wheel | Pending matched fixtures |
 | 35–80 | 45 min | P0 · [M2.1](../../ROADMAP.md#m2--mistral-5-nano) · Nano correctness and decode | Pending longer CPU traces |
-| 80–125 | 45 min | P1 · [M1.2](../../ROADMAP.md#m1--finalise-inkling-2-mini-dspark) · Two independent Mini histories | Pending replay and retrieval cases |
+| 80–95 | 15 min | P1 · M2.2 · Nano TP2 reduction and shard timings on one device | Pending split fixtures and TP1 reference |
+| 95–125 | 30 min | P1 · [M1.2](../../ROADMAP.md#m1--finalise-inkling-2-mini-dspark) · Two independent Mini histories | Pending replay and retrieval cases |
 | 125–155 | 30 min | P1 · M1.2 / M1.3 · Mini tensor parallelism (TP2) on one device | Pending split fixtures and benchmark |
 | 155–165 | 10 min | Drain workers, remove run containers and confirm an idle GPU. | Required |
 | 165–180 | 15 min | Verify the final transfers and request provider Stop by T+180. | Reserved |
@@ -43,6 +44,14 @@ Compare the default profile with `VLLM_CDNA2_PROFILE=untuned` in fresh container
 Use `VLLM_CDNA2_NANO=1` in an isolated TP1 process. Clear and verify all 72 cache tensors before each pass. Require two clean passes with 40/40 greedy IDs, five matching stops and absolute log-probability error at most 0.10 nats per token. Extend independent CPU comparisons beyond eight decisions per prompt within 128 total positions. Check decay and routing at the first divergence.
 
 If only the short references are ready, repeat the short gate and leave M2.1 open. Check eager and graph outputs before measuring post-first-token speed on English and code. Label any 64-token timing without full independent coverage diagnostic. Profile vocabulary projection and expert time separately. Revert to eager on graph divergence. Keep speculative timing blocked until native rollback passes (M2.2).
+
+### P1 · Nano TP2 feasibility
+
+After Nano parity, keep the TP1 process loaded and replay fixed routed expert inputs as two sequential logical ranks. Follow the [Nano implementation](../research/2026-12-19-nano-implementation.md). Split only the routed intermediate dimension across W13 and W2. Keep routing, vocabulary and other replicated work intact. Sum corresponding FP32 W2 slots across ranks before BF16 rounding and expert weighting.
+
+Compare reconstructed slots and weighted outputs with the ordered TP1 reference using the predeclared CPU tolerances. Require matching greedy IDs and stops on the short gate before timing. On failure, save the first divergent layer and slot, restore TP1 and skip split timings. This check is independent of native MTP rollback.
+
+Record per-rank W13 and W2 times, local reduction time and FP32 payload bytes per reduction. Compare the slower rank plus estimated communication time with TP1 expert time. Report the communication latency that would erase any saving. Only a two-die run can establish actual collective latency and end-to-end speedup.
 
 ### P1 · Mini at 256K
 
