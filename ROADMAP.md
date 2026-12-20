@@ -10,6 +10,7 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 
 ## M2 · Mistral 5 Nano
 
+- [ ] M2.15 Rehearse independent MI210 jobs and bounded Nano-first recovery (claimed on feat/m2.15-mi210-queue).
 - [ ] M2.3 Prepare the opt-in TP1 4K candidate and bounded qualification run (claimed on models/nano/4k-qualification). Includes the local M2.1 reference extension and M2.2 rollback fixtures.
 - [ ] M2.1 Extend independent traces past eight decisions per prompt. Isolate decay and routing differences.
 - [ ] M2.2 Prove native rollback before depth-one MTP timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
