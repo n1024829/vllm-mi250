@@ -6,6 +6,8 @@ Run Inkling 2 Mini and evaluate experimental model integrations on gfx90a with a
 
 [Mini](docs/models/inkling2-mini.md) served two independent 256K histories at **49.95 tokens/s combined** on warm turns. [Nano](docs/models/mistral5-nano.md) matched **40 of 40 greedy decisions** twice in a short ordered experiment. These [historical results](docs/research/2026-12-19-mi210-records/README.md) predate the unified wheel. MI250 scaling and the new image still need device validation.
 
+See the [next GPU run plan](docs/plans/next-gpu-run.md) for priorities, preparation and the proposed time budget.
+
 ## Start on CPU
 
 ~~~sh

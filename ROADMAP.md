@@ -2,6 +2,8 @@
 
 Claim a task by ID in a PR. All items below are open. Hardware work requires separate approval. The [contribution guide](CONTRIBUTING.md) describes the ready-gpu and review requirements.
 
+Use the [next GPU run plan](docs/plans/next-gpu-run.md) to schedule work from this backlog. Include the roadmap ID, readiness evidence, time estimate and pass criteria for each experiment.
+
 ## M1 · Finalise Inkling 2 Mini DSpark
 
 - [ ] M1.1 Verify parity of the consolidated default and untuned paths on gfx90a. Repeat the BF16 control and fusion in reverse order under normal scheduling.
