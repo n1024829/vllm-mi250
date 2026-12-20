@@ -55,10 +55,50 @@ assert scores[0, -2:].isneginf().all() and scores[1].argmax() == 7
 q = torch.randint(-2, 3, (256,)).bfloat16()
 rows = torch.randint(-2, 3, (2048, 512)).float()
 score = torch.empty(2048)
-_score[(1, 1)](q, rows, score, 2048, **opts)
+lengths = torch.tensor([2048], dtype=torch.int32)
+_score[(1, 1)](q, rows, score, lengths, 2048, **opts)
 assert torch.equal(score, (rows[:, :256] @ q.float()) / 16)
 a = torch.zeros_like(score)
 a[[0, 511, 1023, 2047]] = 0.25
 out = torch.empty(256, dtype=torch.bfloat16)
-_mix[(1, 1)](a, rows, out, 2048, **opts)
+_mix[(1, 1)](a, rows, out, lengths, 2048, **opts)
 assert torch.equal(out.float(), a @ rows[:, 256:])
+
+# Full 16-head tiles and an incomplete final tile, padded to the same width.
+# BF16 operands have exact products, including in the CPU interpreter.
+q = torch.randn(16, 256).bfloat16()
+rows = torch.randn(32, 512).bfloat16().float()
+a = torch.randn(16, 32).bfloat16().float()
+a[:, 25:] = 0
+lengths = torch.tensor([25], dtype=torch.int32)
+score = torch.empty(16, 32)
+out = torch.empty_like(q)
+_score[(1, 16)](q, rows, score, lengths, 32, **opts)
+_mix[(1, 16)](a, rows, out, lengths, 32, **opts)
+
+
+def reference_panel(x, y):
+    first = torch.zeros(16, y.size(1))
+    second = torch.zeros_like(first)
+    serial = torch.zeros_like(first)
+    for j in range(len(y)):
+        product = x[:, j, None] * y[j]
+        serial += product
+        if j % 2 and j < len(y) // 8 * 8:
+            second += product
+        else:
+            first += product
+    paired = first + second
+    serial[:6, :8] = paired[:6, :8]
+    heads = slice(6, 12) if y.size(1) == 25 else slice(0, 6)
+    end = y.size(1) // 8 * 8
+    serial[heads, end - 8 : end] = paired[heads, end - 8 : end]
+    serial[12:, :end] = paired[12:, :end]
+    return serial
+
+
+assert torch.equal(score[:, :25], reference_panel(q.float(), rows[:25, :256].T) / 16)
+# The pinned CPU interpreter truncates FP32 on BF16 casts. Model that
+# conversion here only. Device parity uses the original BF16 reference.
+expected = reference_panel(a[:, :25], rows[:25, 256:])
+assert torch.equal(out.float(), (expected.view(torch.int32) & -65536).view(torch.float32))

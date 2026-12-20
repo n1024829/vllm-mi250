@@ -32,6 +32,21 @@ def test_decay_rows(experimental):
         experimental.decay_table(a, bias, grid[:-1])
 
 
+def test_reference_decay_tail(experimental):
+    import platform
+
+    if platform.libc_ver()[0] != "glibc":
+        pytest.skip("The opt-in 4K target uses the pinned Linux runtime")
+    # From independent 24-head FP32 softplus on the AVX2 reference host.
+    x = torch.tensor([0.1787109375, 0.76171875, -0.5390625, -1.203125, -8.625])
+    expected = [1061771105, 1066568265, 1055605922, 1048997442, 960250879]
+    assert experimental._reference_softplus_tail(x).view(torch.int32).tolist() == expected
+    limits = torch.tensor([-torch.inf, -104.0, 21.0, torch.inf, torch.nan])
+    actual = experimental._reference_softplus_tail(limits)
+    assert actual[:4].tolist() == [0.0, 0.0, 21.0, torch.inf]
+    assert actual[4].isnan()
+
+
 def test_tables_no_parameter_edits(experimental):
     x = torch.tensor([-5.25, 0.0, 3.5], dtype=cpu.BF)
     params = {

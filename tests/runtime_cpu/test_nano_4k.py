@@ -29,7 +29,7 @@ def test_compile_ordered_attention(width):
         (_mix, dict(A="*fp32", Rows="*fp32", Y="*bf16")),
     ]:
         compiled = triton.compile(
-            ASTSource(fn=fn, signature=signature, constexprs={"N": width}),
+            ASTSource(fn=fn, signature={**signature, "Lengths": "*i32"}, constexprs={"N": width}),
             target=GPUTarget("hip", "gfx90a", 64),
             options={"num_warps": 1, "num_stages": 1, "enable_fp_fusion": False},
         )

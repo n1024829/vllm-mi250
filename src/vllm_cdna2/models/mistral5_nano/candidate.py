@@ -43,7 +43,7 @@ class Ordered(Tables):
 
         if bank.draft or bank.tp != 1 or torch.backends.cpu.get_cpu_capability() != "AVX2":
             raise ValueError("Expected AVX2 and one TP1 target")
-        super().__init__(bank.values)
+        super().__init__(bank.values, convolution="vector", reference_tail=True)
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
         self.divide_readout = True
@@ -78,5 +78,5 @@ class Ordered(Tables):
         # Bound the expanded FP32 KV scratch even during long chunked prefills.
         for i in range(0, len(ids), 8):
             rows, live = gather(pages, batch, ids[i : i + 8], i, count)
-            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut))
+            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered"))
         return torch.cat(outputs)

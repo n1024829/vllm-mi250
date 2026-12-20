@@ -16,7 +16,25 @@ def _index(t):
     return t.contiguous().view(torch.int16).int() & 65535
 
 
-def decay_table(a_log, bias, grid):
+def _reference_softplus_tail(x):
+    """Match the scalar AVX2 tail in the Linux 4K reference at table construction.
+
+    The reference rounds expf before log1p. The older runtime's log1pf
+    differs at some inputs. Evaluate log1p in FP64 before rounding to FP32.
+    Only the distinct arguments in the active FP32 range need scalar expf.
+    """
+    import ctypes
+
+    expf = ctypes.CDLL("libm.so.6").expf
+    expf.argtypes = [ctypes.c_float]
+    expf.restype = ctypes.c_float
+    values, inverse = torch.unique(x.nan_to_num().clamp(-104, 20), return_inverse=True)
+    exponent = torch.tensor([expf(v) for v in values.tolist()], dtype=torch.float32, device="cpu")
+    result = torch.log1p(exponent.double()).float()[inverse]
+    return torch.where((x > 20) | x.isnan(), x, result)
+
+
+def decay_table(a_log, bias, grid, *, reference_tail=False):
     """Evaluate one 24-head row at a time, including the CPU vector tail.
 
     A contiguous 65536 by 24 array can be flattened into one vectorised
@@ -27,6 +45,9 @@ def decay_table(a_log, bias, grid):
     x = grid[:, None] + bias.float()
     scratch = x.new_empty((len(grid), 25))[:, :24]
     torch.ops.aten.softplus.out(x, 1, 20, out=scratch)
+    if reference_tail:
+        # AVX2 processes pairs of eight-wide vectors, then eight scalar heads.
+        scratch[:, 16:] = _reference_softplus_tail(x[:, 16:])
     logs = -a_log.float().exp() * scratch
     torch.exp(logs, out=scratch)
     return scratch.contiguous()
@@ -35,8 +56,8 @@ def decay_table(a_log, bias, grid):
 class Tables:
     """Uniform functions of BF16 inputs, generated from model weights on the CPU."""
 
-    def __init__(self, values, *, convolution="native"):
-        if convolution not in ("native", "divide", "cpu_control"):
+    def __init__(self, values, *, convolution="native", reference_tail=False):
+        if convolution not in ("native", "divide", "cpu_control", "vector"):
             raise ValueError("Unknown convolution arithmetic")
         self.convolution = convolution
         self.divide_readout = False
@@ -63,7 +84,7 @@ class Tables:
             if k.endswith("decay.A_log"):
                 p = k.removesuffix("decay.A_log")
                 bias = values[p + "decay.dt_bias"].cpu()
-                self.decay[p] = decay_table(v.cpu(), bias, grid).to(device)
+                self.decay[p] = decay_table(v.cpu(), bias, grid, reference_tail=reference_tail).to(device)
 
     def read(self, streams, logits, weight, eps):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
@@ -93,6 +114,10 @@ class Tables:
             # Round exp and the denominator independently before division.
             denom = 1.0 + (-z.double()).exp().float()
             mixed = (z.double() / denom.double()).float().bfloat16()
+        elif self.convolution == "vector":
+            from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import vector_silu
+
+            mixed = vector_silu(z).bfloat16()
         elif self.convolution == "cpu_control":
             mixed = F.silu(z.cpu()).bfloat16().to(z.device)
         else:
