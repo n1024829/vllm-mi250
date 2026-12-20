@@ -121,10 +121,20 @@ def test_locations_across_scratch_boundary():
     )
     ids = torch.full((3, 2048), -1, dtype=torch.int32)
     ids[0] = torch.arange(4095, 2047, -1)
-    blocks, pos, pad, live = candidate.locations(pages, batch, ids, 64, 2048)
+    blocks, pos, pad, live = candidate.locations(pages, batch, ids, 64, 2048, packed=True)
     assert torch.equal((16 - blocks[0]) * 256 + pos[0], ids[0])
     assert pos[1, live[1]].tolist() == [0, 1, 2] and (blocks[1] == 17).all()
     assert pad.tolist() == [False, False, True] and not blocks[2].any()
     ids[0, 0] = 4096
     with pytest.raises(RuntimeError, match="causal"):
-        candidate.locations(pages, batch, ids, 64, 2048)
+        candidate.locations(pages, batch, ids, 64, 2048, packed=True)
+
+
+def test_packed_locations_reject_holes_and_truncation():
+    pages = NS(p=64)
+    batch = NS(requests=torch.tensor([0]), ends=torch.tensor([3]), maximum=64, table=torch.tensor([[1]]))
+    ids = torch.tensor([[0, -1, 1, 2]])
+    with pytest.raises(RuntimeError, match="causal"):
+        candidate.locations(pages, batch, ids, 0, 4, packed=True)
+    with pytest.raises(RuntimeError, match="causal"):
+        candidate.locations(pages, batch, torch.tensor([[0, 1]]), 0, 2, packed=True)

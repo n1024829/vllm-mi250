@@ -8,23 +8,28 @@ from vllm_cdna2.models.mistral5_nano.candidate import locations
 from vllm_cdna2.models.mistral5_nano.ordered_attention import _paired
 from vllm_cdna2.models.mistral5_nano.ordered_device import OPTS
 from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import vector_softmax
+from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
 @triton.jit
-def _unpack(KV, Blocks, Offsets, Pad, Lut, Keys, Values, stride, N: tl.constexpr):
+def _unpack(KV, Blocks, Offsets, Lengths, Lut, Keys, Values, stride, N: tl.constexpr):
     # Read the four E4M3 groups and their exact stored FP32 scales. Lay
     # out both right operands with consecutive output columns per wave.
     i = tl.program_id(0)
+    length = tl.load(Lengths + i)
+    # Match the 64-column score tile. Initialize its partial tail to zero
+    # and leave later tiles untouched, including when reusing scratch.
+    if tl.program_id(1) // 4 * 64 >= length:
+        return
     p = tl.program_id(1) * 16 + tl.arange(0, 16)
     d = tl.program_id(2) * 16 + tl.arange(0, 16)
     index = i * N + p
     base = KV + tl.load(Blocks + index) * stride + tl.load(Offsets + index) * 528
-    pad = tl.load(Pad + i)
     for side in tl.static_range(2):
         col = side * 256 + d
-        codes = tl.load(base[:, None] + col[None, :], ~pad, other=0)
+        codes = tl.load(base[:, None] + col[None, :], p[:, None] < length, other=0)
         scales = (base + 512).to(tl.pointer_type(tl.float32))
-        scale = tl.load(scales + side * 2 + tl.program_id(2) // 8, ~pad, other=0.0)
+        scale = tl.load(scales + side * 2 + tl.program_id(2) // 8, p < length, other=0.0)
         x = tl.load(Lut + codes.to(tl.int32)) * scale[:, None]
         if side == 0:
             tl.store(Keys + (i * 256 + d[None, :]) * N + p[:, None], x)
@@ -38,21 +43,26 @@ def _product(A, B, Out, Lengths, N: tl.constexpr, SCORE: tl.constexpr):
     h = tl.program_id(1)
     col = tl.program_id(2) * 64 + tl.arange(0, 64)
     length = tl.load(Lengths + i)
+    row = i * 16 + h
     if SCORE:
+        if tl.program_id(2) * 64 >= length:
+            tl.store(Out + row * N + col, 0.0)
+            return
         paired = _paired(h, col, length)
         inner = 256
+        steps = 256
         width = N
         limit = 256
     else:
         paired = _paired(h, col, 256) & (length <= 256)
         inner = N
+        steps = length
         width = 256
         limit = length // 8 * 8
     acc = tl.full((64,), 0.0, tl.float32)
     other = tl.full((64,), 0.0, tl.float32)
-    row = i * 16 + h
     # Unroll independent loads, keeping each column's FMA chain intact.
-    for j in tl.range(inner, loop_unroll_factor=8):
+    for j in tl.range(steps, loop_unroll_factor=8):
         a = tl.load(A + row * inner + j).to(tl.float32)
         b = tl.load(B + (i * inner + j) * width + col)
         separate = paired & (j < limit) & (j % 2 == 1)
@@ -66,6 +76,14 @@ def _product(A, B, Out, Lengths, N: tl.constexpr, SCORE: tl.constexpr):
 
 
 def attention_chunk(pages, batch, q, ids, count, lut):
+    if (
+        count not in (64, 128, 256, 512, 1024, TOP)
+        or q.shape != (len(batch.slots), 16, 256)
+        or not 1 <= len(q) <= 512
+        or ids.shape != (len(q), TOP)
+        or pages.draft
+    ):
+        raise ValueError("Expected packed target attention rows")
     # At most 256 MiB of unpacked KV. Reuse buffers for each slice.
     size = min(64, len(q))
     keys = lut.new_empty((size, 256, count))
@@ -74,13 +92,17 @@ def attention_chunk(pages, batch, q, ids, count, lut):
     result = torch.empty_like(q, memory_format=torch.contiguous_format)
     for start in range(0, len(q), size):
         sl = slice(start, start + size)
-        blocks, offsets, pad, live = locations(pages, batch, ids[sl], start, count)
+        blocks, offsets, pad, live = locations(pages, batch, ids[sl], start, count, packed=True)
         n = len(blocks)
+        # Keep raw pointer walks inside the allocated width even while
+        # the asynchronous causal check is pending.
+        lengths = batch.ends[sl].clamp(0, count)
         _unpack[(n, count // 16, 16)](
-            pages.kv, blocks, offsets, pad, lut, keys, values, pages.kv.stride(0), count, **OPTS
+            pages.kv, blocks, offsets, lengths, lut, keys, values, pages.kv.stride(0), count, **OPTS
         )
+        # Give softmax one finite score for padding. Both products use
+        # the real zero length and must never read its stale KV scratch.
         live[:, 0] |= pad
-        lengths = live.sum(1, dtype=torch.int32)
         _product[(n, 16, count // 64)](q[sl].contiguous(), keys, scores, lengths, count, True, **OPTS)
         prob = vector_softmax(scores[:n], live)
         _product[(n, 16, 4)](prob, values, result[sl], lengths, count, False, **OPTS)

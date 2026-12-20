@@ -16,6 +16,14 @@ Estimate one unpadded request with seven chunks of 512 and one of 504. Assume ea
 
 The [earlier short diagnostic](2026-12-19-nano-ordered-mi210.md) measured 3.24 eager versus 15.32–15.37 replayed decode tokens/s. It motivates investigating launch overhead but cannot predict prefill savings. At an illustrative 10 µs of exposed latency each, 915,712 launches cost 9.16 s. Launch removal alone would need about 98 µs per eliminated GDP launch to save 89.89 s. Strided reads, dependent instructions and projection throughput need device profiles. Hitting 45 s requires a 66.6% reduction, then 15 s requires an 88.9% reduction from A1. Both are experimental objectives.
 
+## Review before device qualification
+
+The first implementation used the widest peer's padded length in both products. With an active one-key peer beside a 4K request that meant 2,048 value steps for a single nonzero weight. The revised path verifies that live keys form a packed prefix, skips wholly masked 64-key tiles in unpack and score, and stops the value loop at the exact live length. It zeroes the partial tile and skipped scores. Null queries keep one finite softmax entry and read no KV scratch.
+
+Across the isolated prompt, rounding each capped prefix up to 64 gives 50,724,864 score pairs. Mixing uses all 50,208,768 live pairs. Multiplying their sum by 16 × 256 gives 413.42 billion FMAs, **10.7% fewer attention product FMAs** than the padded estimate above. Softmax still operates on the padded width. Check the effect of extra bounds checks and variable loop lengths on the device, especially for full-width queries. No runtime improvement has been measured.
+
+The CPU interpreter tests use NaNs in skipped tiles and masked values, include lengths 0, 1, 7, 25, 256, 257 and 2,048, and check the null query beside live requests. Reject truncated selections and holes before using a prefix length.
+
 ## Arithmetic and memory
 
 - [GDP](../../src/vllm_cdna2/models/mistral5_nano/prefill.py) handles one non-speculative request window of 17–512 rows. Each of 64 lanes owns 128 FP32 words. It applies decay once, performs three successive error updates and divides the readout by rounded √128. Only dot products use explicit FMA. The original convolution, vector SiLU, table lookup including the Linux softplus tail, gate and RMS stay shared. The existing scheduler commits the final memory and last three convolution rows per request.

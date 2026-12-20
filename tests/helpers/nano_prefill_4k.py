@@ -57,27 +57,31 @@ def check_unpack():
     pages = Paged(torch.full((5, 16, page_bytes(False)), 255, dtype=torch.uint8)[::2], False)
     data = cpu.fp8_rows(torch.randn(32, 512) * torch.tensor([0.1, 0.5, 4.0, 20.0]).repeat_interleave(128))
     pages.kv[1:] = data.view(2, 16, 528)
-    order = torch.randint(0, 32, (2, 64))
+    order = torch.randint(0, 32, (2, 128))
     blocks = 1 + order // 16
     blocks[1].zero_()
-    pad = torch.tensor([False, True])
+    lengths = torch.tensor([31, 0], dtype=torch.int32)
     lut = torch.arange(256, dtype=torch.uint8).view(cpu.FP8).float()
-    keys = torch.empty(2, 256, 64)
-    values = torch.empty(2, 64, 256)
-    _unpack[(2, 4, 16)](pages.kv, blocks, order % 16, pad, lut, keys, values, pages.kv.stride(0), 64, **OPTS)
-    assert torch.equal(torch.cat((keys[0].T, values[0]), 1), cpu.unpack_rows(data[order[0]]))
-    assert not keys[1].any() and not values[1].any()
+    keys = torch.full((2, 256, 128), torch.nan)
+    values = torch.full((2, 128, 256), torch.nan)
+    _unpack[(2, 8, 16)](
+        pages.kv, blocks, order % 16, lengths, lut, keys, values, pages.kv.stride(0), 128, **OPTS
+    )
+    unpacked = torch.cat((keys.transpose(1, 2), values), 2)
+    assert torch.equal(unpacked[0, :31], cpu.unpack_rows(data[order[0, :31]]))
+    assert not unpacked[0, 31:64].any()
+    assert unpacked[0, 64:].isnan().all() and unpacked[1].isnan().all()
 
 
 def check_mixed_attention():
     # Uniform weights give exact means. Poison every future row and use
     # different physical pages and prefix lengths for adjacent requests.
     pages = Paged(torch.full((4, 64, page_bytes(False)), 255, dtype=torch.uint8), False)
-    lengths = torch.tensor([64, 1], dtype=torch.int32)
+    lengths = torch.tensor([64, 1, 0], dtype=torch.int32)
     batch = Batch(
         torch.tensor([[3], [1]], dtype=torch.int32),
-        torch.tensor([255, 64]),
-        torch.tensor([0, 1], dtype=torch.int32),
+        torch.tensor([255, 64, -1]),
+        torch.tensor([0, 1, -1], dtype=torch.int32),
         lengths,
         64,
     )
@@ -85,11 +89,11 @@ def check_mixed_attention():
     data = torch.randint(-4, 5, (65, 512)).float()
     pages.kv[3] = cpu.fp8_rows(data[:64])
     pages.kv[1, 0] = cpu.fp8_rows(data[64:])[0]
-    q = torch.zeros(2, 16, 256, dtype=torch.bfloat16)
-    ids = pages.select(batch, q.new_zeros(2, 4, 128), q.new_zeros(2, 4))
+    q = torch.zeros(3, 16, 256, dtype=torch.bfloat16)
+    ids = pages.select(batch, q.new_zeros(3, 4, 128), q.new_zeros(3, 4))
     lut = torch.arange(256, dtype=torch.uint8).view(cpu.FP8).float()
     actual = attention_chunk(pages, batch, q, ids, 64, lut)
-    expected = torch.stack((data[:64, 256:].mean(0), data[64, 256:]))
+    expected = torch.stack((data[:64, 256:].mean(0), data[64, 256:], torch.zeros(256)))
     assert torch.equal(actual.float(), expected[:, None, :].expand_as(actual))
 
 
@@ -98,9 +102,13 @@ def check_product(width, length, score):
     heads = 16 if width == 64 else 1
     a = torch.randn(heads, inner).bfloat16()
     b = torch.randn(inner, columns).bfloat16().float()
-    if not score:
+    if score:
+        # A prior slice can leave arbitrary values in skipped tiles.
+        b[:, (length + 63) // 64 * 64 :] = torch.nan
+    else:
         a = a.float()
         a[:, length:] = 0
+        b[length:] = torch.nan
     out = torch.empty(heads, columns, dtype=torch.float32 if score else torch.bfloat16)
     lengths = torch.tensor([length], dtype=torch.int32)
     _product[(1, heads, columns // 64)](a, b, out, lengths, width, score, **OPTS)
@@ -123,12 +131,14 @@ def check_product(width, length, score):
             serial[:6, :8] = pair[:6, :8]
             group = slice(6, 12) if (end // 8) % 2 else slice(0, 6)
             serial[group, end - 8 : end] = pair[group, end - 8 : end]
+    if score:
+        serial[:, (length + 63) // 64 * 64 :] = 0
     assert torch.equal(out.float(), serial / 16 if score else truncated(serial))
 
 
 check_memory()
 check_unpack()
 check_mixed_attention()
-for width, length in ((64, 25), (2048, 2048)):
+for width, length in ((64, 25), (128, 7), (512, 256), (512, 257), (2048, 1), (2048, 2048)):
     for score in (True, False):
         check_product(width, length, score)

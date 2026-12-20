@@ -18,7 +18,7 @@ def test_compile_prefill_attention(width):
             KV="*u8",
             Blocks="*i64",
             Offsets="*i64",
-            Pad="*i1",
+            Lengths="*i32",
             Lut="*fp32",
             Keys="*fp32",
             Values="*fp32",

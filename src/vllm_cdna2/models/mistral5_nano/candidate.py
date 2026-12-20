@@ -18,21 +18,28 @@ def prefill_enabled():
     return flag == "1"
 
 
-def locations(pages, batch, selection, start, count):
+def locations(pages, batch, selection, start, count, *, packed=False):
     """Read only this request's logical rows, never unused block-table entries."""
     end = start + len(selection)
     req = batch.requests[start:end].long()
     lengths = batch.ends[start:end]
     chosen = selection[:, :count]
     # A long peer must not change the order for a shorter request.
-    if batch.maximum > TOP:
+    if packed or batch.maximum > TOP:
         positions = torch.arange(count, device=chosen.device, dtype=chosen.dtype)
+    if batch.maximum > TOP:
         causal = torch.where(positions < lengths[:, None], positions, -1)
         chosen = torch.where((lengths <= TOP)[:, None], causal, chosen)
     live = chosen >= 0
     pad = (req == -1) & (lengths == 0)
     ok = ((req >= 0) & (lengths > 0)) | pad
-    ok &= (live.sum(1) == lengths.clamp_max(TOP)) & (chosen < lengths[:, None]).all(1)
+    if packed:
+        # Prefill skips whole suffix tiles. A hole followed by a live key
+        # would silently drop that key even if the count were correct.
+        complete = (lengths.clamp_max(TOP) <= count) & (live == (positions < lengths[:, None])).all(1)
+    else:
+        complete = live.sum(1) == lengths.clamp_max(TOP)
+    ok &= complete & (chosen < lengths[:, None]).all(1)
     torch._assert_async(ok.all(), "Missing causal rows")
     pos = chosen.clamp_min(0).long()
     blocks = batch.table[req.clamp_min(0)[:, None], pos // pages.p].long()
