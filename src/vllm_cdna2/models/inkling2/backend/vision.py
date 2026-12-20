@@ -15,11 +15,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
-
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm.v1.attention.backends.fa_utils import flash_attn_varlen_func
 
-from .ops.vision import (
+from vllm_cdna2.models.inkling2.backend.ops.vision import (
     apply_rotary_qk_,
     embed_tokens,
     gather_patches,

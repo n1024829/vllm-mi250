@@ -2,9 +2,9 @@
 import argparse
 from pathlib import Path
 
-from . import serve
-from .models import MINI, checkpoint_check, model_shape, models
-from .io import append, digest, read, save
+from vllm_cdna2 import serve
+from vllm_cdna2.catalog import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2.io import append, digest, read, save
 
 ORIGINAL = "62846d85c9df65b2d0da8f2bc616f6c36449c5b13a8986c379e837252a8cfbcf"
 

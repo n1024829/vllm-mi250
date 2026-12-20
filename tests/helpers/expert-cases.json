@@ -1,0 +1,137 @@
+[
+  {
+    "kind": "experts",
+    "model": "thinkingmachines/Inkling-2-Small",
+    "revision": "885d78bfca61a7e9a498e33cfa7ad35850533b8c",
+    "timeout": 300,
+    "gpu_ids": [
+      0
+    ],
+    "scope": "layer",
+    "format": "mxfp8",
+    "fixture_kind": "synthetic_routed",
+    "order": 18,
+    "runtime": "plugin",
+    "image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
+    "version": "0.35.0",
+    "row_group": 1,
+    "screen": false,
+    "cases": [
+      [
+        1,
+        "reuse"
+      ],
+      [
+        2,
+        "spread"
+      ],
+      [
+        4,
+        "reuse"
+      ],
+      [
+        16,
+        "skew"
+      ]
+    ],
+    "shape": {
+      "hidden": 4608,
+      "intermediate": 2304,
+      "experts": 384,
+      "topk": 8,
+      "shared_intermediate": 0,
+      "loop_passes": 1
+    },
+    "id": "823749bad405d8379623"
+  },
+  {
+    "kind": "experts",
+    "model": "thinkingmachines/Inkling-2-Small",
+    "revision": "885d78bfca61a7e9a498e33cfa7ad35850533b8c",
+    "timeout": 300,
+    "gpu_ids": [
+      0
+    ],
+    "scope": "layer",
+    "format": "nvfp4",
+    "fixture_kind": "synthetic_routed",
+    "order": 19,
+    "runtime": "plugin",
+    "image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
+    "version": "0.35.0",
+    "row_group": 1,
+    "screen": false,
+    "cases": [
+      [
+        1,
+        "reuse"
+      ],
+      [
+        2,
+        "spread"
+      ],
+      [
+        4,
+        "reuse"
+      ],
+      [
+        16,
+        "skew"
+      ]
+    ],
+    "shape": {
+      "hidden": 4608,
+      "intermediate": 2304,
+      "experts": 384,
+      "topk": 8,
+      "shared_intermediate": 0,
+      "loop_passes": 1
+    },
+    "id": "09c7a7241e755c988879"
+  },
+  {
+    "kind": "experts",
+    "model": "Amazon-FMR/Ergo",
+    "revision": "6c3135eb42c8ef2ae46eb693e1a503f57432ff26",
+    "timeout": 300,
+    "gpu_ids": [
+      0
+    ],
+    "scope": "layer",
+    "format": "mxfp4",
+    "fixture_kind": "synthetic_routed",
+    "order": 20,
+    "runtime": "stock",
+    "image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
+    "version": "0.35.0",
+    "row_group": 1,
+    "screen": false,
+    "cases": [
+      [
+        1,
+        "reuse"
+      ],
+      [
+        2,
+        "spread"
+      ],
+      [
+        4,
+        "reuse"
+      ],
+      [
+        16,
+        "skew"
+      ]
+    ],
+    "shape": {
+      "hidden": 8192,
+      "intermediate": 4096,
+      "experts": 256,
+      "topk": 8,
+      "shared_intermediate": 8192,
+      "loop_passes": 1
+    },
+    "id": "4cb1b892e395de7c2e2e"
+  }
+]

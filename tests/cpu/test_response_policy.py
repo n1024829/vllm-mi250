@@ -1,31 +1,31 @@
 """Exercise the server policy without importing vLLM, PyTorch or a tokenizer."""
 
+import sys
 from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 
 import pytest
 
-from cdna2 import mini_frames
-from cdna2.io import digest
-from inkling_helpers import mini_probe
+from tests.helpers import mini_probe
+from vllm_cdna2.io import digest
+from vllm_cdna2.models.inkling2_mini import mini_frames
 
 
 @pytest.mark.parametrize("mode", ["eager", "decode-graph"])
 @pytest.mark.parametrize("cache", [True, False])
 def test_server_policy_only_changes_native_processor(mode, cache):
-    from cdna2.serve import serve_command
+    from vllm_cdna2.serve import serve_command
 
     trial = dict(runtime="plugin", api_validation=True, mode=mode, tp=1, prefix_cache=cache)
     plain = serve_command(trial)
     assert "--logits-processors" not in plain
     assert serve_command(trial, response_policy="reserve64") == [
-        *plain, "--logits-processors", "cdna2.response_policy:MiniResponsePolicy"
+        *plain, "--logits-processors", "vllm_cdna2.models.inkling2_mini.response_policy:MiniResponsePolicy"
     ]
     assert serve_command(trial, response_policy="reserve64-zero") == [
-        *plain, "--logits-processors", "cdna2.response_policy:MiniZeroBudgetPolicy"
+        *plain, "--logits-processors", "vllm_cdna2.models.inkling2_mini.response_policy:MiniZeroBudgetPolicy"
     ]
     assert serve_command(trial) == plain
     for change in (dict(tp=2), dict(chunk_budget=1024), dict(api_validation=False), dict(runtime="stock")):
@@ -62,7 +62,7 @@ def load_policy(monkeypatch):
     monkeypatch.setitem(sys.modules, base + "logits_processor", SimpleNamespace(LogitsProcessor=object))
     monkeypatch.setitem(sys.modules, base + "thinking_budget", SimpleNamespace(ThinkingBudgetState=BudgetState))
     path = Path(mini_frames.__file__).with_name("response_policy.py")
-    spec = spec_from_file_location("cdna2.response_policy", path)
+    spec = spec_from_file_location("vllm_cdna2.models.inkling2_mini.response_policy", path)
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

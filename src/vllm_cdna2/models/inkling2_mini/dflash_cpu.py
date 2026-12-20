@@ -6,12 +6,13 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from . import hf_reference, reference
-from .dflash import MASK, TOKENS, VISITS, VOCAB, cap_edges, verify_draft
-from .draft_cpu import accepted_prefix as _accepted_prefix
-from .io import save
-from .models import MINI, checkpoint_check, models
-from .numerics import visits
+from vllm_cdna2 import hf_reference
+from vllm_cdna2.catalog import MINI, checkpoint_check, models
+from vllm_cdna2.io import save
+from vllm_cdna2.kernels.common.reference import reference
+from vllm_cdna2.kernels.common.reference.numerics import visits
+from vllm_cdna2.models.inkling2.draft_cpu import accepted_prefix as _accepted_prefix
+from vllm_cdna2.models.inkling2_mini.dflash import MASK, TOKENS, VISITS, VOCAB, cap_edges, verify_draft
 
 
 class CPUProjection:

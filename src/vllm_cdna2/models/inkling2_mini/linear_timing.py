@@ -3,10 +3,9 @@ import argparse
 from pathlib import Path
 from statistics import median
 
-from .bench import build_identity
-from .components import gpu
-from .io import append, save, sha
-from .runtime import check_version
+from vllm_cdna2.io import append, save, sha
+from vllm_cdna2.models.inkling2_mini.components import gpu
+from vllm_cdna2.runtime import build_identity, check_version
 
 
 def shapes():
@@ -43,9 +42,14 @@ def measure(torch, streams, n, k, dtype, tokens=1, *, ring_bytes=0, rotate=False
         raise ValueError("Expected one ordinary row or a full verifier width")
     if rotate and not ring_bytes:
         raise ValueError("Rotation needs an explicit weight budget")
-    from cdna2_inkling.ops.linear import _k_group_kernel, _k_group_sum_kernel, linear_k_groups
-    from cdna2_inkling.ops.loop import _grouped_linear_kernel, grouped_linear
     from vllm.triton_utils import triton
+
+    from vllm_cdna2.models.inkling2.backend.ops.linear import (
+        _k_group_kernel,
+        _k_group_sum_kernel,
+        linear_k_groups,
+    )
+    from vllm_cdna2.models.inkling2.backend.ops.loop import _grouped_linear_kernel, grouped_linear
     shape = (streams,) if streams else ()
     x = torch.randn((*shape, tokens, k), device="cuda", dtype=torch.bfloat16)
     slots, footprint, repetitions = rotation(streams, n, k, ring_bytes) if ring_bytes else (1, 0, 32)

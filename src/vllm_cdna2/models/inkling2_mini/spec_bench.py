@@ -1,23 +1,26 @@
 """Matched Mini TP1 diagnostics. Revalidate eager evidence before graph launches."""
 
 import argparse
-from contextlib import contextmanager
 import math
 import re
 import shlex
 import statistics
 import threading
 import time
-import uuid
 import urllib.request
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import bench, draft_evidence, dspark, dspark_observe, isolation, serve, telemetry
-from .dflash import CAP, CAPTURE, TOKENS, VOCAB, verify_draft
-from .io import append, read, rows, save, sha
-from .models import MINI, checkpoint_check, model_shape, models
-from .runtime import runtime
-from .speculation import METHODS
+from vllm_cdna2 import isolation, serve, telemetry
+from vllm_cdna2.catalog import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2.cli import bench
+from vllm_cdna2.io import append, read, rows, save, sha
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2_mini import draft_evidence, dspark_observe
+from vllm_cdna2.models.inkling2_mini.dflash import CAP, CAPTURE, TOKENS, VOCAB, verify_draft
+from vllm_cdna2.runtime import runtime
+from vllm_cdna2.speculation import METHODS
 
 COUNTERS = {
     "steps": "drafts",
@@ -541,7 +544,7 @@ def run(
     command = [
         "python",
         "-m",
-        "cdna2.spec_bench",
+        "vllm_cdna2.models.inkling2_mini.spec_bench",
         "--method",
         method,
         "--mode",

@@ -1,12 +1,12 @@
 """Regression cases adapted from vLLM #75400 and Mistral #13 for the Nano page ABI."""
-from types import SimpleNamespace
 import sys
+from types import SimpleNamespace
 
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2_nano import sparse
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano import sparse
 
 
 def ints(seq):
@@ -15,12 +15,12 @@ def ints(seq):
 
 def test_index_opt_in(monkeypatch):
     pages = torch.zeros(2, 16, 660, dtype=torch.uint8)
-    monkeypatch.delenv("CDNA2_NANO_INDEX", raising=False)
+    monkeypatch.delenv("VLLM_CDNA2_NANO_INDEX", raising=False)
     assert sparse.Paged(pages, False).index_mode == "scalar"
-    monkeypatch.setenv("CDNA2_NANO_INDEX", "mfma")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_INDEX", "mfma")
     assert sparse.Paged(pages, False).index_mode == "mfma"
-    monkeypatch.setenv("CDNA2_NANO_INDEX", "other")
-    with pytest.raises(ValueError, match="CDNA2_NANO_INDEX"):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_INDEX", "other")
+    with pytest.raises(ValueError, match="VLLM_CDNA2_NANO_INDEX"):
         sparse.Paged(pages, False)
 
 
@@ -28,7 +28,7 @@ def test_index_opt_in(monkeypatch):
 def test_index_dispatch_and_ties_across_tiles(monkeypatch, mode):
     # Follow the device branch on CPU with scores keyed by the global position.
     # The first 2047 keys win. Two keys in different tiles tie for last place.
-    monkeypatch.setenv("CDNA2_NANO_INDEX", mode)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_INDEX", mode)
     cache = sparse.Paged(torch.zeros(2, 16, 660, dtype=torch.uint8), False)
     cache.cache = SimpleNamespace(is_cuda=True)
     calls = []
@@ -43,7 +43,7 @@ def test_index_dispatch_and_ties_across_tiles(monkeypatch, mode):
         out[:, (pos == 4095) | (pos == 4096)] = 1
         out.masked_fill_(pos[None] >= ends[:, None], -torch.inf)
 
-    monkeypatch.setitem(sys.modules, "cdna2_nano.ops", SimpleNamespace(launch_index=score))
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.mistral5_nano.ops", SimpleNamespace(launch_index=score))
     m = sparse.Batch(ints([[0]]), torch.arange(17), ints([0]*16+[-1]), ints([4111]*16+[0]), 4111)
     ids = cache.select(m, torch.ones(17, 4, 256)[:, :, ::2], torch.ones(17, 8)[:, ::2])
     assert calls == [(16, 0, 4096), (16, 4096, 16), (1, 0, 4096), (1, 4096, 16)]

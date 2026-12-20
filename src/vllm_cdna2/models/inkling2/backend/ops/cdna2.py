@@ -3,8 +3,11 @@
 """Packed Inkling experts for CDNA2. The MFMA operands are 16-bit floats."""
 
 import torch
-
 from vllm.triton_utils import tl, triton
+
+from vllm_cdna2.models.inkling2_mini import fusion_ops as fusion  # noqa: F401
+from vllm_cdna2.models.inkling2_mini.fusion_ops import _mini_activation
+from vllm_cdna2.runtime import profile
 
 
 @triton.jit
@@ -156,6 +159,7 @@ def _grouped_mm(
     BM: tl.constexpr,
     BN: tl.constexpr,
     BK: tl.constexpr,
+    LOADER: tl.constexpr = 0,
 ):
     block = tl.program_id(0)
     if block * BM >= tl.load(Padded):
@@ -174,20 +178,54 @@ def _grouped_mm(
         col = start + k
         a = tl.load(A + src[:, None] * K + col[None, :], r[:, None] < R, other=0)
         wrow = e * N + n[:, None]
-        raw = tl.load(W + wrow * (K // pack) + col[None, :] // pack)
-        s = tl.load(S + wrow * (K // group) + col[None, :] // group)
-        if NV:
-            nibble = (raw.to(tl.int32) >> ((col[None, :] & 1) * 4)) & 15
-            w = (_e2m1(nibble) * _e4m3(s)).to(tl.float16)
+        if LOADER:
+            pos = start // pack + tl.arange(0, BK // pack)
+            raw = tl.load(W + wrow * (K // pack) + pos[None, :])
+            idx = start // group + tl.arange(0, BK // group)
+            s = tl.load(S + wrow * (K // group) + idx[None, :])
+            if NV:
+                pair = tl.join(raw & 15, raw >> 4)
+                codes = tl.reshape(pair, (BN, BK)).to(tl.int32)
+                if LOADER == 2:
+                    # Low to high nibbles are twice the E2M1 magnitudes.
+                    # Signed int32 spelling of 0xC8643210 for Triton's shift.
+                    mag = (-932957680 >> ((codes & 7) * 4)) & 15
+                    q = tl.where(codes < 8, mag.to(tl.float32), -mag.to(tl.float32)) * 0.5
+                else:
+                    q = _e2m1(codes)
+                scale = _e4m3(s)
+                w = tl.reshape(tl.reshape(q, (BN, BK // 16, 16)) * scale[:, :, None],
+                               (BN, BK)).to(tl.float16)
+            else:
+                exponent = s.to(tl.int32)
+                scale = tl.where(exponent == 0, tl.full((), 2.0**-127, tl.float32),
+                                 (exponent << 23).to(tl.float32, bitcast=True))
+                scale = tl.where(exponent == 255, float("nan"), scale)
+                if LOADER == 2:
+                    # Exact exponent rebias including subnormals via IEEE FP16.
+                    u = raw.to(tl.int32)
+                    bits = ((u & 127) << 7) | ((u & 128) << 8)
+                    q = bits.to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32) * 256.0
+                    q = tl.where((u & 127) == 127, float("nan"), q)
+                else:
+                    q = _e4m3(raw)
+                w = tl.reshape(tl.reshape(q, (BN, BK // 32, 32)) * scale[:, :, None],
+                               (BN, BK)).to(tl.bfloat16)
         else:
-            exponent = s.to(tl.int32)
-            scale = tl.where(
-                exponent == 0,
-                tl.full((), 2.0**-127, tl.float32),
-                (exponent << 23).to(tl.float32, bitcast=True),
-            )
-            scale = tl.where(exponent == 255, float("nan"), scale)
-            w = (_e4m3(raw) * scale).to(tl.bfloat16)
+            raw = tl.load(W + wrow * (K // pack) + col[None, :] // pack)
+            s = tl.load(S + wrow * (K // group) + col[None, :] // group)
+            if NV:
+                nibble = (raw.to(tl.int32) >> ((col[None, :] & 1) * 4)) & 15
+                w = (_e2m1(nibble) * _e4m3(s)).to(tl.float16)
+            else:
+                exponent = s.to(tl.int32)
+                scale = tl.where(
+                    exponent == 0,
+                    tl.full((), 2.0**-127, tl.float32),
+                    (exponent << 23).to(tl.float32, bitcast=True),
+                )
+                scale = tl.where(exponent == 255, float("nan"), scale)
+                w = (_e4m3(raw) * scale).to(tl.bfloat16)
         acc = tl.dot(a, tl.trans(w), acc)
     if NV:
         amax = tl.load(RowMax + src, r < R, other=0)
@@ -196,24 +234,35 @@ def _grouped_mm(
     tl.store(Out + r[:, None] * N + n[None, :], acc.to(tl.bfloat16), r[:, None] < R)
 
 
-def project(x, weight, scales, amax, denominator, routing, rows, repeat):
+def project(x, weight, scales, amax, denominator, routing, rows, repeat, *, prepared=None):
     """Compute both formats in routed-slot order. Remote slots contribute zero."""
     sorted_ids, expert_ids, padded = routing
     m, k = x.shape
     n = weight.shape[1]
     nv = amax is not None
     assert x.is_contiguous() and k % 64 == 0 and n % 32 == 0
-    act = torch.empty_like(x, dtype=torch.float16 if nv else torch.bfloat16)
-    row_max = x.new_empty(m, dtype=torch.float32)
-    _quantize_rows[(m,)](
-        x, act, row_max, k, triton.next_power_of_2(k), nv, enable_fp_fusion=False
-    )
+    if prepared is None:
+        act = torch.empty_like(x, dtype=torch.float16 if nv else torch.bfloat16)
+        row_max = x.new_empty(m, dtype=torch.float32)
+        _quantize_rows[(m,)](
+            x, act, row_max, k, triton.next_power_of_2(k), nv, enable_fp_fusion=False
+        )
+    else:
+        if (repeat != 1 or m != rows or k != 1152 or n != 2304 or weight.shape[0] != 128
+                or x.dtype != (torch.float16 if nv else torch.bfloat16)
+                or prepared.dtype != torch.float32 or prepared.shape != (m,)
+                or prepared.device != x.device or not prepared.is_contiguous()):
+            raise ValueError("Invalid prepared Mini W2 operands")
+        act, row_max = x, prepared
     out = x.new_zeros((rows, n), dtype=torch.bfloat16)
     # The native aligner allocates for every global expert. Its local mapped
     # tiles are dense at the front, so bound launches using this EP shard.
     active_experts = min(weight.shape[0], rows)
     max_blocks = active_experts + (rows - active_experts) // 16
-    _grouped_mm[(min(expert_ids.numel(), max_blocks), n // 32)](
+    loader, bn, bk = 0, 32, 64
+    if profile().tuned and weight.shape[0] == 128 and n == 2304 and k in (1152, 2304):
+        loader, bn, bk = ((2, 32, 128), (2, 32, 64))[0 if nv else 1]
+    _grouped_mm[(min(expert_ids.numel(), max_blocks), n // bn)](
         act,
         weight.view(torch.uint8),
         scales.view(torch.uint8),
@@ -230,10 +279,72 @@ def project(x, weight, scales, amax, denominator, routing, rows, repeat):
         repeat,
         nv,
         16,
-        32,
-        64,
-        num_warps=4,
+        bn,
+        bk,
+        LOADER=loader,
+        num_warps=2 if loader else 4,
         num_stages=1,
         enable_fp_fusion=False,
+        **({"waves_per_eu": 3} if loader and rows == 8 else {}),
     )
     return out
+
+
+MINI_FUSION = profile().fusion
+
+
+@triton.jit
+def _mini_prepare(Pairs, Gamma, Table, Out, RowMax, K: tl.constexpr, B: tl.constexpr, NV: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.arange(0, B)
+    x = _mini_activation(Pairs, Gamma, Table, row, K, B).to(tl.float32)
+    nonfinite = (x != x) | (tl.abs(x) == float("inf"))
+    if tl.sum(nonfinite.to(tl.int32), 0) != 0:
+        nan = tl.full((B,), float("nan"), tl.float32)
+        tl.store(Out + row * K + cols, nan, cols < K)
+        tl.store(RowMax + row, float("nan"))
+        return
+    if NV:
+        amax = tl.max(tl.abs(x), 0)
+        tl.store(RowMax + row, amax)
+        enc = tl.minimum(_rn_div(tl.full((), 1536.0, tl.float32), amax), 3.4028234663852886e38)
+        dec = _rn_div(tl.full((), 1.0, tl.float32), enc)
+        outer = amax * (1.0 / 1536.0)
+        groups = tl.reshape(x, (B // 16, 16))
+        peak = tl.max(tl.abs(groups), 1)
+        s6 = _round_e4m3(peak * (enc * (1.0 / 6.0)))
+        s4 = _round_e4m3(peak * (enc * 0.25))
+        inv6 = tl.minimum(_rn_div(tl.full((), 1.0, tl.float32), s6 * dec), 3.4028234663852886e38)
+        inv4 = tl.minimum(_rn_div(tl.full((), 1.0, tl.float32), s4 * dec), 3.4028234663852886e38)
+        r6 = _round_e2m1(groups * inv6[:, None]) * s6[:, None]
+        r4 = _round_e2m1(groups * inv4[:, None]) * s4[:, None]
+        err6 = tl.abs(r6 * outer - groups)
+        err4 = tl.abs(r4 * outer - groups)
+        # Same adjacent-pair MAE reduction and tie rule as the checkpoint.
+        for width in tl.static_range(3, -1, -1):
+            a, b = tl.split(tl.reshape(err6, (B // 16, 1 << width, 2)))
+            err6 = a + b
+            a, b = tl.split(tl.reshape(err4, (B // 16, 1 << width, 2)))
+            err4 = a + b
+        result = tl.where(tl.reshape(err4 < err6, (B // 16, 1)), r4, r6)
+    else:
+        groups = tl.reshape(x, (B // 32, 32))
+        peak = tl.max(tl.abs(groups), 1)
+        raw = peak * (1.0 / 448.0)
+        e = (raw.to(tl.int32, bitcast=True) + 0x007FFFFF) >> 23
+        e = tl.where(raw <= tl.full((), 2.0**-127, tl.float32), 0, tl.minimum(e, 254))
+        scale = tl.maximum(
+            (e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32)
+        )
+        inv = tl.where(e == 0, tl.full((), 2.0**127, tl.float32), tl.div_rn(1.0, scale))
+        result = _round_e4m3(groups * inv[:, None]) * scale[:, None]
+    tl.store(Out + row * K + cols, tl.reshape(result, (B,)), cols < K)
+
+
+def prepare(pairs, gamma, table, nv):
+    m = pairs.shape[0]
+    act = pairs.new_empty((m, 1152), dtype=torch.float16 if nv else torch.bfloat16)
+    maxima = pairs.new_empty(m, dtype=torch.float32)
+    _mini_prepare[(m,)](pairs.view(torch.int32), gamma, table, act, maxima, 1152, 2048, nv,
+                        num_warps=4, num_stages=1, enable_fp_fusion=False)
+    return act, maxima

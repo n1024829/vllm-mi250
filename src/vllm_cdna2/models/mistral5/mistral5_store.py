@@ -8,9 +8,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import mistral5 as m5
-from .io import digest, read, save, sha
-from .models import DATA
+from vllm_cdna2.catalog import DATA
+from vllm_cdna2.io import digest, read, save, sha
+from vllm_cdna2.models.mistral5 import mistral5 as m5
 
 TEKKEN = "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
 TOKEN_BYTES = 33528416

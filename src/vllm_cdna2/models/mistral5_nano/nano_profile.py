@@ -1,14 +1,11 @@
 """One warm, eager Nano decode step. No profiler or graph in qualification."""
-import argparse
+import math
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from functools import wraps
-import math
-from pathlib import Path
-from statistics import median
 from unittest.mock import patch
 
-from cdna2.io import read, save, sha
+from vllm_cdna2.io import read, save, sha
 
 
 def union(intervals):
@@ -60,7 +57,8 @@ def analyse(events):
 @contextmanager
 def record_step(out):
     import torch
-    from cdna2_nano import model, weights, integration
+
+    from vllm_cdna2.models.mistral5_nano import integration, model, weights
     profiler = torch.profiler
     if profiler.ProfilerActivity.CUDA not in profiler.supported_activities():
         raise RuntimeError("HIP activity tracing unavailable")
@@ -97,54 +95,3 @@ def check_graph(replay, inputs, expected):
                 or not torch.equal(actual.view(torch.int32), expected[i].view(torch.int32))
                 or not torch.isfinite(actual).all()):
             raise ValueError("Captured head changed logits")
-
-
-def head_probe(fn, inputs):
-    """Capture only the 64-tile pure head, with a private fixed input and output."""
-    import torch
-    if len(inputs) != 2 or any(x.shape != (1,3072) or x.dtype != torch.bfloat16 or not x.is_cuda
-                               for x in inputs):
-        raise ValueError("Expected two single-token hidden states")
-    with torch.inference_mode():
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            expected = [fn(x).clone() for x in inputs]
-            if any(x.shape != (1,262144) or x.dtype != torch.float32 for x in expected):
-                raise ValueError("Wrong vocabulary")
-            buf = inputs[0].clone()
-            fn(buf)
-            stream.synchronize()
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, stream=stream):
-                output = fn(buf)
-
-            def replay(x):
-                buf.copy_(x)
-                graph.replay()
-                return output
-
-            check_graph(replay, inputs, expected)
-            timings = {"eager": [], "graph_with_input_copy": []}
-            for i in (0,1,1,0)*3:
-                start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
-                start.record()
-                for j in range(8):
-                    (fn, replay)[i](inputs[j % 2])
-                end.record()
-                end.synchronize()
-                timings[list(timings)[i]].append(start.elapsed_time(end)/8)
-            check_graph(replay, inputs, expected)
-        torch.cuda.synchronize()
-        return dict(diagnostic_only=True, bitwise=True, milliseconds=timings,
-                    median_ms={k: median(v) for k,v in timings.items()})
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("trace", type=Path)
-    cli.add_argument("out", type=Path)
-    args = cli.parse_args()
-    if args.out.exists():
-        cli.error("Fresh output required")
-    save(args.out, dict(trace_sha256=sha(args.trace), **analyse(read(args.trace)["traceEvents"])))

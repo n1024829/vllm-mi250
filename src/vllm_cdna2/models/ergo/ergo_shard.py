@@ -1,16 +1,16 @@
 """Assemble and authenticate exactly one pinned Amazon Ergo shard. Offline by default."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
-from pathlib import Path
 import struct
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from . import ergo_slice
-from .io import read, rows, sha
-from .layouts import ERGO, ergo, unique
-from .models import DATA, models
-from .samples import Budget, MAX_HEADER, read_range
+from vllm_cdna2.catalog import DATA, models
+from vllm_cdna2.io import read, rows, sha
+from vllm_cdna2.layouts import ERGO, ergo, unique
+from vllm_cdna2.models.ergo import ergo_slice
+from vllm_cdna2.samples import MAX_HEADER, Budget, read_range
 
 REVISION = "6c3135eb42c8ef2ae46eb693e1a503f57432ff26"
 FILE = "model-00003-of-00065.safetensors"

@@ -3,6 +3,7 @@
 
 from unittest.mock import MagicMock
 
+
 def make_mock_tokenizer(
     vocab: dict[str, int],
     special_tokens: list[str] | None = None,

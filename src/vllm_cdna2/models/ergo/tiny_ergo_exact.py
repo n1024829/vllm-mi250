@@ -5,11 +5,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .ergo_parity import predict, serial_sum, wave_sum
-from .io import digest, save, sha
-from .tiny_ergo import BF, load, make_model, unpack
-from .tiny_ergo_checks import compare, observe
-from .tiny_ergo_replay import reference
+from vllm_cdna2.io import digest, save, sha
+from vllm_cdna2.models.ergo.ergo_parity import predict, serial_sum, wave_sum
+from vllm_cdna2.models.ergo.tiny_ergo import BF, load, make_model, unpack
+from vllm_cdna2.models.ergo.tiny_ergo_checks import compare, observe
+from vllm_cdna2.models.ergo.tiny_ergo_replay import reference
 
 SEED = 934771
 HOLDOUTS = (1, 17, 257, 513)

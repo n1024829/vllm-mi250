@@ -2,7 +2,7 @@
 import triton
 import triton.language as tl
 
-from cdna2.ergo_fusion import _wave128
+from vllm_cdna2.models.ergo.ergo_fusion import _wave128
 
 
 @triton.jit

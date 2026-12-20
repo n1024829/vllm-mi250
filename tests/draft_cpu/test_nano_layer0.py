@@ -4,14 +4,14 @@ from pathlib import Path
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2_nano import stable
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano import stable
 
 
 @pytest.fixture
 def probe(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    import gdp_probe
+    from vllm_cdna2.models.mistral5_nano import gdp_probe
     return gdp_probe
 
 
@@ -50,7 +50,7 @@ def test_stage_difference(probe):
 
 
 def test_rms_boundary(probe):
-    from layer0_probe import read_stages, reciprocal_rms
+    from vllm_cdna2.models.mistral5_nano.layer0_probe import read_stages, reciprocal_rms
     # The rounded mean at input 2061. Test the actual cast separately
     # from the device-dependent native rsqrt.
     d = torch.tensor([6.033049885445507e-06]) + 1e-5
@@ -64,8 +64,15 @@ def test_rms_boundary(probe):
 
 
 def test_capture_retains_real_cache_and_fresh_state(probe, monkeypatch):
-    from layer0_probe import ATTN, PREFIX, capture, compare_rows, fixed_stages, fixed_updates
-    from cdna2_nano import weights
+    from vllm_cdna2.models.mistral5_nano import weights
+    from vllm_cdna2.models.mistral5_nano.layer0_probe import (
+        ATTN,
+        PREFIX,
+        capture,
+        compare_rows,
+        fixed_stages,
+        fixed_updates,
+    )
     sizes = dict(wq=3072, wk=9216, wv=4608, w_beta=72, w_decay=24, wo_gate=1536, wo=8)
 
     def linear(self, x, name):
@@ -94,8 +101,8 @@ def test_capture_retains_real_cache_and_fresh_state(probe, monkeypatch):
 
 
 def test_archive_requires_matched_decisions_and_layers(probe, tmp_path):
-    from cdna2.io import digest, save, sha
-    from layer0_study import CASES, PLAN_SHA256, archive, layers
+    from vllm_cdna2.io import digest, save, sha
+    from vllm_cdna2.models.mistral5_nano.layer0_study import CASES, PLAN_SHA256, archive, layers
     trace = tmp_path/"trace-json.json"
     summary = tmp_path/"summary.json"
     rows = [dict(layer=i, residual=["a"]*n) for n in (4, 1, 1) for i, _, _ in layers()]

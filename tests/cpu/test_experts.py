@@ -5,12 +5,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from cdna2 import campaign, expert_fixture as fixture, expert_plan as plan, sample_checks
-from cdna2.io import digest, read
-from cdna2.models import DATA, model_shape, models
-from cdna2.plan import make_queue
-from cdna2.reference import decode
-from cdna2.samples import MAX_SLICE, sample_plan
+from vllm_cdna2 import sample_checks
+from vllm_cdna2.catalog import DATA, model_shape, models
+from vllm_cdna2.io import digest, read
+from vllm_cdna2.kernels.common.reference.reference import decode
+from vllm_cdna2.models.inkling2_mini import expert_fixture as fixture
+from vllm_cdna2.models.inkling2_mini import expert_plan as plan
+from vllm_cdna2.samples import MAX_SLICE, sample_plan
 
 SMALL = "thinkingmachines/Inkling-2-Small"
 ERGO = "Amazon-FMR/Ergo"
@@ -102,25 +103,6 @@ class ExpertTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(fixture.schedules(shape, 1, "bogus"))
 
-    def test_expert_jobs_are_independent_of_mini_and_use_the_correct_runtime(self):
-        cfg = {"gpu_ids": [0]}
-        self.assertFalse(any(t["kind"] == "experts" for t in make_queue(dict(cfg, scope="first"))))
-        queue = make_queue(cfg)
-        jobs = [t for t in queue if t["kind"] == "experts"]
-        self.assertCountEqual([(j["model"], j["format"]) for j in jobs],
-                              [(SMALL, "nvfp4"), (SMALL, "mxfp8"), (ERGO, "mxfp4")])
-        for job in jobs:
-            ergo = "Ergo" in job["model"]
-            self.assertEqual(job["runtime"], "stock" if ergo else "plugin")
-            self.assertEqual(job["scope"], "layer")
-            self.assertEqual({case[1] for case in job["cases"]}, set(fixture.PATTERNS))
-            for registered in (True, False):
-                def result(run, trial):
-                    good = trial["kind"] == "device" or (registered and trial["kind"] == "plugin")
-                    return run, {"verdict": "pass" if good else "failed"}
-                with patch("cdna2.campaign.rows", return_value=queue), patch("cdna2.campaign.completed", result):
-                    reason = campaign.available(job, cfg, False, Path("."))
-                    self.assertEqual(reason is None, ergo or registered)
 
 
 class PlanTests(unittest.TestCase):

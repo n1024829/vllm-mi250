@@ -1,16 +1,15 @@
-"""Check shape, pointers, invalidation and output reuse with mock launches on CPU."""
-import argparse
-from collections import Counter
-from pathlib import Path
+
+
 import sys
+from collections import Counter
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import torch
 
-from cdna2 import linear_rotation as study, linear_timing as linear
-from cdna2.io import save
-from scripts import verifier_harness as h
+from tests.helpers import verifier_harness as h
+from vllm_cdna2.models.inkling2_mini import linear_rotation as study
+from vllm_cdna2.models.inkling2_mini import linear_timing as linear
 
 
 def run(widths=study.WIDTHS, shapes=None, budget=64*study.MIB):
@@ -36,9 +35,9 @@ def run(widths=study.WIDTHS, shapes=None, budget=64*study.MIB):
 
     modules = {
         "vllm.triton_utils": NS(triton=NS(cdiv=h.cdiv)),
-        "cdna2_inkling.ops.linear": NS(_k_group_kernel=operation(h.dense), _k_group_sum_kernel=h.Kernel(h.add),
+        "vllm_cdna2.models.inkling2.backend.ops.linear": NS(_k_group_kernel=operation(h.dense), _k_group_sum_kernel=h.Kernel(h.add),
                                       linear_k_groups=project),
-        "cdna2_inkling.ops.loop": NS(_grouped_linear_kernel=operation(h.grouped), grouped_linear=project),
+        "vllm_cdna2.models.inkling2.backend.ops.loop": NS(_grouped_linear_kernel=operation(h.grouped), grouped_linear=project),
     }
     counts = Counter()
     with patch.dict(sys.modules, modules):
@@ -62,13 +61,3 @@ def run(widths=study.WIDTHS, shapes=None, budget=64*study.MIB):
                 assert not study.compare(*pair, budget)["changed"] and size >= budget
                 counts["pairs"] += 1
     return dict(device_execution=False, budget=budget, **counts)
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("output", type=Path)
-    args = cli.parse_args()
-    torch.set_num_threads(1)
-    summary = run()
-    save(args.output, summary)
-    print(summary)

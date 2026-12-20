@@ -2,11 +2,11 @@
 from collections import Counter
 from contextlib import ExitStack
 
-from .dspark_observe import MARKER, SCHEDULE, WORKER, _write
-from .io import digest, read, rows
-from .models import MINI, models
-from .numerics import visits
-from .verifier import PATTERNS, capture_routes, histogram, routes
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.io import digest, read, rows
+from vllm_cdna2.kernels.common.reference.numerics import visits
+from vllm_cdna2.models.inkling2_mini.dspark_observe import MARKER, SCHEDULE, WORKER, _write
+from vllm_cdna2.models.inkling2_mini.verifier import PATTERNS, capture_routes, histogram, routes
 
 FILE = "verifier-routes.jsonl"
 FLAG = "capture-routes.json"

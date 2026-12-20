@@ -9,10 +9,10 @@ from vllm.models.inkling2.configs import Inkling2LoopMMConfig
 from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import get_eagle3_aux_layers_from_config
 from vllm.v1.worker.gpu.spec_decode.speculator_config import get_speculator_config_class
 
-from cdna2.dspark_config import MiniDSparkConfig
-from cdna2.io import save
-from cdna2.models import MINI, models
-from cdna2.quant import Inkling2QuantConfig
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.io import save
+from vllm_cdna2.models.inkling2.quant import Inkling2QuantConfig
+from vllm_cdna2.models.inkling2_mini.dspark_config import MiniDSparkConfig
 
 
 def test_configuration_and_resolution():
@@ -26,7 +26,7 @@ def test_configuration_and_resolution():
         custom_method=None,
         method="dspark",
         num_speculative_tokens=7,
-        draft_model_config=NS(hf_config=hf, speculator_config_class="cdna2.dspark_config.MiniDSparkConfig"),
+        draft_model_config=NS(hf_config=hf, speculator_config_class="vllm_cdna2.models.inkling2_mini.dspark_config.MiniDSparkConfig"),
     )
     cls = get_speculator_config_class(spec)
     assert cls is MiniDSparkConfig and cls(spec).num_query_tokens == 8

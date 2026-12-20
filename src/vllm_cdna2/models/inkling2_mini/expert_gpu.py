@@ -2,11 +2,11 @@
 import math
 import statistics
 
-from .components import timed
-from .expert_fixture import inputs, reference, routing
-from .io import append, save
-from .models import models
-from .reference import error_metrics
+from vllm_cdna2.catalog import models
+from vllm_cdna2.io import append, save
+from vllm_cdna2.kernels.common.reference.reference import error_metrics
+from vllm_cdna2.models.inkling2_mini.components import timed
+from vllm_cdna2.models.inkling2_mini.expert_fixture import inputs, reference, routing
 
 
 def _weights(torch, bank, n, k, fmt, *, device="cuda"):
@@ -31,8 +31,9 @@ def _weights(torch, bank, n, k, fmt, *, device="cuda"):
 
 
 def _small(torch, fmt, bank, local, top):
-    from cdna2_inkling.ops.cdna2 import project
     from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+
+    from vllm_cdna2.models.inkling2.backend.ops.cdna2 import project
 
     # The bank contains the sampled experts only. The caller verifies global-to-local routing.
     indices = torch.arange(len(bank), dtype=torch.int32, device="cuda")
@@ -49,7 +50,7 @@ def _small(torch, fmt, bank, local, top):
 
 
 def _ergo(torch, fmt, local, top):
-    from .triton_ops import grouped_matvec
+    from vllm_cdna2.models.inkling2_mini.triton_ops import grouped_matvec
 
     def invoke(x, weights, down=False, fused=False):
         w, scale = weights
@@ -140,7 +141,7 @@ def _case(torch, trial, output, count, pattern, narrow):
     check("down", expected["down"], down)
     benchmarks.append(("down", "packed_grouped", lambda: project(act, down_weights, down=True)))
     if ergo:
-        from .triton_ops import ergo_merge
+        from vllm_cdna2.models.inkling2_mini.triton_ops import ergo_merge
         eps = cfg["rms_norm_eps"]
         identity = torch.eye(hidden, device="cuda", dtype=torch.bfloat16)
         negative = -identity
@@ -197,7 +198,7 @@ def _case(torch, trial, output, count, pattern, narrow):
 def screen(torch, trial, output):
     ergo = bool(trial["shape"]["shared_intermediate"])
     save(output / "dispatch.json", {"fixture": "synthetic signed channel projections",
-         "activation": "BF16 ReLU squared" if ergo else trial["format"] + " via cdna2_inkling.ops.cdna2.project",
+         "activation": "BF16 ReLU squared" if ergo else trial["format"] + " via vllm_cdna2.models.inkling2.backend.ops.cdna2.project",
          "requested": "grouped_matvec and ergo_merge" if ergo else "CDNA 2 grouped projection",
          "checkpoint_activation_equivalent": False})
     _case(torch, trial, output, 2, "spread", True)

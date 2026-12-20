@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import torch
 
-from cdna2.mini_frames import CALL, END, EOS, MODEL, TEXT, THINK
-from scripts.dspark_candidates import paths, phases, single_fork
+from tests.helpers.dspark_candidates import paths, phases, single_fork
+from vllm_cdna2.models.inkling2_mini.mini_frames import CALL, END, EOS, MODEL, TEXT, THINK
 
 
 class Head:

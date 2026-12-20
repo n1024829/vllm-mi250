@@ -1,5 +1,5 @@
 """Distinguish FP32 selector accumulation from an extra BF16 rounding."""
-from cdna2.dflash import cap_edges
+from vllm_cdna2.models.inkling2_mini.dflash import cap_edges
 
 
 def test_dflash2_close_candidates(gfx90a):

@@ -2,8 +2,9 @@
 import pytest
 import torch
 
-from cdna2 import ergo_layer as layer, ergo_layer_reference as eager
-from scripts.ergo_layer_impact import replace
+from tests.helpers.ergo_layer_impact import replace
+from vllm_cdna2.models.ergo import ergo_layer as layer
+from vllm_cdna2.models.ergo import ergo_layer_reference as eager
 
 
 def fixture():

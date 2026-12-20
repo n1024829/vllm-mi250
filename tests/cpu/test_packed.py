@@ -4,9 +4,9 @@ from random import Random
 
 import pytest
 
-from cdna2.layouts import ERGO, SMALL
-from cdna2.models import MINI, model_shape, models
-from cdna2.packed import Projection, align
+from vllm_cdna2.catalog import MINI, model_shape, models
+from vllm_cdna2.kernels.common.nvfp4.packed import Projection, align
+from vllm_cdna2.layouts import ERGO, SMALL
 
 
 @pytest.mark.parametrize("name,tp,fmt", [

@@ -3,8 +3,8 @@
 import asyncio
 import re
 
-from cdna2.io import canonical, digest, read, sha
-from cdna2.runtime import source_dir
+from vllm_cdna2.io import canonical, digest, read, sha
+from vllm_cdna2.runtime import source_dir
 
 
 def request(row):
@@ -23,7 +23,7 @@ def request(row):
 
 
 def render(manifest, upstream, checkpoint, *, held_out=False):
-    from scripts.mini_pinned import Frontend
+    from vllm_cdna2.models.inkling2_mini.mini_pinned import Frontend
 
     frontend = Frontend(upstream, checkpoint)
     result = {}
@@ -61,8 +61,8 @@ if __name__ == "__main__":
     import argparse
     from pathlib import Path
 
-    from cdna2.io import save
-    from cdna2.models import checkpoint_check
+    from vllm_cdna2.catalog import checkpoint_check
+    from vllm_cdna2.io import save
 
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("manifest", "upstream", "checkpoint", "output"):

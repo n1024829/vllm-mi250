@@ -7,7 +7,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from cdna2 import ergo_dspark_cpu as draft
+from vllm_cdna2.models.ergo import ergo_dspark_cpu as draft
 
 
 def reduced():

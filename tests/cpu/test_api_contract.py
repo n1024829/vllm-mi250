@@ -2,14 +2,14 @@
 import ast
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
-from cdna2.serve import MODEL
-from inkling_helpers import inkling_api_contract
-from inkling_helpers.inkling_api_contract import (
+
+from tests.helpers import inkling_api_contract
+from tests.helpers.inkling_api_contract import (
     TOOL_SCHEMA,
     _validate_tool_calls,
     normalize_answer,
@@ -18,6 +18,8 @@ from inkling_helpers.inkling_api_contract import (
     validate_tool,
     validate_tool_raw,
 )
+from vllm_cdna2.serve import MODEL
+
 
 def _response(message: dict, finish_reason: str = "stop") -> dict:
     return {
@@ -98,7 +100,7 @@ def test_api_validators_reject_python_optimization(module):
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(Path(inkling_api_contract.__file__).resolve().parents[1]),
                                                       os.environ.get("PYTHONPATH", "")]))
     proc = subprocess.run(
-        [sys.executable, "-O", "-c", f"import inkling_helpers.{module}"],
+        [sys.executable, "-O", "-c", f"import helpers.{module}"],
         env=env,
         capture_output=True,
         text=True,

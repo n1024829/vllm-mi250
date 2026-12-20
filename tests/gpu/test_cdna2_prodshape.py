@@ -44,10 +44,10 @@ from pathlib import Path
 
 import pytest
 import torch
-
-from cdna2_inkling.ops.cdna2 import _quantize_rows
 from vllm.platforms import current_platform
 from vllm.triton_utils import triton
+
+from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
 
 pytestmark = [
     pytest.mark.accuracy,
@@ -167,3 +167,5 @@ def test_downstream_activated_quantization_gates(tokens):
     assert torch.equal(stored_cpu, source), _mismatch_report(
         stored_cpu, source, f"tokens={tokens} downstream"
     )
+
+pytestmark=pytest.mark.architecture

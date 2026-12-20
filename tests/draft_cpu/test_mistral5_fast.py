@@ -1,8 +1,10 @@
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu, mistral5_fast as fast
-from cdna2 import packed, packed_cpu
+from vllm_cdna2.kernels.common.nvfp4 import packed
+from vllm_cdna2.kernels.common.reference import packed_cpu
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
 
 
 def test_every_packed_byte_and_legal_scale_gives_identical_bf16_pairs():

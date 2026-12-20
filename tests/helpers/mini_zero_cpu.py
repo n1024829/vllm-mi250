@@ -1,21 +1,14 @@
-"""Offline greedy Mini test for zero thinking budgets. Export counts and hashes only."""
-import argparse
-from pathlib import Path
+
+
+
 
 import torch
-from transformers import AutoTokenizer
 
-from cdna2 import serve
-from cdna2.dflash_cpu import CPUProjection
-from cdna2.io import digest, read, save, sha
-from cdna2.mini_frames import END, EOS, MODEL, THINK
-from inkling_helpers import mini_probe
-from scripts.dspark_pair import require
-from scripts.dspark_trajectories import PackedCPU
-from scripts.mi210.held_out import correct
-from scripts.mi210.long_cache import answer
-from scripts.mini_cpu_target import load_target
-from scripts.mini_reasoning import LEVEL, reference
+from tests.helpers.dspark_pair import require
+from tests.helpers.held_out import correct
+from tests.helpers.long_cache import answer
+from vllm_cdna2.io import digest
+from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, MODEL, THINK
 
 ARMS = ("baseline", "direct", "no-reopen")
 
@@ -61,42 +54,3 @@ def measure(tokenizer, key, body, prompt, arm, ids, interventions, expected):
                 first_text=frame["first_text"], finished_text_chars=len(text), raw_calls=frame["raw_calls"],
                 malformed=frame["malformed"], complete=complete,
                 content_match=correct(text, expected) if complete else None)
-
-
-@torch.inference_mode()
-def run(args):
-    require(not args.output.exists() and 1 <= args.threads <= 16, "Choose a fresh output and 1-16 threads")
-    torch.set_num_threads(args.threads)
-    projection = PackedCPU(args.library, args.threads) if args.library else CPUProjection()
-    model, _, config = load_target(args.checkpoint, projection, args.threads)
-    tokenizer = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
-    require(tokenizer.eos_token_id == EOS, "Wrong tokenizer")
-    config.update(library=sha(args.library) if args.library else None, script=sha(__file__))
-    report = dict(diagnostic=True, source="cpu", config=config, arms=args.arms, rows=[])
-    expected = read(serve.DATA / "prompts.json")["screening"][5]["json"]
-    for arm in args.arms:
-        for key, body in mini_probe.budget_requests():
-            if body["thinking_token_budget"] != 0:
-                continue
-            lock = mini_probe.LOCKS[key + "/original"]
-            prompt = reference(tokenizer, body, LEVEL[body["reasoning_effort"]])
-            original = {k: v for k, v in body.items() if k != "thinking_token_budget"}
-            require(digest(original) == lock["request"] and digest(prompt) == lock["prompt"] and len(prompt) == lock["count"]
-                    and body["max_tokens"] == lock["budget"], "Locked prompt changed")
-            print(key, arm, flush=True)
-            ids, changes = generate(model, prompt, body["max_tokens"], arm)
-            row = measure(tokenizer, key, body, prompt, arm, ids, changes,
-                          "He" if key == "tool/none" else expected)
-            report["rows"].append(row)
-            save(args.output, report)
-            print(row, flush=True)
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--library", type=Path)
-    parser.add_argument("--threads", type=int, default=4)
-    parser.add_argument("--arms", nargs="+", choices=ARMS, default=list(ARMS))
-    parser.add_argument("--output", type=Path, required=True)
-    run(parser.parse_args())

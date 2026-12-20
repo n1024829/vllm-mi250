@@ -10,7 +10,6 @@ goes through the following sublayer's RMSNorm in the same kernel.
 """
 
 import torch
-
 from vllm.triton_utils import tl, tldevice, triton
 
 

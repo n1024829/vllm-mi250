@@ -3,7 +3,8 @@
 The caller owns outputs, aligned route buffers and activation tables. Compile
 or interpret the same kernels with scripts/mistral5_opt_check.py.
 """
-from . import mistral5 as m5, mistral5_ops as ops
+from vllm_cdna2.models.mistral5 import mistral5 as m5
+from vllm_cdna2.models.mistral5 import mistral5_ops as ops
 
 OPTIONS = dict(num_warps=2, num_stages=1, enable_fp_fusion=False)
 

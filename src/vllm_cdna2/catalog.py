@@ -1,9 +1,9 @@
 import hashlib
 from pathlib import Path
 
-from .io import digest, read, sha
+from vllm_cdna2.io import digest, read, sha
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "data"
 MINI = "thinkingmachines/Inkling-2-Mini"
 MISTRAL5 = {

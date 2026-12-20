@@ -1,17 +1,12 @@
-"""CPU diagnostics for larger Mini prefill groups and changed-precision Ergo dots."""
-import argparse
-from pathlib import Path
-import platform
+
+
+
+
+
 
 import numpy as np
 
-from cdna2.io import read, save, sha
-from cdna2.packed import Projection
-from cdna2.sample_checks import prefixes
-from scripts import cpu_prefill
-from scripts.expert_layout import scale_domain
-from scripts.fusion_reference import bf, unpack
-from scripts.prefetch_traffic import validate
+from vllm_cdna2.kernels.common.nvfp4.packed import Projection
 
 
 def traffic(ids, formats, *, eligible=True):
@@ -37,26 +32,6 @@ def traffic(ids, formats, *, eligible=True):
         result[name] = dict(reads=int(reads.sum()), logical_bytes=int(reads @ sizes),
                             executed_rows=int(executed), live_rows=ids.size)
     return result
-
-
-def prefill(routes, target):
-    arrays, _, schedule = validate(read(routes), target)
-    formats = ["nvfp4" if layer < 20 else "mxfp8" for layer, _ in schedule]
-    captured = {str(n): traffic(arrays[f"chunk{n}"], formats) for n in (256, 512)}
-    synthetic = {}
-    for length in (511, 512, 513, 1024, 3840, 4096):
-        for pattern in cpu_prefill.PATTERNS:
-            total = {}
-            for chunk in cpu_prefill.chunks(length):
-                # Repeat one deterministic layout across visits for each artificial chunk.
-                flat = cpu_prefill.routes(chunk["tokens"], pattern, cpu_prefill.SEED + chunk["offset"])
-                ids = np.broadcast_to(np.array(flat).reshape(-1, 8), (len(formats), chunk["tokens"], 8))
-                for mode, counts in traffic(ids, formats, eligible=bool(chunk["paired"])).items():
-                    row = total.setdefault(mode, {})
-                    for key, n in counts.items():
-                        row[key] = row.get(key, 0) + n
-            synthetic[f"{pattern}_{length}"] = total
-    return dict(captured=captured, synthetic=synthetic, routes_sha256=sha(routes), target_sha256=sha(target))
 
 
 def int8_dot(x, raw, scales):
@@ -85,63 +60,3 @@ def int8_dot(x, raw, scales):
     if not np.isfinite(total).all():
         raise ValueError("Non-finite INT8 study output")
     return total, q.astype(np.float32) * step[:, :, None]
-
-
-def ergo(directory):
-    rng = np.random.default_rng(1216)
-    records = []
-    for sample in prefixes(directory, 2290984, include_data=True):
-        if sample["format"] != "mxfp4":
-            continue
-        n, k = sample["rows"], sample["columns"]
-        raw = np.frombuffer(sample["packed"], np.uint8).reshape(n, k//2)
-        scales = np.frombuffer(sample["scales"], np.uint8).reshape(n, k//32)
-        weights = np.asarray(sample["weights"], np.float32)
-        if not np.array_equal(weights, unpack(bf(weights))):
-            raise ValueError("Reference MXFP4 weights are not exact BF16")
-        dense = unpack(bf(rng.standard_normal((16, k), np.float32)))
-        sparse = np.zeros_like(dense)
-        sparse[np.arange(16), np.linspace(0, k-1, 16, dtype=int)] = 1
-        cases = {}
-        for name, x in (("impulse", sparse), ("dense", dense), ("outlier", dense.copy())):
-            if name == "outlier":
-                x[:, ::32] = 128
-            got, dequant = int8_dot(x, raw, scales)
-            # Compare both paths with the same ordered FP32 reference, then
-            # separate activation-only changes from changed dot grouping.
-            def reference(rows):
-                products = rows[:, None, :] * weights[None, :, :]
-                return np.add.accumulate(products, axis=-1, dtype=np.float32)[:, :, -1]
-
-            target = reference(x)
-            rounded = reference(dequant.reshape(x.shape))
-            changed = int(np.count_nonzero(bf(got) != bf(target)))
-            if name == "impulse" and changed:
-                raise ValueError("Integer decoding, scale alignment or impulse order changed")
-            cases[name] = dict(words=target.size, changed_bf16=changed,
-                               activation_only=int(np.count_nonzero(bf(rounded) != bf(target))),
-                               max_abs=float(np.abs(got-target).max()))
-        records.append(dict(tensor=sample["tensor"], rows=n, k=k, cases=cases,
-                            domain=scale_domain("mxfp4", np.bincount(scales.ravel(), minlength=256))))
-    if len(records) != 2:
-        raise ValueError("Expected both official Ergo projections")
-    return dict(precision_change=True, manifest_sha256=sha(directory/"samples.json"), projections=records)
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--samples", type=Path)
-    parser.add_argument("--routes", type=Path)
-    parser.add_argument("--target", type=Path)
-    args = parser.parse_args()
-    if (args.output.exists() or bool(args.routes) != bool(args.target)
-            or not (args.samples or args.routes)):
-        parser.error("Use a fresh report with --samples and/or paired --routes and --target")
-    report = dict(device_execution=False, python=platform.python_version(), numpy=np.__version__,
-                  source_sha256=sha(__file__), seed=1216)
-    if args.routes:
-        report["prefill"] = prefill(args.routes, args.target)
-    if args.samples:
-        report["ergo"] = ergo(args.samples)
-    save(args.output, report)

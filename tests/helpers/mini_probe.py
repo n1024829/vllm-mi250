@@ -1,19 +1,19 @@
 """Guest-only diagnostic executed by the protected runner. No tool dispatch."""
 import argparse
-from copy import deepcopy
 import math
-from pathlib import Path
 import re
 import sys
 import time
+from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from cdna2 import serve
-from cdna2.io import read, digest, save
-from cdna2.mini_frames import END, EOS, MODEL, TEXT, THINK, summary
-from cdna2.models import MINI, models, model_shape
-from inkling_helpers.mini_cases import ARMS, ANSWERS, CONTROLS, MARKERS, candidate, difference, fixtures
+from tests.helpers.mini_cases import ANSWERS, ARMS, CONTROLS, MARKERS, candidate, difference, fixtures
+from vllm_cdna2 import serve
+from vllm_cdna2.catalog import MINI, model_shape, models
+from vllm_cdna2.io import digest, read, save
+from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, MODEL, TEXT, THINK, summary
 
 LOCKS = read(Path(__file__).with_name("mini_locks.json"))
 HISTORY = dict(zip(CONTROLS, (
@@ -55,9 +55,10 @@ def marker_scores(choice):
 
 def installed(body, tokenizer, ids):
     """Reconstruct with installed classes. Compare with actual HTTP input IDs."""
-    from inkling_helpers.inkling_api_preflight import _parser
     from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
     from vllm.renderers.inkling import InklingRenderer, _HfBackedTmlTokenizer
+
+    from tests.helpers.inkling_api_preflight import _parser
 
     req = ChatCompletionRequest.model_validate(deepcopy(body))
     params = req.build_chat_params(None, "auto").with_defaults(
@@ -87,7 +88,8 @@ def installed(body, tokenizer, ids):
 
 def completion(key, body, raw, tokenizer):
     from jsonschema.exceptions import ValidationError
-    from inkling_helpers.inkling_api_contract import tool_choice
+
+    from tests.helpers.inkling_api_contract import tool_choice
     frame = summary(raw)
     try:
         tool_choice(raw, tokenizer, "named" if key == "tool/named" else "none")
@@ -317,7 +319,7 @@ def check_mode(data, mode, directory=None):
 
 
 def probe(out, arms, scores, cutoffs=False, budgets=False, *, decode_graph=False):
-    from inkling_helpers.inkling_api_preflight import _tokenizer
+    from tests.helpers.inkling_api_preflight import _tokenizer
     need(not decode_graph or (budgets and not arms and not scores and not cutoffs), "wrong graph probe")
     bodies = fixtures()
     trial = dict(runtime="plugin", checkpoint="/model", shape=model_shape(models()[MINI]),

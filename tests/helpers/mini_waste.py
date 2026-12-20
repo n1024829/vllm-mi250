@@ -1,12 +1,8 @@
-"""Logical W13 read accounting on disjoint Mini CPU development continuations."""
-import argparse
+
+
 from collections import Counter
-from pathlib import Path
 
 import numpy as np
-
-from cdna2.io import read, save, sha
-from scripts.prefetch_traffic import validate
 
 
 def account(counts, fragment, retention, *, suppress=True, charge=0.25):
@@ -71,24 +67,3 @@ def replay(arrays, names, schedule):
         account(c, cap, retention, suppress=suppress, charge=charge)
         for cap in (32*72, 512*72, 2304*72) for retention in (.5, 1.)
         for suppress in (True, False) for charge in (.25, 1.)]) for k,c in totals.items()}
-
-
-def main():
-    cli = argparse.ArgumentParser(description=__doc__)
-    for key in ("routes", "target", "output"):
-        cli.add_argument(key, type=Path)
-    args = cli.parse_args()
-    if args.output.exists():
-        raise ValueError("Choose fresh output")
-    data = read(args.routes)
-    arrays, names, schedule = validate(data, args.target)
-    # No training or evaluation on prompt padding, synthetic chunks or held-out cases.
-    continuations = {k:arrays[k][:,data["cases"][k]["prompt"]:] for k in names}
-    if [v for v, (_, step) in enumerate(schedule) if step] != list(range(18,42)):
-        raise ValueError("Unexpected repeated layer visits")
-    save(args.output, dict(cpu_only=True, modelled=True, inputs=[sha(args.routes), sha(args.target)],
-                           folds=[names[::2], names[1::2]], rows=replay(continuations, names, schedule)))
-
-
-if __name__ == "__main__":
-    main()

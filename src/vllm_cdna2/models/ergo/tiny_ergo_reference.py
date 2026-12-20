@@ -2,7 +2,7 @@
 
 import torch
 
-from .tiny_ergo import BF, scalar_bank
+from vllm_cdna2.models.ergo.tiny_ergo import BF, scalar_bank
 
 
 def decode_banks(raw, model):

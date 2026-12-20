@@ -2,12 +2,11 @@
 from contextlib import contextmanager
 from unittest.mock import patch
 
-import torch
 import triton
 import triton.language as tl
 
-from cdna2 import mistral5_launch as launch
-from cdna2.mistral5_ops import _weights
+from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+from vllm_cdna2.models.mistral5.mistral5_ops import _weights
 
 
 @triton.jit
@@ -31,8 +30,8 @@ def _projection(X, W, S, Ids, Y, K: tl.constexpr, N: tl.constexpr, MODE: tl.cons
         sums = sums+v1+v2+v3+v4
     left,right = tl.split(tl.permute(tl.reshape(sums,(B,2,4)),(0,2,1)))
     a0,a1 = tl.split(tl.reshape(left+right,(B,2,2)))
-    l,r = tl.split(a0+a1)
-    tl.store(Y+token*N+rows,(l+r).to(tl.bfloat16))
+    left,r = tl.split(a0+a1)
+    tl.store(Y+token*N+rows,(left+r).to(tl.bfloat16))
 
 
 @triton.jit
@@ -88,7 +87,7 @@ def ordered_mx(*, experts=False, panels=False, four=False):
                                           num_warps=1,num_stages=1,enable_fp_fusion=False)
             return
         if panels:
-            from ordered_panel import project as run
+            from vllm_cdna2.models.mistral5_nano.ordered_panel import project as run
             return run(x,w,s,ids,out,mode,repeat)
         _projection[(len(out),n//8)](x,w,s,ids,out,k,n,mode,repeat,8,
                                      num_warps=1,num_stages=1,enable_fp_fusion=False)

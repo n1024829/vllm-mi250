@@ -4,13 +4,13 @@ from pathlib import Path
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 
 
 @pytest.fixture
 def experimental(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    import ordered_experiment
+    from vllm_cdna2.models.mistral5_nano import ordered_experiment
     return ordered_experiment
 
 

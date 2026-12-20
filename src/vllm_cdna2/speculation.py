@@ -2,7 +2,7 @@
 
 from pathlib import Path, PurePosixPath
 
-from .models import MINI
+from vllm_cdna2.catalog import MINI
 
 METHODS = ("none", "dspark", "dflash2")
 
@@ -16,7 +16,7 @@ def method(trial):
         name == "dspark"
     ):
         raise ValueError("Specify dspark with mtp, dflash2 with draft, or none without either")
-    from .mini_width import width
+    from vllm_cdna2.models.inkling2_mini.mini_width import width
     sizes = width(trial.get("width_arm"))
     if "width_arm" in trial and (
         name != "dspark" or trial["width_arm"] is None or "dspark_variant" in trial
@@ -45,7 +45,7 @@ def spec_args(trial):
     if selected == "none":
         return None
     if selected == "dflash2":
-        from .dflash import spec_args as dflash_args
+        from vllm_cdna2.models.inkling2_mini.dflash import spec_args as dflash_args
 
         return dflash_args(trial)
     # The two Docker mount points keep Linux syntax on Windows controllers.
@@ -55,7 +55,7 @@ def spec_args(trial):
         raise ValueError("Expected an absolute Mini MTP path")
     # Explicit model avoids DSparkSpeculatorConfig.default_model inheriting
     # the target quantizer. Stock from_target strips the ModelOpt config.
-    from .mini_width import width
+    from vllm_cdna2.models.inkling2_mini.mini_width import width
     sizes = width(trial.get("width_arm"))
     return dict(
         method="dspark",

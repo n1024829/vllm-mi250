@@ -9,9 +9,10 @@ import argparse
 from pathlib import Path
 from unittest.mock import patch
 
-from . import numerics, oracle, reference
-from .io import digest, save, sha
-from .models import MINI, checkpoint_check, models
+from vllm_cdna2 import oracle
+from vllm_cdna2.catalog import MINI, checkpoint_check, models
+from vllm_cdna2.io import digest, save, sha
+from vllm_cdna2.kernels.common.reference import numerics, reference
 
 
 def round_inputs(torch, x, nv):

@@ -5,9 +5,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from . import ergo_layer_reference as eager, ergo_slice, packed, packed_cpu
-from .io import save, sha
-from .layouts import ERGO
+from vllm_cdna2.io import save, sha
+from vllm_cdna2.kernels.common.nvfp4 import packed
+from vllm_cdna2.kernels.common.reference import packed_cpu
+from vllm_cdna2.layouts import ERGO
+from vllm_cdna2.models.ergo import ergo_layer_reference as eager
+from vllm_cdna2.models.ergo import ergo_slice
 
 
 def load(root):

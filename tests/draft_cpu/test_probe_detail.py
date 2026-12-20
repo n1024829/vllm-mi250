@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from cdna2.probe_detail import install
+from vllm_cdna2.models.inkling2_mini.probe_detail import install
 
 
 @pytest.mark.parametrize("page", (16, 64))
@@ -28,8 +28,8 @@ def test_hook_rows_across_page_boundary(monkeypatch, tmp_path, page):
 
     attn = SimpleNamespace(rel_decode_attention=kernel, gated_rel_attention=kernel)
     conv = SimpleNamespace(short_conv=lambda x, *args: x)
-    monkeypatch.setitem(sys.modules,"cdna2_inkling", SimpleNamespace(attention=attn, sconv=conv))
-    monkeypatch.setitem(sys.modules,"cdna2_inkling.ops", SimpleNamespace(attention=ops))
+    monkeypatch.setitem(sys.modules,"vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attn, sconv=conv))
+    monkeypatch.setitem(sys.modules,"vllm_cdna2.models.inkling2.backend.ops", SimpleNamespace(attention=ops))
     install(state, observe, tmp_path)
     # Absolute position 128 is the first token of a new page in both configurations.
     table = torch.arange(256//page).flip(0).view(1,-1)
@@ -59,7 +59,7 @@ def test_hook_rows_across_page_boundary(monkeypatch, tmp_path, page):
 
 
 def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path):
-    from cdna2.io import read
+    from vllm_cdna2.io import read
     state = {}
 
     def launch(q, *args):
@@ -74,8 +74,8 @@ def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path):
     ops = SimpleNamespace(_launch=launch, MINI_PARITY=True)
     attention = SimpleNamespace(rel_decode_attention=None, gated_rel_attention=None)
     conv = SimpleNamespace(short_conv=None)
-    monkeypatch.setitem(sys.modules, "cdna2_inkling", SimpleNamespace(attention=attention, sconv=conv))
-    monkeypatch.setitem(sys.modules, "cdna2_inkling.ops", SimpleNamespace(attention=ops))
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attention, sconv=conv))
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.inkling2.backend.ops", SimpleNamespace(attention=ops))
     install(state, lambda *args, **kwargs: None, tmp_path)
     (tmp_path / "compare.ready").touch()
     for positions in [*[torch.tensor([i]) for i in range(128, 143)], torch.arange(144)]:
@@ -89,7 +89,7 @@ def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path):
 
 
 def test_replay_uses_only_visible_history():
-    from cdna2.parity_check import replay
+    from vllm_cdna2.models.inkling2_mini.parity_check import replay
 
     def capture(q, k, v, bias, gate, sinks, result, **options):
         assert q.shape == (1, 24, 128) and sinks.shape == (1, 24)
@@ -115,7 +115,7 @@ def test_replay_uses_only_visible_history():
 
 @pytest.mark.parametrize("broken", [False, True])
 def test_layer5_history_at_fixed_positions(tmp_path, broken):
-    from cdna2.parity_check import convolution_history
+    from vllm_cdna2.models.inkling2_mini.parity_check import convolution_history
 
     def save(name, data):
         torch.save(data, tmp_path / f"5-0-{name}.pt")

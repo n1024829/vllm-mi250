@@ -4,8 +4,9 @@ import torch
 import transformers
 from transformers.models.ergo.modeling_ergo import ErgoMoE, ErgoTopkRouter
 
-from . import packed, packed_cpu
-from .reference import e2m1, e8m0
+from vllm_cdna2.kernels.common.nvfp4 import packed
+from vllm_cdna2.kernels.common.reference import packed_cpu
+from vllm_cdna2.kernels.common.reference.reference import e2m1, e8m0
 
 
 def decode_checked(raw, scales):

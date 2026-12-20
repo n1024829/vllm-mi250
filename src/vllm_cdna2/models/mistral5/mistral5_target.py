@@ -8,12 +8,15 @@ from time import perf_counter
 import torch
 import torch.nn.functional as F
 
-from . import mistral5 as m5, mistral5_cpu as cpu, mistral5_fast as fast
-from . import mistral5_store as store, mistral5_vocab as vocab
-from .io import read, save, sha
-from .mistral5_context import SparseHistory
-from .mistral5_probe import compare, fingerprint, load, sub
-from .mistral5_spec import replay
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.mistral5 import mistral5 as m5
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5 import mistral5_store as store
+from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
+from vllm_cdna2.models.mistral5.mistral5_context import SparseHistory
+from vllm_cdna2.models.mistral5.mistral5_probe import compare, fingerprint, load, sub
+from vllm_cdna2.models.mistral5.mistral5_spec import replay
 
 
 def layer_plan(cfg):

@@ -1,21 +1,15 @@
-"""Score both Mini drafts on every known prefix without exporting raw token IDs."""
-import argparse
-import time
-from pathlib import Path
+
+
+
+
+
+
 from types import SimpleNamespace
 
 import torch
-from safetensors import safe_open
-from safetensors.torch import load_file
 
-from cdna2 import dspark, dspark_cpu, dspark_emulate
-from cdna2.io import read, save, sha
-from cdna2.mini_frames import CALL, END, EOS, MODEL, TEXT, THINK
-from cdna2.models import MINI, ROOT, checkpoint_check, models
-from cdna2.runtime import verified_site
-from scripts.dspark_pair import frame, require
-from scripts.intuit_cpu import prefix_length, rank
-from scripts.mi210.native import inputs
+from tests.helpers.dspark_pair import require
+from vllm_cdna2.models.inkling2_mini.mini_frames import CALL, END, EOS, MODEL, TEXT, THINK
 
 
 def phases(ids):
@@ -29,23 +23,6 @@ def phases(ids):
         else:
             result.append(field)
     return result
-
-
-def projected_context(engine, taps):
-    # Context K/V projections are tokenwise. Store each once, then copy only the
-    # prefix preceding the current anchor into that anchor's own attention pages.
-    m = engine.draft
-    cfg = m.config
-    pages = (len(taps)+15)//16
-    engine.mixes = []
-    pos = torch.arange(len(taps))
-    caches = []
-    for layer in m.model.layers:
-        cache = taps.new_zeros(pages, cfg.num_key_value_heads, 16, 2*cfg.head_dim)
-        layer.self_attn.attn.kv_cache = cache
-        caches.append(cache)
-    m.precompute_and_store_context_kv(taps.flatten(1), pos, [pos]*len(caches))
-    return caches
 
 
 def backbone(engine, caches, taps, offsets, anchors):
@@ -125,95 +102,3 @@ def single_fork(model, trace):
         token = model.markov_argmax(base[j:j+1], bias)
         branch.append(int(token))
     return branch
-
-
-def score(engine, ids, taps, n, batch):
-    cache = projected_context(engine, taps)
-    labels = phases(ids)
-    points, checks = [], []
-    for start in range(0, len(ids)-1, batch):
-        started = time.monotonic()
-        stop = min(len(ids)-1, start+batch)
-        offsets = torch.arange(start, stop) + n
-        anchors = torch.tensor(ids[start:stop])
-        h, ctx = backbone(engine, cache, taps, offsets, anchors)
-        main, alternate, probs, runner, logits = paths(engine.draft, anchors, h, ctx)
-        for i in range(stop-start):
-            t = start+i
-            truth = ids[t+1:t+8]
-            first = rank(logits[i], truth[0])
-            a, b = prefix_length(main[i], truth), prefix_length(alternate[i], truth)
-            require((a > 0) == (first == 1) and (b > 0) == (first == 2), "Wrong top-two fork")
-            points.append(dict(first_rank=first, main=a, alternate=b, phase=labels[t+1],
-                               confidence=probs[i], second_probability=runner[i]))
-            if t in {0, (len(ids)-1)//2, len(ids)-2}:
-                ref, trace = engine(taps[:n+t], ids[t], first_logits=True)
-                alt = single_fork(engine.draft, trace)
-                checks.append(dict(offset=t, same_ids=ref == main[i], same_alternate=alt == alternate[i],
-                                   same_first=ref[0] == main[i][0] and alt[0] == alternate[i][0],
-                                   same_matches=prefix_length(ref, truth) == a and prefix_length(alt, truth) == b))
-        print("Scored", stop, "of", len(ids)-1, "batch seconds", round(time.monotonic()-started, 2), flush=True)
-    return points, checks
-
-
-@torch.inference_mode()
-def run(args):
-    torch.set_num_threads(args.threads)
-    native = inputs(args.native, ROOT / "configs/dspark-workloads.json")
-    dev = {k:v for k,v in native.items() if not v["held_out"]}
-    metadata = args.target / "trajectories.json"
-    target = read(metadata)
-    require(0 < len(target["cases"]) and target["cases"].keys() <= dev.keys()
-            and target["config"]["inputs_sha256"] == sha(args.native), "Invalid trajectory set")
-    require(not checkpoint_check(args.checkpoint, hash_weights=True), "Changed Mini checkpoint")
-    shard, = [f["name"] for f in models()[MINI]["files"] if f["name"].startswith("model-")]
-    with safe_open(str(args.checkpoint / shard), framework="pt", device="cpu") as weights:
-        head = weights.get_tensor("model.llm.unembed.weight")
-        embedding = weights.get_tensor("model.llm.embed.weight")
-        scale = weights.get_tensor("model.llm.embed_norm.weight")
-
-    def embed(indices):
-        return dspark_emulate.rms(embedding[indices], scale, 1e-6)
-
-    embed.weight = embedding
-    embed.embed_norm = lambda x: dspark_emulate.rms(x, scale, 1e-6)
-    config = dict(target=target["config"], site=verified_site(args.site), batch=args.batch, threads=args.threads,
-                  torch=torch.__version__, inputs_sha256=sha(args.native))
-    for variant in ("original", "intuit"):
-        start = time.monotonic()
-        path = getattr(args, variant)
-        lock = dspark.verify_draft(path, variant)
-        out = args.output / (variant+".json")
-        result = read(out) if out.exists() else dict(config=config, variant=variant, lock=lock, cases={})
-        require(result["config"] == config and result["lock"] == lock and result["variant"] == variant
-                and result["cases"].keys() <= target["cases"].keys(), "Resume mismatch")
-        engine, weights = dspark_cpu.load_draft(path, args.site, embed, head)
-        print("Loaded", variant, flush=True)
-        for name, row in sorted(target["cases"].items(), key=lambda x: x[1]["tokens"]):
-            if name in result["cases"]:
-                require(row == result["cases"][name]["target"], "Trajectory changed")
-                continue
-            data = args.target / (name + ".safetensors")
-            require(sha(data) == row["features_sha256"], "Trajectory file changed")
-            arrays = load_file(data)
-            ids, taps = arrays["ids"].tolist(), arrays["features"]
-            n = row["input_length"]
-            require(n == len(dev[name]["input_ids"]) and 1 < len(ids) == row["tokens"] <= dev[name]["max_tokens"]
-                    and taps.shape == (n+len(ids)-1, 4, 2304) and taps.isfinite().all(), "Invalid features")
-            info = frame(dev[name], ids, row["finish"])
-            points, checks = score(engine, ids, taps, n, args.batch)
-            result["cases"][name] = dict(points=points, checks=checks, frame=info, target=row)
-            print(variant, name, len(points), "prefixes", round(time.monotonic()-start, 2),
-                  "s", [v for v in checks if not v["same_ids"]], flush=True)
-            require(all(v["same_matches"] and v["same_first"] for v in checks), "Batch parity failed")
-            save(out, result)
-        del engine, weights
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("native", "target", "site", "output", "checkpoint", "original", "intuit"):
-        parser.add_argument("--"+option, type=Path, required=True)
-    parser.add_argument("--threads", type=int, default=6)
-    parser.add_argument("--batch", type=int, default=16)
-    run(parser.parse_args())

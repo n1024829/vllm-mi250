@@ -4,12 +4,12 @@ from unittest.mock import patch
 
 import torch
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2_nano import model
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano import model
 
 
 def logits(x, weight):
-    from ordered_mv import ordered_mv
+    from vllm_cdna2.models.mistral5_nano.ordered_mv import ordered_mv
 
     if (x.shape != (1, 3072) or weight.shape != (512, 3072)
             or x.dtype != cpu.BF or weight.dtype != cpu.BF or not x.is_cuda
@@ -24,7 +24,7 @@ def logits(x, weight):
 def ordered_route(x, bias, *, vector_exp=False):
     # Apply bias only for ordering, and normalise the original scores.
     if vector_exp:
-        from ordered_sigmoid import sigmoid
+        from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import sigmoid
         scores = sigmoid(x)
     else:
         denom = 1. + (-x.double()).exp().float()
@@ -50,7 +50,7 @@ def router(mode, *, panels=False):
         if not w.serial_projections or w.tp != 1:
             raise ValueError("Expected serial TP1")
         if panels:
-            from ordered_panel import router_logits
+            from vllm_cdna2.models.mistral5_nano.ordered_panel import router_logits
             score = router_logits(x, w[p+"gate.weight"])
         else:
             score = logits(x, w[p+"gate.weight"])

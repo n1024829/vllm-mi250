@@ -5,8 +5,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from . import ergo_full_reference as eager, ergo_layer, ergo_shard, ergo_slice, packed, packed_cpu
-from .io import read, save, sha
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.kernels.common.nvfp4 import packed
+from vllm_cdna2.kernels.common.reference import packed_cpu
+from vllm_cdna2.models.ergo import ergo_full_reference as eager
+from vllm_cdna2.models.ergo import ergo_layer, ergo_shard, ergo_slice
 
 
 def load(directory):

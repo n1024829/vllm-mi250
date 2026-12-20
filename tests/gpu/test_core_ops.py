@@ -7,12 +7,12 @@ from typing import Any
 
 import pytest
 import torch
-
 from test_attention import shear_rel_logits
-from cdna2_inkling.ops.attn_res import attn_res
-from cdna2_inkling.ops.norm import rms_norm
-from cdna2_inkling.ops.sconv import attention_prologue, shift_rel_proj, short_conv
 from vllm.platforms import current_platform
+
+from vllm_cdna2.models.inkling2.backend.ops.attn_res import attn_res
+from vllm_cdna2.models.inkling2.backend.ops.norm import rms_norm
+from vllm_cdna2.models.inkling2.backend.ops.sconv import attention_prologue, shift_rel_proj, short_conv
 
 _is_rocm = current_platform.is_rocm()
 
@@ -47,7 +47,7 @@ def test_rms_norm_rounds_once_to_bf16(in_dtype, width):
 def test_fused_add_rms_norm_matches_add_then_norm(rows):
     """In place: `residual += x`, rounded once to bf16, and `x` = the RMSNorm
     of the fp32 sum."""
-    from cdna2_inkling.ops.norm import fused_add_rms_norm
+    from vllm_cdna2.models.inkling2.backend.ops.norm import fused_add_rms_norm
 
     torch.manual_seed(0)
     width = 4608
@@ -452,7 +452,7 @@ def test_attn_res_supports_more_than_65535_tokens():
 @pytest.mark.parametrize("tokens", [0, 1, 8, 37, 8192])
 @pytest.mark.parametrize("broadcast", [False, True])
 def test_pair_rms_norm_matches_torch(tokens, broadcast):
-    from cdna2_inkling.ops.loop import pair_rms_norm
+    from vllm_cdna2.models.inkling2.backend.ops.loop import pair_rms_norm
 
     torch.manual_seed(42)
     streams, width = 3, 2304
@@ -476,7 +476,7 @@ def test_pair_rms_norm_matches_torch(tokens, broadcast):
 def test_grouped_linear_matches_fp64_reference(
     tokens, streams, rank, direction, out_dtype
 ):
-    from cdna2_inkling.ops.loop import grouped_linear
+    from vllm_cdna2.models.inkling2.backend.ops.loop import grouped_linear
 
     torch.manual_seed(7)
     width = 2304
@@ -500,12 +500,8 @@ def test_grouped_linear_matches_fp64_reference(
 @pytest.mark.skipif(not _is_rocm, reason="AMD loop controller kernels")
 @pytest.mark.parametrize("tokens", [1, 8, 300])
 def test_loop_blend_matches_per_stream_controllers(tokens):
-    from cdna2_inkling.loop import Inkling2MessageController
-    from cdna2_inkling.ops.loop import (
-        blend_rms_norm,
-        grouped_linear,
-        pair_rms_norm,
-    )
+    from vllm_cdna2.models.inkling2.backend.loop import Inkling2MessageController
+    from vllm_cdna2.models.inkling2.backend.ops.loop import blend_rms_norm, grouped_linear, pair_rms_norm
 
     torch.manual_seed(19)
     streams, rank, dim = 3, 64, 2304
@@ -536,7 +532,7 @@ def test_loop_blend_matches_per_stream_controllers(tokens):
 @pytest.mark.parametrize("streams", [1, 3, 4])
 @pytest.mark.parametrize("broadcast", [False, True])
 def test_blend_rms_norm_matches_per_stream_reference(tokens, streams, broadcast):
-    from cdna2_inkling.ops.loop import blend_rms_norm
+    from vllm_cdna2.models.inkling2.backend.ops.loop import blend_rms_norm
 
     torch.manual_seed(11)
     width = 2304
@@ -556,3 +552,5 @@ def test_blend_rms_norm_matches_per_stream_reference(tokens, streams, broadcast)
     out = blend_rms_norm(dest, message, gain_forget, norm_weight, 1e-6)
     assert out.dtype == torch.bfloat16
     torch.testing.assert_close(out, ref, atol=2e-2, rtol=2e-2)
+
+pytestmark=pytest.mark.architecture

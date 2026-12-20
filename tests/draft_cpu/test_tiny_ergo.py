@@ -3,11 +3,11 @@
 import pytest
 import torch
 
-from cdna2 import tiny_ergo as tiny
-from cdna2.io import save, sha
-from cdna2.tiny_ergo_checks import compare
-from cdna2.tiny_ergo_reference import attention, route
-from cdna2.tiny_ergo_replay import reference
+from vllm_cdna2.io import save, sha
+from vllm_cdna2.models.ergo import tiny_ergo as tiny
+from vllm_cdna2.models.ergo.tiny_ergo_checks import compare
+from vllm_cdna2.models.ergo.tiny_ergo_reference import attention, route
+from vllm_cdna2.models.ergo.tiny_ergo_replay import reference
 
 
 def test_all_nibbles_scale_boundaries_and_expert_axes():

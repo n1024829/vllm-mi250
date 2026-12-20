@@ -11,9 +11,8 @@ layout.
 from collections.abc import Callable, Sequence
 
 import torch
-from torch import nn
-
 import vllm.envs as envs
+from torch import nn
 from vllm.distributed import (
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
@@ -26,10 +25,10 @@ from vllm.model_executor.layers.fused_moe.moe_align_block_size import (
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm.model_executor.utils import set_weight_attrs
 
-from .ops import cdna2, triton_bmm
-from .ops.activation import swiglu_quantize
-from .ops.linear import linear_k_groups
-from .ops.moe import NUM_COUNTERS, combine, route
+from vllm_cdna2.models.inkling2.backend.ops import cdna2, triton_bmm
+from vllm_cdna2.models.inkling2.backend.ops.activation import swiglu_quantize
+from vllm_cdna2.models.inkling2.backend.ops.linear import linear_k_groups
+from vllm_cdna2.models.inkling2.backend.ops.moe import NUM_COUNTERS, combine, route
 
 
 class Inkling2Gate(nn.Module):
@@ -254,20 +253,45 @@ class Cdna2MoE(Inkling2MoE):
             )
 
         pairs = project(x, "w13", gate.topk)
-        g, u = pairs[:, 0::2].float(), pairs[:, 1::2].float()
-        sigmoid = g.sigmoid()
-        if exp.gate_cap > 0:
-            g = exp.gate_cap * (g / exp.gate_cap).tanh()
-        if exp.up_cap > 0:
-            u = exp.up_cap * (u / exp.up_cap).tanh()
-        activated = (((g * sigmoid) * u) * gamma.reshape(-1, 1)).bfloat16()
-        del pairs, g, u, sigmoid
-        down = project(activated, "w2", 1)
-        out = (
-            down.view(x.shape[0], gate.topk, x.shape[1])
-            .sum(1, dtype=torch.float32)
-            .to(x.dtype)
-        )
+        combine = (cdna2.MINI_FUSION == "B" and getattr(self,"_mini_fusion", False) and cdna2.fusion.supports(x,gate,exp,pairs,gamma))
+        fuse = (getattr(self, "_mini_fusion", False)
+                and cdna2.fusion.supports(x, gate, exp, pairs, gamma)
+                and getattr(self, "_mini_table", None) is not None
+                and self._mini_table.device == x.device and self._mini_table.dtype == torch.float32
+                and self._mini_table.shape == (2, 65536) and self._mini_table.is_contiguous())
+        if fuse and cdna2.MINI_FUSION == "activation":
+            activated = cdna2.fusion.activate(pairs, gamma, self._mini_table)
+            del pairs
+            down = project(activated, "w2", 1)
+        elif fuse:
+            nv = getattr(exp, "w2_weight_amax", None) is not None
+            act, maxima = cdna2.prepare(pairs, gamma, self._mini_table, nv)
+            del pairs
+            down = cdna2.project(
+                act, exp.w2_weight, exp.w2_weight_scale,
+                getattr(exp, "w2_weight_amax", None),
+                getattr(exp, "w2_weight_outer_scale_denominator", None),
+                routing, ids.numel(), 1, prepared=maxima,
+            )
+        else:
+            g, u = pairs[:, 0::2].float(), pairs[:, 1::2].float()
+            sigmoid = g.sigmoid()
+            if exp.gate_cap > 0:
+                g = exp.gate_cap * (g / exp.gate_cap).tanh()
+            if exp.up_cap > 0:
+                u = exp.up_cap * (u / exp.up_cap).tanh()
+            activated = (((g * sigmoid) * u) * gamma.reshape(-1, 1)).bfloat16()
+            del pairs, g, u, sigmoid
+            down = project(activated, "w2", 1)
+        if (combine and down.is_contiguous() and down.dtype == torch.bfloat16
+                and down.shape == (ids.numel(), 2304) and down.device == x.device):
+            out = cdna2.fusion.combine(down, x)
+        else:
+            out = (
+                down.view(x.shape[0], gate.topk, x.shape[1])
+                .sum(1, dtype=torch.float32)
+                .to(x.dtype)
+            )
         if envs.VLLM_MOE_SKIP_PADDING and is_forward_context_available():
             padding = get_forward_context().is_padding
             if padding is not None:

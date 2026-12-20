@@ -7,24 +7,25 @@ from vllm.model_executor.layers.logits_processor import LogitsProcessor
 from vllm.model_executor.models.qwen3_dflash2 import DFlash2Qwen3Model
 from vllm.v1.worker.gpu.spec_decode.dflash2.speculator import DFlash2Speculator
 from vllm.v1.worker.gpu.spec_decode.speculator_config import (
-    get_speculator_config_class, register_speculative_method,
+    get_speculator_config_class,
+    register_speculative_method,
 )
 
-from cdna2.dflash import METHOD, PADDED, VOCAB
-from cdna2.dflash_config import MiniDFlashConfig
-from cdna2.dflash_worker import MiniDFlashSpeculator
+from vllm_cdna2.models.inkling2_mini.dflash import METHOD, PADDED, VOCAB
+from vllm_cdna2.models.inkling2_mini.dflash_config import MiniDFlashConfig
+from vllm_cdna2.models.inkling2_mini.dflash_worker import MiniDFlashSpeculator
 
 
 def test_mini_draft_registry():
-    register_speculative_method(METHOD, "cdna2.dflash_config.MiniDFlashConfig")
+    register_speculative_method(METHOD, "vllm_cdna2.models.inkling2_mini.dflash_config.MiniDFlashConfig")
     spec = NS(custom_method=METHOD, method="dflash", num_speculative_tokens=7, draft_model_config=None)
     cls = get_speculator_config_class(spec)
     assert cls is MiniDFlashConfig and cls(spec).num_query_tokens == 8
-    assert cls.speculator_class == "cdna2.dflash_worker.MiniDFlashSpeculator"
+    assert cls.speculator_class == "vllm_cdna2.models.inkling2_mini.dflash_worker.MiniDFlashSpeculator"
 
 
 def test_stock_draft_share_and_candidate_ranking(monkeypatch):
-    monkeypatch.delenv("CDNA2_EVIDENCE_DIR", raising=False)
+    monkeypatch.delenv("VLLM_CDNA2_EVIDENCE_DIR", raising=False)
     head = NS(tp_size=1, shard_indices=NS(num_org_vocab_padding=0, org_vocab_start_index=0))
     table = nn.Embedding(5, 4)
     norm = nn.RMSNorm(4, eps=1e-6)

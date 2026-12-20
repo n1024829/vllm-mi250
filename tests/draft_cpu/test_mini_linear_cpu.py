@@ -2,11 +2,11 @@
 import pytest
 import torch
 
-from cdna2.io import read
-from cdna2.linear_timing import shapes
-from scripts.mini_sensitivity import FIXTURES
-from scripts.prefetch_avx import choose, fit
-from scripts.verifier_harness import Graph, Kernel, capture, cdiv
+from tests.helpers.mini_sensitivity import FIXTURES
+from tests.helpers.prefetch_avx import choose, fit
+from tests.helpers.verifier_harness import Graph, Kernel, capture, cdiv
+from vllm_cdna2.io import read
+from vllm_cdna2.models.inkling2_mini.linear_timing import shapes
 
 
 def test_projection_selection():

@@ -3,8 +3,9 @@
 
 def install(current, observe, directory):
     import torch
-    from cdna2_inkling import attention, sconv
-    from cdna2_inkling.ops import attention as ops
+
+    from vllm_cdna2.models.inkling2.backend import attention, sconv
+    from vllm_cdna2.models.inkling2.backend.ops import attention as ops
 
     by_layer = {}
     launch = ops._launch
@@ -29,7 +30,7 @@ def install(current, observe, directory):
                 captured = {k: v[:15].cpu() for k, v in partials.items()}
                 torch.save(captured, directory / f"{prefix}.pt")
                 if getattr(ops, "MINI_PARITY", False):
-                    from .io import save
+                    from vllm_cdna2.io import save
                     differences = {}
                     for name, tensor in (("partial", o), ("log2_lse", masses)):
                         a = captured[name].contiguous()

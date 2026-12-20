@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from scripts.mini_waste import account, replay
+from tests.helpers.mini_waste import account, replay
 
 
 def test_duplicate_and_retention_cost():

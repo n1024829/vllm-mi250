@@ -3,13 +3,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
 from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
 
-from cdna2 import isolation, serve
-from cdna2.io import read, save
-from cdna2.plan import make_queue
-from cdna2.report import compare, evidence_gap, paired, request_metrics
+from vllm_cdna2 import isolation, serve
+from vllm_cdna2.cli.report import compare, evidence_gap, paired, request_metrics
+from vllm_cdna2.io import read, save
 
 
 class MiniTests(unittest.TestCase):
@@ -53,11 +52,11 @@ class MiniTests(unittest.TestCase):
 
     def test_teacher_requires_complete_exact_targets(self):
         choice = {"index": 0, "prompt_token_ids": [1, 2, 3], "prompt_logprobs": [None, None, None]}
-        with patch("cdna2.serve.call", return_value={"choices": [choice]}):
+        with patch("vllm_cdna2.serve.call", return_value={"choices": [choice]}):
             for query in ([[3, 2, 1]], [[1, 2, 3]]):
                 with self.assertRaises(ValueError):
                     serve.teacher(query)
-        with patch("cdna2.serve.call", return_value={"choices": []}), self.assertRaises(ValueError):
+        with patch("vllm_cdna2.serve.call", return_value={"choices": []}), self.assertRaises(ValueError):
             serve.teacher([[1, 2]])
 
     def test_greedy_batch_detects_changed_answer_in_either_slot(self):
@@ -108,14 +107,14 @@ class MiniTests(unittest.TestCase):
         def choice(i):
             return {"index": i, "prompt_token_ids": [i], "token_ids": [i + 4] * n,
                     "finish_reason": "length", "logprobs": {"token_logprobs": [-.25] * n}}
-        with patch("cdna2.serve.call", return_value={"choices": [choice(1), choice(0)]}) as http:
+        with patch("vllm_cdna2.serve.call", return_value={"choices": [choice(1), choice(0)]}) as http:
             observed = serve.greedy_batch([[0], [1]])
         self.assertEqual([item["token_ids"][0] for item in observed], [4, 5])
         payload = http.call_args.args[1]
         self.assertEqual((payload["temperature"], payload["stream"], payload["max_tokens"]), (0, False, n))
         for bad in ({"finish_reason": "stop"}, {"token_ids": [4]}, {"prompt_token_ids": [99]},
                     {"logprobs": {"token_logprobs": [None] * n}}, {"index": 1}):
-            with patch("cdna2.serve.call", return_value={"choices": [dict(choice(0), **bad)]}):
+            with patch("vllm_cdna2.serve.call", return_value={"choices": [dict(choice(0), **bad)]}):
                 with self.assertRaises(ValueError):
                     serve.greedy_batch([[0]])
 
@@ -127,11 +126,11 @@ class MiniTests(unittest.TestCase):
         server = Mock(pid=42)
         server.poll.side_effect = [None, 0]
         with tempfile.TemporaryDirectory() as temp, \
-                patch("cdna2.serve.subprocess.Popen", return_value=server), \
-                patch("cdna2.serve.call") as http, patch("cdna2.serve.greedy_batch", side_effect=generate) as gen, \
-                patch("cdna2.serve.matrix") as matrix, patch("cdna2.serve.prompt_tokens", side_effect=[[9], [1], [2]]), \
-                patch("cdna2.serve.read"), patch("cdna2.serve.expert_formats"), \
-                patch("cdna2.serve.worker_evidence", return_value=[]), patch("cdna2.runtime.check_version"):
+                patch("vllm_cdna2.serve.subprocess.Popen", return_value=server), \
+                patch("vllm_cdna2.serve.call") as http, patch("vllm_cdna2.serve.greedy_batch", side_effect=generate) as gen, \
+                patch("vllm_cdna2.serve.matrix") as matrix, patch("vllm_cdna2.serve.prompt_tokens", side_effect=[[9], [1], [2]]), \
+                patch("vllm_cdna2.serve.read"), patch("vllm_cdna2.serve.expert_formats"), \
+                patch("vllm_cdna2.serve.worker_evidence", return_value=[]), patch("vllm_cdna2.runtime.check_version"):
             out = Path(temp)
             result = serve.run_engine({"runtime": "plugin", "tp": 1}, out, False, 1, reference)
             self.assertEqual([call.args[0] for call in gen.call_args_list], [[partner], [target]])
@@ -173,7 +172,7 @@ class MiniTests(unittest.TestCase):
         log = "Capturing graph 1\n| 1 | 1 | 0 | PIECEWISE | 3 |\n| 1 | 2 | 0 | FULL | 7 |"
         self.assertEqual(serve.graph_counts(log), {})
         self.assertEqual(serve.graph_counts(log + "\n| 2 | 2 | 0 | CUDAGraphMode.FULL | 12 |"), {"2": 12})
-        jobs = make_queue({"gpu_ids": [0]})
+        jobs = read(Path(__file__).parents[1]/"helpers/mini-cases.json")
         eager, graph, cached = [job for job in jobs if job["kind"] == "mini" and not job.get("slot_diagnostic")]
         self.assertIn("--enable-prefix-caching", serve.serve_command(cached))
         self.assertIn("--no-enable-prefix-caching", serve.serve_command(eager))
@@ -196,10 +195,10 @@ class MiniTests(unittest.TestCase):
                 self.assertEqual(first_request, reference if index else None)
                 save(output / "dispatch.json", {"graph_replay_verified": False})
                 return {"verdict": "provisional", "first_request": reference}
-            with patch("cdna2.serve.run_engine", side_effect=engine) as invoke:
+            with patch("vllm_cdna2.serve.run_engine", side_effect=engine) as invoke:
                 self.assertEqual(serve.mini({}, path)["fresh_starts"], 2)
                 self.assertEqual(invoke.call_count, 2)
-            with patch("cdna2.serve.run_engine", return_value={"verdict": "failed"}) as invoke:
+            with patch("vllm_cdna2.serve.run_engine", return_value={"verdict": "failed"}) as invoke:
                 self.assertEqual(serve.mini({}, path)["verdict"], "failed")
                 self.assertEqual(invoke.call_count, 1)
 
@@ -215,5 +214,5 @@ class MiniTests(unittest.TestCase):
         for text, finish, verdict in [('{"x": 1}', "stop", "pass"), ('{"x": 1}', "length", "failed"),
                                       ('<think>{"x": 1}', "stop", "failed")]:
             answer = {"choices": [{"message": {"content": text}, "finish_reason": finish}]}
-            with patch("cdna2.serve.read", return_value=case), patch("cdna2.serve.call", return_value=answer):
+            with patch("vllm_cdna2.serve.read", return_value=case), patch("vllm_cdna2.serve.call", return_value=answer):
                 self.assertEqual(serve.application()[0]["verdict"], verdict)

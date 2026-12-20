@@ -1,50 +1,8 @@
-"""Score causal route predictors and count logical weight tile traffic, without device data."""
 
-import argparse
+
 from collections import Counter
-from pathlib import Path
 
 import numpy as np
-
-from cdna2.io import read, save, sha
-from cdna2.models import MINI, ROOT, models
-from cdna2.numerics import visits
-
-
-def validate(data, target):
-    meta = read(target)
-    names = {v["name"] for v in read(ROOT / "configs/dspark-workloads.json") if not v.get("held_out")}
-    schedule = visits(models()[MINI]["config"]["text_config"])
-    cfg = data["config"]
-    if (
-        cfg["cpu_only"] is not True
-        or cfg["schedule"] != [list(p) for p in schedule]
-        or cfg["manifest"] != sha(target)
-        or cfg["inputs"] != meta["config"]["inputs_sha256"]
-        or set(data["cases"]) != names | {"chunk256", "chunk512"}
-        or set(meta["cases"]) != names
-    ):
-        raise ValueError("Unpaired route set")
-    values = {}
-    for name, row in data["cases"].items():
-        if name in names:
-            info = meta["cases"][name]
-            prompt, length = info["input_length"], info["tokens"] - 1
-        else:
-            prompt, length = int(name[5:]), 0
-        ids = np.asarray(row["routes"])
-        if (
-            row["prompt"] != prompt
-            or row["tokens"] != prompt + length
-            or ids.shape != (48, prompt + length, 8)
-            or ids.dtype.kind not in "iu"
-            or ids.min() < 0
-            or ids.max() >= 128
-            or (np.diff(np.sort(ids, axis=2), axis=2) == 0).any()
-        ):
-            raise ValueError("Invalid route shape or expert IDs")
-        values[name] = ids
-    return values, sorted(names), schedule
 
 
 def forecasts(arrays, names, schedule):
@@ -175,44 +133,3 @@ def traffic(ids, schedule):
         max_active=max(x["active"] for x in rows),
         visits=rows,
     )
-
-
-def analyse(data, target):
-    values, names, schedule = validate(data, target)
-    windows = {k: values[k][:, data["cases"][k]["prompt"] :] for k in names}
-    widths = {}
-    for m in (5, 8, 10, 16):
-        chunks = [
-            traffic(x[:, s : s + m], schedule)
-            for x in windows.values()
-            for s in range(0, x.shape[1] - m + 1, m)
-        ]
-        widths[str(m)] = dict(
-            windows=len(chunks),
-            **{
-                k: sum(r[k] for r in chunks) / len(chunks)
-                for k in ("grouped_bytes", "w2_first_fragment", "paired_bytes", "fusion_a_intermediate_bytes")
-            },
-        )
-    return dict(
-        cpu_only=True,
-        logical_bytes=True,
-        tokens=sum(x.shape[1] for x in windows.values()),
-        forecasts=forecasts(windows, names, schedule),
-        widths=widths,
-        chunks={str(n): traffic(values["chunk" + str(n)], schedule) for n in (256, 512)},
-    )
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("routes", "target", "output"):
-        parser.add_argument("--" + key, type=Path, required=True)
-    args = parser.parse_args()
-    if args.output.exists():
-        raise ValueError("Use a new report")
-    report = analyse(read(args.routes), args.target / "trajectories.json")
-    save(args.output, dict(report, routes_sha256=sha(args.routes)))
-    print(report["forecasts"])
-    print(report["widths"])
-    print({k: v["paired_fraction_saved"] for k, v in report["chunks"].items()})

@@ -7,10 +7,10 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from .cpu_drafts import spec, verify
-from .ergo_dspark import configuration, shapes
-from .io import digest, read, save
-from .runtime import source_dir
+from vllm_cdna2.io import digest, read, save
+from vllm_cdna2.models.ergo.ergo_dspark import configuration, shapes
+from vllm_cdna2.models.inkling2.cpu_drafts import spec, verify
+from vllm_cdna2.runtime import source_dir
 
 LOCK = spec("ergo")
 BF = torch.bfloat16
@@ -171,7 +171,7 @@ def target_fixture(c, anchor, seed, length):
 
 @torch.inference_mode()
 def run(directory, source):
-    from .ergo_dspark_cpu_pin import pinned
+    from vllm_cdna2.models.ergo.ergo_dspark_cpu_pin import pinned
 
     policy = configuration(LOCK)
     verify("ergo", directory)

@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 
-from .io import read, save
+from vllm_cdna2.io import read, save
 
 
 def pair(topology, ranks=None):
@@ -37,7 +37,7 @@ def main():
     if args.dry_run and not args.smoke:
         print(pair(read(args.dry_run), read(args.ranks) if args.ranks else None))
     elif args.smoke and not args.dry_run and not args.ranks:
-        from .components import collective, gpu
+        from vllm_cdna2.models.inkling2_mini.components import collective, gpu
         torch, devices = gpu()
         if len(devices) != 2:
             cli.error("Expose exactly two dies")

@@ -1,12 +1,12 @@
 """Checkpoint-specific metadata gates. Never materialise full tensors here."""
 import json
 import math
-from pathlib import Path
 import struct
+from pathlib import Path
 
-from .io import read
-from .models import DATA, git_blob_id, models
-from .precision import expert_formats
+from vllm_cdna2.catalog import git_blob_id, models
+from vllm_cdna2.io import read
+from vllm_cdna2.models.inkling2.precision import expert_formats
 
 SMALL = "thinkingmachines/Inkling-2-Small"
 ERGO = "Amazon-FMR/Ergo"
@@ -140,8 +140,9 @@ def small_snapshot(root):
 def rank_evidence(model):
     """Called on each live TP8 worker through LLM.apply_model."""
     import torch
-    from cdna2_inkling.moe import Cdna2MoE
     from vllm.distributed import get_tensor_model_parallel_rank, tensor_model_parallel_all_reduce
+
+    from vllm_cdna2.models.inkling2.backend.moe import Cdna2MoE
 
     rank = get_tensor_model_parallel_rank()
     layers = [m for m in model.modules() if isinstance(m, Cdna2MoE)]

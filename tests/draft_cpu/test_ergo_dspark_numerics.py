@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from cdna2.ergo_dspark_numerics import _exp, _multiply, _two_sum, compensated, screen
+from vllm_cdna2.models.ergo.ergo_dspark_numerics import _exp, _multiply, _two_sum, compensated, screen
 
 
 def test_float32_roundoff_terms_and_range_reduction():

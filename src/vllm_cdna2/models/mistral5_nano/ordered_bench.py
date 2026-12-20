@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 import torch
 
-from cdna2.io import digest, save
-from scripts.mi210 import nano_full as nf
-from scripts.mi210.nano_full import CASES, clear_state, require
+from vllm_cdna2.io import digest, save
+from vllm_cdna2.models.mistral5_nano import nano_full as nf
+from vllm_cdna2.models.mistral5_nano.nano_full import CASES, clear_state, require
 
 
 def measure(engine, target, params, tag, path, names=("english", "code"), cap=64):
@@ -68,7 +68,7 @@ def measure(engine, target, params, tag, path, names=("english", "code"), cap=64
 
 
 def compare_graph(engine, target, params, expected, out):
-    from ordered_graph import replay
+    from vllm_cdna2.models.mistral5_nano.ordered_graph import replay
 
     out.mkdir()
     results={"diagnostic_only":True,"verified":False}

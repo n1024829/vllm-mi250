@@ -9,10 +9,12 @@ from types import SimpleNamespace
 import torch
 import torch.nn.functional as F
 
-from . import mistral5 as fixtures, mistral5_cpu as cpu, mistral5_draft as draft
-from .io import save, sha
-from .models import DATA, MISTRAL5
-from .reference import e2m1
+from vllm_cdna2.catalog import DATA, MISTRAL5
+from vllm_cdna2.io import save, sha
+from vllm_cdna2.kernels.common.reference.reference import e2m1
+from vllm_cdna2.models.mistral5 import mistral5 as fixtures
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_draft as draft
 
 # Only these pure CPU functions are compiled from the verified files. No imports
 # from the checkout, GPU initialization, remote code loading or network access.
@@ -160,7 +162,7 @@ def moe_block(t, cfg, experts, ref, *, optimized=False):
         return updated, shared, stats
 
     if optimized:
-        from .mistral5_fast import branches, sparse_indices
+        from vllm_cdna2.models.mistral5.mistral5_fast import branches, sparse_indices
         (updated, shared, stats), (routed, slots) = branches(
             shortcut, gains, ids, t, cfg, lambda: shared_path(sparse_indices))
         result = cpu.wide_write(updated, shared.float()+routed.float(), t, "ffn_connection", discount)

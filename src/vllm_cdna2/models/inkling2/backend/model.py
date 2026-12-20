@@ -15,7 +15,6 @@ from typing import Any
 import regex as re
 import torch
 from torch import nn
-
 from vllm.config import VllmConfig
 from vllm.distributed import tensor_model_parallel_all_reduce
 from vllm.model_executor.layers.logits_processor import LogitsProcessor
@@ -31,6 +30,13 @@ from vllm.model_executor.models.interfaces import (
     SupportsMultiModal,
 )
 from vllm.model_executor.models.utils import _merge_multimodal_embeddings
+from vllm.models.inkling2.configs import Inkling2MMConfig, Inkling2ModelConfig
+from vllm.models.inkling2.processing import (
+    IMAGE_PLACEHOLDER,
+    Inkling2DummyInputsBuilder,
+    Inkling2MultiModalProcessor,
+    Inkling2ProcessingInfo,
+)
 from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.platforms.rocm import on_gfx90a, on_gfx950
 from vllm.sequence import IntermediateTensors
@@ -41,21 +47,19 @@ from vllm.v1.worker.encoder_cudagraph_defs import (
     EncoderItemSpec,
 )
 
-from vllm.models.inkling2.configs import Inkling2MMConfig, Inkling2ModelConfig
-from vllm.models.inkling2.processing import (
-    IMAGE_PLACEHOLDER,
-    Inkling2DummyInputsBuilder,
-    Inkling2MultiModalProcessor,
-    Inkling2ProcessingInfo,
+from vllm_cdna2.models.inkling2.backend.attention import Inkling2Attention
+from vllm_cdna2.models.inkling2.backend.moe import Cdna2MoE, Inkling2MoE
+from vllm_cdna2.models.inkling2.backend.ops.attention import compute_log_scaling_tau
+from vllm_cdna2.models.inkling2.backend.ops.attn_res import attn_res
+from vllm_cdna2.models.inkling2.backend.ops.norm import rms_norm
+from vllm_cdna2.models.inkling2.backend.sconv import (
+    ATTN_STREAM,
+    MLP_STREAM,
+    Inkling2ConvState,
+    Inkling2ShortConv,
 )
-from .attention import Inkling2Attention
-from .moe import Cdna2MoE, Inkling2MoE
-from .ops.attention import compute_log_scaling_tau
-from .ops.attn_res import attn_res
-from .ops.norm import rms_norm
-from cdna2.quant import Inkling2QuantConfig
-from .sconv import ATTN_STREAM, MLP_STREAM, Inkling2ConvState, Inkling2ShortConv
-from .vision import Inkling2VisionEncoder, VisionMetadata
+from vllm_cdna2.models.inkling2.backend.vision import Inkling2VisionEncoder, VisionMetadata
+from vllm_cdna2.models.inkling2.quant import Inkling2QuantConfig
 
 
 class Inkling2RMSNorm(nn.Module):
@@ -380,7 +384,7 @@ class Inkling2ForConditionalGeneration(
         if text_config.loop_config is not None:
             if not on_gfx90a():
                 raise ValueError("Inkling 2 Mini on ROCm currently requires gfx90a")
-            from .loop import Inkling2LoopModel
+            from vllm_cdna2.models.inkling2.backend.loop import Inkling2LoopModel
 
             model_cls = Inkling2LoopModel
         self.model = model_cls(text_config, quant_config, f"{prefix}model")

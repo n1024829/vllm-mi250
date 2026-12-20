@@ -7,16 +7,16 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections import Counter, deque
 import json
+from collections import Counter, deque
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from cdna2.compat import check_release
-from cdna2.layouts import SMALL
-from cdna2.models import models
-from cdna2.runtime import runtime, source_dir
+from vllm_cdna2.catalog import models
+from vllm_cdna2.cli.compat import check_release
+from vllm_cdna2.layouts import SMALL
+from vllm_cdna2.runtime import runtime, source_dir
 
 ROOT = source_dir()
 GIB = 1 << 30
@@ -114,7 +114,7 @@ def blocks_per_request(inflight):
 
 
 def check_capacity(capacity, users, chunk, asynchronous):
-    """Check the initial shared block pool captured by cdna2.traffic.instrument."""
+    """Check the initial shared block pool captured by vllm_cdna2.models.inkling2_mini.traffic.instrument."""
     if users not in (1, 2, 3, 4) or chunk not in (256, 512) or type(asynchronous) is not bool:
         raise ValueError("Invalid per-replica serving configuration")
     groups = Counter((g["kind"], g["block"], g["layers"], g["bytes_per_block"])

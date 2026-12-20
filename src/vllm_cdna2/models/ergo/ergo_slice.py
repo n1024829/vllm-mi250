@@ -3,10 +3,10 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from .io import digest, read
-from .layouts import ERGO, ergo
-from .models import DATA, models
-from .samples import Budget, MAX_HEADER, read_range, sample_plan
+from vllm_cdna2.catalog import DATA, models
+from vllm_cdna2.io import digest, read
+from vllm_cdna2.layouts import ERGO, ergo
+from vllm_cdna2.samples import MAX_HEADER, Budget, read_range, sample_plan
 
 LOCK = DATA / "ergo-slice.lock.json"
 PREFIX = "layers.1.feed_forward."

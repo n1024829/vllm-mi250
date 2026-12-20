@@ -12,7 +12,6 @@ programs (split-KV) and merge the partial outputs in a second launch.
 """
 
 import torch
-
 from vllm.triton_utils import tl, tldevice, triton
 from vllm.utils.platform_utils import num_compute_units
 

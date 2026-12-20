@@ -9,15 +9,22 @@ from unittest.mock import patch
 
 import torch
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2.io import read, save, sha
-from cdna2.mistral5_probe import fingerprint
-from cdna2_nano import stable, weights
-import layer0_probe
-from layer0_probe import ATTN, PREFIX, capture, flatten
-from layer0_study import CONTROL, archive, check_plan, inputs, layers, require, verify_files
-from ordered_fp32 import coefficients, write
-from scripts.mi210.nano_full import CASES
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5.mistral5_probe import fingerprint
+from vllm_cdna2.models.mistral5_nano import layer0_probe, stable, weights
+from vllm_cdna2.models.mistral5_nano.layer0_probe import ATTN, PREFIX, capture, flatten
+from vllm_cdna2.models.mistral5_nano.layer0_study import (
+    CONTROL,
+    archive,
+    check_plan,
+    inputs,
+    layers,
+    require,
+    verify_files,
+)
+from vllm_cdna2.models.mistral5_nano.nano_full import CASES
+from vllm_cdna2.models.mistral5_nano.ordered_fp32 import coefficients, write
 
 
 def refined_rsqrt(d, mode):

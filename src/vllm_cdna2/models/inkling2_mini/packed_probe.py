@@ -2,12 +2,13 @@
 import argparse
 from pathlib import Path
 
-from . import expert_gpu, packed
-from .expert_fixture import inputs, sparse_project
-from .io import save
-from .layouts import ERGO, SMALL
-from .models import MINI, model_shape, models
-from .plugin import capability
+from vllm_cdna2.catalog import MINI, model_shape, models
+from vllm_cdna2.io import save
+from vllm_cdna2.kernels.common.nvfp4 import packed
+from vllm_cdna2.layouts import ERGO, SMALL
+from vllm_cdna2.models.inkling2_mini import expert_gpu
+from vllm_cdna2.models.inkling2_mini.expert_fixture import inputs, sparse_project
+from vllm_cdna2.plugin import capability
 
 
 def compare(expected, actual):

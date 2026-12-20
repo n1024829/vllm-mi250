@@ -5,24 +5,32 @@ adapter paths consume the original prompt and the same frozen continuation.
 A prefix comparison is diagnostic only, never an autoregressive GPU pass.
 """
 import argparse
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
-import time
 
 import torch
 from safetensors import safe_open
 
-from cdna2 import mistral5_cpu as cpu, mistral5_fast as fast, mistral5_target as target
-from cdna2 import mistral5_vocab as vocab
-from cdna2.io import digest, read, save, sha
-from cdna2.mistral5_probe import fingerprint, sub
-from cdna2_nano import layout, model, sparse, weights
-from scripts.mi210.nano_full import CASES, PLAN_SHA256, compare, inventory, layer_observer, require
-from scripts.mi210.nano_transfer import check_plan
+from vllm_cdna2.io import digest, read, save, sha
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5 import mistral5_target as target
+from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
+from vllm_cdna2.models.mistral5.mistral5_probe import fingerprint, sub
+from vllm_cdna2.models.mistral5_nano import layout, model, sparse, weights
+from vllm_cdna2.models.mistral5_nano.nano_full import (
+    CASES,
+    compare,
+    inventory,
+    layer_observer,
+    require,
+)
+from vllm_cdna2.models.mistral5_nano.nano_transfer import PLAN_SHA256, check_plan
 
 
 class Decoded(fast.MXLinear):

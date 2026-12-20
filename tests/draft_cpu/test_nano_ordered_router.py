@@ -1,5 +1,6 @@
 """Shape-independent device checks for router weighting."""
 from pathlib import Path
+
 import pytest
 import torch
 
@@ -7,7 +8,7 @@ import torch
 @pytest.fixture
 def router(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    import ordered_router
+    from vllm_cdna2.models.mistral5_nano import ordered_router
     return ordered_router
 
 
@@ -43,7 +44,7 @@ def test_sum_tail_precedes_vector_lanes(router):
     assert torch.equal(gains, expected)
 
 def test_vector_sigmoid_accuracy_and_guards(router):
-    import ordered_sigmoid
+    from vllm_cdna2.models.mistral5_nano import ordered_sigmoid
     x = torch.linspace(-110,110,65536)
     scores = ordered_sigmoid.sigmoid(x)
     assert torch.isfinite(scores).all()
@@ -61,7 +62,8 @@ def test_vector_sigmoid_accuracy_and_guards(router):
 
 def test_ordered_target_rejects_unsupported_bank(router):
     from types import SimpleNamespace
-    from ordered_target import ordered_target
+
+    from vllm_cdna2.models.mistral5_nano.ordered_target import ordered_target
     for setting in (dict(tp=2),dict(draft=True),dict(serial_projections=False),
                     dict(observer=object())):
         kwargs=dict(tp=1,draft=False,serial_projections=True,observer=None)

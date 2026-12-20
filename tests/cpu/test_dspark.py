@@ -5,11 +5,13 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from cdna2 import cpu_drafts, dspark, ergo_dspark, serve
-from cdna2.draft_evidence import DraftExecution
-from cdna2.io import read, sha
-from cdna2.models import DATA, MINI, git_blob_id
-from cdna2.plugin import METHOD
+from vllm_cdna2 import serve
+from vllm_cdna2.catalog import DATA, MINI, git_blob_id
+from vllm_cdna2.io import read, sha
+from vllm_cdna2.models.ergo import ergo_dspark
+from vllm_cdna2.models.inkling2 import cpu_drafts, dspark
+from vllm_cdna2.models.inkling2_mini.draft_evidence import DraftExecution
+from vllm_cdna2.plugin import METHOD
 
 
 @pytest.mark.parametrize(
@@ -222,7 +224,7 @@ def test_actual_binding_identity():
         )
         for i, w in enumerate([1024, None, 1024])
     ]
-    draft = type(dspark.ARCH, (), dict(__module__="cdna2_inkling.dspark"))()
+    draft = type(dspark.ARCH, (), dict(__module__="vllm_cdna2.models.inkling2.backend.dspark"))()
     draft.model = NS(
         embed_tokens=model.embed_tokens, embed_norm=norm, layers=[NS(self_attn=NS(attn=a)) for a in owners]
     )
@@ -251,7 +253,7 @@ def test_graph_observation_separate_from_dummy(tmp_path, monkeypatch):
     class TestDraft(DraftExecution, Stock):
         num_query_per_req = 8
 
-    monkeypatch.setenv("CDNA2_EVIDENCE_DIR", str(tmp_path))
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path))
     batch = NS(num_reqs=1, num_tokens=8)
     spec = TestDraft()
     spec.propose(batch, dummy_run=True)

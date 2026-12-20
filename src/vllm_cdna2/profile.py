@@ -1,23 +1,23 @@
 """Profile warm, serial Mini requests in a dedicated vLLM server on gfx90a."""
 import argparse
-from collections import defaultdict
 import gzip
 import json
 import math
-from pathlib import Path
 import re
 import statistics
 import time
+from collections import defaultdict
+from pathlib import Path
 
-from . import serve
-from .io import append, read, rows, save
-from .models import MINI, checkpoint_check, model_shape, models
-from .trace import category
+from vllm_cdna2 import serve
+from vllm_cdna2.catalog import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2.io import append, read, rows, save
+from vllm_cdna2.trace import category
 
 # vLLM 0.35.0 GPUWorker.annotate_profile, detailed_trace_annotation=False.
 STEP = re.compile(r"execute_context_(\d+)\((\d+)\)_generation_(\d+)\((\d+)\)")
 KERNEL_FILES = {
-    "_quantize_rows": "cdna2", "_grouped_mm": "cdna2", "_mini_one": "cdna2",
+    "_quantize_rows": "vllm_cdna2", "_grouped_mm": "vllm_cdna2", "_mini_one": "vllm_cdna2",
     "_rel_attention_kernel": "attention", "_split_combine_kernel": "attention",
     "_gate_sink_kernel": "attention", "_log_scaling_tau_kernel": "attention",
     "_attn_res_row_kernel": "attn_res", "_k_group_kernel": "linear",
@@ -255,7 +255,7 @@ def main():
     if any(args.output.iterdir()):
         parser.error(f"Choose a new or empty evidence directory: {args.output}")
     (args.output / "traces").mkdir()  # Exclusive reservation, also for an empty bind mount.
-    from .bench import build_identity
+    from vllm_cdna2.runtime import build_identity
     trial = dict(runtime="plugin", tp=1, mode=args.mode, prefix_cache=False, checkpoint=str(checkpoint),
                  shape=model_shape(models()[MINI]), **build_identity())
     save(args.output / "config.json", trial)

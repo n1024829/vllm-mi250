@@ -8,7 +8,6 @@ import importlib
 import re
 
 import pytest
-
 import vllm.triton_utils as triton_utils
 import vllm.triton_utils.importing as triton_importing
 
@@ -20,7 +19,7 @@ importlib.reload(triton_utils)
 from triton.backends.compiler import GPUTarget  # noqa: E402
 from triton.compiler import ASTSource  # noqa: E402
 
-from cdna2_inkling.ops.cdna2 import _quantize_rows  # noqa: E402
+from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows  # noqa: E402
 
 pytestmark = pytest.mark.cpu
 

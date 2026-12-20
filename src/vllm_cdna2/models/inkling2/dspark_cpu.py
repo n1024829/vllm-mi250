@@ -7,12 +7,13 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from . import dspark, hf_reference
-from .dflash_cpu import CPUProjection
-from .draft_cpu import accepted_prefix
-from .io import save
-from .models import MINI, models, checkpoint_check
-from .numerics import visits
+from vllm_cdna2 import hf_reference
+from vllm_cdna2.catalog import MINI, checkpoint_check, models
+from vllm_cdna2.io import save
+from vllm_cdna2.kernels.common.reference.numerics import visits
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2.draft_cpu import accepted_prefix
+from vllm_cdna2.models.inkling2_mini.dflash_cpu import CPUProjection
 
 PROMPTS = {
     "counting": "1, 2, 3, 4, 5, 6,",
@@ -198,7 +199,7 @@ def decode(target_fn, propose, prompt, steps, eos=None, *, draft_width=7, verify
 
 def load_draft(mtp, site, embed, head):
     """Load previously verified weights and independently check the Markov projection."""
-    from .dspark_emulate import CpuDraft
+    from vllm_cdna2.models.inkling2.dspark_emulate import CpuDraft
 
     with safe_open(str(mtp / dspark.WEIGHT), framework="pt", device="cpu") as weights:
         w = {k: weights.get_tensor(k) for k in weights.keys()}
@@ -226,7 +227,7 @@ def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None
     hf_reference.check_rounding(torch, "cpu")
     tokenizer = Tokenizer.from_file(str(checkpoint / "tokenizer.json"))
     if manifest:
-        from scripts.dspark_workloads import inputs
+        from vllm_cdna2.models.inkling2_mini.dspark_workloads import inputs
         cases = inputs(tokenizer, PROMPTS, checkpoint, manifest, upstream, case)
     else:
         cases = {k: dict(input_ids=tokenizer.encode(PROMPTS[k], add_special_tokens=False).ids)
@@ -263,7 +264,7 @@ def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None
             failed.append(key)
             continue
         replay = (
-            f'python -m cdna2.dspark_cpu --checkpoint "{checkpoint}" --mtp "{mtp}" --site "{site}" '
+            f'python -m vllm_cdna2.models.inkling2.dspark_cpu --checkpoint "{checkpoint}" --mtp "{mtp}" --site "{site}" '
             f'--case {key} --steps {steps} --variant {variant} --output "{output}-{key}-replay"'
         )
         if manifest:

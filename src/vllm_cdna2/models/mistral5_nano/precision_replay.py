@@ -4,24 +4,32 @@ Use a separate output directory. A local match cannot issue a target receipt.
 """
 import argparse
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
-import time
 from unittest.mock import patch
 
+import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
-import torch
 
-from cdna2 import mistral5_cpu as cpu, mistral5_target as target, mistral5_vocab as vocab
-from cdna2.io import digest, read, save, sha
-from cdna2_nano import layout, model, weights, stable
-from parity import ExpertRows, pools, prepared
-from scripts.mi210.nano_full import CASES, PLAN_SHA256, compare, inventory, layer_observer, require
-from scripts.mi210.nano_transfer import check_plan
+from vllm_cdna2.io import digest, read, save, sha
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_target as target
+from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
+from vllm_cdna2.models.mistral5_nano import layout, model, stable, weights
+from vllm_cdna2.models.mistral5_nano.nano_full import (
+    CASES,
+    compare,
+    inventory,
+    layer_observer,
+    require,
+)
+from vllm_cdna2.models.mistral5_nano.nano_transfer import PLAN_SHA256, check_plan
+from vllm_cdna2.models.mistral5_nano.parity import ExpertRows, pools, prepared
 
 
 def native_conv_silu():

@@ -6,9 +6,12 @@ from time import perf_counter
 import torch
 import torch.nn.functional as F
 
-from . import mistral5 as fixtures, mistral5_cpu as cpu, mistral5_fast as fast, mistral5_store as store
-from .io import save
-from .mistral5_probe import compare, fingerprint, load, sub
+from vllm_cdna2.io import save
+from vllm_cdna2.models.mistral5 import mistral5 as fixtures
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5 import mistral5_store as store
+from vllm_cdna2.models.mistral5.mistral5_probe import compare, fingerprint, load, sub
 
 
 def index_inputs(x, t, dsa):

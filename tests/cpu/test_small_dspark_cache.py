@@ -3,9 +3,9 @@ from io import BytesIO
 
 import pytest
 
-from cdna2 import cpu_drafts as files
-from cdna2 import small_dspark_cache as cache
-from cdna2.io import sha
+from vllm_cdna2.io import sha
+from vllm_cdna2.models.inkling2 import cpu_drafts as files
+from vllm_cdna2.models.inkling2_small import small_dspark_cache as cache
 
 
 def test_pins_and_scope(tmp_path):

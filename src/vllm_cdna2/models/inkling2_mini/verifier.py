@@ -1,14 +1,10 @@
 """Offline and component-only experiments for Mini's TP1 DSpark verifier."""
-import ast
 from collections import Counter
 from contextlib import contextmanager
-from pathlib import Path
 from random import Random
 
-from .io import digest, read
-from .models import DATA, MINI, models
-from .numerics import visits
-
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.kernels.common.reference.numerics import visits
 
 PATTERNS = ("spread", "pair", "reuse", "skew", "uniform")
 SEED = 20261215
@@ -122,71 +118,9 @@ def audit(ids, slots, owners, padded):
     return stats
 
 
-def projection_sources(control):
-    """Only change activation reads or weight decoding in separate copies."""
-    if digest(control) != read(DATA / "backend.lock.json")["measured"]["ops/cdna2.py"]:
-        raise ValueError("Expected the locked Mini LUT projection")
-    start = control.index("@triton.jit\ndef _grouped_mm(")
-    body = control[start:control.index("\ndef project(", start)]
-    line = "        a = tl.load(A + src[:, None] * K + col[None, :], r[:, None] < R, other=0)"
-    # The planner puts live slots at the front of every active tile.
-    # Broadcast just the two live activation vectors. Keep the 16-row MFMA.
-    thin = body.replace("def _grouped_mm(", "def _thin_mm(").replace(
-        "    src = r // REPEAT", """    src = r // REPEAT
-    head = Sorted + block * BM
-    first = tl.load(head).to(tl.int64) // REPEAT
-    second = tl.load(head + 1).to(tl.int64)
-    other = tl.where(second < R, second // REPEAT, first)
-    narrow = tl.load(head + 2) == R""").replace(line, """        if narrow:
-            a0 = tl.load(A + first * K + col)
-            a1 = tl.load(A + other * K + col)
-            rows = tl.arange(0, BM)
-            a = tl.where(rows[:, None] == 0, a0[None, :], a1[None, :])
-            a = tl.where(r[:, None] < R, a, tl.full((), 0, a.dtype))
-        else:
-    """ + line)
-    # The earlier packed16 prototype expands both nibbles together. Restore
-    # both exact power-of-two biases before the existing FP16 dot.
-    lo = body.index("                pair = tl.join(raw & 15, raw >> 4)")
-    hi = body.index("            else:\n                exponent =", lo)
-    packed = (body[:lo] + """                repl = raw.to(tl.uint32) * 0x1001
-                hb = ((repl & 0x00070007) << 9) | ((repl & 0x00080008) << 12)
-                pair = tl.join(hb.to(tl.uint16), (hb >> 16).to(tl.uint16))
-                q0 = tl.reshape(pair, (BN, BK)).to(tl.float16, bitcast=True)
-                u = s.to(tl.int32)
-                sb = tl.where((u & 127) == 127, 0x7e00, (u & 127) << 7) | ((u & 128) << 8)
-                s0 = sb.to(tl.uint16).to(tl.float16, bitcast=True)
-                q = q0 * tl.full((), 16384.0, tl.float16)
-                scale = s0 * tl.full((), 256.0, tl.float16)
-                w = tl.reshape(tl.reshape(q, (BN, BK // 16, 16)) * scale[:, :, None], (BN, BK))
-""" + body[hi:]).replace("def _grouped_mm(", "def _packed_mm(")
-    return control[:start] + body + thin + packed
+def kernels():
+    from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _grouped_mm
 
-
-def kernels(site, dest):
-    """Load only hash-checked JIT definitions, without importing vLLM on a CPU."""
-    import triton
-    import triton.language as tl
-
-    if triton.__version__ != "3.9.0":
-        raise ValueError("Expected Triton 3.9.0")
-    ops = site / "cdna2_inkling/ops"
-    names = ["cdna2.py", "linear.py", "loop.py"]
-    locks = read(DATA / "backend.lock.json")["measured"]
-    files = [Path(__file__).with_name("verifier_ops.py")]
-    for name in names:
-        path = ops / name
-        source = path.read_text(encoding="utf8")
-        if digest(source) != locks["ops/" + name]:
-            raise ValueError(f"Wrong control for {name}")
-        if name == "cdna2.py":
-            path = dest / "verifier_projections.py"
-            path.write_text(projection_sources(source), encoding="utf8")
-        files.append(path)
-    ns = dict(__name__="mini_verifier", triton=triton, tl=tl)
-    for path in files:
-        tree = ast.parse(path.read_text(encoding="utf8"))
-        tree.body = [f for f in tree.body if isinstance(f, ast.FunctionDef)
-                     and any(ast.unparse(d) == "triton.jit" for d in f.decorator_list)]
-        exec(compile(tree, str(path.resolve()), "exec"), ns)
-    return ns
+    from .verifier_ops import _verify_plan
+    from .verifier_projections import _packed_mm, _thin_mm
+    return dict(_grouped_mm=_grouped_mm, _thin_mm=_thin_mm, _packed_mm=_packed_mm, _verify_plan=_verify_plan)

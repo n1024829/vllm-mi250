@@ -6,10 +6,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .io import read, save, sha
-from .tiny_ergo import BF, load, unpack
-from .tiny_ergo_reference import rms
-from .tiny_ergo_replay import reference, replay
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.ergo.tiny_ergo import BF, load, unpack
+from vllm_cdna2.models.ergo.tiny_ergo_reference import rms
+from vllm_cdna2.models.ergo.tiny_ergo_replay import reference, replay
 
 DRIFT_SHA256 = "b1d48b7be209a4a6f1301246e3ab4900667e259a5e123d8d90b13f9448a437d2"
 CASES = ["control"] + [f"{prefix}.layer{i}" for prefix in ("short", "window") for i in (1, 2, 3)]

@@ -34,7 +34,7 @@ class Engine:
 @pytest.mark.parametrize("drift", [False, True])
 def test_greedy_repeats(monkeypatch, tmp_path, drift):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    import ordered_bench as bench
+    from vllm_cdna2.models.mistral5_nano import ordered_bench as bench
 
     engine = Engine(drift)
     target = NS(model=NS(observer=None), draft=False)

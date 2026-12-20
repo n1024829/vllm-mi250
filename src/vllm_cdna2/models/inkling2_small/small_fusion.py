@@ -1,49 +1,122 @@
-"""Build a standalone Small TP8 experiment. Never install it in the serving plugin."""
-from .backend import stock_sources
-from .layouts import SMALL
-from .models import ROOT, models
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Packed Inkling experts for CDNA2. The MFMA operands are 16-bit floats."""
 
-HIDDEN, INNER, TP, LOCAL, TOP = 4608, 2304, 8, 48, 8
+import torch
+from vllm.triton_utils import tl, triton
+
+from vllm_cdna2.models.inkling2.backend.ops.cdna2 import (
+    _grouped_mm,
+    _rn_div,
+    _round_e2m1,
+    _round_e4m3,
+)
 
 
-def _replace(text, old, new):
-    if text.count(old) != 1:
-        raise ValueError(f"Review Small fusion anchor {old!r}")
-    return text.replace(old, new)
+def activation_table(device):
+    """One shared 512 KiB table per model, built before capture.
+
+    BF16 has only 65536 bit patterns. Use the *same* device PyTorch
+    primitives as the unfused forward, including on rare rounding ties.
+    The two factors are FP32, and never enter the checkpoint.
+    """
+    raw = torch.arange(65536, device=device, dtype=torch.int32).to(torch.int16).view(torch.bfloat16).float()
+    sigmoid = raw.sigmoid()
+    gate = 4 * (raw / 4).tanh()
+    up = 25 * (raw / 25).tanh()
+    return torch.stack((gate * sigmoid, up))
 
 
-def generate():
-    """Share the exact stock rounding body and grouped projection with the baseline."""
-    c = models()[SMALL]["config"]["text_config"]
-    if (c["hidden_size"], c["intermediate_size"], c["n_routed_experts"], c["num_experts_per_tok"],
-            c["mlp_gate_softcap"], c["mlp_up_softcap"], c["route_scale"]) != (
-            HIDDEN, INNER, TP * LOCAL, TOP, 4, 25, 8):
-        raise ValueError("Unexpected native Small dimensions or activation")
-    stock = stock_sources()["ops/cdna2.py"]
-    helpers = (ROOT / "cdna2/fusion_ops.py").read_text(encoding="utf8")
-    # Only the parameterised arithmetic is shared. Mini's dispatch and
-    # hard-coded projection sizes must never be used for this experiment.
-    helpers = helpers[helpers.index("def activation_table("):helpers.index("def supports(")]
-    helpers = helpers.replace("_mini_", "_small_")
-    helpers = _replace(helpers, "_small_sum8(Down, Out,", "_small_sum8(Down, Padding, Out,")
-    helpers = _replace(helpers, "    # Historical ReduceOp", """    if tl.load(Padding + token):
+@triton.jit
+def _small_activation(Pairs, Gamma, Table, row, K: tl.constexpr, B: tl.constexpr):
+    # Little-endian gfx90a. One aligned i32 load per interleaved BF16
+    # pair avoids the cross-wave split and masks inactive table reads.
+    col = tl.arange(0, B)
+    bits = tl.load(Pairs + row * K + col, col < K, other=0)
+    gate_sigmoid = tl.load(Table + (bits & 65535), col < K, other=0.0)
+    up = tl.load(Table + 65536 + ((bits >> 16) & 65535), col < K, other=0.0)
+    gamma = tl.load(Gamma + row)
+    return ((gate_sigmoid * up) * gamma).to(tl.bfloat16)
+
+
+@triton.jit
+def _small_activate(Pairs, Gamma, Table, Out, K: tl.constexpr, B: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    col = tl.arange(0, B)
+    x = _small_activation(Pairs, Gamma, Table, row, K, B)
+    tl.store(Out + row * K + col, x, col < K)
+
+
+@triton.jit
+def _small_sum8(Down, Padding, Out, H: tl.constexpr, BLOCK: tl.constexpr):
+    token = tl.program_id(0).to(tl.int64)
+    col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    if tl.load(Padding + token):
         tl.store(Out + token * H + col, 0.)
         return
-    # Historical ReduceOp""")
-    prep = stock[stock.index("@triton.jit\ndef _quantize_rows("):stock.index("@triton.jit\ndef _grouped_mm(")]
-    prep = _replace(prep, "_quantize_rows(X,", "_small_prepare(Pairs, Gamma, Table, Ids, Padding, First,")
-    prep = _replace(prep, "    x = tl.load(X + row * K + cols, cols < K, other=0).to(tl.float32)",
-                    """    expert = tl.load(Ids + row)
+    # Historical ReduceOp<..., float, 4, 8> on the non-contiguous axis.
+    # Preserve its four accumulators, including the initial positive zero.
+    acc = tl.full((BLOCK,), 0.0, tl.float32)
+    for i in tl.static_range(4):
+        base = (token * 8 + i) * H + col
+        first = tl.load(Down + base).to(tl.float32)
+        second = tl.load(Down + base + 4 * H).to(tl.float32)
+        acc += (0.0 + first) + second
+    tl.store(Out + token * H + col, acc.to(tl.bfloat16))
+
+
+@triton.jit
+def _small_prepare(Pairs, Gamma, Table, Ids, Padding, First, Out, RowMax, K: tl.constexpr, B: tl.constexpr, NV: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.arange(0, B)
+    expert = tl.load(Ids + row)
     if (expert < First) | (expert >= First + 48) | tl.load(Padding + row // 8):
         return
-    x = _small_activation(Pairs, Gamma, Table, row, K, B).to(tl.float32)""")
-    # Reuse the stock W2 launch, including zero initialization of remote
-    # slots, the bound on local blocks, integer weight views and REPEAT=1.
-    tail = stock[stock.index("    out = x.new_zeros((rows, n)"):]
-    return stock + "\n\n" + helpers + prep + WRAPPERS + tail
+    x = _small_activation(Pairs, Gamma, Table, row, K, B).to(tl.float32)
+    nonfinite = (x != x) | (tl.abs(x) == float("inf"))
+    if tl.sum(nonfinite.to(tl.int32), 0) != 0:
+        nan = tl.full((B,), float("nan"), tl.float32)
+        tl.store(Out + row * K + cols, nan, cols < K)
+        tl.store(RowMax + row, float("nan"))
+        return
+    if NV:
+        amax = tl.max(tl.abs(x), 0)
+        tl.store(RowMax + row, amax)
+        enc = tl.minimum(_rn_div(tl.full((), 1536.0, tl.float32), amax), 3.4028234663852886e38)
+        dec = _rn_div(tl.full((), 1.0, tl.float32), enc)
+        outer = amax * (1.0 / 1536.0)
+        groups = tl.reshape(x, (B // 16, 16))
+        peak = tl.max(tl.abs(groups), 1)
+        s6 = _round_e4m3(peak * (enc * (1.0 / 6.0)))
+        s4 = _round_e4m3(peak * (enc * 0.25))
+        inv6 = tl.minimum(_rn_div(tl.full((), 1.0, tl.float32), s6 * dec), 3.4028234663852886e38)
+        inv4 = tl.minimum(_rn_div(tl.full((), 1.0, tl.float32), s4 * dec), 3.4028234663852886e38)
+        r6 = _round_e2m1(groups * inv6[:, None]) * s6[:, None]
+        r4 = _round_e2m1(groups * inv4[:, None]) * s4[:, None]
+        err6 = tl.abs(r6 * outer - groups)
+        err4 = tl.abs(r4 * outer - groups)
+        # Same adjacent-pair MAE reduction and tie rule as the checkpoint.
+        for width in tl.static_range(3, -1, -1):
+            a, b = tl.split(tl.reshape(err6, (B // 16, 1 << width, 2)))
+            err6 = a + b
+            a, b = tl.split(tl.reshape(err4, (B // 16, 1 << width, 2)))
+            err4 = a + b
+        result = tl.where(tl.reshape(err4 < err6, (B // 16, 1)), r4, r6)
+    else:
+        groups = tl.reshape(x, (B // 32, 32))
+        peak = tl.max(tl.abs(groups), 1)
+        raw = peak * (1.0 / 448.0)
+        e = (raw.to(tl.int32, bitcast=True) + 0x007FFFFF) >> 23
+        e = tl.where(raw <= tl.full((), 2.0**-127, tl.float32), 0, tl.minimum(e, 254))
+        scale = tl.maximum(
+            (e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32)
+        )
+        inv = tl.where(e == 0, tl.full((), 2.0**127, tl.float32), tl.div_rn(1.0, scale))
+        result = _round_e4m3(groups * inv[:, None]) * scale[:, None]
+    tl.store(Out + row * K + cols, tl.reshape(result, (B,)), cols < K)
 
 
-WRAPPERS = '''def small_combine(down, padding):
+def small_combine(down, padding):
     """Per-rank BF16 partials. The caller still owns the TP all-reduce."""
     tokens = padding.numel()
     if (tokens < 1 or padding.shape != (tokens,) or padding.dtype != torch.bool
@@ -84,4 +157,32 @@ def small_down(x, gamma, table, ids, padding, rank, weight, scales, amax, denomi
     # The 4-warp NV shape spills registers in the offline gfx90a compiler.
     _small_prepare[(rows,)](x.view(torch.int32), gamma, table, ids, padding, rank * 48, act, row_max,
                             K=k, B=4096, NV=nv, num_warps=8 if nv else 4, num_stages=1, enable_fp_fusion=False)
-'''
+    out = x.new_zeros((rows, n), dtype=torch.bfloat16)
+    # The native aligner allocates for every global expert. Its local mapped
+    # tiles are dense at the front, so bound launches using this EP shard.
+    active_experts = min(weight.shape[0], rows)
+    max_blocks = active_experts + (rows - active_experts) // 16
+    _grouped_mm[(min(expert_ids.numel(), max_blocks), n // 32)](
+        act,
+        weight.view(torch.uint8),
+        scales.view(torch.uint8),
+        row_max,
+        amax if nv else row_max,
+        denominator if nv else row_max,
+        sorted_ids,
+        expert_ids,
+        padded,
+        out,
+        rows,
+        k,
+        n,
+        repeat,
+        nv,
+        16,
+        32,
+        64,
+        num_warps=4,
+        num_stages=1,
+        enable_fp_fusion=False,
+    )
+    return out

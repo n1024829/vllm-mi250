@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from cdna2.mini_frames import END, EOS, MODEL, TEXT, THINK
-from scripts import mini_zero_cpu as study
-from tiers.cpu import test_response_policy as helpers
+from tests.cpu import test_response_policy as helpers
+from tests.helpers import mini_zero_cpu as study
+from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, MODEL, TEXT, THINK
 
 
 def test_mask_is_per_slot_including_draft_rows_and_reuse(monkeypatch):

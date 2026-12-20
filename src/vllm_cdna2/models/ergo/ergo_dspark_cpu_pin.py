@@ -1,14 +1,15 @@
 """Exercise selected source-pinned vLLM DSpark functions without importing the engine."""
 
 import __future__
+
 import ast
 from types import SimpleNamespace as NS
 
 import torch
 import torch.nn.functional as F
 
-from .compat import check_release
-from .runtime import runtime
+from vllm_cdna2.cli.compat import check_release
+from vllm_cdna2.runtime import runtime
 
 
 def _read_function(path, name, **env):

@@ -6,14 +6,12 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-from cdna2.cache import inspect_pass_caches
-from cdna2.compat import check_release
-from cdna2.io import save, sha
-from cdna2.runtime import runtime, site_hash, verified_site
-from cdna2.plugin import parse_profiles
-from cdna2.precision import constructed_formats
-from cdna2.sample_checks import prefixes
-from cdna2.stage import inspect_site
+from vllm_cdna2.cli.compat import check_release
+from vllm_cdna2.io import save
+from vllm_cdna2.models.inkling2.cache import inspect_pass_caches
+from vllm_cdna2.models.inkling2.precision import constructed_formats
+from vllm_cdna2.plugin import parse_profiles
+from vllm_cdna2.sample_checks import prefixes
 
 
 class PreflightTests(unittest.TestCase):
@@ -24,27 +22,8 @@ class PreflightTests(unittest.TestCase):
             (root / "vllm/plugins.py").write_text("# def load_general_plugins():")
             with self.assertRaisesRegex(ValueError, "exact vLLM"):
                 check_release(root)
-            with self.assertRaisesRegex(ValueError, "backend contents"):
-                inspect_site(root)
 
-    def test_staged_wheel_and_site_are_bound_to_manifest(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            site = root / "site"
-            backend = site / "cdna2_inkling/loop.py"
-            backend.parent.mkdir(parents=True)
-            backend.write_text("pass")
-            wheel = root / "mi210_campaign-0.1.0-py3-none-any.whl"
-            wheel.write_bytes(b"wheel")
-            save(root / "build.json", {"runtime": runtime(), "site_hash": site_hash(site),
-                                       "wheel": wheel.name, "wheel_sha256": sha(wheel)})
-            self.assertEqual(verified_site(site), site_hash(site))
-            wheel.write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "SHA-256"):
-                verified_site(site)
-            backend.write_text("different")
-            with self.assertRaisesRegex(ValueError, "manifest"):
-                verified_site(site)
+
 
     def test_incomplete_or_over_budget_prefixes_fail_closed(self):
         with tempfile.TemporaryDirectory() as temp:

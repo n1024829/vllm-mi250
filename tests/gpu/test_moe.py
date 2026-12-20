@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 import pytest
 import torch
-
 from vllm.platforms import current_platform
 
 _is_rocm = current_platform.is_rocm()
@@ -34,11 +33,11 @@ from vllm.models.inkling2.nvidia.ops.nvfp4 import nvfp4_quantize  # noqa: E402
 from vllm.triton_utils import tl, tldevice, triton  # noqa: E402
 
 if TYPE_CHECKING:
-    from cdna2_inkling.moe import Inkling2MoE
-    from cdna2_inkling.ops.triton_bmm import ExpertPlan
+    from vllm_cdna2.models.inkling2.backend.moe import Inkling2MoE
+    from vllm_cdna2.models.inkling2.backend.ops.triton_bmm import ExpertPlan
 
 # The platform's MoE: under `amd/` on ROCm, with a Triton expert GEMM.
-_PACKAGE = "cdna2_inkling" if _is_rocm else "vllm.models.inkling2"
+_PACKAGE = "vllm_cdna2.models.inkling2.backend" if _is_rocm else "vllm.models.inkling2"
 moe_module = import_module(f"{_PACKAGE}.moe")
 bmm_module = import_module(
     f"{_PACKAGE}.ops.triton_bmm" if _is_rocm else f"{_PACKAGE}.ops.trtllm_bmm"
@@ -529,3 +528,5 @@ def test_padding_tokens_route_to_no_expert(
     out = moe(x)
     assert (out[tokens:] == 0).all()
     torch.testing.assert_close(out[:tokens], expected, atol=0, rtol=0)
+
+pytestmark=pytest.mark.architecture

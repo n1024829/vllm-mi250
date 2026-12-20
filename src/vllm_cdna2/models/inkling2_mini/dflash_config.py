@@ -2,11 +2,11 @@
 from vllm.v1.worker.gpu.spec_decode.dflash2.config import DFlash2SpeculatorConfig
 from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import get_eagle3_aux_layers_from_config
 
-from .dflash import CAPTURE, TOKENS, validate_config, verify_draft
+from vllm_cdna2.models.inkling2_mini.dflash import CAPTURE, TOKENS, validate_config, verify_draft
 
 
 class MiniDFlashConfig(DFlash2SpeculatorConfig):
-    speculator_class = "cdna2.dflash_worker.MiniDFlashSpeculator"
+    speculator_class = "vllm_cdna2.models.inkling2_mini.dflash_worker.MiniDFlashSpeculator"
 
     @classmethod
     def configure(cls, spec):

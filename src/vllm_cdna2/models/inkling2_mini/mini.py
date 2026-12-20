@@ -2,15 +2,15 @@
 import os
 from pathlib import Path
 
-from cdna2_inkling.loop import Inkling2LoopForConditionalGeneration as LoopModel
-from cdna2_inkling.moe import Cdna2MoE
 from vllm.distributed import get_tensor_model_parallel_rank
 
-from .cache import inspect_pass_caches, validate_loop_config
-from .io import append, save
-from .precision import constructed_formats
-from .quant import Inkling2QuantConfig
-from .runtime import check_version
+from vllm_cdna2.io import append, save
+from vllm_cdna2.models.inkling2.backend.loop import Inkling2LoopForConditionalGeneration as LoopModel
+from vllm_cdna2.models.inkling2.backend.moe import Cdna2MoE
+from vllm_cdna2.models.inkling2.cache import inspect_pass_caches, validate_loop_config
+from vllm_cdna2.models.inkling2.precision import constructed_formats
+from vllm_cdna2.models.inkling2.quant import Inkling2QuantConfig
+from vllm_cdna2.runtime import check_version
 
 
 def enable_draft_fusion(config, variant, requested, single_rank):
@@ -24,8 +24,8 @@ def enable_draft_fusion(config, variant, requested, single_rank):
             or config.parallel_config.tensor_parallel_size != 1
             or config.parallel_config.pipeline_parallel_size != 1):
         raise ValueError("Expected the requested Mini fusion variant with cache-off TP1 DSpark")
-    from .dspark import validate_spec
-    from .dspark_config import get_eagle3_aux_layers_from_config
+    from vllm_cdna2.models.inkling2.dspark import validate_spec
+    from vllm_cdna2.models.inkling2_mini.dspark_config import get_eagle3_aux_layers_from_config
     validate_spec(spec, get_eagle3_aux_layers_from_config(spec))
     return True
 
@@ -39,7 +39,7 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         if not isinstance(quant, Inkling2QuantConfig):
             raise ValueError("CDNA 2 Mini requires the plugin quantisation method")
         validate_loop_config(vllm_config.model_config.hf_config.text_config)
-        from . import mini_kv_dspark as joint
+        from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
         direct = joint.direct(vllm_config.speculative_config)
         if direct or joint.ARM is not None:
             joint.validate_target(vllm_config)
@@ -51,11 +51,11 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         if dtype != "bfloat16" or vllm_config.cache_config.cache_dtype not in ("auto", dtype):
             raise ValueError("Expected BF16 model and KV cache")
         visits = inspect_pass_caches(self.model.layers, self.text_config)
-        from cdna2_inkling.ops import cdna2 as ops
+        from vllm_cdna2.models.inkling2.backend.ops import cdna2 as ops
         if direct and joint.ARM == "bf16":
             ops.verifier_launches.enable_serving(joint.TABLE, joint.WIDTHS)
         fusion = getattr(ops, "MINI_FUSION", None)
-        requested = os.environ.get("CDNA2_DSPARK_FUSION")
+        requested = os.environ.get("VLLM_CDNA2_DSPARK_FUSION")
         if fusion or requested is not None:
             single_rank = all(layer.mlp.experts.ep_size == 1 for layer in self.model.layers)
             combined = enable_draft_fusion(vllm_config, fusion, requested, single_rank)
@@ -66,7 +66,7 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             for layer in self.model.layers:
                 layer.mlp._mini_fusion = enabled
                 layer.mlp._mini_table = table
-        directory = os.environ.get("CDNA2_EVIDENCE_DIR")
+        directory = os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
         if directory:
             import torch
             rank = get_tensor_model_parallel_rank()
@@ -78,8 +78,8 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
                         or vllm_config.parallel_config.tensor_parallel_size != 1
                         or any(layer.mlp.experts.ep_size != 1 for layer in self.model.layers)):
                     raise ValueError("Verifier launch plan requires an opt-in TP1 DSpark target")
-                from .dspark import validate_spec
-                from .dspark_config import get_eagle3_aux_layers_from_config
+                from vllm_cdna2.models.inkling2.dspark import validate_spec
+                from vllm_cdna2.models.inkling2_mini.dspark_config import get_eagle3_aux_layers_from_config
                 validate = validate_spec if joint.ARM is None else joint.validate_draft
                 validate(spec, get_eagle3_aux_layers_from_config(spec))
                 launches.enable(Path(directory))
@@ -89,20 +89,20 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             selected = "none" if spec is None else (spec.custom_method or spec.method)
             if selected == "cdna2_dflash2":
                 selected = "dflash2"
-            if os.environ.get("CDNA2_SLOT_DIAGNOSTIC") == "1":
+            if os.environ.get("VLLM_CDNA2_SLOT_DIAGNOSTIC") == "1":
                 install_slot_probe(self.model.layers, Path(directory) / f"rank-{rank}" / "slots.jsonl")
-            if os.environ.get("CDNA2_CHUNK_DIAGNOSTIC") == "1":
-                from .chunk_probe import install as install_chunks
+            if os.environ.get("VLLM_CDNA2_CHUNK_DIAGNOSTIC") == "1":
+                from vllm_cdna2.models.inkling2_mini.chunk_probe import install as install_chunks
                 install_chunks(self.model, Path(directory))
-            if os.environ.get("CDNA2_LAYER_DIAGNOSTIC") == "1":
-                from .layer_probe import install
-                if os.environ.get("CDNA2_UNSPLIT_DIAGNOSTIC") == "1":
+            if os.environ.get("VLLM_CDNA2_LAYER_DIAGNOSTIC") == "1":
+                from vllm_cdna2.models.inkling2_mini.layer_probe import install
+                if os.environ.get("VLLM_CDNA2_UNSPLIT_DIAGNOSTIC") == "1":
                     # Isolated diagnostic worker only. Use the existing prefill
                     # implementation for decode and verification as well.
-                    from cdna2_inkling import attention
+                    from vllm_cdna2.models.inkling2.backend import attention
                     attention.plan_decode_attention = lambda *args, **kwargs: 0
                 install(self.model.layers, Path(directory))
-            from .runtime import site_hash
+            from vllm_cdna2.runtime import site_hash
             selection = {"mini_fusion": fusion, "site_sha256": site_hash(Path(ops.__file__).resolve().parents[2]),
                          "fusion_enabled": bool(fusion and all(m.mlp._mini_fusion for m in self.model.layers))}
             if requested is not None:

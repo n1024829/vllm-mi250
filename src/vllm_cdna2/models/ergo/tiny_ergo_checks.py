@@ -8,9 +8,9 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file
 
-from .io import save, sha
-from .tiny_ergo import LOCK, load, make_model, unpack
-from .tiny_ergo_reference import decode_banks, feed_forward, forward, layer_weights, moe
+from vllm_cdna2.io import save, sha
+from vllm_cdna2.models.ergo.tiny_ergo import LOCK, load, make_model, unpack
+from vllm_cdna2.models.ergo.tiny_ergo_reference import decode_banks, feed_forward, forward, layer_weights, moe
 
 
 def compare(name, expected, actual, atol=0.):
@@ -144,7 +144,7 @@ def control(model, raw, banks, short):
 
 
 def official_samples(directory):
-    from .sample_checks import prefixes
+    from vllm_cdna2.sample_checks import prefixes
     checked = {}
     for row in prefixes(directory, 2290984, include_data=True):
         if row["model"] != "Amazon-FMR/Ergo":

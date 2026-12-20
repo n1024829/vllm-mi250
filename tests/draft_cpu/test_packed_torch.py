@@ -2,9 +2,11 @@
 import pytest
 import torch
 
-from cdna2 import hf_reference, packed, packed_probe
-from cdna2.numerics import activation, bf16
-from cdna2.reference import decode
+from vllm_cdna2 import hf_reference
+from vllm_cdna2.kernels.common.nvfp4 import packed
+from vllm_cdna2.kernels.common.reference.numerics import activation, bf16
+from vllm_cdna2.kernels.common.reference.reference import decode
+from vllm_cdna2.models.inkling2_mini import packed_probe
 
 
 def route(ids, e, first=0):

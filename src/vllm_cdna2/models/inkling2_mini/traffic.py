@@ -1,24 +1,23 @@
 """Bounded, unqualified load experiments. Run separately from the accuracy queue."""
 import math
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
-import time
 
-from . import serve, telemetry
-from .io import append, digest, read, rows, save
-from .models import MINI, checkpoint_check, model_shape, models
-from .report import request_metrics
+from vllm_cdna2 import serve, telemetry
+from vllm_cdna2.catalog import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2.io import append, digest, read, rows, save
 
 
 def instrument():
     """Only in the disposable diagnostic server. Observe the actual shared block pool."""
-    from vllm.v1.core.sched.scheduler import Scheduler
     from vllm.v1.core.block_pool import BlockPool
+    from vllm.v1.core.sched.scheduler import Scheduler
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
-    out = Path(os.environ["CDNA2_EVIDENCE_DIR"])
+    out = Path(os.environ["VLLM_CDNA2_EVIDENCE_DIR"])
     init, schedule = Scheduler.__init__, Scheduler.schedule
     evict = BlockPool._maybe_evict_cached_block
     allocate = GPUModelRunner.initialize_kv_cache
@@ -60,7 +59,7 @@ def instrument():
                 free=self.kv_cache_manager.block_pool.get_num_free_blocks(),
                 preempted=sorted(result.preempted_req_ids or ()))
             # Avoid an fsync per decode step in this diagnostic.
-            from .io import canonical
+            from vllm_cdna2.io import canonical
             with (out / "schedule.jsonl").open("a", encoding="utf8") as f:
                 f.write(canonical(record)+"\n")
         return result
@@ -164,6 +163,7 @@ def mixed_load(out, capacity):
 
 
 def curve(out, capacity, trials):
+    from vllm_cdna2.cli.report import request_metrics
     result = []
     for length, size in ([(1024, n) for n in serve.CURVE_CONCURRENCY] +
                          [(n,c) for n in (128,3840) for c in (1,4)]):
@@ -196,8 +196,8 @@ def curve(out, capacity, trials):
 
 
 def experiment(args):
-    from .bench import build_identity
-    from .spec_bench import memory
+    from vllm_cdna2.models.inkling2_mini.spec_bench import memory
+    from vllm_cdna2.runtime import build_identity
     if checkpoint_check(args.checkpoint, hash_weights=True):
         raise ValueError("Require verified local Mini")
     out = args.output

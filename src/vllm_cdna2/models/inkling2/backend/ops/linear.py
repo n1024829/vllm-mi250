@@ -4,9 +4,10 @@
 1024-wide K groups."""
 
 import torch
-
 from vllm.platforms.rocm import on_gfx90a
 from vllm.triton_utils import tl, triton
+
+from vllm_cdna2.runtime import linear_settings
 
 
 @triton.jit
@@ -110,6 +111,9 @@ def k_group_partials(
         block_m = min(block_m, 32)
     groups = triton.cdiv(hidden, 1024)
     split = groups > 1 and tokens < 4096
+    warps = 4 if block_n <= 64 else 8
+    if tokens == 1 and on_gfx90a():
+        block_n, warps, split = linear_settings().get((0, n, hidden), (block_n, warps, split))
     out = torch.empty(
         (groups if split else 1, tokens, n),
         dtype=torch.float32 if split else out_dtype,
@@ -130,7 +134,7 @@ def k_group_partials(
         block_m,
         block_n,
         split,
-        num_warps=4 if block_n <= 64 else 8,
+        num_warps=warps,
         # gfx950's 160 KB of LDS fits two stages of the largest tiles.
         num_stages=1 if on_gfx90a() else 2,
         enable_fp_fusion=False,

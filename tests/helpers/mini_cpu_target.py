@@ -1,16 +1,10 @@
-"""Verified CPU-only Mini model for local arithmetic and calibration diagnostics."""
 import json
 import math
 import mmap
-from pathlib import Path
 
 import torch
-from safetensors import safe_open
 
-from cdna2 import hf_reference
-from cdna2.io import sha
-from cdna2.models import MINI, checkpoint_check, models
-from scripts.dspark_pair import require
+from tests.helpers.dspark_pair import require
 
 
 class FrozenWeights:
@@ -39,17 +33,3 @@ class FrozenWeights:
         require(end-start == count*dtype.itemsize and end+self.start <= len(self.data)
                 and self.reader.get_slice(name).get_shape() == spec["shape"], "Invalid packed tensor")
         return torch.frombuffer(self.data, dtype=dtype, count=count, offset=self.start+start).view(spec["shape"])
-
-
-def load_target(checkpoint, projection, threads):
-    torch.set_num_threads(threads)
-    require(not checkpoint_check(checkpoint, hash_weights=True), "Mini checkpoint mismatch")
-    hf_reference.check_rounding(torch, "cpu")
-    shard, = [f for f in models()[MINI]["files"] if f["name"].startswith("model-")]
-    path = checkpoint / shard["name"]
-    with safe_open(str(path), framework="pt", device="cpu", backend="pread") as reader:
-        model, banks, source = hf_reference.load(torch, checkpoint, FrozenWeights(path, reader),
-                                                 "cpu", cpu_projection=projection)
-    provenance = dict(torch=torch.__version__, threads=threads, model_sha256=shard["sha256"],
-                      transformers_source=source, adapter=sha(hf_reference.__file__), loader=sha(Path(__file__)))
-    return model, banks, provenance

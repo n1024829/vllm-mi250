@@ -1,16 +1,16 @@
 """Exercise Mini target initialisation and receipts without loading ROCm or vLLM."""
 
-from importlib.util import module_from_spec, spec_from_file_location
 import sys
+from importlib.util import module_from_spec, spec_from_file_location
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import pytest
 
-from cdna2 import dspark
-from cdna2.io import read
-from cdna2.models import ROOT
-from cdna2.plugin import METHOD
+from vllm_cdna2.catalog import ROOT
+from vllm_cdna2.io import read
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.plugin import METHOD
 
 
 @pytest.fixture
@@ -30,26 +30,26 @@ def mini_worker(monkeypatch, tmp_path):
     table = Mock(return_value=object())
     ops = NS(__file__=__file__, fusion=NS(activation_table=table))
     modules = {
-        "cdna2_inkling.loop": NS(Inkling2LoopForConditionalGeneration=Target),
-        "cdna2_inkling.moe": NS(Cdna2MoE=Expert),
-        "cdna2_inkling.ops": NS(cdna2=ops),
+        "vllm_cdna2.models.inkling2.backend.loop": NS(Inkling2LoopForConditionalGeneration=Target),
+        "vllm_cdna2.models.inkling2.backend.moe": NS(Cdna2MoE=Expert),
+        "vllm_cdna2.models.inkling2.backend.ops": NS(cdna2=ops),
         "vllm.distributed": NS(get_tensor_model_parallel_rank=lambda: 0),
         "torch": NS(cuda=NS(get_device_name=lambda: "synthetic MI210")),
-        "cdna2.quant": NS(Inkling2QuantConfig=NS),
-        "cdna2.dspark_config": NS(get_eagle3_aux_layers_from_config=lambda s: s.capture),
+        "vllm_cdna2.models.inkling2.quant": NS(Inkling2QuantConfig=NS),
+        "vllm_cdna2.models.inkling2_mini.dspark_config": NS(get_eagle3_aux_layers_from_config=lambda s: s.capture),
     }
     for key, value in modules.items():
         monkeypatch.setitem(sys.modules, key, value)
-    spec = spec_from_file_location("cdna2._test_mini", ROOT / "cdna2/mini.py")
+    spec = spec_from_file_location("cdna2._test_mini", ROOT / "src/vllm_cdna2/models/inkling2_mini/mini.py")
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "validate_loop_config", lambda config: None)
     monkeypatch.setattr(module, "inspect_pass_caches", lambda *args: [1]*6 + [3]*12 + [1]*6)
     monkeypatch.setattr(module, "constructed_formats", lambda _, formats: formats)
     monkeypatch.setattr(module, "check_version", lambda: "0.35.0+synthetic")
-    monkeypatch.setattr("cdna2.runtime.site_hash", lambda _: "synthetic")
-    monkeypatch.setenv("CDNA2_EVIDENCE_DIR", str(tmp_path))
-    monkeypatch.delenv("CDNA2_DSPARK_FUSION", raising=False)
+    monkeypatch.setattr("vllm_cdna2.runtime.site_hash", lambda _: "synthetic")
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path))
+    monkeypatch.delenv("VLLM_CDNA2_DSPARK_FUSION", raising=False)
     target = NS(dtype="bfloat16", quantization=METHOD,
                 hf_config=NS(model_type="inkling2_loop", text_config=NS(num_loop_passes=3)))
     parallel = NS(tensor_parallel_size=1, pipeline_parallel_size=1)
@@ -71,7 +71,7 @@ def mini_worker(monkeypatch, tmp_path):
         if arm is not None:
             ops.MINI_FUSION = arm
         if request is not None:
-            monkeypatch.setenv("CDNA2_DSPARK_FUSION", request)
+            monkeypatch.setenv("VLLM_CDNA2_DSPARK_FUSION", request)
         module.Inkling2LoopForConditionalGeneration(vllm_config=config)
         return read(tmp_path / "worker-0.json")
 

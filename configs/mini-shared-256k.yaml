@@ -24,7 +24,7 @@ enable-prefix-caching: true
 prefix-cache-retention-interval: 16384
 enable-prompt-tokens-details: true
 async-scheduling: true
-scheduler-cls: cdna2.mini_shared.SharedPrefixScheduler
+scheduler-cls: vllm_cdna2.models.inkling2_mini.mini_shared.SharedPrefixScheduler
 speculative-config:
   method: dspark
   draft_sample_method: probabilistic

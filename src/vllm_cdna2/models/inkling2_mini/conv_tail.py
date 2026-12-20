@@ -2,14 +2,14 @@
 
 Only the isolated wheel selects this manager. No scheduler modifications.
 """
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from vllm.v1.core.single_type_kv_cache_manager import DFlashSlidingWindowManager, SlidingWindowManager
 
-from .io import save
-from .mini_kv import validate
+from vllm_cdna2.io import save
+from vllm_cdna2.models.inkling2_mini.mini_kv import validate
 
 
 class ConvTailManager(DFlashSlidingWindowManager):
@@ -82,7 +82,7 @@ class ConvTailManager(DFlashSlidingWindowManager):
                 self.new_block_ids.extend(b.block_id for b in extra)
         if not self._reported and end-start > len(checkpoints):
             self._reported = True
-            if directory := os.environ.get("CDNA2_EVIDENCE_DIR"):
+            if directory := os.environ.get("VLLM_CDNA2_EVIDENCE_DIR"):
                 save(Path(directory) / f"conv-tail-{self.kv_cache_group_id}.json",
                      dict(group=self.kv_cache_group_id, pages=len(result), null=end-start-len(checkpoints),
                           checkpoints=len(checkpoints), prefix=self.enable_caching, block=self.block_size,
@@ -91,7 +91,7 @@ class ConvTailManager(DFlashSlidingWindowManager):
 
 
 def layer_config(config, ordinary):
-    validate(config, os.environ.get("CDNA2_CONV_TAIL"))
+    validate(config, os.environ.get("VLLM_CDNA2_CONV_TAIL"))
     if (config.scheduler_config.max_num_seqs != 1 or config.max_concurrent_batches not in (1, 2)
             or ordinary.manager_config.params.sliding_window != 4 or ordinary.spec.block_size != 4):
         raise ValueError("Expected ordinary one-request Mini with four-tap convolutions")

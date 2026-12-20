@@ -3,17 +3,25 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections import deque
 import logging
 import math
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-from .dspark import SMALL, profile, shapes
-from .io import save
-from .small_cache import (GIB, INPUT, OUTPUT, ROOT, TP, SlidingWindowManager, cdiv,
-                          estimate, isolated)
-from .small_weights import inspect_headers
+from vllm_cdna2.io import save
+from vllm_cdna2.models.inkling2.dspark import SMALL, profile, shapes
+from vllm_cdna2.models.inkling2_small.small_cache import (
+    GIB,
+    INPUT,
+    OUTPUT,
+    ROOT,
+    TP,
+    cdiv,
+    estimate,
+    isolated,
+)
+from vllm_cdna2.models.inkling2_small.small_weights import inspect_headers
 
 
 def grouped(root):

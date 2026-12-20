@@ -10,7 +10,6 @@ in token-level parity. Image blocks emit the bare `<|content_image|>` marker;
 
 import pytest
 from PIL import Image
-
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.renderers.inkling import (
     InklingRenderer,

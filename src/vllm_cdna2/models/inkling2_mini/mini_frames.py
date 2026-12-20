@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from .io import digest
+from vllm_cdna2.io import digest
 
 CONTRACT = "vllm-0.35.0-native"
 # Pinned Mini tokenizer. Positions in summaries are zero-based generated offsets.

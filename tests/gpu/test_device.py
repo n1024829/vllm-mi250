@@ -1,4 +1,5 @@
-from cdna2 import components, plugin
+from vllm_cdna2 import plugin
+from vllm_cdna2.models.inkling2_mini import components
 
 
 def test_device_arithmetic(gfx90a, tmp_path):

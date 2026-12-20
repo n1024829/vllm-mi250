@@ -12,7 +12,6 @@ from typing import cast
 
 import torch
 from torch import nn
-
 from vllm.distributed import (
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
@@ -24,8 +23,8 @@ from vllm.models.inkling.amd.sconv_swa_attn import (
     InklingSconvMetadata,
 )
 
-from .ops.linear import linear_k_groups
-from .ops.sconv import short_conv
+from vllm_cdna2.models.inkling2.backend.ops.linear import linear_k_groups
+from vllm_cdna2.models.inkling2.backend.ops.sconv import short_conv
 
 K_STREAM, V_STREAM, ATTN_STREAM, MLP_STREAM = range(4)
 

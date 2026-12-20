@@ -1,24 +1,25 @@
-"""Mini DSpark serving and benchmark contracts. Only the packed wheel builder sets ARM."""
+"""Mini DSpark serving and benchmark contracts. The ordinary runtime uses BF16 KV."""
 import os
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import dspark, mini_kv, mini_width
-from .io import save
+from vllm_cdna2.io import save
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2_mini import mini_kv, mini_width
 
 ARM = None
-ENV = "CDNA2_MINI_KV_DSPARK"
+ENV = "VLLM_CDNA2_MINI_KV_DSPARK"
 SAMPLERS = ("greedy", "probabilistic")
 WIDTHS = (8, 16, 24, 32)
 TABLE = dict(expert={f"{n}/nvfp4": "packed_both" for n in WIDTHS}, linear={})
 LONG = 262144 + 512 + 256
 SHARED_WINDOW = 262928  # Includes 16 positions for in-flight verification.
-SHARED_SCHEDULER = "cdna2.mini_shared.SharedPrefixScheduler"
+SHARED_SCHEDULER = "vllm_cdna2.models.inkling2_mini.mini_shared.SharedPrefixScheduler"
 CHAT_BATCH = 4096  # Allocation ceiling and solo prefill budget.
 CHAT_CONTENDED = 64  # Per request when more than one is running or waiting.
 CHAT_SLOTS = 2  # One TP1 replica per MI250 die.
 CHAT_MEMORY = 0.92
-POLICY = "cdna2.dspark_config:MiniSamplingPolicy"
+POLICY = "vllm_cdna2.models.inkling2_mini.dspark_config:MiniSamplingPolicy"
 
 
 def direct(spec):
@@ -27,12 +28,12 @@ def direct(spec):
         return False
     if ARM is None:
         return spec.draft_sample_method == "probabilistic"
-    return ARM == "bf16" and ENV not in os.environ and "CDNA2_EVIDENCE_DIR" not in os.environ
+    return ARM == "bf16" and ENV not in os.environ and "VLLM_CDNA2_EVIDENCE_DIR" not in os.environ
 
 
 def configure_draft(spec, triton_attn):
     """Resolve the stock DSpark defaults before vLLM constructs a draft quantiser."""
-    from .plugin import METHOD
+    from vllm_cdna2.plugin import METHOD
 
     target, draft = spec.target_model_config, spec.draft_model_config
     # DSpark.default_model copies the target method when 'model' is omitted.
@@ -51,7 +52,7 @@ def configure_draft(spec, triton_attn):
 
 def configure_admission(spec):
     target = spec.target_model_config
-    shared = ARM == "bf16" and target.max_model_len == SHARED_WINDOW
+    shared = ARM in (None, "bf16") and target.max_model_len == SHARED_WINDOW
     if (spec.model != spec.draft_model_config.model or spec.draft_load_config is not None
             or spec.draft_model_config.max_model_len != target.max_model_len
             or (target.max_model_len > 4096 and not shared) or spec.target_parallel_config.data_parallel_size != 1):
@@ -87,16 +88,16 @@ def validate_sampling(params):
 def settings(spec=None):
     if direct(spec):
         if (spec.draft_sample_method not in SAMPLERS or any(key in os.environ for key in
-                (ENV, mini_width.ENV, "CDNA2_MINI_INT8_KV", "CDNA2_DSPARK_VARIANT", "CDNA2_DSPARK_FUSION"))):
+                (ENV, mini_width.ENV, "VLLM_CDNA2_MINI_INT8_KV", "VLLM_CDNA2_DSPARK_VARIANT", "VLLM_CDNA2_DSPARK_FUSION"))):
             raise ValueError("Remove Mini benchmark overrides for direct DSpark serving")
         return spec.draft_sample_method
     sampler = os.environ.get(ENV)
-    flag = os.environ.get("CDNA2_MINI_INT8_KV")
+    flag = os.environ.get("VLLM_CDNA2_MINI_INT8_KV")
     if (ARM not in ("bf16", "int8") or sampler not in SAMPLERS
             or flag != ("1" if ARM == "int8" else None)
-            or not os.environ.get("CDNA2_EVIDENCE_DIR")
+            or not os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
             or any(key in os.environ for key in
-                   (mini_width.ENV, "CDNA2_DSPARK_VARIANT", "CDNA2_DSPARK_FUSION"))):
+                   (mini_width.ENV, "VLLM_CDNA2_DSPARK_VARIANT", "VLLM_CDNA2_DSPARK_FUSION"))):
         raise ValueError("Expected isolated packed Mini DSpark site, sampler and matching target KV")
     return sampler
 
@@ -137,7 +138,7 @@ def retain_draft_history(coordinator, draft_type):
 
 def validate_shared(config):
     sched, cache = config.scheduler_config, config.cache_config
-    if (ARM != "bf16" or not direct(config.speculative_config)
+    if (ARM not in (None, "bf16") or not direct(config.speculative_config)
             or config.model_config.max_model_len != SHARED_WINDOW
             or sched.scheduler_cls != SHARED_SCHEDULER or not sched.async_scheduling
             or sched.async_scheduling_depth != 2 or not sched.enable_chunked_prefill
@@ -150,7 +151,7 @@ def validate_chats(config):
     """Independent conversations extend the last prompt using stock async scheduling."""
     sched, cache = config.scheduler_config, config.cache_config
     spec = config.speculative_config
-    if (ARM != "bf16" or not direct(spec) or spec.draft_sample_method != "probabilistic"
+    if (ARM not in (None, "bf16") or not direct(spec) or spec.draft_sample_method != "probabilistic"
             or config.model_config.max_model_len != SHARED_WINDOW
             or sched.scheduler_cls is not None or not sched.async_scheduling
             or sched.async_scheduling_depth != 2 or not sched.enable_chunked_prefill
@@ -163,7 +164,7 @@ def validate_chats(config):
 
 
 def validate_target(config):
-    from .dspark_config import get_eagle3_aux_layers_from_config
+    from vllm_cdna2.models.inkling2_mini.dspark_config import get_eagle3_aux_layers_from_config
     spec = config.speculative_config
     if spec is None:
         raise ValueError("DSpark is required for this Mini KV site")
@@ -193,7 +194,7 @@ def validate_target(config):
                 or config.load_config.model_loader_extra_config or getattr(config, "watermark_config", None)
                 or getattr(config, "lora_config", None)):
             raise ValueError("Use the default safetensors loader without watermarking or LoRA")
-        from .models import checkpoint_check
+        from vllm_cdna2.catalog import checkpoint_check
         if missing := checkpoint_check(config.model_config.model, hash_weights=True):
             raise ValueError(f"Invalid Mini target snapshot: {missing}")
         return
@@ -255,5 +256,5 @@ def check_caches(layers, draft, arm):
 def record_caches(worker, layers):
     counts = check_caches(layers, worker.model, ARM)
     worker._verifier_launches.flush()
-    save(Path(os.environ["CDNA2_EVIDENCE_DIR"]) / "joint.json",
+    save(Path(os.environ["VLLM_CDNA2_EVIDENCE_DIR"]) / "joint.json",
          dict(worker._joint_sampler, bound=counts, layout=layout(ARM)))

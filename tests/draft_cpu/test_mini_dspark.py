@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from cdna2.mini_kv_dspark import check_caches, layout
-from scripts.mini_dspark_cpu import TargetCache, cpu_gumbel, verify_one
+from tests.helpers.mini_dspark_cpu import TargetCache, cpu_gumbel, verify_one
+from vllm_cdna2.models.inkling2_mini.mini_kv_dspark import check_caches, layout
 
 
 @pytest.mark.parametrize("arm", ["bf16", "int8"])

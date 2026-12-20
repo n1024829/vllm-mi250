@@ -7,11 +7,11 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from cdna2 import oracle
-from scripts import mini_calibration as cal
-from scripts import mini_prefix_drift as drift
-from scripts import mini_width_replay as replay
-from scripts.mini_cpu_target import FrozenWeights
+from tests.helpers import mini_calibration as cal
+from tests.helpers import mini_prefix_drift as drift
+from tests.helpers import mini_width_replay as replay
+from tests.helpers.mini_cpu_target import FrozenWeights
+from vllm_cdna2 import oracle
 
 
 def test_readonly_experts_keep_shape_dtype_and_bytes(tmp_path):

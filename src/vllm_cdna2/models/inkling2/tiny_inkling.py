@@ -4,15 +4,15 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import hf_reference
-from .backend import stock_sources
-from .io import digest, save, sha
-from .small_weights import verify
+from vllm_cdna2 import hf_reference
+from vllm_cdna2.io import digest, save
+from vllm_cdna2.models.inkling2_small.small_weights import verify
+from vllm_cdna2.runtime import backend_source
 
 
 def check_loader(torch, banks):
     """Exercise the verified plugin loader against real packed tensors on CPU."""
-    source = stock_sources()["moe.py"]
+    source = backend_source("moe.py")
     node, = [n for n in ast.walk(ast.parse(source))
              if isinstance(n, ast.FunctionDef) and n.name == "_load_expert_shard"]
     env = {"torch": torch, "nn": torch.nn}
@@ -71,7 +71,8 @@ def run(root):
     import torch
     import transformers
     from safetensors import safe_open
-    from .dflash_cpu import CPUProjection
+
+    from vllm_cdna2.models.inkling2_mini.dflash_cpu import CPUProjection
 
     pin = verify(root, "tiny")
     torch.set_num_threads(4)

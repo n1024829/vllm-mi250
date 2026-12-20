@@ -2,7 +2,7 @@
 import torch
 import torch.nn.functional as F
 
-from . import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 
 
 def inputs(cfg):
@@ -35,7 +35,7 @@ def prepare(token, hidden, cache, weights, cfg, *, submit=None):
     q = cpu.linear(a, sub, "attention.wq").view(cfg["n_heads"], cfg["head_dim"])
     kv = torch.cat([cpu.linear(a, sub, "attention."+k) for k in ("wk", "wv")], -1)
     if cache is not None and not isinstance(cache, torch.Tensor):
-        from .mistral5_context import SparseHistory
+        from vllm_cdna2.models.mistral5.mistral5_context import SparseHistory
         if not isinstance(cache, SparseHistory) or cache.dsa != cfg["mtp"]["dsa"]:
             raise ValueError("Expected the draft sparse cache")
         attn = {k.removeprefix("attention."): w for k, w in sub.items() if k.startswith("attention.")}
@@ -77,7 +77,7 @@ def finish(step, weights, cfg, *, worker=None, head=None):
     if head is not None:
         return head(hidden, weights["output.weight"]), hidden, kv
     if len(weights["output.weight"]) > 1024:
-        from .mistral5_vocab import greedy
+        from vllm_cdna2.models.mistral5.mistral5_vocab import greedy
         return greedy(hidden, weights["output.weight"]), hidden, kv
     logits = F.linear(hidden.float(), weights["output.weight"].float())
     if not torch.isfinite(logits).all():
@@ -87,7 +87,7 @@ def finish(step, weights, cfg, *, worker=None, head=None):
 
 def optimized_step(state, weights, cfg, pool, *, head=None):
     """Reuse a single worker across draft steps, joining before the residual."""
-    from .mistral5_fast import routed
+    from vllm_cdna2.models.mistral5.mistral5_fast import routed
     pending = []
 
     def submit(*args):

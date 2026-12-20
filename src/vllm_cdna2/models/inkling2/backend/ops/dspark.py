@@ -3,7 +3,6 @@
 """Kernels of the Inkling2 DSpark draft, matching the reference implementation."""
 
 import torch
-
 from vllm.distributed import tensor_model_parallel_all_gather
 from vllm.triton_utils import tl, tldevice, triton
 

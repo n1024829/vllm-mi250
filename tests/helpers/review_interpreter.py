@@ -20,12 +20,9 @@ import vllm.triton_utils.importing as triton_importing
 triton_importing.HAS_TRITON = True
 importlib.reload(triton_utils)
 
-from cdna2_inkling.ops.cdna2 import (  # noqa: E402
-    _quantize_rows,
-    _round_e2m1,
-    _round_e4m3,
-)
 from vllm.triton_utils import tl, triton  # noqa: E402
+
+from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows, _round_e2m1, _round_e4m3
 
 pytestmark = pytest.mark.cpu
 

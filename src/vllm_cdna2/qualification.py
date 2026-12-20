@@ -3,10 +3,11 @@ import argparse
 import math
 from pathlib import Path
 
-from . import bench, oracle, recall
-from .io import read, rows, sha
-from .models import MINI, models
-from .runtime import runtime, verified_site
+from vllm_cdna2 import oracle, recall
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.cli import bench
+from vllm_cdna2.io import read, rows, sha
+from vllm_cdna2.runtime import runtime, verified_site
 
 
 def short(result):
@@ -122,7 +123,7 @@ def review(bundle, *, fusion_pair=None):
             return [r for i in range(2) for r in rows(path/f"engine-{i}/accuracy.jsonl")]
 
         def isolation():
-            from .isolation import GEOMETRIES, PAIRS, compare_continuations
+            from vllm_cdna2.isolation import GEOMETRIES, PAIRS, compare_continuations
             for i in range(2):
                 subset = rows(path/f"engine-{i}/accuracy.jsonl")
                 if any(r["engine"] != i or r["verdict"] != "pass" or r.get("diagnostic") for r in subset):

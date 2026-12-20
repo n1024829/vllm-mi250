@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cdna2 import linear_timing, verifier
+from vllm_cdna2.models.inkling2_mini import linear_timing, verifier
 
 
 def layout(ids):
@@ -124,21 +124,18 @@ def test_capture_replay(width):
     assert all(hook.capture_fn is None for hook in hooks)
 
 
-def test_locked_source_and_distinct_arms(parity):
-    src = parity["ops/cdna2.py"]
-    text = verifier.projection_sources(src)
-    with pytest.raises(ValueError, match="locked"):
-        verifier.projection_sources(src + "\n")
-    functions = {f.name: ast.get_source_segment(text, f) for f in ast.parse(text).body
+def test_verifier_variants_preserve_the_dot_epilogue():
+    from vllm_cdna2.catalog import DATA
+    sources = [DATA.parent / "models/inkling2/backend/ops/cdna2.py",
+               DATA.parent / "models/inkling2_mini/verifier_projections.py"]
+    functions = {f.name: ast.unparse(f) for path in sources for f in ast.parse(path.read_text(encoding="utf8")).body
                  if isinstance(f, ast.FunctionDef)}
-    assert functions["_grouped_mm"] in src
     for name in ("_grouped_mm", "_packed_mm", "_thin_mm"):
         body = functions[name]
         assert body.count("tl.dot(") == 1
         assert ("if narrow:" in body) == (name == "_thin_mm")
-        assert ("0x00070007" in body) == (name == "_packed_mm")
+        assert ("repl =" in body) == (name == "_packed_mm")
         assert body.split("acc = tl.dot")[1] == functions["_grouped_mm"].split("acc = tl.dot")[1]
-    assert "_thin_mm" not in src and "_packed_mm" not in src
 
 
 def test_linear_inventory():

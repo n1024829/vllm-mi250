@@ -7,10 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from cdna2 import dspark, serve, spec_bench as bench
-from cdna2.draft_evidence import DraftExecution
-from cdna2.io import read, save, sha
-from cdna2.runtime import runtime
+from vllm_cdna2 import serve
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2_mini import spec_bench as bench
+from vllm_cdna2.models.inkling2_mini.draft_evidence import DraftExecution
+from vllm_cdna2.runtime import runtime
 
 
 def prom(n, spec):
@@ -104,12 +106,12 @@ def fake(root, mode, *, method="all", fault=None, blocks=5, smoke=False):
             if arm != "dspark":
                 save(out / "draft-execution.json",
                      dict(speculator=record["speculator"], width=8, modes=[] if fault == "execution" else [mode]))
-        with patch.dict(os.environ, CDNA2_EVIDENCE_DIR=str(out)):
+        with patch.dict(os.environ, VLLM_CDNA2_EVIDENCE_DIR=str(out)):
             worker = MiniDSparkSpeculator() if arm == "dspark" else None
             proposals("startup", 2)
             receipt = dict(rank=0, rocr="0", method=arm, vllm=runtime()["vllm"] + "+synthetic", device_name="synthetic MI210",
                            formats=["nvfp4"]*20+["mxfp8"]*4, visits=[1]*6+[3]*12+[1]*6, loop_passes=3,
-                           model="cdna2.mini", experts="cdna2_inkling.moe", activation="nvfp4/mxfp8", kv="bfloat16")
+                           model="vllm_cdna2.models.inkling2_mini.mini", experts="vllm_cdna2.models.inkling2.backend.moe", activation="nvfp4/mxfp8", kv="bfloat16")
             save(out / "worker-0.json", receipt)
             yield dict(method=arm, engine=engine, prefix_cache=False, mode_requested=mode,
                        device_name=receipt["device_name"], workers=[receipt])

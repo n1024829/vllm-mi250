@@ -5,10 +5,10 @@ from unittest.mock import patch
 import torch
 from torch.nn import functional as F
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2_nano import model
-from cdna2_nano.weights import Bank
-from ordered_fp32 import coefficients, write
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano import model
+from vllm_cdna2.models.mistral5_nano.ordered_fp32 import coefficients, write
+from vllm_cdna2.models.mistral5_nano.weights import Bank
 
 
 def _index(t):
@@ -62,7 +62,7 @@ class Tables:
                 self.decay[p] = decay_table(v.cpu(), bias, grid).to(device)
 
     def read(self, streams, logits, weight, eps):
-        import ordered_device as ordered
+        from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
         gain = self.reader[logits.data_ptr()]
         a, b, c = (streams.float()*gain.float()[:, None]).unbind(-2)
         return ordered.rms((a+b+c).bfloat16(), weight, eps)
@@ -73,7 +73,7 @@ class Tables:
         return write(streams, update, self.writer[key])
 
     def window(self, w, a, x, conv, state):
-        import ordered_device as ordered
+        from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
         if len(x) != 1 or not x.is_cuda:
             raise ValueError("Only single-token GDP is supported")
         raw = torch.cat([w.linear(x, a+"w"+part) for part in "qkv"], -1)
@@ -101,8 +101,8 @@ class Tables:
 
 @contextmanager
 def experiment(bank, tables, *, ordered_projection=True, ordered_step=True):
-    import ordered_device as ordered
-    from ordered_mv import project
+    from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
+    from vllm_cdna2.models.mistral5_nano.ordered_mv import project
     if not bank.serial_projections or bank.tp != 1 or bank.draft:
         raise ValueError("Only serial TP1 target diagnostics are supported")
     original = Bank.linear

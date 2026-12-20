@@ -10,7 +10,6 @@ from typing import cast
 
 import torch
 from torch import nn
-
 from vllm.config import VllmConfig, get_current_vllm_config
 from vllm.distributed import (
     get_tensor_model_parallel_rank,
@@ -28,6 +27,7 @@ from vllm.model_executor.layers.linear import (
 )
 from vllm.model_executor.layers.rotary_embedding import get_rope
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader
+from vllm.models.inkling2.configs import Inkling2DSparkConfig
 from vllm.utils.torch_utils import canonicalize_singleton_dim_strides
 from vllm.v1.attention.backends.triton_attn import (
     TritonAttentionBackend,
@@ -35,10 +35,8 @@ from vllm.v1.attention.backends.triton_attn import (
     TritonAttentionMetadata,
 )
 
-from vllm.models.inkling2.configs import Inkling2DSparkConfig
-from cdna2.dspark_config import MiniDSparkConfig as Inkling2DSparkSpeculatorConfig
-from .ops.attention import block_decode_attention, plan_decode_attention
-from .ops.dspark import (
+from vllm_cdna2.models.inkling2.backend.ops.attention import block_decode_attention, plan_decode_attention
+from vllm_cdna2.models.inkling2.backend.ops.dspark import (
     add_softcap,
     dspark_argmax,
     markov_gate,
@@ -47,7 +45,8 @@ from .ops.dspark import (
     rope_,
     silu_and_mul,
 )
-from .ops.norm import fused_add_rms_norm, rms_norm
+from vllm_cdna2.models.inkling2.backend.ops.norm import fused_add_rms_norm, rms_norm
+from vllm_cdna2.models.inkling2_mini.dspark_config import MiniDSparkConfig as Inkling2DSparkSpeculatorConfig
 
 
 class _RMSNorm(nn.Module):

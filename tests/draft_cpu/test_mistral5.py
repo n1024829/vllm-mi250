@@ -3,8 +3,9 @@ import math
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu, mistral5_draft as draft
-from cdna2.mistral5_probe import controls, dense_slots
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_draft as draft
+from vllm_cdna2.models.mistral5.mistral5_probe import controls, dense_slots
 
 
 @pytest.mark.parametrize("mode,first", [("score", 1), ("logit", 0)])

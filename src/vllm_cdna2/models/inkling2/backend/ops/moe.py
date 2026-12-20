@@ -6,12 +6,11 @@ and the top-k combine.
 """
 
 import torch
-
 from vllm.triton_utils import tl, tldevice, triton
 
-from .linear import _k_group_tile, k_group_partials
-from .mxfp8 import _mxfp8_block, _scale_offsets, _store_mxfp8_block
-from .triton_bmm import ExpertPlan
+from vllm_cdna2.models.inkling2.backend.ops.linear import _k_group_tile, k_group_partials
+from vllm_cdna2.models.inkling2.backend.ops.mxfp8 import _mxfp8_block, _scale_offsets, _store_mxfp8_block
+from vllm_cdna2.models.inkling2.backend.ops.triton_bmm import ExpertPlan
 
 
 @triton.jit

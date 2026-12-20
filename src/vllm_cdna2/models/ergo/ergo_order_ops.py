@@ -2,8 +2,8 @@
 import triton
 import triton.language as tl
 
-from cdna2.ergo_exact_ops import _eight, _four, _reciprocal_sqrt
-from cdna2.ergo_kernel_ops import _output, _weights
+from vllm_cdna2.models.ergo.ergo_exact_ops import _eight, _four, _reciprocal_sqrt
+from vllm_cdna2.models.ergo.ergo_kernel_ops import _output, _weights
 
 
 @triton.jit

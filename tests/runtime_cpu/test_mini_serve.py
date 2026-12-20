@@ -16,15 +16,17 @@ from vllm.sampling_params import SamplingParams
 from vllm.utils.argparse_utils import FlexibleArgumentParser
 from vllm.v1.worker.gpu.sample.logits_processor import build_custom_logits_processors_params_validator
 
-from cdna2 import dspark, dspark_config
-from cdna2.models import MINI, ROOT, models
-from cdna2.plugin import METHOD
+from vllm_cdna2.catalog import MINI, ROOT, models
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2_mini import dspark_config
+from vllm_cdna2.plugin import METHOD
 
 
 @pytest.mark.parametrize("profile", ["4k", "shared", "chats"])
 def test_serve_minimal_json(tmp_path, monkeypatch, profile):
     import vllm.config
-    from cdna2 import mini_kv_dspark as joint
+
+    from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
     long = profile != "4k"
     if long:
@@ -46,7 +48,8 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile):
         assert args.enable_prompt_tokens_details and not args.enable_extensible_kv_cache
     if profile == "shared":
         from vllm.config import SchedulerConfig
-        from cdna2.mini_shared import SharedPrefixScheduler
+
+        from vllm_cdna2.models.inkling2_mini.mini_shared import SharedPrefixScheduler
         assert args.async_scheduling and args.prefix_cache_retention_interval == 16384
         assert args.enable_prompt_tokens_details and args.scheduler_cls == joint.SHARED_SCHEDULER
         assert SchedulerConfig.get_scheduler_cls(args) is SharedPrefixScheduler
@@ -65,7 +68,7 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile):
         cfg = kwargs["hf_overrides"](Inkling2LoopMMConfig(**models()[MINI]["config"]))
         return NS(model=kwargs["model"], hf_config=cfg, hf_text_config=cfg, architectures=cfg.architectures,
                   quantization=kwargs["quantization"], dtype=kwargs["dtype"], max_model_len=1048576,
-                  speculator_config_class="cdna2.dspark_config.MiniDSparkConfig",
+                  speculator_config_class="vllm_cdna2.models.inkling2_mini.dspark_config.MiniDSparkConfig",
                   use_mla=False, verify_with_parallel_config=lambda p: None)
 
     monkeypatch.setattr(vllm.config, "ModelConfig", draft)

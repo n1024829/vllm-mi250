@@ -8,7 +8,7 @@ import copy
 import json
 from pathlib import Path
 
-from .inkling_api_contract import (
+from tests.helpers.inkling_api_contract import (
     reject_optimized_mode,
     require,
     validate_json,
@@ -19,7 +19,6 @@ from .inkling_api_contract import (
 reject_optimized_mode()
 
 import xgrammar as xgr
-
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.parser.parser_manager import ParserManager
 from vllm.sampling_params import SamplingParams

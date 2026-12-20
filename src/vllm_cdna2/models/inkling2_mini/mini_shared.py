@@ -2,7 +2,7 @@
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.core.single_type_kv_cache_manager import DFlashSlidingWindowManager
 
-from .mini_kv_dspark import retain_draft_history, validate_shared
+from vllm_cdna2.models.inkling2_mini.mini_kv_dspark import retain_draft_history, validate_shared
 
 
 class SharedPrefixScheduler(AsyncScheduler):

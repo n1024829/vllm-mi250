@@ -3,7 +3,7 @@ import argparse
 import math
 from pathlib import Path
 
-from .io import read, save
+from vllm_cdna2.io import read, save
 
 LENGTHS = (65, 511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049)
 GEOMETRIES = [(n, n) for n in LENGTHS] + [(65, n) for n in (512, 1024, 2048)] + [
@@ -106,7 +106,7 @@ def matrix(teacher, alpha, beta, directory, *, geometries=GEOMETRIES, repetition
                         save(witness, {"schema_version": 2, "alpha": alpha, "beta": beta,
                                        "greedy_setup": greedy_setup,
                                        "history": history, "prompts": prompts, "failure": row,
-                                       "replay": "python3 -m cdna2.isolation first-failure.json"})
+                                       "replay": "python3 -m vllm_cdna2.isolation first-failure.json"})
                     yield row
                     return
                 yield row
@@ -116,7 +116,7 @@ def replay(path, teacher, generate=None):
     witness = read(path)
     if witness.get("greedy_setup") is not None:
         if generate is None:
-            from .serve import greedy_batch as generate
+            from vllm_cdna2.serve import greedy_batch as generate
         for row in greedy_checks(generate, **witness["greedy_setup"]):
             if row["verdict"] == "failed":
                 return row
@@ -148,13 +148,15 @@ def offline_diagnostic(trial, output):
     """Separate eager process with no HTTP frontend. No timings are collected."""
     import os
     from functools import partial
-    from vllm import LLM, SamplingParams
-    from .io import append
-    from .runtime import check_version
-    from .serve import worker_evidence
-    from .precision import expert_formats
 
-    os.environ["CDNA2_EVIDENCE_DIR"] = str(output.resolve())
+    from vllm import LLM, SamplingParams
+
+    from vllm_cdna2.io import append
+    from vllm_cdna2.models.inkling2.precision import expert_formats
+    from vllm_cdna2.runtime import check_version
+    from vllm_cdna2.serve import worker_evidence
+
+    os.environ["VLLM_CDNA2_EVIDENCE_DIR"] = str(output.resolve())
     engine = LLM(model="/model", tokenizer_mode="inkling", model_impl="vllm", dtype="bfloat16",
                  enforce_eager=True, distributed_executor_backend="uni", enable_prefix_caching=False,
                  enable_extensible_kv_cache=False, max_model_len=4096, max_num_batched_tokens=512,
@@ -175,7 +177,7 @@ def offline_diagnostic(trial, output):
 
 
 if __name__ == "__main__":
-    from .serve import teacher
+    from vllm_cdna2.serve import teacher
     parser = argparse.ArgumentParser(description="Replay against an already running fresh loopback engine")
     parser.add_argument("failure", type=Path)
     failure = replay(parser.parse_args().failure, teacher)

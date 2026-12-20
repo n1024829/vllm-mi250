@@ -20,9 +20,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
-from cdna2_inkling.loop import Inkling2LoopForConditionalGeneration
 from vllm.platforms import current_platform
+
+from vllm_cdna2.models.inkling2.backend.loop import Inkling2LoopForConditionalGeneration
 
 pytestmark = [
     pytest.mark.accuracy,
@@ -72,3 +72,5 @@ def test_accepts_working_draft_feature_ids(ids):
 def test_rejects_invalid_draft_feature_ids(ids):
     with pytest.raises(ValueError):
         _target().set_aux_hidden_state_layers(ids)
+
+pytestmark=pytest.mark.architecture

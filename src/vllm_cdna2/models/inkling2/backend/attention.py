@@ -7,9 +7,8 @@ from typing import cast
 
 import torch
 from torch import nn
-
 from vllm.compilation.breakable_cudagraph import eager_break_during_capture
-from vllm.config import VllmConfig, get_current_vllm_config
+from vllm.config import get_current_vllm_config
 from vllm.distributed import (
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
@@ -22,6 +21,7 @@ from vllm.model_executor.layers.linear import (
 )
 from vllm.model_executor.utils import set_weight_attrs
 from vllm.models.inkling.amd.sconv_swa_attn import InklingConvState
+from vllm.models.inkling2.configs import Inkling2ModelConfig
 from vllm.utils.torch_utils import canonicalize_singleton_dim_strides
 from vllm.v1.attention.backend import AttentionBackend
 from vllm.v1.attention.backends.flash_attn import (
@@ -29,17 +29,16 @@ from vllm.v1.attention.backends.flash_attn import (
     FlashAttentionMetadata,
     FlashAttentionMetadataBuilder,
 )
-from cdna2.cache import get_kv_cache_config
 
-from vllm.models.inkling2.configs import Inkling2ModelConfig
-from .ops.attention import (
+from vllm_cdna2.models.inkling2.backend.ops.attention import (
     gated_rel_attention,
     plan_decode_attention,
     rel_decode_attention,
 )
-from .ops.linear import linear_k_groups
-from .ops.sconv import attention_prologue, shift_rel_proj
-from .sconv import K_STREAM, V_STREAM, Inkling2ShortConv, conv_metadata
+from vllm_cdna2.models.inkling2.backend.ops.linear import linear_k_groups
+from vllm_cdna2.models.inkling2.backend.ops.sconv import attention_prologue, shift_rel_proj
+from vllm_cdna2.models.inkling2.backend.sconv import K_STREAM, V_STREAM, Inkling2ShortConv, conv_metadata
+from vllm_cdna2.models.inkling2.cache import get_kv_cache_config
 
 
 class Inkling2AttentionMetadataBuilder(FlashAttentionMetadataBuilder):

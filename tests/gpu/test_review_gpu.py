@@ -7,9 +7,9 @@ import re
 
 import pytest
 import torch
-
-from cdna2_inkling.ops.cdna2 import _quantize_rows
 from vllm.platforms import current_platform
+
+from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
 
 pytestmark = [
     pytest.mark.accuracy,

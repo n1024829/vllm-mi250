@@ -2,8 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from .io import digest, read, save
-from .verifier import PLANNED
+from vllm_cdna2.io import digest, read, save
 
 _active = ContextVar("mini_verifier", default=0)
 
@@ -91,7 +90,8 @@ class Dispatch:
 
 def align(ids):
     import torch
-    from .verifier_ops import _verify_plan
+
+    from vllm_cdna2.models.inkling2_mini.verifier_ops import _verify_plan
 
     r = ids.numel()
     if r not in (64, 128) or ids.shape[1] != 8 or not ids.is_contiguous():

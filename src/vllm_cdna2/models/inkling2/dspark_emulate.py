@@ -8,9 +8,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .backend import stock_module
-from .draft_cpu import local_pair
-from .runtime import verified_site
+from vllm_cdna2.models.inkling2.draft_cpu import local_pair
+from vllm_cdna2.runtime import backend_source, verified_site
 
 
 def rms(x, weight, eps, dtype=torch.bfloat16):
@@ -83,8 +82,7 @@ class CpuDraft:
     def __init__(self, site, config, weights, embed, head, *, attention_fn=attention):
         verified_site(site)
         self.md = {}
-        source = site / "cdna2_inkling/dspark.py"
-        tree = ast.parse(stock_module(source.parent, source.name))
+        tree = ast.parse(backend_source("dspark.py"))
         tree.body = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))]
         c = NS(**config, draft_block_size=config["block_size"])
         scheduler = NS(max_num_seqs=2)
@@ -147,7 +145,7 @@ class CpuDraft:
         # Keep device modules out of sys.modules, including during the real target replay.
         import __future__
 
-        exec(compile(tree, str(source), "exec", flags=__future__.annotations.compiler_flag), env)
+        exec(compile(tree, "dspark.py", "exec", flags=__future__.annotations.compiler_flag), env)
         dtype = torch.get_default_dtype()
         try:
             torch.set_default_dtype(torch.bfloat16)

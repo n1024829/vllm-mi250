@@ -1,4 +1,4 @@
-from scripts.rotation_cpu import run
+from tests.helpers.rotation_cpu import run
 
 
 def test_graph_weight_rotation():

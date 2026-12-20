@@ -150,10 +150,10 @@ def _apply(p, x, weight, scales, routing, row_max, weight_max, denominator, vari
     params = p.schedule(variant, aligned=all(t is None or t.data_ptr() % 16 == 0 for t in buffers))
     w, s = weight.view(torch.uint8), scales.view(torch.uint8)
     if x.device.type == "cpu":
-        from .packed_cpu import reference
+        from vllm_cdna2.kernels.common.reference.packed_cpu import reference
         return reference(p, x, w, s, routing, row_max, weight_max, denominator)
     with torch.cuda.device(x.device):
-        from .packed_ops import grouped_mm
+        from vllm_cdna2.kernels.common.nvfp4.packed_ops import grouped_mm
         out = x.new_zeros((rows, p.n), dtype=torch.bfloat16)
         if owners.numel():
             grouped_mm[(owners.numel(), (p.n + 31) // 32)](
@@ -182,13 +182,13 @@ def inkling_project(x, weight, scales, amax, denominator, routing, rows, repeat,
             raise ValueError("Expected W2 preparation with matching row maxima")
         act, maxima = x, prepared
     elif x.device.type == "cpu":
-        from .hf_reference import round_inputs
+        from vllm_cdna2.hf_reference import round_inputs
         act, maxima = round_inputs(torch, x, nv)
         if nv:
             maxima = maxima.flatten()
     else:
         # Reuse the plugin's exact four-over-six MAE / MX rounding rules.
-        from cdna2_inkling.ops.cdna2 import _quantize_rows
+        from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
         act = torch.empty_like(x, dtype=torch.float16 if nv else torch.bfloat16)
         maxima = x.new_empty(len(x), dtype=torch.float32)
         with torch.cuda.device(x.device):

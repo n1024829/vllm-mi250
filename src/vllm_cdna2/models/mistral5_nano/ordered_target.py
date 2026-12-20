@@ -11,10 +11,10 @@ def ordered_target(bank, *, cpu_router=False):
     """Apply the December MI210 study to one target bank. No draft support."""
     if bank.tp != 1 or bank.draft or not bank.serial_projections or bank.observer is not None:
         raise ValueError("Expected one untraced serial TP1 target")
-    from ordered_attention import attention
-    from ordered_experiment import Tables, experiment
-    from ordered_mx import ordered_mx
-    from ordered_router import router
+    from vllm_cdna2.models.mistral5_nano.ordered_attention import attention
+    from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables, experiment
+    from vllm_cdna2.models.mistral5_nano.ordered_mx import ordered_mx
+    from vllm_cdna2.models.mistral5_nano.ordered_router import router
 
     tables = Tables(bank.values)
     if len(tables.writer) != 72 or len(tables.decay) != 32:

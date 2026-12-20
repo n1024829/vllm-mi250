@@ -6,10 +6,13 @@ from time import perf_counter
 
 import torch
 
-from . import mistral5 as fixtures, mistral5_cpu as cpu, mistral5_draft as draft
-from . import mistral5_fast as fast, mistral5_probe as probe
-from .io import save, sha
-from .models import DATA, MISTRAL5
+from vllm_cdna2.catalog import DATA, MISTRAL5
+from vllm_cdna2.io import save, sha
+from vllm_cdna2.models.mistral5 import mistral5 as fixtures
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_draft as draft
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5 import mistral5_probe as probe
 
 
 def check_weights(tensors, prepared, ref):

@@ -8,12 +8,12 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from . import ergo_dspark_cpu as draft
-from .cpu_drafts import verify
-from .ergo_dspark import configuration
-from .ergo_dspark_cpu_pin import pinned
-from .io import read, save
-from .runtime import source_dir
+from vllm_cdna2.io import read, save
+from vllm_cdna2.models.ergo import ergo_dspark_cpu as draft
+from vllm_cdna2.models.ergo.ergo_dspark import configuration
+from vllm_cdna2.models.ergo.ergo_dspark_cpu_pin import pinned
+from vllm_cdna2.models.inkling2.cpu_drafts import verify
+from vllm_cdna2.runtime import source_dir
 
 
 def _pair(c):

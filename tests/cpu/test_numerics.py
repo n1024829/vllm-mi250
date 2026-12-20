@@ -1,8 +1,10 @@
 import math
 import unittest
 
-from cdna2 import numerics as n, oracle, reference as ref
-from cdna2.models import MINI, models
+from vllm_cdna2 import oracle
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.kernels.common.reference import numerics as n
+from vllm_cdna2.kernels.common.reference import reference as ref
 
 
 class NumericsTests(unittest.TestCase):

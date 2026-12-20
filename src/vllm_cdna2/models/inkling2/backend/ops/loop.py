@@ -8,8 +8,9 @@ tanh(gain(h)) * message` in fp32. The output feeds the sublayer's RMSNorm.
 """
 
 import torch
-
 from vllm.triton_utils import tl, tldevice, triton
+
+from vllm_cdna2.runtime import linear_settings
 
 
 def _num_warps(block: int) -> int:
@@ -184,6 +185,9 @@ def grouped_linear(
     if tokens:
         bm = 16 if tokens <= 128 else 32
         bn = 32 if n <= 64 else 64
+        warps = 4
+        if tokens == 1:
+            bn, warps, _ = linear_settings().get((streams, n, k), (bn, warps, False))
         _grouped_linear_kernel[(streams, triton.cdiv(tokens, bm), triton.cdiv(n, bn))](
             x,
             weight,
@@ -194,7 +198,7 @@ def grouped_linear(
             BM=bm,
             BN=bn,
             BK=64,
-            num_warps=4,
+            num_warps=warps,
             num_stages=1,
             enable_fp_fusion=False,
         )

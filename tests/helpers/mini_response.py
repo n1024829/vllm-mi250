@@ -1,18 +1,17 @@
 """Opt-in response diagnostics for Mini. No retries, tool dispatch or admission."""
 import argparse
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
-from cdna2 import serve
-from cdna2.io import digest, save
-from cdna2.mini_frames import END, EOS, MODEL, TEXT, summary
+from vllm_cdna2 import serve
+from vllm_cdna2.io import digest, save
+from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, MODEL, TEXT, summary
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from inkling_helpers.mini_cases import ANSWERS, candidate, fixtures
-from inkling_helpers.mini_probe import HISTORY, LOCKS, installed, need
-
+from tests.helpers.mini_cases import ANSWERS, candidate, fixtures
+from tests.helpers.mini_probe import HISTORY, LOCKS, installed, need
 
 # Keep the input bytes fixed when testing additional output capacity.
 LIMITS = dict(zip(ANSWERS, (320, 192), strict=True))
@@ -42,7 +41,8 @@ def check_input(key, arm, body, prompt):
 
 def inspect(key, arm, body, raw, tokenizer):
     from jsonschema.exceptions import ValidationError
-    from inkling_helpers.inkling_api_contract import tool_choice
+
+    from tests.helpers.inkling_api_contract import tool_choice
 
     prompt = raw["prompt_token_ids"]
     lock = check_input(key, arm, body, prompt)
@@ -107,8 +107,8 @@ def validate(receipt):
 
 
 def run(out, mode, cache):
-    from cdna2.models import MINI, models, model_shape
-    from inkling_helpers.inkling_api_preflight import _tokenizer
+    from tests.helpers.inkling_api_preflight import _tokenizer
+    from vllm_cdna2.catalog import MINI, model_shape, models
     tokenizer = _tokenizer("/model")
     trial = dict(runtime="plugin", checkpoint="/model", shape=model_shape(models()[MINI]),
                  tp=1, prefix_cache=cache, api_validation=True, mode=mode)

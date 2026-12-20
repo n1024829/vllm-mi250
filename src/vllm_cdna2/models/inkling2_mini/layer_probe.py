@@ -1,12 +1,12 @@
 """Diagnostic graph only. Retain 15 decode rows in device buffers for the next teacher call."""
 import argparse
-from pathlib import Path
 import time
+from pathlib import Path
 
-from . import serve
-from .bench import build_identity
-from .io import append, rows, save
-from .models import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2 import serve
+from vllm_cdna2.catalog import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2.io import append, rows, save
+from vllm_cdna2.runtime import build_identity
 
 
 def install(layers, directory):
@@ -53,7 +53,7 @@ def install(layers, directory):
         append(directory / ("detail.jsonl" if detail else "layers.jsonl"), dict(layer=key[0], loop_pass=key[1], stage=stage,
                dtype=str(a.dtype), width=a.size(1), rows=records))
 
-    from . import probe_detail
+    from vllm_cdna2.models.inkling2_mini import probe_detail
     probe_detail.install(current, observe, directory)
 
     def attention(index):
@@ -114,7 +114,7 @@ def main():
     with serve.serving(trial, out) as dispatch:
         (out / "compare.ready").touch(exist_ok=False)
         if args.chunked:
-            from . import chunk_probe
+            from vllm_cdna2.models.inkling2_mini import chunk_probe
             return chunk_probe.run(out, trial["invariant"])
         result = serve.decode_consistency(out, list(range(2, 130)))
         save(out / "result.json", dict(result, unsplit=args.unsplit, diagnostic=True))

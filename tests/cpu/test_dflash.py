@@ -4,10 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from cdna2 import dflash, serve, spec_bench
-from cdna2.io import read, save, sha
+from vllm_cdna2 import serve
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.inkling2_mini import dflash, spec_bench
 
-rehearsal = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts/dspark-rehearse.py"))
+rehearsal = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests/helpers/dspark_rehearse.py"))
 fake, prom = rehearsal["fake"], rehearsal["prom"]
 
 

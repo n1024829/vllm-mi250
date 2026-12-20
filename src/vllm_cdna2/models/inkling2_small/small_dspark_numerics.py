@@ -6,10 +6,10 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-from . import dspark_cpu, dspark_emulate
-from . import small_dspark_cpu as draft
-from .dspark import SMALL, profile, shapes
-from .io import read, save, sha
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.inkling2 import dspark_cpu, dspark_emulate
+from vllm_cdna2.models.inkling2.dspark import SMALL, profile, shapes
+from vllm_cdna2.models.inkling2_small import small_dspark_cpu as draft
 
 
 def reduced(seed=911, length=7):

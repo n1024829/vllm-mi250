@@ -4,7 +4,8 @@ from hashlib import sha256
 import numpy as np
 import pytest
 
-from scripts import expert_candidates as candidates, expert_operands as operands
+from tests.helpers import expert_candidates as candidates
+from tests.helpers import expert_operands as operands
 
 
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])

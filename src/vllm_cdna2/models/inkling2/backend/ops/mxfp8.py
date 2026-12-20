@@ -12,7 +12,6 @@ c % 4]` or `[r // 8, c // 4, r % 8, c % 4]`.
 import math
 
 import torch
-
 from vllm.triton_utils import tl, triton
 
 

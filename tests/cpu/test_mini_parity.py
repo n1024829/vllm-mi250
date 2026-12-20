@@ -1,64 +1,12 @@
 """No server, GPU, network or model files. Exercise real proposal receipts."""
 
-from pathlib import Path
-import runpy
 
 import pytest
 
-from cdna2 import draft_evidence, parity_check, plan, profile, spec_bench, stage
-from cdna2.io import read, rows, save, save_rows
-
-fake = runpy.run_path(str(Path(__file__).parents[3] / "scripts/dspark-rehearse.py"))["fake"]
-
-
-def test_handoff_selects_only_mini_and_dspark(tmp_path):
-    root = Path(__file__).parents[3]
-    handoff = runpy.run_path(str(root / "scripts/parity-handoff.py"))
-    jobs = handoff["plan"](root)
-    selected = {job["name"]: job for job in jobs}
-    assert len(selected) == len(jobs) == 17
-    assert selected["architecture"]["needs"] == ["witness"]
-    assert "tests/tiers/architecture/test_attention.py" in selected["architecture"]["argv"]
-    assert set(selected["smoke"]["needs"]) == {
-        "chunked", "trace-eager-check", "trace-graph-check", "trace-unsplit-check",
-        "model-eager", "model-decode-graph",
-    }
-    assert selected["eager"]["needs"] == ["smoke"]
-    assert selected["graph"]["needs"] == ["eager"]
-    for name in ("smoke", "eager", "graph"):
-        args = selected[name]["argv"]
-        assert args[args.index("--method") + 1] == "dspark"
-    assert "--eager-results" in selected["graph"]["argv"]
-    payload = {p.relative_to(root).as_posix() for p in handoff["inventory"](root)}
-    assert {
-        "scripts/mi210/reasoning.py", "tests/inkling_helpers/mini_probe.py",
-        "scripts/mi210/native.py", "scripts/mi210/rehearse_native.py",
-        "scripts/mi210/decode_profile.py", "scripts/mi210/decode_trace.py", "scripts/mi210/fake_decode.py",
-        "cdna2/backend.py", "cdna2/data/upstream.lock.json", "licenses/NOTICE.txt", "licenses/LICENSE-2.0.txt",
-        "plugin/cdna2_inkling/ops/attention.py", "plugin/profiles/mini_parity/ops/attention.py",
-        "tests/inkling_helpers/mini_cases.py", "tests/inkling_helpers/mini_locks.json",
-        "scripts/dspark_skip.py",
-        "scripts/fusion_dry.py", "scripts/fusion_bench.py", "scripts/fusion-hardware.sh",
-        "scripts/dspark_cost.py", "scripts/dspark_device.py", "scripts/dspark_fake.py",
-        "scripts/dspark_native_proof.py", "scripts/dspark_simulation.py",
-        "scripts/dspark_pair.py", "scripts/dspark_summary.py", "scripts/dspark_workloads.py",
-        "configs/dspark-hypothetical.json", "configs/dspark-workloads.json",
-        "scripts/prefill_bench.py", "scripts/prefill_stage.py", "scripts/prefill-hardware.sh",
-        "tests/inkling_helpers/prefill_device.py",
-    } <= payload
-    for module in ("cpu_responses", "cpu_response_quality", "cpu_reference", "cpu_dspark", "cpu_scheduler",
-                   "cpu_prefill", "cpu_fusion", "cpu_context", "paired_report"):
-        assert {f"scripts/{module}.py", f"tests/tiers/cpu/test_{module}.py"} <= payload
-    assert all((root / name).is_file() for name in payload)
-    tests = {name for name in payload if name.startswith("tests/")}
-    for job in jobs:
-        for arg in job["argv"]:
-            if arg.startswith("tests/"):
-                assert arg.split("::")[0] in tests
-    assert not any(s in file for file in tests
-                   for s in ("test_expert_paths", "test_tiny_ergo", "small_model/", "test_dflash"))
-    with pytest.raises(ValueError, match="Missing runtime_cpu"):
-        handoff["plan"](tmp_path)
+from tests.helpers.dspark_rehearse import fake
+from vllm_cdna2 import profile
+from vllm_cdna2.io import read, rows, save, save_rows
+from vllm_cdna2.models.inkling2_mini import draft_evidence, parity_check, spec_bench
 
 
 def simulate(directory, mode="eager", **kw):
@@ -196,24 +144,8 @@ def test_rederive_eager_even_after_manifest_rewritten(tmp_path, fault):
         spec_bench.require_eager(directory, report["plan"])
 
 
-@pytest.mark.parametrize("package", ["cdna2_inkling", "profiles/mini_parity"])
-def test_plugin_source_is_part_of_campaign_identity(tmp_path, package):
-    source = tmp_path / "plugin" / package / "ops/attention.py"
-    source.parent.mkdir(parents=True)
-    source.write_text("first")
-    original = plan.code_hash(tmp_path)
-    source.write_text("changed")
-    assert plan.code_hash(tmp_path) != original
 
 
-def test_diagnostic_backend_lock_is_one_file_only(tmp_path):
-    locks = read(stage.DATA / "backend.lock.json")
-    assert list(locks["mini-parity"]) == ["ops/attention.py"]
-    assert locks["measured"]["ops/attention.py"] == locks["stock"]["ops/attention.py"]
-    assert locks["mini-parity"]["ops/attention.py"] != locks["stock"]["ops/attention.py"]
-    with pytest.raises(ValueError, match="measured backend"):
-        stage.assemble(tmp_path, mini_parity=True)
-    assert not list(tmp_path.iterdir())
 
 
 def test_graph_requires_original_target_log(tmp_path):
@@ -316,7 +248,7 @@ def test_rederive_graph_rollup_and_bind_eager(tmp_path, fault):
 
 @pytest.mark.parametrize("gap", [float("nan"), float("inf"), .10, .09999])
 def test_isolation_strict_and_finite(gap):
-    from cdna2 import isolation
+    from vllm_cdna2 import isolation
     ref = dict(prompt_token_ids=[1], token_ids=[2], logprobs=[0.])
     actual = dict(ref, logprobs=[-gap])
     if gap in (.10, .09999):

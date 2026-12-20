@@ -1,5 +1,5 @@
 """Admission rules for the isolated Mini KV wheel. Stock builds never select it."""
-from .models import MINI, models
+from vllm_cdna2.catalog import MINI, models
 
 
 def validate(config, enabled):

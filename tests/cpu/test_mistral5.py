@@ -4,8 +4,8 @@ import struct
 
 import pytest
 
-from cdna2 import mistral5 as m5
-from cdna2.models import model_shape
+from vllm_cdna2.catalog import model_shape
+from vllm_cdna2.models.mistral5 import mistral5 as m5
 
 
 @pytest.mark.parametrize("name,dim,latent,inner,count,total,cap,space", [

@@ -8,9 +8,9 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from .io import sha
-from .models import MINI, git_blob_id, models
-from .numerics import visits
+from vllm_cdna2.catalog import MINI, git_blob_id, models
+from vllm_cdna2.io import sha
+from vllm_cdna2.kernels.common.reference.numerics import visits
 
 SMALL = "thinkingmachines/Inkling-2-Small"
 REVISION = "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9"
@@ -18,11 +18,7 @@ WEIGHT = "mtp.safetensors"
 TARGET_WEIGHT = "model-00001-of-00001.safetensors"
 LIMIT = 635801416
 ARCH = "Inkling2DSparkModel"
-VARIANTS = ("original", "intuit")
-INTUIT = "intuit/Inkling-2-Mini-dspark"
-INTUIT_REVISION = "35d4bae4291d95dda9170c02b970c7d999baea06"
-INTUIT_WEIGHT = dict(name=WEIGHT, size=635801416, git_blob="1d8e9f8f5a42c83c956787ccea41ab51c96f38db",
-                     sha256="fe7eefe52aff44f17af89ff9fd995f9e3973d997203a465e9b81d9f185618f6f")
+VARIANTS = ("original",)
 
 
 def profile(name=MINI):
@@ -52,7 +48,7 @@ def profile(name=MINI):
 
 
 def validate_spec(spec, capture, *, sampler="greedy"):
-    from .plugin import METHOD
+    from vllm_cdna2.plugin import METHOD
 
     c = profile()
     target, draft = spec.target_model_config, spec.draft_model_config
@@ -92,14 +88,14 @@ def validate_spec(spec, capture, *, sampler="greedy"):
 
 
 def expected_dispatch(width_arm=None):
-    from .mini_width import width
+    from vllm_cdna2.models.inkling2_mini.mini_width import width
     c = profile()
     size = width(width_arm)
     return dict(
         method="dspark",
         speculator="MiniDSparkSpeculator",
         model=ARCH,
-        module="cdna2_inkling.dspark",
+        module="vllm_cdna2.models.inkling2.backend.dspark",
         capture=c["target_layer_ids"],
         vocab=c["vocab_size"],
         steps=size.draft,
@@ -143,7 +139,7 @@ def bindings(target, draft, worker):
         kv=str(worker.dtype).removeprefix("torch."),
         non_causal=worker.requires_non_causal,
     )
-    from .mini_width import ENV, check_worker
+    from vllm_cdna2.models.inkling2_mini.mini_width import ENV, check_worker
     arm = os.environ.get(ENV)
     if arm is not None:
         record.update(check_worker(worker, arm))
@@ -228,9 +224,7 @@ def assets():
 def draft_lock(variant="original"):
     """Keep the original receipt byte-compatible with the fixed benchmark."""
     weight = assets()[WEIGHT]
-    if variant == "intuit":
-        weight = dict(INTUIT_WEIGHT, draft_model=INTUIT, draft_revision=INTUIT_REVISION)
-    elif variant != "original":
+    if variant != "original":
         raise ValueError("Unknown Mini DSpark variant")
     return dict(target_revision=REVISION, tensors=len(shapes(profile())), **weight)
 
@@ -246,7 +240,7 @@ def verify_draft(directory, variant="original"):
     required = {"config.json", WEIGHT}
     if names != required:
         # The publisher layout is specific to the original draft. Keep
-        # independently staged drafts (including Intuit) strictly two-file.
+        # independently staged drafts strictly two-file.
         if variant != "original" or TARGET_WEIGHT not in names:
             raise ValueError("Expected the Mini snapshot or a dedicated Mini config and MTP directory")
         required.update((TARGET_WEIGHT, "hf_quant_config.json"))
@@ -280,7 +274,7 @@ def check_loaders(target, draft):
 
 
 def runtime_draft(directory):
-    return verify_draft(directory, os.environ.get("CDNA2_DSPARK_VARIANT", "original"))
+    return verify_draft(directory, os.environ.get("VLLM_CDNA2_DSPARK_VARIANT", "original"))
 
 
 def copy_exact(src, dst, size):
@@ -305,8 +299,6 @@ def stage(checkpoint, output, local=None, cap_bytes=0, variant="original"):
         raise ValueError("Expected the locked Mini snapshot")
     if local is not None and not local.is_file():
         raise ValueError("Missing explicit local MTP file")
-    # Intuit publishes the same parsed config. Always use the exact pinned
-    # target config, and never fall back to the target's bundled weights for Intuit.
     if local is None and variant == "original":
         local = checkpoint / WEIGHT
     output.parent.mkdir(parents=True, exist_ok=True)

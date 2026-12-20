@@ -3,8 +3,8 @@ import sys
 import time
 from pathlib import Path
 
-from .io import append
-from .telemetry import snapshot
+from vllm_cdna2.io import append
+from vllm_cdna2.telemetry import snapshot
 
 if __name__ == "__main__":
     while True:

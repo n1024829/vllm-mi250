@@ -3,7 +3,7 @@
 import triton
 import triton.language as tl
 
-from .ergo_fusion import _e2m1
+from vllm_cdna2.models.ergo.ergo_fusion import _e2m1
 
 
 @triton.jit

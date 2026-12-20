@@ -4,10 +4,10 @@ from copy import deepcopy
 
 import pytest
 
-from cdna2 import draft_evidence
-from cdna2 import dspark_proof as proof
-from cdna2.io import digest, read, rows, save, save_rows
-from test_dspark_observe import simulate
+from tests.helpers.simulation import simulate
+from vllm_cdna2.io import digest, read, rows, save, save_rows
+from vllm_cdna2.models.inkling2_mini import draft_evidence
+from vllm_cdna2.models.inkling2_mini import dspark_proof as proof
 
 
 def fixture(d, asynchronous=True, late=False, mode="eager", timed=False):

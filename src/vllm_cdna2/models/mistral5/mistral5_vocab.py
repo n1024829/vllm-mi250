@@ -5,9 +5,9 @@ import json
 import torch
 import torch.nn.functional as F
 
-from .draft_cpu import local_pair
-from .io import sha
-from .mistral5_store import TEKKEN
+from vllm_cdna2.io import sha
+from vllm_cdna2.models.inkling2.draft_cpu import local_pair
+from vllm_cdna2.models.mistral5.mistral5_store import TEKKEN
 
 
 def tokenizer(path):

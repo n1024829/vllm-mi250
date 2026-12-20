@@ -4,11 +4,10 @@ import math
 from pathlib import Path
 from statistics import median
 
-from . import linear_timing as linear
-from .bench import build_identity
-from .components import gpu
-from .io import append, save, sha
-from .runtime import check_version
+from vllm_cdna2.io import append, save, sha
+from vllm_cdna2.models.inkling2_mini import linear_timing as linear
+from vllm_cdna2.models.inkling2_mini.components import gpu
+from vllm_cdna2.runtime import build_identity, check_version
 
 MIB = 2**20
 WIDTHS = (8, 16, 5, 10, 1)

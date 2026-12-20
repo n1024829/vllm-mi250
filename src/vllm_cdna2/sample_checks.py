@@ -5,10 +5,10 @@ import re
 import struct
 from pathlib import Path
 
-from .io import digest, read, sha
-from .models import DATA, model_shape, models
-from .numerics import route
-from .reference import decode
+from vllm_cdna2.catalog import DATA, model_shape, models
+from vllm_cdna2.io import digest, read, sha
+from vllm_cdna2.kernels.common.reference.numerics import route
+from vllm_cdna2.kernels.common.reference.reference import decode
 
 
 def _values(meta, data):

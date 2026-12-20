@@ -5,9 +5,9 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file
 
-from .io import read, sha
-from .models import DATA
-from .reference import decode
+from vllm_cdna2.catalog import DATA
+from vllm_cdna2.io import read, sha
+from vllm_cdna2.kernels.common.reference.reference import decode
 
 LOCK = read(DATA / "tiny-ergo.lock.json")
 BF = torch.bfloat16

@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-from .io import save
-from .models import DATA, models
+from vllm_cdna2.catalog import DATA, models
+from vllm_cdna2.io import save
 
 MAX_HEADER = 4 << 20
 MAX_SLICE = 1 << 20

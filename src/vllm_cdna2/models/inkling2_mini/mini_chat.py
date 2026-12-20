@@ -4,9 +4,9 @@ import argparse
 import json
 import os
 
-from . import serve
-from .models import MINI, checkpoint_check, model_shape, models
-from .runtime import check_version
+from vllm_cdna2 import serve
+from vllm_cdna2.catalog import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2.runtime import check_version
 
 
 def profile(*, budget=2048, retention=16384, checkpoint="/model"):
@@ -37,7 +37,7 @@ def main():
         parser.error("Mini checkpoint verification failed")
     # Keep the diagnostic server's reset and config endpoints off for normal chat.
     os.environ.update(VLLM_USE_RUST_FRONTEND="0", VLLM_SERVER_DEV_MODE="0", HF_HUB_OFFLINE="1",
-                      VLLM_NO_USAGE_STATS="1", CDNA2_INKLING="1", VLLM_PLUGINS="cdna2",
+                      VLLM_NO_USAGE_STATS="1", VLLM_CDNA2_ENABLE="1", VLLM_PLUGINS="vllm_cdna2",
                       VLLM_ROCM_USE_AITER="0")
     os.execvp(command[0], command)
 

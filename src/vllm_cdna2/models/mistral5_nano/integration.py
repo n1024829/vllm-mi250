@@ -6,26 +6,32 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import PretrainedConfig
-
 from vllm.distributed.communication_op import tensor_model_parallel_all_reduce
-from vllm.distributed.parallel_state import get_tensor_model_parallel_rank, get_tensor_model_parallel_world_size
+from vllm.distributed.parallel_state import (
+    get_tensor_model_parallel_rank,
+    get_tensor_model_parallel_world_size,
+)
 from vllm.forward_context import get_forward_context
 from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase
 from vllm.model_executor.layers.mamba.abstract import MambaBase
-from vllm.model_executor.layers.mamba.mamba_utils import (
-    MambaStateCopyFuncCalculator, is_conv_state_dim_first)
+from vllm.model_executor.layers.mamba.mamba_utils import MambaStateCopyFuncCalculator, is_conv_state_dim_first
 from vllm.model_executor.models.interfaces import HasInnerState, IsHybrid
-from vllm.v1.attention.backend import AttentionBackend, AttentionImplBase, AttentionMetadataBuilder, MultipleOf
+from vllm.v1.attention.backend import (
+    AttentionBackend,
+    AttentionImplBase,
+    AttentionMetadataBuilder,
+    MultipleOf,
+)
 from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
 from vllm.v1.kv_cache_interface import AttentionSpec
 from vllm.v1.kv_cache_layout import KVCacheLayout
 from vllm.v1.worker.gpu.spec_decode.mtp.config import MTPSpeculatorConfig
 
-from . import model
-from .layout import hf_config, layers
-from .sparse import Batch, Paged, page_bytes
-from .weights import Bank
+from vllm_cdna2.models.mistral5_nano import model
+from vllm_cdna2.models.mistral5_nano.layout import hf_config, layers
+from vllm_cdna2.models.mistral5_nano.sparse import Batch, Paged, page_bytes
+from vllm_cdna2.models.mistral5_nano.weights import Bank
 
 
 class NanoConfig(PretrainedConfig):
@@ -67,7 +73,7 @@ class Backend(AttentionBackend):
 
     @staticmethod
     def get_name():
-        return "CDNA2_NANO"
+        return "VLLM_CDNA2_NANO"
 
     @staticmethod
     def get_impl_cls():
@@ -182,7 +188,7 @@ class Nano(nn.Module):
         return set()
 
     def is_unused_checkpoint_weight(self, name):
-        from .layout import VISION
+        from vllm_cdna2.models.mistral5_nano.layout import VISION
         return name.startswith(VISION) or name.startswith("mtp_") != self.draft
 
     def embed_input_ids(self, input_ids):

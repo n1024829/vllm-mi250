@@ -1,15 +1,12 @@
-"""Derive the MI210 component's full decoded operand hashes from the Mini CPU checkpoint."""
-import argparse
+
+
 from functools import lru_cache
 from hashlib import sha256
-from pathlib import Path
 
 import numpy as np
 
-from cdna2.io import save
-from cdna2.models import MINI, checkpoint_check, checkpoint_identity, models
-from cdna2.reference import e2m1, e4m3fn, e8m0
-from scripts import expert_candidates as candidate, expert_device, expert_trial
+from tests.helpers import expert_candidates as candidate
+from vllm_cdna2.kernels.common.reference.reference import e2m1, e4m3fn, e8m0
 
 
 @lru_cache(maxsize=2)
@@ -51,36 +48,3 @@ def fingerprint(fmt, raw, scales):
         decoded = table[groups[chunk, None] - lo, codes[chunk]]
         digest.update(decoded)
     return digest.hexdigest()
-
-
-def run(checkpoint):
-    import torch
-    from safetensors import safe_open
-
-    identity = checkpoint_identity(checkpoint)
-    if errors := checkpoint_check(checkpoint, hash_weights=True):
-        raise ValueError(errors)
-    shard, = [f for f in models()[MINI]["files"] if f["name"].startswith("model-")
-              and f["name"].endswith(".safetensors")]
-    banks = {}
-    with safe_open(str(checkpoint / shard["name"]), framework="pt", device="cpu") as weights:
-        for fmt, layers in expert_trial.LAYERS.items():
-            for layer in layers:
-                for repeat in (8, 1):
-                    raw, scales, *_ = expert_device.host_bank(torch, weights, fmt, layer, repeat)
-                    key = f"{layer}/{repeat}"
-                    banks[key] = fingerprint(fmt, raw.numpy(), scales.numpy())
-                    print(fmt, key, banks[key], flush=True)
-    if checkpoint_identity(checkpoint) != identity:
-        raise ValueError("Changed checkpoint during operand audit")
-    return dict(checkpoint_sha256=shard["sha256"], decoded_sha256=banks)
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("checkpoint", type=Path)
-    cli.add_argument("output", type=Path)
-    args = cli.parse_args()
-    if args.output.exists():
-        cli.error("Use a fresh output path")
-    save(args.output, run(args.checkpoint))

@@ -1,15 +1,15 @@
 """Offline Small checkpoint verification and optional bounded metadata staging."""
 import argparse
 import json
-from pathlib import Path
 import struct
+from pathlib import Path
 from urllib.request import urlopen
 
-from .io import read, sha
-from .layouts import SMALL, check_shard, small_snapshot, unique
-from .models import DATA, git_blob_id, models
-from .precision import expert_formats
-from .samples import Budget, read_range
+from vllm_cdna2.catalog import DATA, git_blob_id, models
+from vllm_cdna2.io import read, sha
+from vllm_cdna2.layouts import SMALL, check_shard, small_snapshot, unique
+from vllm_cdna2.models.inkling2.precision import expert_formats
+from vllm_cdna2.samples import Budget, read_range
 
 SHARDS = {f"model-{i:05}-of-00024.safetensors" for i in range(1, 25)}
 METADATA = {"config.json", "hf_quant_config.json", "model.safetensors.index.json"}

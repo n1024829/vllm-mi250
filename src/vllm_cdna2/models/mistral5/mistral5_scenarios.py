@@ -5,11 +5,15 @@ from pathlib import Path
 
 import torch
 
-from . import mistral5_cpu as cpu, mistral5_draft as draft, mistral5_fast as fast
-from . import mistral5_spec as spec, mistral5_store as store, mistral5_vocab as vocab
-from .io import save
-from .mistral5_context import SparseHistory
-from .mistral5_probe import compare, fingerprint
+from vllm_cdna2.io import save
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_draft as draft
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5 import mistral5_spec as spec
+from vllm_cdna2.models.mistral5 import mistral5_store as store
+from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
+from vllm_cdna2.models.mistral5.mistral5_context import SparseHistory
+from vllm_cdna2.models.mistral5.mistral5_probe import compare, fingerprint
 
 PROMPTS = {"english": "The capital of France is", "coding": "def add(a, b):\n    return",
            "math": "125 + 17 =", "french": "Bonjour à tous !", "json": '{"answer":'}

@@ -1,11 +1,11 @@
 """Opt-in DSpark receipts from the scheduler and successful worker returns."""
 
 import json
-from pathlib import Path
 import re
 import time
+from pathlib import Path
 
-from .io import canonical, digest, read, rows, save
+from vllm_cdna2.io import canonical, digest, read, rows, save
 
 MARKER = "draft-observe.json"
 SCHEDULE = "draft-schedule.jsonl"

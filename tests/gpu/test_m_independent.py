@@ -55,18 +55,17 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-import cdna2_inkling
-
-from cdna2.components import dynamic_tap_check
-from cdna2_inkling.ops.attn_res import attn_res
 from vllm.platforms import current_platform
+
+from vllm_cdna2.models.inkling2.backend.ops.attn_res import attn_res
+from vllm_cdna2.models.inkling2_mini.components import dynamic_tap_check
 
 
 def _linear_k_groups():
     # Deferred: importing ops.linear eagerly initialises the ROCm platform
     # (vllm.platforms.rocm), which raises without a GPU; the module must
     # stay collectable - and skip cleanly - on GPU-less hosts.
-    from cdna2_inkling.ops.linear import linear_k_groups
+    from vllm_cdna2.models.inkling2.backend.ops.linear import linear_k_groups
 
     return linear_k_groups
 
@@ -191,7 +190,8 @@ def test_attn_res_rows_m_independent(tok_a, tok_b, with_addend):
 def _applied_source(relative: str) -> str:
     """The source of a file in the APPLIED tree (never a repo copy):
     the tripwires must read what the image actually serves."""
-    path = Path(cdna2_inkling.__file__).parent / relative
+    from vllm_cdna2.models.inkling2 import backend
+    path = Path(backend.__file__).parent / relative
     if not path.is_file():
         pytest.fail(f"applied-tree file missing: {path}")
     return path.read_text()
@@ -229,7 +229,7 @@ def test_dynamic_taps_rows_m_independent(batch_rows, seed):
 
 
 def test_dynamic_taps_routes_k_group():
-    from cdna2_inkling.sconv import Inkling2ShortConv
+    from vllm_cdna2.models.inkling2.backend.sconv import Inkling2ShortConv
 
     source = inspect.getsource(Inkling2ShortConv.dynamic_taps)
     assert "return linear_k_groups(x.contiguous(), self.weight_proj, x.dtype)" in source
@@ -261,8 +261,9 @@ def test_stock_mini_fp32_head_rows_m_independent(rows):
 @pytest.mark.parametrize("sharded", [True, False])
 @torch.inference_mode()
 def test_live_cdna2_router(dist_init, monkeypatch, nv, ties, sharded):
-    from cdna2_inkling import moe as backend
     from test_cdna2 import make_cdna2_moe
+
+    from vllm_cdna2.models.inkling2.backend import moe as backend
 
     model, cfg = make_cdna2_moe(nv)
     assert type(model).forward is backend.Cdna2MoE.forward
@@ -315,3 +316,5 @@ def test_live_cdna2_router(dist_init, monkeypatch, nv, ties, sharded):
                 baseline = current
             for old, new in zip(baseline, current):
                 assert torch.equal(old.view(torch.uint8), new.view(torch.uint8)), (count, slot)
+
+pytestmark=pytest.mark.architecture

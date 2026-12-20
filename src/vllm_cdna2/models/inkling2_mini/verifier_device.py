@@ -3,17 +3,26 @@ import argparse
 from pathlib import Path
 from statistics import median
 
-from .bench import build_identity
-from .components import gpu
-from .io import append, save, sha
-from .models import MINI, checkpoint_check, checkpoint_identity, models
-from .runtime import check_version
-from .verifier import PATTERNS, PLANNED, SEED, audit, expert_arms, histogram, kernels, routes
+from vllm_cdna2.catalog import MINI, checkpoint_check, checkpoint_identity, models
+from vllm_cdna2.io import append, save, sha
+from vllm_cdna2.models.inkling2_mini.components import gpu
+from vllm_cdna2.models.inkling2_mini.verifier import (
+    PATTERNS,
+    PLANNED,
+    SEED,
+    audit,
+    expert_arms,
+    histogram,
+    kernels,
+    routes,
+)
+from vllm_cdna2.runtime import build_identity, check_version
 
 
 def measure(torch, ns, bank, tokens, pattern, nv):
-    from cdna2_inkling.ops.cdna2 import _quantize_rows, project
     from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+
+    from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows, project
 
     r = 8 * tokens
     mapping = torch.arange(128, dtype=torch.int32, device="cuda")
@@ -127,17 +136,16 @@ def main():
     if any(args.output.iterdir()) or checkpoint_check(args.checkpoint, hash_weights=True):
         parser.error("Expected an empty output directory and verified Mini checkpoint")
     from safetensors import safe_open
-    import cdna2_inkling
+
 
     torch, devices = gpu()
     if len(devices) != 1:
         parser.error("Expose one gfx90a device")
     torch.manual_seed(SEED)
-    site = Path(cdna2_inkling.__file__).resolve().parents[1]
-    ns = kernels(site, args.output)
+    ns = kernels()
     save(args.output / "config.json", dict(seed=SEED, vllm=check_version(), **build_identity(),
          revision=models()[MINI]["revision"], devices=devices, fixture="real weights, synthetic routes and inputs",
-         source=sha(args.output / "verifier_projections.py"), planner=sha(Path(__file__).with_name("verifier_ops.py"))))
+         source=sha(Path(__file__).with_name("verifier_projections.py")), planner=sha(Path(__file__).with_name("verifier_ops.py"))))
     path, = args.checkpoint.glob("model-*.safetensors")
     with safe_open(str(path), framework="pt", device="cpu") as weights:
         for layer in (0, 20):

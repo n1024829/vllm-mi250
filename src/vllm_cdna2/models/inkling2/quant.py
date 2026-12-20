@@ -3,9 +3,9 @@ from pathlib import Path
 
 from vllm.model_executor.layers.quantization import QuantizationConfig
 
-from .io import read
-from .precision import expert_formats
-from .plugin import TARGETS, METHOD
+from vllm_cdna2.io import read
+from vllm_cdna2.models.inkling2.precision import expert_formats
+from vllm_cdna2.plugin import METHOD, TARGETS
 
 
 class Inkling2QuantConfig(QuantizationConfig):

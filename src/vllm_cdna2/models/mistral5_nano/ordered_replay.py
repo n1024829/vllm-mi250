@@ -1,26 +1,26 @@
 """Replay the frozen Nano histories with the offline FP32 substitutions."""
 import argparse
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
-import time
 
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file
 
-from cdna2 import mistral5_cpu as cpu, mistral5_target as target
-from cdna2.io import read, save, sha
-from cdna2.mistral5_probe import fingerprint
-from cdna2_nano import layout, model, weights
-from guest_cpu import verify_files
-from layer0_study import CONTROL
-import ordered_fp32
-from parity import ExpertRows, pools, prepared
-from scripts.mi210.nano_full import CASES, inventory, layer_observer, require
-from scripts.mi210.nano_transfer import check_plan
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_target as target
+from vllm_cdna2.models.mistral5.mistral5_probe import fingerprint
+from vllm_cdna2.models.mistral5_nano import layout, model, ordered_fp32, weights
+from vllm_cdna2.models.mistral5_nano.guest_cpu import verify_files
+from vllm_cdna2.models.mistral5_nano.layer0_study import CONTROL
+from vllm_cdna2.models.mistral5_nano.nano_full import CASES, inventory, layer_observer, require
+from vllm_cdna2.models.mistral5_nano.nano_transfer import check_plan
+from vllm_cdna2.models.mistral5_nano.parity import ExpertRows, pools, prepared
 
 
 @torch.inference_mode()

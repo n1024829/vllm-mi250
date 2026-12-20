@@ -9,7 +9,7 @@ import torch
 @pytest.fixture
 def graph(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    import ordered_graph
+    from vllm_cdna2.models.mistral5_nano import ordered_graph
     return ordered_graph
 
 

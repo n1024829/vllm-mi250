@@ -7,10 +7,10 @@ import struct
 import urllib.request
 from pathlib import Path
 
-from .io import read, save, sha
-from .models import DATA, MISTRAL5, model_shape, models
-from .packed import Projection, align
-from .samples import Budget, MAX_HEADER, read_range
+from vllm_cdna2.catalog import DATA, MISTRAL5, model_shape, models
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.kernels.common.nvfp4.packed import Projection, align
+from vllm_cdna2.samples import MAX_HEADER, Budget, read_range
 
 SIZES = {"BF16": 2, "F32": 4, "U8": 1}
 FORK = "16916ca8d880553d3fa46e40715654c1b6d2f2c3"

@@ -3,9 +3,9 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-from cdna2 import serve
-from cdna2.io import read
-from cdna2.mini_frames import MODEL, TEXT, END, THINK, EOS, CALL
+from vllm_cdna2 import serve
+from vllm_cdna2.io import read
+from vllm_cdna2.models.inkling2_mini.mini_frames import CALL, END, EOS, MODEL, TEXT, THINK
 
 MARKERS = {MODEL: "model", TEXT: "text", THINK: "thinking", END: "end", EOS: "eos",
            CALL: "call", 200000: "user", 200002: "system", 200024: "xml"}
@@ -31,7 +31,7 @@ def fixtures():
                 rows = serve.application(group, effort=effort)
             for row, body in zip(rows, bodies, strict=True):
                 items[row["case"] + "/" + effort] = body
-    tool = read(Path(__file__).parents[1] / "tiers/model/api_requests.json")["tool"]
+    tool = read(Path(__file__).parents[1] / "model/api_requests.json")["tool"]
     for mode in CHOICES:
         selection = mode if mode != "named" else dict(type="function", function=dict(name="get_helium_symbol"))
         items["tool/" + mode] = dict(deepcopy(tool), model=serve.MODEL, tool_choice=selection)

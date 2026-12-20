@@ -12,13 +12,13 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
 
-from . import dspark_cpu
-from .backend import stock_module
-from .cpu_drafts import verify
-from .draft_cpu import local_pair
-from .dspark import SMALL, WEIGHT, profile
-from .dspark_emulate import CpuDraft, cap, gate, rms, rotary
-from .io import save
+from vllm_cdna2.io import save
+from vllm_cdna2.models.inkling2 import dspark_cpu
+from vllm_cdna2.models.inkling2.cpu_drafts import verify
+from vllm_cdna2.models.inkling2.draft_cpu import local_pair
+from vllm_cdna2.models.inkling2.dspark import SMALL, WEIGHT, profile
+from vllm_cdna2.models.inkling2.dspark_emulate import CpuDraft, cap, gate, rms, rotary
+from vllm_cdna2.runtime import backend_source
 
 TP = 8
 BF = torch.bfloat16
@@ -26,7 +26,7 @@ BF = torch.bfloat16
 
 def capture_markers(site, captures):
     """Run the stock non-looped forward with synthetic in-place layer updates."""
-    source = stock_module(site / "cdna2_inkling", "model.py")
+    source = backend_source("model.py")
     cls, = (n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "Inkling2Model")
     fn, = (n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "forward")
     env = dict(torch=torch, tensor_model_parallel_all_reduce=lambda x: x)

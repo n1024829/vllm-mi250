@@ -1,7 +1,7 @@
 """Exact text inventory of the pinned Nano preview. No device imports."""
 from functools import cache
 
-from cdna2.mistral5 import fixture
+from vllm_cdna2.models.mistral5.mistral5 import fixture
 
 VISION = ("vision_encoder.", "vision_language_adapter.", "pre_mm_projector_norm.", "patch_merger.")
 TARGET = "CDNA2NanoForCausalLM"

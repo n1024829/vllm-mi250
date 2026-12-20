@@ -6,16 +6,15 @@ import re
 import urllib.request
 from collections import Counter
 from functools import cache
-from importlib import metadata
 from pathlib import Path
 
-from .io import digest, sha
-from .models import git_blob_id, models
-from .plugin import TARGETS
-from .ergo_dspark import check_registry
-from .precision import expert_formats
-from .runtime import runtime, verified_site
-from .serve import serve_command
+from vllm_cdna2.catalog import git_blob_id, models
+from vllm_cdna2.io import digest, sha
+from vllm_cdna2.models.ergo.ergo_dspark import check_registry
+from vllm_cdna2.models.inkling2.precision import expert_formats
+from vllm_cdna2.plugin import TARGETS
+from vllm_cdna2.runtime import runtime
+from vllm_cdna2.serve import serve_command
 
 
 def source_identity(upstream):
@@ -98,20 +97,16 @@ def check_nano(upstream, package):
     return count
 
 
-def check_source(upstream, site, *, drift=False):
+def check_source(upstream, site=None, *, drift=False):
     if not drift:
         fingerprint = check_release(upstream)
     else:
         count, fingerprint = source_identity(upstream)
         print(f"Unqualified candidate ({count} Python files), vllm_python_sha256={fingerprint}")
-    verified_site(site)
-    plugins = [ep.value for dist in metadata.distributions(path=[str(site)])
-               for ep in dist.entry_points if ep.group == "vllm.general_plugins" and ep.name == "cdna2"]
-    if plugins != ["cdna2.plugin:register"]:
-        raise ValueError("Expected exactly one installed CDNA 2 general plugin")
+    site = Path(__file__).resolve().parents[1]
     errors = []
     source = source_reader(upstream, errors)
-    imports = check_imports(source, [site / "cdna2", site / "cdna2_inkling"], errors)
+    imports = check_imports(source, [site], errors)
 
     required = {
         "vllm.models.inkling2.speculator": ("model.attach_target(", "self.model.compute_f_rnn("),
@@ -213,19 +208,22 @@ def check_digest():
     print(f"Verified registry digest for {tag}")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("upstream", type=Path)
-    parser.add_argument("--site", type=Path, default=Path("staging/plugin/site"))
-    parser.add_argument("--nano", type=Path, help="Also inspect the separate cdna2_nano package")
+    parser.add_argument("--nano", type=Path, default=Path(__file__).resolve().parents[1]/"models/mistral5_nano", help="Nano bindings")
     parser.add_argument("--drift", action="store_true", help="Inspect an unpinned release without certifying it")
     parser.add_argument("--registry", action="store_true")
     parser.add_argument("--metadata", action="store_true")
-    args = parser.parse_args()
-    check_source(args.upstream, args.site, drift=args.drift)
+    args = parser.parse_args(argv)
+    check_source(args.upstream, drift=args.drift)
     if args.nano:
         check_nano(args.upstream, args.nano)
     if args.registry:
         check_digest()
     if args.metadata:
         check_metadata()
+
+
+if __name__ == "__main__":
+    main()

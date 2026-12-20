@@ -1,19 +1,19 @@
 """Matched, diagnostic Mini runs. Never promote them to qualified campaign trials."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPException
 import math
-from pathlib import Path
 import re
 import statistics
-from threading import Barrier
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
+from pathlib import Path
+from threading import Barrier
 
-from . import isolation, serve
-from .io import append, read, rows, save
-from .models import MINI, checkpoint_check, model_shape, models
-from .report import paired, request_metrics
-from .runtime import runtime, site_hash
+from vllm_cdna2 import isolation, serve
+from vllm_cdna2.catalog import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2.cli.report import paired, request_metrics
+from vllm_cdna2.io import append, read, rows, save
+from vllm_cdna2.runtime import build_identity, linear_plan, runtime
 
 PROMPTS = (" Benchmark prompt using integers, names, and repeated words.",
            " Held-out measurements for a forest station on the hill.")
@@ -124,20 +124,6 @@ def checks(out, index, first, full):
     return first
 
 
-def build_identity():
-    import cdna2_inkling
-
-    site = Path(cdna2_inkling.__file__).resolve().parents[1]
-    identity = dict(build_sha256=site_hash(site),
-                    mini_expert_warps=getattr(cdna2_inkling, "MINI_EXPERT_WARPS", 4),
-                    mini_projection=getattr(cdna2_inkling, "MINI_PROJECTION", "grouped"))
-    if hasattr(cdna2_inkling, "MINI_LINEAR"):
-        identity["mini_linear"] = cdna2_inkling.MINI_LINEAR
-    if hasattr(cdna2_inkling, "MINI_DECODE_WAVES"):
-        identity["mini_decode_waves"] = cdna2_inkling.MINI_DECODE_WAVES
-    return identity
-
-
 def run(directory, checkpoint, mode, full, engine=None, *, serial_only=False):
     errors = checkpoint_check(checkpoint, hash_weights=True)
     if errors:
@@ -215,18 +201,30 @@ def compare(baseline, candidate, *, measured_profile=False, fusion_pair=None):
     paths = [c.pop("mini_projection", "grouped") for c in (old, new)]
     linear = [c.pop("mini_linear", None) for c in (old, new)]
     waves = [c.pop("mini_decode_waves", None) for c in (old, new)]
-    build_test = modes == ("decode-graph", "decode-graph") and old_warps == new_warps
+    fusions = [c.pop("mini_fusion", None) for c in (old, new)]
+    same_wheel = hashes[0] is not None and hashes[0] == hashes[1]
+    profile_pair = same_wheel and modes == ("decode-graph", "decode-graph") and {old_warps,new_warps} == {2,4} and fusions == [None,None] and all(
+        (paths[i], waves[i], linear[i]) == (("grouped",None,None) if w==4 else ("lut-32x128+lut-32x64",3,linear_plan()))
+        for i,w in enumerate((old_warps,new_warps)))
+    fusion_change = same_wheel and modes == ("decode-graph", "decode-graph") and old_warps == new_warps == 2 and fusions[0]!=fusions[1] and None in fusions and all(v in (None,"A","B","activation") for v in fusions)
+    if fusions[0] != fusions[1] and not fusion_change:
+        raise ValueError("Compare a single experimental fusion against the same wheel")
+    build_test = profile_pair or modes == ("decode-graph", "decode-graph") and old_warps == new_warps
     changes = {k: [a, b] for k, a, b in (("mode", *modes), ("mini_expert_warps", old_warps, new_warps),
                                          ("mini_projection", *paths), ("mini_linear", *linear),
                                          ("mini_decode_waves", *waves)) if a != b}
     profile_change = (measured_profile and build_test and old_warps == 2
                       and paths == ["grouped", "lut-32x128+lut-32x64"] and waves == [None, 3]
-                      and linear == [None, read(Path(__file__).resolve().parents[1] / "scripts/mini-mi210-linear.json")])
+                      and linear == [None, linear_plan()])
+    if profile_pair:
+        profile_change = True
+    if fusion_change:
+        changes["mini_fusion"] = fusions
     if fusion_pair is not None:
         arm, identities = fusion_pair
         if (measured_profile or arm not in ("A", "B") or hashes != identities or changes
                 or not build_test or old_warps != 2 or paths[0] != "lut-32x128+lut-32x64"
-                or waves[0] != 3 or linear[0] != read(Path(__file__).resolve().parents[1] / "scripts/mini-mi210-linear.json")):
+                or waves[0] != 3 or linear[0] != linear_plan()):
             raise ValueError("Expected verified Mini fusion pair with unchanged tuning")
         changes["mini_fusion"] = ["control", arm]
     if measured_profile and not profile_change:
@@ -235,7 +233,7 @@ def compare(baseline, candidate, *, measured_profile=False, fusion_pair=None):
             or (len(changes) != 1 and not profile_change) or not (build_test or (modes == ("eager", "decode-graph") and old_warps == new_warps)
                     or (modes == ("decode-graph", "decode-graph") and (old_warps, new_warps) == (4, 2)))):
         raise ValueError("Expected matched runs changing only mode, launch size or one Mini projection setting")
-    if build_test and (hashes[0] == hashes[1] or
+    if build_test and ((same_wheel and not (profile_pair or fusion_change)) or
                        any(not re.fullmatch("[0-9a-f]{64}", h or "") for h in hashes)):
         raise ValueError("Expected distinct verified build hashes")
     measurements = []
@@ -305,7 +303,7 @@ def valid_stream(row):
         return False
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     launch = commands.add_parser("run")
@@ -324,9 +322,9 @@ def main():
     analysis = commands.add_parser("compare")
     analysis.add_argument("baseline", type=Path)
     analysis.add_argument("candidate", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.action in ("curve", "mixed"):
-        from .traffic import experiment
+        from vllm_cdna2.models.inkling2_mini.traffic import experiment
         return experiment(args)
     if args.action == "run":
         run(args.output, args.checkpoint, args.mode, args.full_matrix, args.engine, serial_only=args.serial_only)

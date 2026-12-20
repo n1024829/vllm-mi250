@@ -10,7 +10,6 @@ The attention reference uses scale-after-add relative bias::
 
 import pytest
 import torch
-
 from vllm.platforms import current_platform
 
 _cap = current_platform.get_device_capability() if current_platform.is_cuda() else None
@@ -179,7 +178,7 @@ def test_inkling2_rel_attention(
     lse = torch.empty(q.shape[1::-1], device=device)
 
     if _is_rocm:
-        from cdna2_inkling.ops.attention import rel_attention
+        from vllm_cdna2.models.inkling2.backend.ops.attention import rel_attention
 
         rel_attention(
             q,
@@ -256,7 +255,7 @@ def test_inkling2_rel_decode_attention(
 ):
     """Decode and verify on the Gluon kernel (ROCm: the Triton kernel) match
     the reference, gate and sink included, with and without split-KV."""
-    from cdna2_inkling.ops.attention import rel_decode_attention
+    from vllm_cdna2.models.inkling2.backend.ops.attention import rel_decode_attention
 
     torch.manual_seed(0)
     device = "cuda"
@@ -330,8 +329,8 @@ def test_inkling2_decode_attention_after_prologue(is_local, num_splits):
     cached keys while the prologue still writes the new ones: it must match a
     run with the two launches serialized. (ROCm has no PDL: this checks the
     graph replay.)"""
-    from cdna2_inkling.ops.attention import rel_decode_attention
-    from cdna2_inkling.ops.sconv import attention_prologue, shift_rel_proj
+    from vllm_cdna2.models.inkling2.backend.ops.attention import rel_decode_attention
+    from vllm_cdna2.models.inkling2.backend.ops.sconv import attention_prologue, shift_rel_proj
 
     torch.manual_seed(0)
     device = "cuda"
@@ -448,7 +447,7 @@ def test_inkling2_decode_graph_replays_smaller_batch(is_local, num_splits, page)
     """A full CUDA graph captured on a decode batch replays a smaller one as
     the runner pads it: the requests after the last real one have no queries,
     and the tokens after the last real one (NaN here) come out zero."""
-    from cdna2_inkling.ops.attention import rel_decode_attention
+    from vllm_cdna2.models.inkling2.backend.ops.attention import rel_decode_attention
 
     torch.manual_seed(0)
     device = "cuda"
@@ -526,7 +525,7 @@ def test_inkling2_decode_graph_replays_smaller_batch(is_local, num_splits, page)
 )
 @pytest.mark.parametrize("num_tokens", [1, 300])
 def test_gate_sink(num_tokens):
-    from cdna2_inkling.ops.attention import gate_sink
+    from vllm_cdna2.models.inkling2.backend.ops.attention import gate_sink
 
     torch.manual_seed(0)
     num_heads, head_dim = 12, 128
@@ -551,7 +550,7 @@ def test_gate_sink(num_tokens):
 @pytest.mark.parametrize("page,tail", [(16, -1), (16, 0), (16, 1), (64, -1), (64, 0), (64, 1)])
 @torch.inference_mode()
 def test_live_split_boundary(local, page, tail, monkeypatch):
-    from cdna2_inkling.ops import attention as op
+    from vllm_cdna2.models.inkling2.backend.ops import attention as op
 
     heads, kv_heads = 24, 8
     def plan(rows, length=1):
@@ -634,7 +633,7 @@ def test_live_split_boundary(local, page, tail, monkeypatch):
 @torch.inference_mode()
 def test_mini_attention_rows(page, length, queries, indices, local):
     """Teacher, incremental, and eight-token DSpark verification with identical inputs."""
-    from cdna2_inkling.ops import attention as op
+    from vllm_cdna2.models.inkling2.backend.ops import attention as op
 
     torch.manual_seed(71)
     heads, kv_heads = 24, 8
@@ -697,3 +696,5 @@ def test_mini_attention_rows(page, length, queries, indices, local):
                         assert torch.equal(a[i], b[-1]), (page, length, i, s, size)
                     if length == 833:
                         assert torch.all(actual[-1].view(torch.bfloat16) == .0005035400390625)
+
+pytestmark=pytest.mark.architecture

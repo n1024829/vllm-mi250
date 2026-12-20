@@ -4,15 +4,13 @@ from pathlib import Path
 import pytest
 import torch
 
-from scripts.mi210.nano_full import CASES
+from vllm_cdna2.models.mistral5_nano.nano_full import CASES
 
 
 @pytest.fixture
 def offline(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    import guest_cpu
-    import precision_replay
-    import router_probe
+    from vllm_cdna2.models.mistral5_nano import guest_cpu, precision_replay, router_probe
     return guest_cpu, precision_replay, router_probe
 
 

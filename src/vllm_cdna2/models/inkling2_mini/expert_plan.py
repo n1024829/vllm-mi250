@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
-from .io import digest, read, save, sha
-from .models import DATA, model_shape, models
-from .samples import Budget, MAX_SLICE, read_range, sample_plan
+from vllm_cdna2.catalog import DATA, model_shape, models
+from vllm_cdna2.io import digest, read, save, sha
+from vllm_cdna2.samples import MAX_SLICE, Budget, read_range, sample_plan
 
 # A fixed upper bound prevents a bad lock or oversized budget from expanding the task.
 MAX_PACK = 48 << 20
@@ -78,7 +78,7 @@ def residency(*, gpus=1, hbm_gib=64, reserve_gib=8, bandwidth_gbs=24, hit_rate=0
                    routed_capacity_fraction=min(1, room / row["all_routed_bytes"]),
                    transfer_bytes_per_token=moved, transfer_ms_per_token=moved / (bandwidth_gbs * 1e6))
     if gpus == 8:
-        from .layouts import SMALL, estimate
+        from vllm_cdna2.layouts import SMALL, estimate
         result[SMALL]["tp8"] = estimate()
     return {"assumptions": {"devices": gpus, "hbm_gib_each": hbm_gib, "reserved_gib_each": reserve_gib,
             "host_gib": host_gib, "aggregate_GB_s": bandwidth_gbs, "assumed_hit_rate": hit_rate,

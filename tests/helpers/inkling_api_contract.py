@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
-import sys
 import re
+import sys
 import unicodedata
+from pathlib import Path
 
 from jsonschema import Draft202012Validator
-from cdna2.serve import MODEL
-from cdna2.mini_frames import CONTRACT, expected_finish
+
+from vllm_cdna2.models.inkling2_mini.mini_frames import CONTRACT, expected_finish
+from vllm_cdna2.serve import MODEL
 
 
 def require(condition: bool, message: object) -> None:

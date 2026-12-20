@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from scripts.mini_frozen_kv import branch, pages
+from tests.helpers.mini_frozen_kv import branch, pages
 
 
 def test_frozen_page_selection():

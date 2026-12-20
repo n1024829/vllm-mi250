@@ -5,17 +5,17 @@ from functools import lru_cache
 from pathlib import Path
 from unittest.mock import patch
 
-from safetensors import safe_open
 import torch
 import torch.nn.functional as F
+from safetensors import safe_open
 
-from cdna2 import mistral5_cpu as cpu, mistral5_target as target
-from cdna2.io import read, save, sha
-from cdna2.mistral5_probe import fingerprint
-from cdna2_nano import model, weights, stable, layout
-from parity import pools, prepared, ExpertRows
-from scripts.mi210.nano_full import CASES, require
-from scripts.mi210.nano_transfer import check_plan
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.mistral5 import mistral5_target as target
+from vllm_cdna2.models.mistral5.mistral5_probe import fingerprint
+from vllm_cdna2.models.mistral5_nano import layout, model, stable, weights
+from vllm_cdna2.models.mistral5_nano.nano_full import CASES, require
+from vllm_cdna2.models.mistral5_nano.nano_transfer import check_plan
+from vllm_cdna2.models.mistral5_nano.parity import ExpertRows, pools, prepared
 
 
 def evaluate(x, w, bias):

@@ -11,10 +11,9 @@ rounded to bf16 at the same points as the eager PyTorch ops they replace.
 import functools
 
 import torch
-
 from vllm.triton_utils import tl, tldevice, triton
 
-from .dspark import _round_bf16
+from vllm_cdna2.models.inkling2.backend.ops.dspark import _round_bf16
 
 
 @functools.cache

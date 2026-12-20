@@ -14,7 +14,6 @@ import json
 
 import pytest
 import xgrammar
-
 from parser_tokenizer import make_mock_tokenizer
 from streaming_helpers import (
     collect_content,

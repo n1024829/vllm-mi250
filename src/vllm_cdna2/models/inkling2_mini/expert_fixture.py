@@ -1,9 +1,9 @@
 """Deterministic routed layers with independent scalar packing and accumulation."""
 import math
 
-from .models import model_shape, models
-from .numerics import activation, bf16, f32, route
-from .reference import decode, matmul, pack
+from vllm_cdna2.catalog import model_shape, models
+from vllm_cdna2.kernels.common.reference.numerics import activation, bf16, f32, route
+from vllm_cdna2.kernels.common.reference.reference import decode, matmul, pack
 
 PATTERNS = ("reuse", "spread", "skew")
 
@@ -156,26 +156,3 @@ def reference(model, fmt, *, count=2, pattern="spread", width=64, detailed=False
     if ergo and not detailed:
         del stages["weighted"], stages["routed"]
     return stages
-
-
-def full_matrix():
-    """Emit one portable regression digest for every planned full-width CPU fixture."""
-    from .io import digest
-    from .plan import make_queue
-
-    for job in make_queue({"gpu_ids": [0], "scope": "full"}):
-        if job["kind"] != "experts":
-            continue
-        for count, pattern in job["cases"]:
-            observed = reference(job["model"], job["format"], count=count, pattern=pattern, width=None)
-            if len(observed["combine"]) != count * job["shape"]["hidden"] or len(set(observed["combine"])) < 2:
-                raise ValueError("Degenerate expert result")
-            yield {"model": job["model"], "format": job["format"], "tokens": count,
-                   "pattern": pattern, "stages": list(observed), "sha256": digest(observed)}
-            del observed
-
-
-if __name__ == "__main__":
-    from .io import canonical
-    for row in full_matrix():
-        print(canonical(row), flush=True)

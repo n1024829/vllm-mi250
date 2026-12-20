@@ -5,11 +5,11 @@ import numpy as np
 import pytest
 import torch
 
-from cdna2.packed import Projection
-from cdna2.reference import decode
-from scripts import expert_layout as layout
-from scripts.expert_activations import observe
-from scripts.expert_tradeoffs import int8_dot, traffic
+from tests.helpers import expert_layout as layout
+from tests.helpers.expert_activations import observe
+from tests.helpers.expert_tradeoffs import int8_dot, traffic
+from vllm_cdna2.kernels.common.nvfp4.packed import Projection
+from vllm_cdna2.kernels.common.reference.reference import decode
 
 
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8", "mxfp4"])

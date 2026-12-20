@@ -1,47 +1,23 @@
-"""Opt-in Mini benchmark adapter. CLI prints or checks one site, never starts hardware."""
-import argparse
+
+
 import json
 import time
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from threading import Barrier
 
-from cdna2 import dspark, dspark_observe, mini_kv_dspark as joint, serve
-from cdna2.io import canonical, digest, read, rows, save
-from cdna2.models import ROOT, checkpoint_check
-from cdna2.precision import expert_formats
-from cdna2.runtime import runtime
-from scripts import dspark_device, dspark_pair
-from scripts.dspark_pair import require
-from scripts.mini_dspark_stage import prepare
-from scripts.mini_kv_plan import check_worker
+from tests.helpers import dspark_device, dspark_pair
+from tests.helpers.dspark_pair import require
+from tests.helpers.mini_kv_plan import check_worker
+from vllm_cdna2 import serve
+from vllm_cdna2.io import canonical, digest, read, rows, save
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2_mini import dspark_observe
+from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
-GROUPS = (("lake", "square", "race", "temperature"), ("edit", "product", "boxes", "time"),
-          ("sql", "discount", "followup", "lookup"))
 SAMPLING = dict(temperature=1.0, top_p=1.0, top_k=-1, min_p=0.0, repetition_penalty=1.0,
                 presence_penalty=0.0, frequency_penalty=0.0)
-
-
-def plan(builds, arm, sampler, length):
-    sites = prepare(builds, bf16_only=arm == "bf16")
-    return settings_for(builds, sites, arm, sampler, length)
-
-
-def settings_for(builds, sites, arm, sampler, length):
-    """Reuse the independently verified identities when freezing all configurations."""
-    argv = serve.mini_dspark_command(sampler, length)
-    require(arm in sites, "Unknown Mini KV site")
-    env = dict(PYTHONPATH="/opt/cdna2", PYTHONDONTWRITEBYTECODE="1", CDNA2_INKLING="1",
-               VLLM_PLUGINS="cdna2", VLLM_ROCM_USE_AITER="0", VLLM_USE_RUST_FRONTEND="0",
-               VLLM_SERVER_DEV_MODE="1", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1",
-               CDNA2_EVIDENCE_DIR="/results", CDNA2_MINI_KV_DSPARK=sampler)
-    if arm == "int8":
-        env["CDNA2_MINI_INT8_KV"] = "1"
-    return dict(image=runtime()["stock_image"], site=str(builds/arm/"site"), site_sha256=sites[arm],
-                argv=argv, env=env, target=arm, sampler=sampler, length=length, sampling=SAMPLING,
-                clients=[1, 4], history_tokens=262144 if length == joint.LONG else 0)
 
 
 def initialize(directory, settings):
@@ -74,18 +50,6 @@ def request(item, seed, *, fixed=False):
     require(type(seed) is int and 0 <= seed < 2**31, "Invalid sampling seed")
     return dict(dspark_device.request(item["input_ids"], item["max_tokens"]), **SAMPLING, seed=seed,
                 stream=True, stream_options={"include_usage": True}, ignore_eos=fixed)
-
-
-def cohorts(cases, *, finalist=False):
-    """Reuse the locked native inputs. Each prompt runs solo and once in its group."""
-    require(digest(cases) == dspark_pair.CASES_SHA and set(cases) == set(sum(GROUPS, ())),
-            "Expected the 12 pinned Mini application cases")
-    groups = GROUPS if finalist else GROUPS[:2]
-    for group in groups:
-        for name in group:
-            yield [cases[name]]
-    for group in groups:
-        yield [cases[name] for name in group]
 
 
 def drain_probe(sampled):
@@ -148,7 +112,7 @@ def measure(directory, index, items, seed, *, hits=None, probe=False, boundary=F
     if probe:
         require(items == drain_probe(settings["sampler"] == "probabilistic") and seed == 121700,
                 "Wrong sampler probe or seed")
-    from scripts.mini_headroom import WINDOW, save_outputs
+    from tests.helpers.mini_headroom import WINDOW, save_outputs
     candidate = settings["length"] == WINDOW
     require((settings["length"] in (joint.LONG, WINDOW)) == (hits is not None), "Unexpected cache policy")
     if candidate:
@@ -200,7 +164,7 @@ def verify_streams(directory, start, phase, items, result, seed, *, hits=None, p
     verified, live_targets = [], []
     workers = records(dspark_observe.WORKER)
     if headroom:
-        from scripts.mini_headroom import check_step
+        from tests.helpers.mini_headroom import check_step
         for stream in (schedule, returns, calls, workers):
             require(stream and [r["seq"] for r in stream] ==
                     list(range(stream[0]["seq"], stream[0]["seq"]+len(schedule))), "Long trace gap")
@@ -308,23 +272,3 @@ def verify_streams(directory, start, phase, items, result, seed, *, hits=None, p
                                tokens=r["completion_tokens"], finish=r["finish"], ttft=r["first"]-r["start"],
                                elapsed=r["end"]-r["start"],
                                decode_tps=(r["completion_tokens"]-1)/(r["last"]-r["first"])) for r in result])
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("builds", type=Path)
-    cli.add_argument("arm", choices=["bf16", "int8"])
-    cli.add_argument("sampler", choices=joint.SAMPLERS)
-    cli.add_argument("--length", type=int, default=4096, choices=[4096, joint.LONG])
-    mode = cli.add_mutually_exclusive_group()
-    mode.add_argument("--initialize", type=Path)
-    mode.add_argument("--check", type=Path)
-    cli.add_argument("--checkpoint", type=Path, default=ROOT/"staging/mini-fcd43a4")
-    args = cli.parse_args()
-    settings = plan(args.builds, args.arm, args.sampler, args.length)
-    if args.initialize:
-        initialize(args.initialize, settings)
-    if args.check:
-        require(not checkpoint_check(args.checkpoint), "Expected Mini checkpoint")
-        check(args.check, settings, expert_formats(read(args.checkpoint/"hf_quant_config.json"), 24))
-    print(json.dumps(settings, indent=2))

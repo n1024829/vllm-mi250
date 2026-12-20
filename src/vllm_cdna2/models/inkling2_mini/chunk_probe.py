@@ -1,9 +1,9 @@
 """Separate eager-only diagnostic for the seven fixed chunked requests."""
 import os
 
-from .io import append, digest, rows, save
-from .numerics import visits
-from .models import MINI, models
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.io import append, digest, rows, save
+from vllm_cdna2.kernels.common.reference.numerics import visits
 
 
 def prompts():
@@ -62,10 +62,11 @@ def order():
 
 def install(model, directory):
     import torch
+    import vllm.model_executor.determinism.batch_invariant as batch_invariant
     from vllm.forward_context import get_forward_context
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
-    import vllm.model_executor.determinism.batch_invariant as batch_invariant
-    from cdna2_inkling import attention
+
+    from vllm_cdna2.models.inkling2.backend import attention
 
     original = GPUModelRunner.prepare_inputs
     state, names, baseline = {}, {}, {}
@@ -167,7 +168,7 @@ def install(model, directory):
 
 
 def run(directory, invariant):
-    from . import serve, isolation
+    from vllm_cdna2 import isolation, serve
     items = prompts()
     singles = [serve.greedy_batch([p], max_tokens=1)[0] for p in items]
     expected = {digest(p): len(p) for p in items}

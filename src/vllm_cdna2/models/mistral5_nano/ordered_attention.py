@@ -6,8 +6,8 @@ import torch
 import triton
 import triton.language as tl
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2_nano.sparse import Paged
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano.sparse import Paged
 
 
 @triton.jit

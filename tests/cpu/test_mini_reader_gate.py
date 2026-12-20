@@ -2,9 +2,8 @@ import subprocess
 
 import pytest
 
-from cdna2.io import read, save
-from scripts import mini_reader_gate as gate
-
+from tests.helpers import mini_reader_gate as gate
+from vllm_cdna2.io import read, save
 
 SITES = dict(original="base", q8local="new")
 

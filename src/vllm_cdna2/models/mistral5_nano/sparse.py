@@ -1,10 +1,10 @@
 """Shared Nano sparse path. CPU reference and device launches use the same pages."""
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 
 import torch
 
-from cdna2 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 
 TOP = 2048
 TILE = 4096
@@ -58,9 +58,9 @@ class Paged:
         self.cache = cache
         self.p = cache.shape[1]
         self.draft = draft
-        self.index_mode = os.environ.get("CDNA2_NANO_INDEX", "scalar")
+        self.index_mode = os.environ.get("VLLM_CDNA2_NANO_INDEX", "scalar")
         if self.index_mode not in ("scalar", "mfma"):
-            raise ValueError("Expected CDNA2_NANO_INDEX=scalar or mfma")
+            raise ValueError("Expected VLLM_CDNA2_NANO_INDEX=scalar or mfma")
         raw = cache.flatten(1)
         self.keys = raw[:, :128*self.p].view(len(raw), self.p, 128)
         self.scales = raw[:, 128*self.p:132*self.p].view(torch.float32)
@@ -103,8 +103,8 @@ class Paged:
                 t.dtype != cpu.BF or t.device != self.cache.device for t in (key, kv)):
             raise ValueError("Bad index or KV shape")
         if self.cache.is_cuda:
-            from cdna2.mistral5_launch import OPTIONS
-            from .ops import store_rows
+            from vllm_cdna2.models.mistral5.mistral5_launch import OPTIONS
+            from vllm_cdna2.models.mistral5_nano.ops import store_rows
             store_rows[(n,)](self.cache, m.slots, key.contiguous(), kv.contiguous(), self.cache.stride(0),
                              P=self.p, DRAFT=self.draft, **OPTIONS)
             return
@@ -140,7 +140,7 @@ class Paged:
             sl = slice(i, i+16)
             part = Batch(m.table, m.slots[sl], m.requests[sl], m.ends[sl], m.maximum)
             if self.cache.is_cuda:
-                from .ops import launch_index
+                from vllm_cdna2.models.mistral5_nano.ops import launch_index
                 queries, coeff = q[sl].contiguous(), weights[sl].contiguous()
             best, ids = None, None
             for start in range(0, m.maximum, TILE):
@@ -169,8 +169,8 @@ class Paged:
         ids = self.select(m, iq, weights)
         y = torch.zeros(q.shape, device=q.device, dtype=cpu.BF)
         if self.cache.is_cuda:
-            from cdna2.mistral5_launch import OPTIONS
-            from .ops import attend
+            from vllm_cdna2.models.mistral5.mistral5_launch import OPTIONS
+            from vllm_cdna2.models.mistral5_nano.ops import attend
             attend[(n, 16)](self.cache, q.contiguous(), m.table, m.requests, m.ends, ids, y,
                             self.cache.stride(0), m.table.stride(0), P=self.p, DRAFT=self.draft,
                             TOP=TOP, B=8, **OPTIONS)

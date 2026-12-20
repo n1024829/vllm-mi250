@@ -3,8 +3,8 @@ import hashlib
 
 import pytest
 
-from cdna2 import ergo_shard as shard
-from cdna2 import ergo_slice
+from vllm_cdna2.models.ergo import ergo_shard as shard
+from vllm_cdna2.models.ergo import ergo_slice
 
 
 def test_pinned_layer_byte_ranges():

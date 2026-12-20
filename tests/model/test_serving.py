@@ -5,9 +5,10 @@ from tempfile import mkdtemp
 
 import pytest
 
-from cdna2 import isolation, mini_frames, parity_check, recall, serve
-from cdna2.io import append, read, save, sha
-from cdna2.models import MINI, model_shape, models
+from vllm_cdna2 import isolation, recall, serve
+from vllm_cdna2.catalog import MINI, model_shape, models
+from vllm_cdna2.io import append, read, save, sha
+from vllm_cdna2.models.inkling2_mini import mini_frames, parity_check
 
 
 @pytest.fixture(scope="class")
@@ -17,7 +18,7 @@ def server(request, pytestconfig, checkpoint, gfx90a, tmp_path_factory):
     trial = dict(runtime="plugin", checkpoint=str(checkpoint), shape=model_shape(models()[MINI]),
                  tp=tp, prefix_cache=request.cls.cached, api_validation=True, mode=pytestconfig.getoption("--mini-mode"))
     name = f"mini-tp{tp}-cache{int(request.cls.cached)}"
-    parent = os.getenv("CDNA2_TEST_RESULTS")
+    parent = os.getenv("VLLM_CDNA2_TEST_RESULTS")
     out = Path(mkdtemp(prefix=name + "-", dir=parent)) if parent else tmp_path_factory.mktemp(name)
     with serve.serving(trial, out) as dispatch:
         info = serve.call("/server_info?config_format=json")["vllm_config"]
@@ -86,9 +87,9 @@ class PrefixControls:
 class TestMini(PrefixControls):
     cached = False
 
-    if os.environ.get("CDNA2_DIAGNOSTIC_SCORES"):
+    if os.environ.get("VLLM_CDNA2_DIAGNOSTIC_SCORES"):
         def test_independent_scores(self, server):
-            self.compare_independent_scores(server, os.environ["CDNA2_DIAGNOSTIC_SCORES"])
+            self.compare_independent_scores(server, os.environ["VLLM_CDNA2_DIAGNOSTIC_SCORES"])
 
     def compare_independent_scores(self, server, path):
         data = read(path)
@@ -101,19 +102,19 @@ class TestMini(PrefixControls):
             (r["case"], r["stage"], r.get("max_difference"), r.get("position")) for r in results
             if r["verdict"] != "pass"]
 
-    if os.environ.get("CDNA2_REFERENCE_SCORES"):
+    if os.environ.get("VLLM_CDNA2_REFERENCE_SCORES"):
         def test_reviewed_scores(self, server):
-            from cdna2.oracle import reviewed
-            path = Path(os.environ["CDNA2_REFERENCE_SCORES"])
-            assert sha(path) == os.environ["CDNA2_REFERENCE_SHA256"]
+            from vllm_cdna2.oracle import reviewed
+            path = Path(os.environ["VLLM_CDNA2_REFERENCE_SCORES"])
+            assert sha(path) == os.environ["VLLM_CDNA2_REFERENCE_SHA256"]
             reviewed(read(path))
             checks = serve.compare_oracle(path, models()[MINI]["revision"])
             save(server[0] / "reference.json", dict(scores_sha256=sha(path), checks=checks))
             assert all(r["verdict"] == "pass" for r in checks)
 
     def test_chat_tool_and_json(self, server, checkpoint):
-        from inkling_helpers.inkling_api_contract import validate_chat
-        from inkling_helpers.inkling_api_preflight import prepare, validate_live_json, validate_live_tool
+        from tests.helpers.inkling_api_contract import validate_chat
+        from tests.helpers.inkling_api_preflight import prepare, validate_live_json, validate_live_tool
 
         out, _ = server
         requests = read(Path(__file__).with_name("api_requests.json"))
@@ -130,8 +131,8 @@ class TestMini(PrefixControls):
 
     @pytest.mark.parametrize("mode", ["required", "named", "auto", "none"])
     def test_tool_choice(self, mode, server, checkpoint):
-        from inkling_helpers.inkling_api_contract import tool_choice
-        from inkling_helpers.inkling_api_preflight import _tokenizer
+        from tests.helpers.inkling_api_contract import tool_choice
+        from tests.helpers.inkling_api_preflight import _tokenizer
         payload = read(Path(__file__).with_name("api_requests.json"))["tool"]
         selected = {"type": "function", "function": {"name": "get_helium_symbol"}} if mode == "named" else mode
         payload.update(model=serve.MODEL, tool_choice=selected)
@@ -145,7 +146,7 @@ class TestMini(PrefixControls):
 
     def test_decode_matches_teacher_prefill_and_stream(self, server):
         result = serve.decode_consistency(server[0], list(range(2, 130)))
-        from cdna2.bench import build_identity
+        from vllm_cdna2.cli.bench import build_identity
         dispatch = read(server[0]/"dispatch.json")
         save(server[0]/"short.json", dict(result, diagnostic=False, unsplit=False,
              mode=dispatch["mode_requested"], device=dispatch["device_name"], **build_identity()))
@@ -167,7 +168,7 @@ class TestMini(PrefixControls):
     def test_chunked_prefill_single_vs_batch(self, server):
         # Upstream ARM D prompt IDs and order. Compare the selected token
         # and its score over HTTP on the cache-off plugin serving path.
-        from cdna2.chunk_probe import prompts as chunk_prompts
+        from vllm_cdna2.models.inkling2_mini.chunk_probe import prompts as chunk_prompts
         prompts = chunk_prompts()
         singles = [serve.greedy_batch([prompt], max_tokens=1)[0] for prompt in prompts]
         batch = serve.greedy_batch(prompts, max_tokens=1)

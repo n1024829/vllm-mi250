@@ -6,7 +6,6 @@ import json
 
 import pytest
 import torch
-
 from vllm import LLM, SamplingParams
 from vllm.platforms import current_platform
 
@@ -315,3 +314,5 @@ def test_tiny_looped_model_selected_tp_generates(tmp_path, pytestconfig):
     )[0]
     assert len(out.outputs[0].token_ids) == 8
     assert all(0 <= token < 1000 for token in out.outputs[0].token_ids)
+
+pytestmark=pytest.mark.architecture

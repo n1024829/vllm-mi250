@@ -10,16 +10,23 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
-import gdp_probe
-from cdna2.io import digest, read, save, sha
-from cdna2.mistral5_probe import fingerprint
-from cdna2_nano.layout import layers
-from guest_cpu import verify_files
-from layer0_probe import (PREFIX, capture, changes, compare_rows, fixed_stages, fixed_updates,
-                          read_stages, trace_matches)
-from scripts.mi210.nano_full import CASES, PLAN_SHA256, require
-from scripts.mi210.nano_transfer import check_plan
-
+from vllm_cdna2.io import digest, read, save, sha
+from vllm_cdna2.models.mistral5.mistral5_probe import fingerprint
+from vllm_cdna2.models.mistral5_nano import gdp_probe
+from vllm_cdna2.models.mistral5_nano.guest_cpu import verify_files
+from vllm_cdna2.models.mistral5_nano.layer0_probe import (
+    PREFIX,
+    capture,
+    changes,
+    compare_rows,
+    fixed_stages,
+    fixed_updates,
+    read_stages,
+    trace_matches,
+)
+from vllm_cdna2.models.mistral5_nano.layout import layers
+from vllm_cdna2.models.mistral5_nano.nano_full import CASES, require
+from vllm_cdna2.models.mistral5_nano.nano_transfer import PLAN_SHA256, check_plan
 
 CONTROL = "a8690fc8e571b73c90b2d8b31edf39d388ff8b1d684401e35cb1137c8887ffba"
 PROMPT = CASES["json"][1]
@@ -31,7 +38,7 @@ def sources():
     files = [HERE / name for name in ("layer0_study.py", "layer0_probe.py", "gdp_probe.py",
                                       "ordered_mv.py", "parity.py", "cdna2_nano/model.py",
                                       "cdna2_nano/weights.py")]
-    files.extend(HERE.parent/"cdna2"/f"mistral5_{name}.py" for name in ("cpu", "ops", "launch", "fast"))
+    files.extend(HERE.parent/"vllm_cdna2"/f"mistral5_{name}.py" for name in ("cpu", "ops", "launch", "fast"))
     return {p.relative_to(HERE.parent).as_posix(): sha(p) for p in files}
 
 

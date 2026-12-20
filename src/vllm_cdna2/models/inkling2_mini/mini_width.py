@@ -13,7 +13,7 @@ class Width:
 
 
 ARMS = {"seven": Width(7, 7), "trim4": Width(7, 4), "direct4": Width(4, 4)}
-ENV = "CDNA2_MINI_WIDTH"
+ENV = "VLLM_CDNA2_MINI_WIDTH"
 
 
 def schedule(spec):
@@ -32,7 +32,8 @@ def width(name=None):
 def configure(spec, arm, capture):
     """Validate the publisher's geometry before adapting the in-memory config."""
     from copy import copy
-    from .dspark import validate_spec
+
+    from vllm_cdna2.models.inkling2.dspark import validate_spec
 
     sizes = width(arm)
     if (spec.num_speculative_tokens != sizes.draft

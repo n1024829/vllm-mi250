@@ -1,24 +1,24 @@
 """Loopback Mini probes used inside the pinned container."""
 import concurrent.futures
-from contextlib import contextmanager
 import json
 import math
 import os
-import signal
 import re
+import signal
 import socket
 import subprocess
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
-from .io import append, digest, read, rows, save, save_rows
-from .isolation import GEOMETRIES, GREEDY_TOKENS, greedy_checks, inputs, matrix, seeds
-from .numerics import visits
-from .oracle import validate
-from .models import DATA, MINI, models
-from .precision import expert_formats
-from .speculation import method, spec_args
+from vllm_cdna2.catalog import DATA, MINI, models
+from vllm_cdna2.io import append, digest, read, rows, save, save_rows
+from vllm_cdna2.isolation import GEOMETRIES, GREEDY_TOKENS, greedy_checks, inputs, matrix, seeds
+from vllm_cdna2.kernels.common.reference.numerics import visits
+from vllm_cdna2.models.inkling2.precision import expert_formats
+from vllm_cdna2.oracle import validate
+from vllm_cdna2.speculation import method, spec_args
 
 ADDRESS = "http://127.0.0.1:18080"
 MODEL = "mini-campaign"
@@ -269,7 +269,7 @@ def application(group="screening", *, only=None, max_tokens=256, effort="low", d
         ids = result.get("prompt_token_ids")
         generated = choice.get("token_ids")
         if diagnostics is not None and group == "screening" and index == 6 and effort == "low":
-            from .mini_frames import summary
+            from vllm_cdna2.models.inkling2_mini.mini_frames import summary
             save(diagnostics / "recall-private.json", result)
             save(diagnostics / "recall-frames.json", summary(result))
         records.append({"prompt_sha256": digest(ids) if ids else None,
@@ -361,7 +361,7 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
 
 def mini_dspark_command(sampler, length, *, bundled=False):
     """Preserve the benchmark mount unless the 4K snapshot profile is requested."""
-    from .mini_kv_dspark import SAMPLERS, WIDTHS
+    from vllm_cdna2.models.inkling2_mini.mini_kv_dspark import SAMPLERS, WIDTHS
     if sampler not in SAMPLERS or type(length) is not int or length not in (4096, MINI_256K):
         raise ValueError("Expected a Mini DSpark sampler and supported context")
     long = length == MINI_256K
@@ -436,7 +436,7 @@ def _serve_args(trial, spec, max_model_len, retention, response_policy, *, captu
                 or trial.get("tp", 1) != 1 or trial.get("model", MINI) != MINI or spec):
             raise ValueError("Response policy requires ordinary Mini TP1 API validation at 4096/512")
         policy = "MiniZeroBudgetPolicy" if response_policy == "reserve64-zero" else "MiniResponsePolicy"
-        command.extend(["--logits-processors", f"cdna2.response_policy:{policy}"])
+        command.extend(["--logits-processors", f"vllm_cdna2.models.inkling2_mini.response_policy:{policy}"])
     return command
 
 
@@ -451,7 +451,7 @@ def worker_evidence(trial, output, formats, version):
         if record.get("method", "none") != method(trial):
             raise ValueError("Unexpected speculative method on Mini worker")
         if (record["vllm"] != version or record["rank"] != rank
-                or record["model"] != "cdna2.mini" or record["experts"] != "cdna2_inkling.moe"
+                or record["model"] != "vllm_cdna2.models.inkling2_mini.mini" or record["experts"] != "vllm_cdna2.models.inkling2.backend.moe"
                 or record["loop_passes"] != trial["shape"]["loop_passes"]
                 or tuple(record["formats"]) != formats):
             raise ValueError(f"Unexpected Mini backend or precision on worker {rank}")
@@ -475,40 +475,40 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         port_check.bind(("127.0.0.1", 18080))
     (output / "logs").mkdir(parents=True, exist_ok=True)
     command = serve_command(trial, max_model_len=max_model_len, retention=retention,
-                            response_policy=os.environ.get("CDNA2_MINI_RESPONSE_POLICY"))
+                            response_policy=os.environ.get("VLLM_CDNA2_MINI_RESPONSE_POLICY"))
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
-    env.pop("CDNA2_DSPARK_VARIANT", None)
-    env.pop("CDNA2_MINI_WIDTH", None)
-    env.pop("CDNA2_CONV_TAIL", None)
+    env.pop("VLLM_CDNA2_DSPARK_VARIANT", None)
+    env.pop("VLLM_CDNA2_MINI_WIDTH", None)
+    env.pop("VLLM_CDNA2_CONV_TAIL", None)
     if trial.get("conv_tail_study") == "tail":
-        env["CDNA2_CONV_TAIL"] = "1"
+        env["VLLM_CDNA2_CONV_TAIL"] = "1"
     if "width_arm" in trial:
-        env["CDNA2_MINI_WIDTH"] = trial["width_arm"]
+        env["VLLM_CDNA2_MINI_WIDTH"] = trial["width_arm"]
     if "dspark_variant" in trial:
-        from .dspark import VARIANTS
+        from vllm_cdna2.models.inkling2.dspark import VARIANTS
         if method(trial) != "dspark" or trial["dspark_variant"] not in VARIANTS:
             raise ValueError("Invalid DSpark checkpoint selection")
-        env["CDNA2_DSPARK_VARIANT"] = trial["dspark_variant"]
-    for key in ("CDNA2_TRAFFIC", "CDNA2_SLOT_DIAGNOSTIC", "CDNA2_CHUNK_DIAGNOSTIC",
-                "CDNA2_LAYER_DIAGNOSTIC", "CDNA2_UNSPLIT_DIAGNOSTIC"):
+        env["VLLM_CDNA2_DSPARK_VARIANT"] = trial["dspark_variant"]
+    for key in ("VLLM_CDNA2_TRAFFIC", "VLLM_CDNA2_SLOT_DIAGNOSTIC", "VLLM_CDNA2_CHUNK_DIAGNOSTIC",
+                "VLLM_CDNA2_LAYER_DIAGNOSTIC", "VLLM_CDNA2_UNSPLIT_DIAGNOSTIC"):
         env.pop(key, None)
     if trial.get("api_validation"):
         env["VLLM_SERVER_DEV_MODE"] = "1"
     if trial["runtime"] == "plugin":
-        env.update(CDNA2_EVIDENCE_DIR=str(output.resolve()), CDNA2_INKLING="1",
-                   VLLM_PLUGINS="cdna2", VLLM_ROCM_USE_AITER="0")
+        env.update(VLLM_CDNA2_EVIDENCE_DIR=str(output.resolve()), VLLM_CDNA2_ENABLE="1",
+                   VLLM_PLUGINS="vllm_cdna2", VLLM_ROCM_USE_AITER="0")
     if trial.get("slot_diagnostic"):
-        env["CDNA2_SLOT_DIAGNOSTIC"] = "1"
+        env["VLLM_CDNA2_SLOT_DIAGNOSTIC"] = "1"
     if trial.get("traffic"):
-        env["CDNA2_TRAFFIC"] = "1"
+        env["VLLM_CDNA2_TRAFFIC"] = "1"
     if trial.get("chunk_diagnostic"):
-        env["CDNA2_CHUNK_DIAGNOSTIC"] = "1"
+        env["VLLM_CDNA2_CHUNK_DIAGNOSTIC"] = "1"
         env.pop("VLLM_BATCH_INVARIANT", None)
         if trial["invariant"]:
             env["VLLM_BATCH_INVARIANT"] = trial["invariant"]
     if trial.get("layer_diagnostic"):
-        env["CDNA2_LAYER_DIAGNOSTIC"] = "1"
-        env["CDNA2_UNSPLIT_DIAGNOSTIC"] = str(int(trial.get("unsplit", False)))
+        env["VLLM_CDNA2_LAYER_DIAGNOSTIC"] = "1"
+        env["VLLM_CDNA2_UNSPLIT_DIAGNOSTIC"] = str(int(trial.get("unsplit", False)))
     if profile:
         command.extend(["--profiler-config", json.dumps({
             "profiler": "torch", "torch_profiler_dir": str((output / "traces").resolve()),
@@ -535,7 +535,7 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
             save(output / "startup.json", {"seconds": time.monotonic() - start})
             workers = []
             if trial["runtime"] == "plugin":
-                from .runtime import check_version
+                from vllm_cdna2.runtime import check_version
                 layers = models()[MINI]["config"]["text_config"]["num_hidden_layers"]
                 formats = expert_formats(read(Path(trial.get("checkpoint", "/model")) / "hf_quant_config.json"), layers)
                 workers = worker_evidence(trial, output, formats, check_version())
@@ -560,7 +560,7 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
 def run_engine(trial, output, profile, engine, first_request=None):
     with serving(trial, output, profile=profile, engine=engine) as dispatch:
         if profile:
-            from .profile import collect
+            from vllm_cdna2.profile import collect
             collect(output, trial.get("input_tokens", 512), trial.get("output_tokens", 32),
                     trial.get("blocks", 3))
             return {"verdict": "diagnostic", "trace": "torch ROCm worker kernels"}

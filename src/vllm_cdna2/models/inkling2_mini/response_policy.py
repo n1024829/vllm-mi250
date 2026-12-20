@@ -1,6 +1,6 @@
 """Opt-in native thinking allowance for Mini's greedy, model-EOS responses.
 
-Select with --logits-processors cdna2.response_policy:MiniResponsePolicy.
+Select with --logits-processors vllm_cdna2.models.inkling2_mini.response_policy:MiniResponsePolicy.
 This module is loaded only by a candidate vLLM 0.35 server. The original
 SamplingParams and parser stay intact. A separate instance of the pinned
 thinking processor uses the same THINK/END rules as an explicit allowance.
@@ -14,7 +14,7 @@ from copy import copy
 
 from vllm.v1.worker.gpu.sample.logits_processor import LogitsProcessor
 
-from .mini_frames import END, EOS, THINK
+from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, THINK
 
 
 def _eligible(params):

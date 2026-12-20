@@ -5,14 +5,14 @@ both scheduler events. Incoming draft verification and new proposals are
 different operations, including on the last decode step.
 """
 
-from collections import Counter
-from dataclasses import dataclass, field
 import math
 import re
+from collections import Counter
+from dataclasses import dataclass, field
 
-from . import draft_evidence
-from .dspark_observe import MARKER, SCHEDULE, WORKER
-from .io import canonical, digest, read, rows, sha
+from vllm_cdna2.io import canonical, digest, read, rows, sha
+from vllm_cdna2.models.inkling2_mini import draft_evidence
+from vllm_cdna2.models.inkling2_mini.dspark_observe import MARKER, SCHEDULE, WORKER
 
 SPECULATOR = "MiniDSparkSpeculator"
 CALLS = "draft-calls.jsonl"

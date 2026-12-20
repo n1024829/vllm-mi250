@@ -2,7 +2,8 @@
 import importlib
 import json
 import sys
-from types import ModuleType, SimpleNamespace as NS
+from types import ModuleType
+from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 import pytest
@@ -10,8 +11,8 @@ import torch
 from transformers import AutoConfig
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
-import cdna2_nano
-from cdna2_nano import layout, model, weights
+from vllm_cdna2.models import mistral5_nano as cdna2_nano
+from vllm_cdna2.models.mistral5_nano import layout, model, weights
 
 
 @pytest.fixture
@@ -50,9 +51,9 @@ def binding(monkeypatch):
         monkeypatch.setitem(sys.modules, name, mod)
     monkeypatch.setattr(torch.version, "hip", "test")
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: NS(gcnArchName="gfx90a:sramecc+"))
-    monkeypatch.setattr("cdna2.runtime.check_version", Mock())
+    monkeypatch.setattr("vllm_cdna2.runtime.check_version", Mock())
     monkeypatch.setattr(CONFIG_MAPPING, "_extra_content", CONFIG_MAPPING._extra_content.copy())
-    api = importlib.import_module("cdna2_nano.integration")
+    api = importlib.import_module("vllm_cdna2.models.mistral5_nano.integration")
     monkeypatch.setattr(api, "Bank", lambda device, *args: weights.Bank("cpu", *args))
     try:
         yield api
@@ -73,16 +74,16 @@ def cfg(depth):
 
 def test_opt_in_and_hf_round_trip(binding, monkeypatch, tmp_path):
     registry = sys.modules["vllm"].ModelRegistry
-    monkeypatch.delenv("CDNA2_NANO", raising=False)
+    monkeypatch.delenv("VLLM_CDNA2_NANO", raising=False)
     cdna2_nano.register()
     assert not registry.register_model.called
-    monkeypatch.setenv("CDNA2_NANO", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO", "1")
     cdna2_nano.register()
     cdna2_nano.register()
     assert [c.args[0] for c in registry.register_model.call_args_list] == [layout.TARGET, layout.DRAFT]
     spec = sys.modules["vllm.v1.worker.gpu.spec_decode.speculator_config"]
     spec.register_speculative_method.assert_called_once_with(
-        "cdna2_nano_mtp", "cdna2_nano.integration.NanoSpeculatorConfig")
+        "cdna2_nano_mtp", "vllm_cdna2.models.mistral5_nano.integration.NanoSpeculatorConfig")
     (tmp_path/"config.json").write_text(json.dumps(layout.hf_config()))
     config = AutoConfig.from_pretrained(tmp_path, local_files_only=True)
     assert config.architectures == [layout.TARGET] and config.dtype == torch.bfloat16
@@ -105,18 +106,18 @@ def test_hybrid_cache_plan(binding, depth, block):
     assert t.get_mamba_state_shape_from_config(c) == ((depth+3, 16896), (24, 64, 128))
     mbytes = (depth+3)*16896*2 + 24*64*128*4
     assert t.get_packed_hybrid_block_size(c, 1024, mbytes, 16) == block
-    assert sum(isinstance(l, binding.RecurrentLayer) for l in ctx.values()) == 32
+    assert sum(isinstance(layer, binding.RecurrentLayer) for layer in ctx.values()) == 32
     if depth:
         binding.CDNA2NanoMTP(vllm_config=c)
     assert len(ctx) == 40+bool(depth)
     c.cache_config.block_size = block
-    for l in ctx.values():
-        if isinstance(l, binding.SparseLayer):
-            spec = l.get_kv_cache_config(c)
-            size = 1156 if l.is_draft_layer else 660
+    for layer in ctx.values():
+        if isinstance(layer, binding.SparseLayer):
+            spec = layer.get_kv_cache_config(c)
+            size = 1156 if layer.is_draft_layer else 660
             assert spec.state_content_bytes == size
-            l.kv_cache = torch.zeros(2, 1, block, size, dtype=spec.dtype)
-            assert l.pool().p == block
+            layer.kv_cache = torch.zeros(2, 1, block, size, dtype=spec.dtype)
+            assert layer.pool().p == block
 
 
 def test_shared_embedding_precedes_mtp_and_full_logits(binding):

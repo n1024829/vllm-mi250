@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import torch
 
-from . import mistral5_draft as draft
-from .draft_cpu import accepted_prefix
-from .mistral5_vocab import logits
+from vllm_cdna2.models.inkling2.draft_cpu import accepted_prefix
+from vllm_cdna2.models.mistral5 import mistral5_draft as draft
+from vllm_cdna2.models.mistral5.mistral5_vocab import logits
 
 
 @dataclass(frozen=True)
@@ -96,7 +96,7 @@ def replay(tokens, hidden, prompt_length, w, cfg, *, depth=3, margin=None):
             or hidden.ndim != 2 or hidden.size(1) != cfg["dim"] or len(hidden) > cfg["mtp"]["dsa"]["topk"]
             or (margin is not None and not 0 <= margin < float("inf"))):
         raise ValueError("Invalid short greedy trace")
-    from .mistral5_vocab import greedy
+    from vllm_cdna2.models.mistral5.mistral5_vocab import greedy
     for i in range(prompt_length-1, len(hidden)):
         if greedy(hidden[i:i+1], w["output.weight"]) != tokens[i+1]:
             raise ValueError(f"Target token mismatch at {i+1}")

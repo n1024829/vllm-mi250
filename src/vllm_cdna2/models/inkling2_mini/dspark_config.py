@@ -5,8 +5,8 @@ from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from vllm.v1.worker.gpu.sample.logits_processor import LogitsProcessor
 from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import get_eagle3_aux_layers_from_config
 
-from . import mini_kv_dspark as joint
-from .dspark import runtime_draft, validate_spec
+from vllm_cdna2.models.inkling2.dspark import runtime_draft, validate_spec
+from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
 
 class MiniSamplingPolicy(LogitsProcessor):
@@ -22,13 +22,14 @@ class MiniSamplingPolicy(LogitsProcessor):
 
 
 class MiniDSparkConfig(Inkling2DSparkSpeculatorConfig):
-    speculator_class = "cdna2.dspark_worker.MiniDSparkSpeculator"
+    speculator_class = "vllm_cdna2.models.inkling2_mini.dspark_worker.MiniDSparkSpeculator"
 
     @classmethod
     def apply_options(cls, spec):
         super().apply_options(spec)
         import os
-        from .mini_width import ENV, configure
+
+        from vllm_cdna2.models.inkling2_mini.mini_width import ENV, configure
         capture = get_eagle3_aux_layers_from_config(spec)
         direct = joint.direct(spec)
         if direct or (joint.ARM is None and ENV not in os.environ):

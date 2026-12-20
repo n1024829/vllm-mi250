@@ -4,9 +4,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from cdna2 import tiny_ergo_exact as exact
-from cdna2.tiny_ergo_reference import moe
-from scripts.ergo_order_probe import witnesses
+from tests.helpers.ergo_order_probe import witnesses
+from vllm_cdna2.models.ergo import tiny_ergo_exact as exact
+from vllm_cdna2.models.ergo.tiny_ergo_reference import moe
 
 
 def test_cancellation_vectors_distinguish_the_three_reduction_trees():

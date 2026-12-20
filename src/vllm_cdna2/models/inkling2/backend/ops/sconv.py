@@ -23,9 +23,9 @@ RMS-normalizes V per head and writes both to the paged KV cache.
 """
 
 import torch
-
-from .norm import qr_clip_rel_tokens
 from vllm.triton_utils import tl, triton
+
+from vllm_cdna2.models.inkling2.backend.ops.norm import qr_clip_rel_tokens
 
 
 @triton.jit

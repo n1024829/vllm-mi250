@@ -1,14 +1,14 @@
 """Stage only the pinned Small and Ergo draft pairs for offline diagnostics."""
 import argparse
 import os
-from pathlib import Path
 import time
 import urllib.request
+from pathlib import Path
 
-from . import ergo_dspark
-from .dspark import SMALL, WEIGHT, check_header, profile, shapes
-from .io import read, sha
-from .models import DATA, git_blob_id
+from vllm_cdna2.catalog import DATA, git_blob_id
+from vllm_cdna2.io import read, sha
+from vllm_cdna2.models.ergo import ergo_dspark
+from vllm_cdna2.models.inkling2.dspark import SMALL, WEIGHT, check_header, profile, shapes
 
 
 def spec(name):

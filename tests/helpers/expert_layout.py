@@ -1,17 +1,11 @@
-"""Offline only. Check Mini's scale domain and an exactly reversible tile layout."""
-import argparse
+
+
 from hashlib import sha256
-import json
-from pathlib import Path
-import platform
-import struct
 
 import numpy as np
 
-from cdna2.io import save, sha
-from cdna2.models import MINI, checkpoint_check, checkpoint_identity, models
-from cdna2.packed import Projection
-from cdna2.reference import E2M1
+from vllm_cdna2.kernels.common.nvfp4.packed import Projection
+from vllm_cdna2.kernels.common.reference.reference import E2M1
 
 
 def geometry(p):
@@ -123,47 +117,3 @@ def audit_bank(p, w, s):
                 scales=scale_domain(p.fmt, hist), negative_zero_codes=int(negative_zero),
                 nonfinite_codes=int(nonfinite), codes_sha256=codes.hexdigest(),
                 scales_sha256=scales.hexdigest(), tiled_sha256=derived.hexdigest())
-
-
-def audit_mini(checkpoint):
-    before = checkpoint_identity(checkpoint)
-    if errors := checkpoint_check(checkpoint, hash_weights=True):
-        raise ValueError(errors)
-    model = models()[MINI]
-    name, = [f for f in model["files"] if f["name"].startswith("model-") and f["name"].endswith(".safetensors")]
-    path = checkpoint / name["name"]
-    with path.open("rb") as stream:
-        length, = struct.unpack("<Q", stream.read(8))
-        header = json.loads(stream.read(length))
-
-    def array(key, shape, dtype):
-        meta = header[key]
-        start, stop = meta["data_offsets"]
-        if tuple(meta["shape"]) != shape or stop-start != np.prod(shape) or meta["dtype"] != dtype:
-            raise ValueError(f"Unexpected Mini tensor {key}")
-        return np.memmap(path, np.uint8, "r", 8 + length + start, shape=shape)
-
-    results = {}
-    for layer in range(24):
-        nv = layer < 20
-        for proj, k, repeat in (("w13", 2304, 8), ("w2", 1152, 1)):
-            p = Projection("nvfp4" if nv else "mxfp8", 128, 2304, k, repeat)
-            key = f"model.llm.layers.{layer}.mlp.experts.{proj}_weight"
-            w = array(key, p.weight_shape, "U8" if nv else "F8_E4M3")
-            s = array(key + "_scale", p.scale_shape, "F8_E4M3" if nv else "U8")
-            results[key] = audit_bank(p, w, s)
-            print(key, results[key]["scales"], flush=True)
-    if before != checkpoint_identity(checkpoint):
-        raise ValueError("Mini changed during audit")
-    return dict(checkpoint_sha256=name["sha256"], banks=results, device_execution=False,
-                python=platform.python_version(), numpy=np.__version__, script_sha256=sha(__file__))
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checkpoint", type=Path)
-    parser.add_argument("output", type=Path)
-    args = parser.parse_args()
-    if args.output.exists():
-        parser.error("Use a fresh report path")
-    save(args.output, audit_mini(args.checkpoint))

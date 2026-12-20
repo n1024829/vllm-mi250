@@ -1,19 +1,26 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mi210-campaign"
-version = "0.1.0"
-requires-python = ">=3.10"
+name = "vllm-cdna2"
+version = "0.2.0"
+requires-python = ">=3.11"
+
+dependencies = []
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY.md"]
+readme = "README.md"
 
 [project.optional-dependencies]
+dev = ["ruff==0.14.10","pre-commit>=4","build>=1"]
 test = ["pytest>=8,<10", "jsonschema>=4.18,<5"]
 draft = ["torch>=2.10,<3", "safetensors>=0.6", "transformers==5.25.1", "numpy>=2"]
 mistral5 = ["tiktoken>=0.14,<1"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "--strict-markers -ra"
 markers = [
     "cpu: offline controller and reference tests",
@@ -22,19 +29,33 @@ markers = [
     "gpu: gfx90a device and kernel smoke tests",
     "architecture: gfx90a production geometry and dummy-model tests",
     "model: serving tests on the pinned local Mini checkpoint",
-    "small_model: optional Small checkpoint test on eight gfx90a dies",
+    "multi_gpu: optional Small checkpoint test on eight gfx90a dies",
     "accuracy: imported Inkling numerical regression",
     "distributed(num_gpus): Inkling multi-device case",
 ]
 
 [project.scripts]
-cdna2 = "cdna2.cli:main"
+vllm-cdna2 = "vllm_cdna2.cli:main"
 
 [project.entry-points."vllm.general_plugins"]
-cdna2 = "cdna2.plugin:register"
+vllm_cdna2 = "vllm_cdna2.plugin:register"
 
 [tool.setuptools.packages.find]
-include = ["cdna2*"]
+where = ["src"]
+include = ["vllm_cdna2*"]
 
 [tool.setuptools.package-data]
-cdna2 = ["data/*.json"]
+vllm_cdna2 = ["data/*.json", "models/mistral5_nano/LICENSE-SLEEF.txt"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+include = ["src/**/*.py", "tests/**/*.py", "scripts/*.py", "docs/research/**/*.py"]
+extend-exclude = ["runs","staging",".uv-cache"]
+
+[tool.ruff.lint]
+select = ["E4","E7","E9","F","I"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/helpers/inkling_api_preflight.py" = ["E402"]
+"tests/helpers/review_interpreter.py" = ["E402"]

@@ -6,9 +6,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import mistral5_cpu as cpu
-from .reference import e2m1
-
+from vllm_cdna2.kernels.common.reference.reference import e2m1
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 
 # Mini trunc_signed. Sign extend before shifting, then clear the spurious
 # exponent bit. The table stores E4M3 / 256, including both signed zeros.

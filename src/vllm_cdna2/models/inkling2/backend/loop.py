@@ -12,18 +12,17 @@ from collections.abc import Sequence
 
 import torch
 from torch import nn
-
 from vllm.distributed import tensor_model_parallel_all_reduce
-
 from vllm.models.inkling2.configs import Inkling2ModelConfig
-from .model import (
+
+from vllm_cdna2.models.inkling2.backend.model import (
     Inkling2DecoderLayer,
     Inkling2ForConditionalGeneration,
     Inkling2Model,
 )
-from .ops.attn_res import attn_res
-from .ops.loop import blend_rms_norm, grouped_linear, pair_rms_norm
-from cdna2.quant import Inkling2QuantConfig
+from vllm_cdna2.models.inkling2.backend.ops.attn_res import attn_res
+from vllm_cdna2.models.inkling2.backend.ops.loop import blend_rms_norm, grouped_linear, pair_rms_norm
+from vllm_cdna2.models.inkling2.quant import Inkling2QuantConfig
 
 LOOP_STREAMS = ("attn", "k", "v", "mlp")
 
@@ -310,7 +309,7 @@ class Inkling2LoopModel(Inkling2Model):
         stack[0].copy_(inputs_embeds)
         tau = None
         if self.config.log_scaling_n_floor is not None:
-            from .ops.attention import compute_log_scaling_tau
+            from vllm_cdna2.models.inkling2.backend.ops.attention import compute_log_scaling_tau
 
             tau = compute_log_scaling_tau(
                 positions,

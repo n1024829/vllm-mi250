@@ -4,16 +4,16 @@ from pathlib import Path
 
 from vllm.v1.worker.gpu.spec_decode.dflash2.speculator import DFlash2Speculator
 
-from .dflash import CAP, VOCAB, bind_draft, cap_edges
-from .io import save
-from .draft_evidence import DraftExecution
+from vllm_cdna2.io import save
+from vllm_cdna2.models.inkling2_mini.dflash import CAP, VOCAB, bind_draft, cap_edges
+from vllm_cdna2.models.inkling2_mini.draft_evidence import DraftExecution
 
 
 class MiniDFlashSpeculator(DraftExecution, DFlash2Speculator):
     def load_draft_model(self, target_model, target_attn_layer_names):
         draft = super().load_draft_model(target_model, target_attn_layer_names)
         bind_draft(target_model, draft)
-        directory = os.environ.get("CDNA2_EVIDENCE_DIR")
+        directory = os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
         if directory:
             save(Path(directory) / "draft.json", {
                 "speculator": type(self).__name__, "model": type(draft).__name__,

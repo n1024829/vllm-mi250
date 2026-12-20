@@ -1,16 +1,17 @@
 """Local-only future MI210 component and serial jobs. No implicit execution."""
 import argparse
-from hashlib import sha256
 import math
-from pathlib import Path
 import re
 import time
 import urllib.request
 import uuid
+from hashlib import sha256
+from pathlib import Path
 
-from cdna2 import bench, profile, serve
-from cdna2.io import append, read, rows, save
-from cdna2.models import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2 import profile, serve
+from vllm_cdna2.catalog import MINI, checkpoint_check, model_shape, models
+from vllm_cdna2.cli import bench
+from vllm_cdna2.io import append, rows, save
 
 WORK = ((511, 8), (512, 8), (513, 8), (1024, 128), (3840, 8))
 SOURCES = ("local_compute", "local_cache_hit", "external_kv_transfer")
@@ -74,8 +75,9 @@ def compare(torch, call, mutate, fingerprint, solo):
 
 
 def experts(torch, bank, layer, tokens):
-    from cdna2_inkling.ops import cdna2 as ops
     from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+
+    from vllm_cdna2.models.inkling2.backend.ops import cdna2 as ops
 
     def tensors(name):
         key = f"model.llm.layers.{layer}.mlp.experts.{name}_weight"
@@ -118,7 +120,7 @@ def experts(torch, bank, layer, tokens):
 
 def linear(torch, n, k):
     """Separate projection experiment, no changes to the expert or model arm."""
-    from cdna2_inkling.ops.linear import _k_group_kernel, linear_k_groups
+    from vllm_cdna2.models.inkling2.backend.ops.linear import _k_group_kernel, linear_k_groups
     m = 512
     x = torch.randn(m, k, device="cuda", dtype=torch.bfloat16)
     w = torch.randn(n, k, device="cuda", dtype=torch.bfloat16)
@@ -138,8 +140,9 @@ def linear(torch, n, k):
 
 
 def components(dest, job):
-    from cdna2.components import gpu
     from safetensors import safe_open
+
+    from vllm_cdna2.models.inkling2_mini.components import gpu
     torch, devices = gpu()
     require(len(devices) == 1 and "MI210" in devices[0]["name"], "expected one MI210")
     torch.manual_seed(20261213)

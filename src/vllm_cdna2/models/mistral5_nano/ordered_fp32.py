@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import torch
 
-from cdna2 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 
 
 def serial_sum(x):

@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from cdna2 import profile, serve
-from cdna2.cache import validate_loop_config
-from cdna2.io import read, rows, save_rows
+from vllm_cdna2 import profile, serve
+from vllm_cdna2.io import read, rows, save_rows
+from vllm_cdna2.models.inkling2.cache import validate_loop_config
 
 
 def trace_file(directory, phase, steps, durations):
@@ -67,7 +67,7 @@ def test_measurement_and_offline_report(capture):
     assert decode["kernels"][0]["name"] == "_rel_attention_kernel"
     assert sessions == [{"profile_prefix": "prefill", "delay_iterations": 0},
                         {"profile_prefix": "decode", "delay_iterations": 3}]
-    output = subprocess.check_output([sys.executable, "-m", "cdna2.profile", "report", str(directory)], text=True)
+    output = subprocess.check_output([sys.executable, "-m", "vllm_cdna2.profile", "report", str(directory)], text=True)
     assert "PREFILL  1026.0" in output and "DECODE  8.0" in output
 
 

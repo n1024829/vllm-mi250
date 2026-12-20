@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 import torch
 
-from cdna2_nano import model
-from cdna2_nano.layout import layers
-from cdna2_nano.sparse import Batch, TOP
+from vllm_cdna2.models.mistral5_nano import model
+from vllm_cdna2.models.mistral5_nano.layout import layers
+from vllm_cdna2.models.mistral5_nano.sparse import Batch
 
 
 def check(ok, reason):

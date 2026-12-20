@@ -1,12 +1,13 @@
 """Exercise upgrade checks without network, vLLM imports or a real GPU."""
 import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import pytest
 
-from cdna2 import compat, runtime, upgrade
-from cdna2.ergo_dspark import check_registry
+from vllm_cdna2 import runtime, upgrade
+from vllm_cdna2.cli import compat
+from vllm_cdna2.models.ergo.ergo_dspark import check_registry
 
 
 def test_runtime_change_propagates_and_remains_exact(monkeypatch):

@@ -4,8 +4,9 @@ import argparse
 import math
 from pathlib import Path
 
-from . import bench, layer_probe
-from .io import read, rows, save
+from vllm_cdna2.cli import bench
+from vllm_cdna2.io import read, rows, save
+from vllm_cdna2.models.inkling2_mini import layer_probe
 
 
 def scores(result):
@@ -121,7 +122,8 @@ def convolution_history(torch, path):
 
 def main():
     import torch
-    from cdna2_inkling.ops import attention as op
+
+    from vllm_cdna2.models.inkling2.backend.ops import attention as op
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)

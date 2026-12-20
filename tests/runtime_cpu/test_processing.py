@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 import torch
 from PIL import Image
-
 from vllm.config.multimodal import MultiModalConfig
 from vllm.models.inkling2.processing import (
     IMAGE_MARKER_ID,

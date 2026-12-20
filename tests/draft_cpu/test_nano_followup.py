@@ -2,9 +2,9 @@
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2_nano import stable, weights
-from scripts.mi210.nano_profile import check_graph
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano import stable, weights
+from vllm_cdna2.models.mistral5_nano.nano_profile import check_graph
 
 
 def test_recurrent_memory_order_and_snapshot():

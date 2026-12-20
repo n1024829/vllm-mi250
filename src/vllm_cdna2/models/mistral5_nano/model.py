@@ -2,9 +2,9 @@
 import torch
 import torch.nn.functional as F
 
-from cdna2 import mistral5_cpu as cpu
-from .layout import config, layers
-from . import stable
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano import stable
+from vllm_cdna2.models.mistral5_nano.layout import config, layers
 
 
 def route(x, bias):
@@ -108,7 +108,7 @@ def gdp_window(w, a, x, conv, state):
                                         w[a+"decay.A_log"], w[a+"decay.dt_bias"])
             states[i], out[i] = state, y
     elif x.is_cuda:
-        from cdna2.mistral5_launch import recurrent
+        from vllm_cdna2.models.mistral5.mistral5_launch import recurrent
         beta, decay = beta.sigmoid(), log_decay(decay)
         for start, end in ([(0, 2), (2, 3)] if len(x) == 3 else [(0, len(x))]):
             recurrent(q[start:end], k[start:end], v[start:end], beta[start:end], decay[start:end],

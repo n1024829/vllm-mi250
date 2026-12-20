@@ -1,21 +1,23 @@
 """CPU-only differential under the torch and BLAS libraries from the pinned image."""
 import argparse
+import time
 from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
-import time
 
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from cdna2 import mistral5_cpu as cpu, mistral5_target as target, mistral5_vocab as vocab
-from cdna2.io import digest, read, save, sha
-from cdna2_nano import layout
-from parity import layer
-from scripts.mi210.nano_full import CASES, PLAN_SHA256, compare, inventory, require
-from scripts.mi210.nano_transfer import check_plan
+from vllm_cdna2.io import digest, read, save, sha
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_target as target
+from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
+from vllm_cdna2.models.mistral5_nano import layout
+from vllm_cdna2.models.mistral5_nano.nano_full import CASES, compare, inventory, require
+from vllm_cdna2.models.mistral5_nano.nano_transfer import PLAN_SHA256, check_plan
+from vllm_cdna2.models.mistral5_nano.parity import layer
 
 
 def difference(cases, frozen):

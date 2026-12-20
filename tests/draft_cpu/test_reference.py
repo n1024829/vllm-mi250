@@ -4,7 +4,9 @@ import pytest
 import torch
 from torch import nn
 
-from cdna2 import dflash, dflash_cpu as cpu, reference
+from vllm_cdna2.kernels.common.reference import reference
+from vllm_cdna2.models.inkling2_mini import dflash
+from vllm_cdna2.models.inkling2_mini import dflash_cpu as cpu
 
 
 def fixture():

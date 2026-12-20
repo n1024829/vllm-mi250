@@ -24,9 +24,9 @@ import jinja2.sandbox
 import pydantic
 from transformers import AutoTokenizer
 
-from cdna2.compat import check_release
-from cdna2.io import read, sha
-from cdna2.mini_frames import EOS
+from vllm_cdna2.cli.compat import check_release
+from vllm_cdna2.io import read, sha
+from vllm_cdna2.models.inkling2_mini.mini_frames import EOS
 
 
 class OpenAIBaseModel(pydantic.BaseModel, extra="allow"):

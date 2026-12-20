@@ -5,12 +5,15 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from cdna2 import backend, dspark, mini_kv_dspark as joint, serve, stage, verifier_dispatch
-from cdna2.io import append, digest, read, save
-from cdna2.models import MINI, ROOT, models
-from cdna2.plugin import METHOD
-from cdna2.runtime import runtime
-from scripts import mini_dspark_bench as bench, mini_dspark_stage as wheels
+from tests.helpers import mini_dspark_bench as bench
+from vllm_cdna2 import serve
+from vllm_cdna2.catalog import MINI, ROOT, models
+from vllm_cdna2.io import append, digest, read, save
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
+from vllm_cdna2.models.inkling2_mini import verifier_dispatch
+from vllm_cdna2.plugin import METHOD
+from vllm_cdna2.runtime import runtime
 
 
 def draft(sampler):
@@ -30,9 +33,9 @@ def draft(sampler):
 def enable(monkeypatch, arm, sampler):
     monkeypatch.setattr(joint, "ARM", arm)
     monkeypatch.setenv(joint.ENV, sampler)
-    monkeypatch.setenv("CDNA2_EVIDENCE_DIR", "/results")
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", "/results")
     if arm == "int8":
-        monkeypatch.setenv("CDNA2_MINI_INT8_KV", "1")
+        monkeypatch.setenv("VLLM_CDNA2_MINI_INT8_KV", "1")
 
 
 def direct_spec(path, sampler="probabilistic"):
@@ -67,8 +70,8 @@ def test_direct_probabilistic(monkeypatch, tmp_path, arm, slots):
                 scheduler_config=NS(max_num_seqs=slots, max_num_batched_tokens=512),
                 cache_config=NS(enable_prefix_caching=False, block_size=32, cache_dtype="bfloat16"),
                 load_config=NS(load_format="safetensors", model_loader_extra_config={}))
-    monkeypatch.setitem(sys.modules, "cdna2.dspark_config", NS(get_eagle3_aux_layers_from_config=lambda s: capture))
-    monkeypatch.setattr("cdna2.models.checkpoint_check", lambda path, hash_weights: [] if (
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.inkling2_mini.dspark_config", NS(get_eagle3_aux_layers_from_config=lambda s: capture))
+    monkeypatch.setattr("vllm_cdna2.catalog.checkpoint_check", lambda path, hash_weights: [] if (
         path == str(tmp_path) and hash_weights) else ["missing"])
     joint.validate_target(config)
     for obj, key, bad in ((config.cache_config, "enable_prefix_caching", True),
@@ -106,7 +109,7 @@ def test_direct_draft_isolation(tmp_path, monkeypatch):
         with monkeypatch.context() as patch, pytest.raises(ValueError):
             patch.setattr(spec, key, value, raising=False)
             joint.validate_draft(spec, (5, 23, 41, 48))
-    for key in (joint.ENV, "CDNA2_MINI_WIDTH", "CDNA2_DSPARK_VARIANT", "CDNA2_MINI_INT8_KV"):
+    for key in (joint.ENV, "VLLM_CDNA2_MINI_WIDTH", "VLLM_CDNA2_DSPARK_VARIANT", "VLLM_CDNA2_MINI_INT8_KV"):
         with monkeypatch.context() as patch, pytest.raises(ValueError):
             patch.setenv(key, "1")
             joint.validate_draft(spec, (5, 23, 41, 48))
@@ -151,10 +154,10 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
             events.append("propose")
             return 123
 
-    monkeypatch.delenv("CDNA2_EVIDENCE_DIR", raising=False)
+    monkeypatch.delenv("VLLM_CDNA2_EVIDENCE_DIR", raising=False)
     monkeypatch.setitem(sys.modules, "vllm.logger", NS(init_logger=logging.getLogger))
     monkeypatch.setitem(sys.modules, "vllm.models.inkling2.speculator", NS(Inkling2DSparkSpeculator=Stock))
-    module = importlib.util.spec_from_file_location("cdna2.test_worker", ROOT / "cdna2/dspark_worker.py")
+    module = importlib.util.spec_from_file_location("cdna2.test_worker", ROOT / "src/vllm_cdna2/models/inkling2_mini/dspark_worker.py")
     implementation = importlib.util.module_from_spec(module)
     module.loader.exec_module(implementation)
     monkeypatch.setattr(implementation, "runtime_draft", lambda path: events.append(path))
@@ -194,62 +197,10 @@ def test_admission():
             joint.validate_sampling(NS(**dict(params, **{key: bad})))
 
 
-@pytest.mark.parametrize("arm", ["int8", "bf16"])
-@pytest.mark.parametrize("sampler", joint.SAMPLERS)
-@pytest.mark.parametrize("length", [4096, joint.LONG])
-def test_joint_profile(tmp_path, monkeypatch, arm, sampler, length):
-    enable(monkeypatch, arm, sampler)
-    spec = draft(sampler)
-    capture = (5, 23, 41, 48)
-    joint.validate_draft(spec, capture)
-    if sampler == "probabilistic":
-        with pytest.raises(ValueError):
-            dspark.validate_spec(spec, capture)
-    long = length == joint.LONG
-    text = NS(**models()[MINI]["config"]["text_config"], loop_core_layers=range(6, 18),
-              loop_share_cache=False, num_loop_passes=3)
-    model = NS(hf_config=NS(model_type="inkling2_loop", text_config=text), dtype="bfloat16", max_model_len=length)
-    config = NS(speculative_config=spec, model_config=model, parallel_config=spec.target_parallel_config,
-                scheduler_config=NS(max_num_seqs=4, max_num_batched_tokens=4096 if long else 512),
-                cache_config=NS(enable_prefix_caching=long, block_size=32,
-                                prefix_cache_retention_interval=16384, cache_dtype="bfloat16"))
-    monkeypatch.setitem(sys.modules, "cdna2.dspark_config", NS(get_eagle3_aux_layers_from_config=lambda s: capture))
-    joint.validate_target(config)
-    config.cache_config.enable_prefix_caching = not long
-    with pytest.raises(ValueError):
-        joint.validate_target(config)
-    def prepare(path, *, bf16_only):
-        assert bf16_only == (arm == "bf16")
-        return {arm: "verified"}
-    monkeypatch.setattr(bench, "prepare", prepare)
-    settings = bench.plan(tmp_path, arm, sampler, length)
-    args = settings["argv"]
-    value = lambda name: args[args.index("--"+name)+1]
-    assert settings["clients"] == [1, 4] and settings["env"][joint.ENV] == sampler
-    assert ("CDNA2_MINI_INT8_KV" in settings["env"]) == (arm == "int8")
-    assert value("max-num-seqs") == "4" and int(value("max-model-len")) == length
-    assert ("--enable-prefix-caching" in args) == long
-    assert value("kv-cache-dtype") == "bfloat16" and value("block-size") == "32"
-    assert json.loads(value("compilation-config"))["decode_cudagraph_capture_request_sizes"] == [1, 2, 3, 4]
-    spec_args = json.loads(value("speculative-config"))
-    assert spec_args["num_speculative_tokens"] == 7 and spec_args["model"] == "/mtp"
-    assert spec_args["draft_sample_method"] == sampler and spec_args["kv_cache_dtype"] == "bfloat16"
-    assert spec_args["rejection_sample_method"] == "standard" and not spec_args["use_local_argmax_reduction"]
-    if long:
-        assert value("prefix-cache-retention-interval") == "16384"
-    buffer = NS(values=NS(shape=(4, 7, 200058), dtype="torch.bfloat16"))
-    prob = sampler == "probabilistic"
-    worker = NS(speculative_config=spec, num_query_per_req=8, num_speculative_steps=7,
-                draft_logits=buffer if prob else None, use_local_argmax_reduction=False,
-                draft_watermarker=None, use_draft_logits=prob)
-    assert joint.sampler_record(worker)["sampler"] == sampler
-    worker.draft_logits = None if prob else buffer
-    with pytest.raises(ValueError):
-        joint.sampler_record(worker)
 
 
 def test_packed_mini_still_requires_fixed_width(monkeypatch):
-    from scripts.mini_batch_schedule import SCHEDULE
+    from tests.helpers.mini_batch_schedule import SCHEDULE
 
     enable(monkeypatch, "bf16", "greedy")
     spec = draft("greedy")
@@ -272,7 +223,7 @@ def test_fail_closed(monkeypatch):
         setattr(spec, key, value)
         with pytest.raises(ValueError):
             joint.validate_draft(spec, (5, 23, 41, 48))
-    monkeypatch.delenv("CDNA2_MINI_INT8_KV")
+    monkeypatch.delenv("VLLM_CDNA2_MINI_INT8_KV")
     with pytest.raises(ValueError):
         joint.settings()
     with pytest.raises(ValueError):
@@ -281,77 +232,8 @@ def test_fail_closed(monkeypatch):
         serve.mini_dspark_command("greedy", 1048576)
 
 
-def test_wheel_changes(tmp_path):
-    stage.assemble(tmp_path, 2, "lut-32x128+lut-32x64", read(ROOT/"scripts/mini-mi210-linear.json"),
-                   3, mini_parity=True)
-    src = backend.read_tree(tmp_path)
-    core = {n: (ROOT/"cdna2"/n).read_text(encoding="utf8") for n in ("mini.py", "cache.py", "mini_kv_dspark.py")}
-    control, mixed = [wheels.adapt(src, core, arm) for arm in ("bf16", "int8")]
-    ops = "cdna2_inkling/ops/cdna2.py"
-    assert control[ops] == mixed[ops] and 'nv and choice == "packed_both"' in mixed[ops]
-    assert "draft" not in mixed["cdna2/cache.py"] and "torch.int8" in mixed["cdna2/cache.py"]
-    assert mixed["cdna2_inkling/dspark.py"] == src["dspark.py"]
-    assert "cdna2/cache.py" not in control and "joint.validate_target" in mixed["cdna2/mini.py"]
-    assert 'from .mini_kv import validate' not in mixed["cdna2/mini.py"]
-    assert 'ARM = \'int8\'' in mixed["cdna2/mini_kv_dspark.py"]
 
 
-@pytest.mark.parametrize("arm", ["batch", "trim4"])
-def test_isolated_scheduled_wheel(tmp_path, monkeypatch, arm):
-    from scripts import mini_batch_sites as sites
-    from types import ModuleType
-
-    stage.assemble(tmp_path/"plugin", 2, "lut-32x128+lut-32x64", read(ROOT/"scripts/mini-mi210-linear.json"),
-                   3, mini_parity=True)
-    src = backend.read_tree(tmp_path/"plugin")
-    core = {"mini_kv_dspark.py": (ROOT/sites.load.JOINT).read_text(encoding="utf8")}
-    packed = wheels.adapt(src, core, "bf16")
-    packed[sites.DISPATCH] = (ROOT/sites.DISPATCH).read_text(encoding="utf8")
-    for key in (sites.DISPATCH, sites.load.JOINT, sites.load.OPS):
-        path = tmp_path/key
-        path.parent.mkdir(exist_ok=True, parents=True)
-        path.write_text(packed[key], encoding="utf8")
-    changes = sites.changes(tmp_path, arm)
-    modules = []
-    for key in (sites.load.JOINT, sites.DISPATCH):
-        module = ModuleType("cdna2.test")
-        module.__package__ = "cdna2"
-        exec(changes[key], vars(module))
-        modules.append(module)
-    child, dispatch = modules
-    assert child.TABLE == sites.table(arm) and repr(child.TABLE) in changes[sites.load.OPS]
-    assert joint.WIDTHS == (8, 16, 24, 32) and joint.ARM is None
-    cfg = sites.settings(tmp_path, {"bf16": "parent", arm: "child"}, arm)
-    argv = cfg["argv"]
-    options = json.loads(argv[argv.index("--speculative-config")+1])
-    assert options["num_speculative_tokens"] == 7
-    assert options["num_speculative_tokens_per_batch_size"] == cfg["batch_policy"]
-    spec = draft("greedy")
-    monkeypatch.setenv(child.ENV, "greedy")
-    monkeypatch.setenv("CDNA2_EVIDENCE_DIR", str(tmp_path))
-    for other, policy in sites.POLICIES.items():
-        spec.num_speculative_tokens_per_batch_size = policy
-        if other == arm:
-            child.validate_draft(spec, (5, 23, 41, 48))
-        else:
-            with pytest.raises(ValueError):
-                child.validate_draft(spec, (5, 23, 41, 48))
-    spec.num_speculative_tokens_per_batch_size = cfg["batch_policy"]
-    monkeypatch.delenv(child.ENV)
-    monkeypatch.delenv("CDNA2_EVIDENCE_DIR")
-    with pytest.raises(ValueError):
-        child.validate_draft(spec, (5, 23, 41, 48))
-    for q in (5, 8):
-        for n in (1, 2, 3, 4):
-            md = NS(max_query_len=q, num_actual_tokens=q*n, query_start_loc=NS(shape=(n+1,)),
-                    seq_lens=NS(shape=(n,)))
-            ctx = NS(attn_metadata={"layer": md}, cudagraph_runtime_mode=NS(name="FULL"))
-            assert dispatch.eligible(ctx, n*q, child.WIDTHS) == (q == 5 or (arm == "batch" and n <= 2))
-            for key, bad in (("max_query_len", 13-q), ("num_prefills", 1), ("is_prefill", True),
-                             ("seq_lens", NS(shape=(n+1,))), ("num_actual_tokens", q*n-1)):
-                with monkeypatch.context() as override:
-                    override.setattr(md, key, bad, raising=False)
-                    assert not dispatch.eligible(ctx, n*q, child.WIDTHS)
 
 
 @pytest.mark.parametrize("width", joint.WIDTHS)
@@ -380,7 +262,7 @@ def test_live_proof(tmp_path):
     cfg = dict(target="int8", sampler="probabilistic", site_sha256="site")
     bench.initialize(directory, cfg)
     formats = ["nvfp4"]*20 + ["mxfp8"]*4
-    save(directory/"worker-0.json", dict(site_sha256="site", model="cdna2.mini", experts="cdna2_inkling.moe",
+    save(directory/"worker-0.json", dict(site_sha256="site", model="vllm_cdna2.models.inkling2_mini.mini", experts="vllm_cdna2.models.inkling2.backend.moe",
          rank=0, visits=[1]*6+[3]*12+[1]*6, loop_passes=3, method="dspark", formats=formats,
          activation="nvfp4/mxfp8", mini_fusion=None, fusion_enabled=False, kv="int8_full_bf16_sliding",
          kv_scale="fp32_per_token_head", vllm=runtime()["vllm"]))

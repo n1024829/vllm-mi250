@@ -1,15 +1,15 @@
 """Capability checks shared by CLI workers and the opt-in vLLM entry point."""
 import os
-from functools import cache
+from functools import cache as cached
 from types import SimpleNamespace
 
-from .runtime import check_version
+from vllm_cdna2.runtime import check_version
 
 TARGETS = {
-    "Inkling2LoopForConditionalGeneration": "cdna2.mini",
-    "Inkling2ForConditionalGeneration": "cdna2_inkling.model",
+    "Inkling2LoopForConditionalGeneration": "vllm_cdna2.models.inkling2_mini.mini",
+    "Inkling2ForConditionalGeneration": "vllm_cdna2.models.inkling2.backend.model",
 }
-ARCHITECTURES = {**TARGETS, "Inkling2DSparkModel": "cdna2_inkling.dspark"}
+ARCHITECTURES = {**TARGETS, "Inkling2DSparkModel": "vllm_cdna2.models.inkling2.backend.dspark"}
 METHOD = "cdna2_inkling2"
 
 
@@ -26,34 +26,39 @@ def capability(torch):
 
 
 def register():
-    # General plugins are auto-discovered even outside our campaign.
-    if os.environ.get("CDNA2_INKLING") == "1":
+    # Auto-discovery must be inert unless explicitly enabled.
+    if os.environ.get("VLLM_CDNA2_ENABLE") == "1":
+        from vllm_cdna2.runtime import profile
+        profile()
         _register()
 
 
-@cache
+@cached
 def _register():
     check_version()
-    if directory := os.getenv("CDNA2_EVIDENCE_DIR"):
-        from .dspark_observe import observe_scheduler
+    if directory := os.getenv("VLLM_CDNA2_EVIDENCE_DIR"):
+        from vllm_cdna2.models.inkling2_mini.dspark_observe import observe_scheduler
         observe_scheduler(directory)
-    if os.getenv("CDNA2_TRAFFIC") == "1":
-        from .traffic import instrument
+    if os.getenv("VLLM_CDNA2_TRAFFIC") == "1":
+        from vllm_cdna2.models.inkling2_mini.traffic import instrument
         instrument()
     from vllm import ModelRegistry
     from vllm.platforms import current_platform
     if not current_platform.is_rocm():
-        raise RuntimeError("CDNA2_INKLING requires ROCm")
+        raise RuntimeError("VLLM_CDNA2_ENABLE requires ROCm")
     from vllm.platforms.rocm import on_gfx90a
     if not on_gfx90a():
-        raise RuntimeError("CDNA2_INKLING requires gfx90a")
+        raise RuntimeError("VLLM_CDNA2_ENABLE requires gfx90a")
     from vllm.model_executor.layers.quantization import register_quantization_config
     from vllm.v1.worker.gpu.spec_decode.speculator_config import register_speculative_method
-    from .dflash import METHOD as DFLASH_METHOD
-    from .quant import Inkling2QuantConfig
 
-    register_speculative_method(DFLASH_METHOD, "cdna2.dflash_config.MiniDFlashConfig")
+    from vllm_cdna2.models.inkling2.quant import Inkling2QuantConfig
+    from vllm_cdna2.models.inkling2_mini.dflash import METHOD as DFLASH_METHOD
+
+    register_speculative_method(DFLASH_METHOD, "vllm_cdna2.models.inkling2_mini.dflash_config.MiniDFlashConfig")
     register_quantization_config(METHOD)(Inkling2QuantConfig)
+    from vllm_cdna2.models.mistral5_nano import register as register_nano
+    register_nano()
     for arch, module in ARCHITECTURES.items():
         ModelRegistry.register_model(arch, f"{module}:{arch}")
 
@@ -64,8 +69,9 @@ def parse_profiles():
 
     from vllm.entrypoints.common.cli_args import make_arg_parser, validate_parsed_serve_args
     from vllm.utils.argparse_utils import FlexibleArgumentParser
-    from .speculation import spec_args
-    from .serve import serve_command
+
+    from vllm_cdna2.serve import serve_command
+    from vllm_cdna2.speculation import spec_args
 
     checked = []
     draft = str(Path("/draft").resolve())
@@ -95,10 +101,11 @@ def parse_profiles():
 def probe():
     """Exercise vLLM's installed entry point and lazy resolution in a fresh process."""
     from vllm import ModelRegistry
-    from vllm.plugins import load_general_plugins
     from vllm.model_executor.layers.quantization import get_quantization_config
     from vllm.platforms import current_platform
-    from .quant import Inkling2QuantConfig
+    from vllm.plugins import load_general_plugins
+
+    from vllm_cdna2.models.inkling2.quant import Inkling2QuantConfig
 
     load_general_plugins()
     if get_quantization_config(METHOD) is not Inkling2QuantConfig:

@@ -3,8 +3,8 @@ from copy import deepcopy
 
 import pytest
 
-from cdna2.io import digest
-from inkling_helpers import mini_response as response
+from tests.helpers import mini_response as response
+from vllm_cdna2.io import digest
 
 
 def test_response_matrix(monkeypatch):

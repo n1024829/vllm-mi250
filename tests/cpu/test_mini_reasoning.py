@@ -4,11 +4,20 @@ from pathlib import Path
 
 import pytest
 
-from cdna2 import serve
-from cdna2.io import digest, read
-from cdna2.mini_frames import CALL, END, EOS, HELIUM_NAME, MODEL, TEXT, THINK, summary
-from inkling_helpers.inkling_api_contract import tool_choice
-from inkling_helpers.mini_cases import ARMS, ANSWERS, candidate, difference, fixtures
+from tests.helpers.inkling_api_contract import tool_choice
+from tests.helpers.mini_cases import ANSWERS, ARMS, candidate, difference, fixtures
+from vllm_cdna2 import serve
+from vllm_cdna2.io import digest, read
+from vllm_cdna2.models.inkling2_mini.mini_frames import (
+    CALL,
+    END,
+    EOS,
+    HELIUM_NAME,
+    MODEL,
+    TEXT,
+    THINK,
+    summary,
+)
 
 FN = "get_helium_symbol"
 NAME = list(HELIUM_NAME)
@@ -107,7 +116,7 @@ def test_raw_disagreements():
 
 
 def test_immutable_requests_and_independent_arms():
-    locks = read(Path(__file__).parents[2] / "inkling_helpers/mini_locks.json")
+    locks = read(Path(__file__).parents[1] / "helpers/mini_locks.json")
     archive = fixtures()
     assert len(archive) == 26 and len(locks) == 30
     for key, body in archive.items():

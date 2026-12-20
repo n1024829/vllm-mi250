@@ -1,8 +1,8 @@
 """Inco Mini DFlash2 contracts. Importable without torch, ROCm or vLLM."""
 from pathlib import Path
 
-from .io import read, sha
-from .models import DATA, MINI, models
+from vllm_cdna2.catalog import DATA, MINI, models
+from vllm_cdna2.io import read, sha
 
 METHOD = "cdna2_dflash2"
 VISITS = (5, 23, 41, 48)

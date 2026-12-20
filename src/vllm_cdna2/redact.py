@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-from .io import canonical
+from vllm_cdna2.io import canonical
 
 PUBLIC = {"schema_version", "campaign", "scope", "gpu_ids", "stop_utc", "reserve_seconds", "max_retries",
           "storage_cap_bytes", "transfer_cap_bytes", "sample_cap_bytes", "sample_mode", "enable_tp2", "provider_auto_stop",

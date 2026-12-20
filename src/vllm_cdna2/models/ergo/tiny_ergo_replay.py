@@ -6,8 +6,8 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file
 
-from .io import read, save, sha
-from .tiny_ergo import BF, LOCK, load, unpack
+from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.ergo.tiny_ergo import BF, LOCK, load, unpack
 
 
 def reference(directory):
@@ -41,8 +41,8 @@ def replay(weights, expected, device):
         return weights[name], weights[name + "_scale"]
 
     if device == "cuda":
-        from .expert_gpu import _ergo
-        from .triton_ops import ergo_merge
+        from vllm_cdna2.models.inkling2_mini.expert_gpu import _ergo
+        from vllm_cdna2.models.inkling2_mini.triton_ops import ergo_merge
 
         project = _ergo(torch, "mxfp4", local, 8)
         up = project(x, pair("up_proj"))
@@ -80,7 +80,7 @@ def run(checkpoint, directory, output, device):
     torch.set_num_threads(4)
     report = dict(device=device, torch=torch.__version__, cases={}, serving=False)
     if device == "gfx90a":
-        from .components import gpu
+        from vllm_cdna2.models.inkling2_mini.components import gpu
         _, report["devices"] = gpu()
         device = "cuda"
     raw = load(checkpoint)

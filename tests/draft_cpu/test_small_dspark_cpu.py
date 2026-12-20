@@ -4,12 +4,12 @@ from functools import partial
 import pytest
 import torch
 
-from cdna2 import dspark_cpu as reference
-from cdna2 import dspark_emulate
-from cdna2 import small_dspark_cpu as small
-from cdna2 import small_dspark_numerics as numeric
-from cdna2.dspark import SMALL, profile
-from cdna2.small_dspark_numerics import reduced
+from vllm_cdna2.models.inkling2 import dspark_cpu as reference
+from vllm_cdna2.models.inkling2 import dspark_emulate
+from vllm_cdna2.models.inkling2.dspark import SMALL, profile
+from vllm_cdna2.models.inkling2_small import small_dspark_cpu as small
+from vllm_cdna2.models.inkling2_small import small_dspark_numerics as numeric
+from vllm_cdna2.models.inkling2_small.small_dspark_numerics import reduced
 
 
 def test_global_first_winner():
@@ -47,9 +47,6 @@ def test_padding_softcap_and_nan():
 
 
 def test_small_raw_capture_order(tmp_path):
-    from cdna2.backend import stock_sources
-    (tmp_path/"cdna2_inkling").mkdir()
-    (tmp_path/"cdna2_inkling"/"model.py").write_text(stock_sources()["model.py"], encoding="utf8")
     captures = profile(SMALL)["target_layer_ids"]
     assert small.capture_markers(tmp_path, captures) == [*captures[:-1], 777]
     with pytest.raises(ValueError):

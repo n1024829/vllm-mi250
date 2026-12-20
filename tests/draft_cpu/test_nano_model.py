@@ -5,8 +5,8 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2_nano import layout, model, weights
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5_nano import layout, model, weights
 
 
 def test_precise_bf16_projection_rounding():

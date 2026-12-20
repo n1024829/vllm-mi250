@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 import torch
 
-from scripts.prefetch_bench import prepare
-from scripts.prefetch_traffic import forecasts, traffic
+from tests.helpers.prefetch_bench import prepare
+from tests.helpers.prefetch_traffic import forecasts, traffic
 
 
 @pytest.mark.parametrize("tokens,tiles,pairs", [(1, 1, 1), (16, 1, 1), (17, 2, 1), (32, 2, 1), (33, 3, 2)])

@@ -4,9 +4,10 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from cdna2 import mistral5_cpu as cpu, mistral5_fast as fast
-from .layout import VISION, schema, shard
-from . import stable
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5_nano import stable
+from vllm_cdna2.models.mistral5_nano.layout import VISION, schema, shard
 
 DTYPES = {"U8": torch.uint8, "BF16": cpu.BF, "F32": torch.float32}
 
@@ -137,7 +138,7 @@ class Bank(nn.Module):
             if activate:
                 x = cpu.activate(x, 16., routed=False)
             return cpu.linear(x, self.values, name)
-        from cdna2.mistral5_launch import linear
+        from vllm_cdna2.models.mistral5.mistral5_launch import linear
         if isinstance(w, MX):
             raw, codes, mode = w.raw, w.codes, w.variant
         else:
@@ -170,7 +171,7 @@ class Bank(nn.Module):
             if self.tp == 2:
                 return torch.stack(rows)
             return (torch.stack(rows).float()*gains[..., None]).sum(1)
-        from cdna2 import mistral5_launch as launch
+        from vllm_cdna2.models.mistral5 import mistral5_launch as launch
         n = len(x)
         y1 = x.new_zeros((n*10, up[0].size(1)))
         hidden = torch.empty_like(y1)
@@ -186,7 +187,7 @@ class Bank(nn.Module):
                                 (a, y1, hidden, y2), mixed, routing=routing)
             return mixed
         # Reduce each W2 slot before BF16 conversion or applying the gain.
-        from .ops import partial_w2
+        from vllm_cdna2.models.mistral5_nano.ops import partial_w2
         launch.prepare(x, self.clamp, a)
         launch.project(a, *up, ids, y1, "packed", repeat=10, routing=routing)
         launch.prepare(y1, self.clamp, hidden, activate=True)

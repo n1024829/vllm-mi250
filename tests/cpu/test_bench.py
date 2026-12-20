@@ -1,11 +1,12 @@
-from contextlib import contextmanager
 import json
+from contextlib import contextmanager
 from threading import Barrier
 
 import pytest
 
-from cdna2 import backend, bench, serve, stage
-from cdna2.io import append, read, rows, save, save_rows
+from vllm_cdna2 import serve
+from vllm_cdna2.cli import bench
+from vllm_cdna2.io import append, read, rows, save, save_rows
 
 
 def test_decode_graph_only():
@@ -203,20 +204,12 @@ def test_projection_pair_requires_verified_builds_and_streams(matched):
         bench.compare(*matched)
 
 
-def test_single_projection_spec():
-    assert stage.projection_spec("grouped") is None
-    assert stage.projection_spec("direct-16x32+compact-64x128") == (("direct", 16, 32), ("compact", 64, 128))
-    for invalid in ("", "direct-32x64", "compact-32x256+direct-16x32", "vector-16x64+compact-32x64"):
-        with pytest.raises(ValueError):
-            stage.projection_spec(invalid)
-    with pytest.raises(ValueError):
-        stage.projection_spec("packed-32x64+direct-16x64")
-    assert stage.projection_spec("lut-32x64+packed-16x32") == (("lut", 32, 64), ("packed", 16, 32))
 
 
 def test_weight_code_conversions():
     import struct
-    from cdna2 import reference
+
+    from vllm_cdna2.kernels.common.reference import reference
     for code in range(16):
         mag = (-932957680 >> ((code & 7) * 4)) & 15
         assert mag * (-.5 if code >= 8 else .5) == reference.e2m1(code)
@@ -227,47 +220,12 @@ def test_weight_code_conversions():
             assert value * 256 == reference.e4m3fn(code)
 
 
-def test_linear_shapes_and_families():
-    normal = [0, 128, 2304, 16, 2, True]
-    loop = [3, 64, 4608, 32, 1, False]
-    assert stage.linear_plan([normal]) == {(0, 128, 2304): (16, 2, True)}
-    assert stage.linear_plan([loop]) == {(3, 64, 4608): (32, 1, False)}
-    assert len(stage.linear_plan([normal, loop])) == 2
-    for bad in ([normal, normal], [loop[:5] + [True]], [normal[:5] + [1]],
-                [[0, 128, 4096, 16, 2, True]], []):
-        with pytest.raises(ValueError):
-            stage.linear_plan(bad)
 
 
-def test_tuning_preserves_stock_sources(tmp_path, stock_backend):
-    baseline = stock_backend
-    graph = tmp_path / "graph-control"
-    stage.assemble(graph, mini_expert_warps=2)
-    assert {name for name in baseline if (graph / name).read_text(encoding="utf8") != baseline[name]} == {
-        "__init__.py", "ops/cdna2.py"}
-    stage.assemble(tmp_path / "measured", mini_expert_warps=2, mini_projection="lut-32x128+lut-32x64",
-                   mini_linear=read(stage.ROOT / "scripts/mini-mi210-linear.json"), mini_decode_waves=3)
-    stage.check_tree(tmp_path / "measured", "measured")
-    assert stage.stock_sources() == baseline
 
 
-def test_draft_verification_uses_staged_source(tmp_path, stock_backend, monkeypatch):
-    monkeypatch.setattr(backend, "STOCK", tmp_path / "absent")
-    draft = tmp_path / "dspark.py"
-    draft.write_text(stock_backend[draft.name], encoding="utf-8")
-    assert backend.stock_module(tmp_path, draft.name) == stock_backend[draft.name]
-    draft.write_text("# changed")
-    with pytest.raises(ValueError, match="source drift"):
-        backend.stock_module(tmp_path, draft.name)
 
 
-def test_expert_launch_guard():
-    with pytest.raises(ValueError, match="occupancy"):
-        stage.assemble(None, 2, mini_decode_waves=3)
-    source = "    _grouped_mm[grid](\n        num_warps=4,\n    )"
-    assert "n == 2304 and k in (1152, 2304) else 4" in stage.tune_mini_experts(source)
-    with pytest.raises(ValueError):
-        stage.tune_mini_experts(source + source)
 
 
 def test_unmatched_evidence(matched):

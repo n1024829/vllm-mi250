@@ -6,10 +6,15 @@ from time import perf_counter
 
 import torch
 
-from . import mistral5_cpu as cpu, mistral5_draft as draft, mistral5_fast as fast
-from . import mistral5_store as store, mistral5_vocab as vocab, packed, packed_cpu
-from .io import save, sha
-from .mistral5_probe import compare, fingerprint, sub
+from vllm_cdna2.io import save, sha
+from vllm_cdna2.kernels.common.nvfp4 import packed
+from vllm_cdna2.kernels.common.reference import packed_cpu
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_draft as draft
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5 import mistral5_store as store
+from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
+from vllm_cdna2.models.mistral5.mistral5_probe import compare, fingerprint, sub
 
 
 def vocabulary(hidden, weight):

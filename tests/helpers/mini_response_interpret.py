@@ -5,19 +5,19 @@ to the pinned vLLM source root. Only storage and host transfers are simulated.
 """
 
 import ast
-from importlib.util import module_from_spec, spec_from_file_location
 import os
-from pathlib import Path
 import sys
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import triton
 import triton.language as tl
 
-from cdna2.io import sha
-from cdna2.mini_frames import MODEL, THINK, END, EOS, TEXT
-from scripts.dspark_interpret import Buffer
+from tests.helpers.dspark_interpret import Buffer
+from vllm_cdna2.io import sha
+from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, MODEL, TEXT, THINK
 
 
 class Tensor(Buffer):
@@ -72,7 +72,7 @@ def load(root):
 
 def replay(root):
     v2 = load(root / "vllm/v1/worker/gpu/sample")
-    from cdna2.response_policy import MiniResponsePolicy
+    from vllm_cdna2.models.inkling2_mini.response_policy import MiniResponsePolicy
 
     cfg = SimpleNamespace(
         model_config=SimpleNamespace(hf_config=SimpleNamespace(model_type="inkling2_loop")),

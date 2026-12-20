@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
-from . import packed
+from vllm_cdna2.kernels.common.nvfp4 import packed
 
 BF = torch.bfloat16
 FP8 = torch.float8_e4m3fn
@@ -71,7 +71,7 @@ def mx_weight(w, scale):
 def linear(x, tensors, key):
     w = tensors[key+".weight"]
     if not isinstance(w, torch.Tensor):
-        from .mistral5_fast import BFLinear, MXLinear
+        from vllm_cdna2.models.mistral5.mistral5_fast import BFLinear, MXLinear
         if not isinstance(w, (BFLinear, MXLinear)):
             raise TypeError("Expected a tensor or a prepared projection")
         return w(x)

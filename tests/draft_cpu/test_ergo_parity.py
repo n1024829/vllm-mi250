@@ -3,9 +3,9 @@
 import pytest
 import torch
 
-from cdna2 import ergo_parity as probe
-from cdna2.io import save, sha
-from cdna2.tiny_ergo_reference import moe
+from vllm_cdna2.io import save, sha
+from vllm_cdna2.models.ergo import ergo_parity as probe
+from vllm_cdna2.models.ergo.tiny_ergo_reference import moe
 
 
 def test_wave_reduction_distinguishes_row_and_wave_boundaries():

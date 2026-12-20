@@ -3,10 +3,10 @@ import math
 import statistics
 from types import SimpleNamespace
 
-from .io import save, save_rows
-from .plugin import capability
-from .numerics import activation, bf16, combine, expert, route
-from .reference import decode, error_metrics, matmul, stable_topk
+from vllm_cdna2.io import save, save_rows
+from vllm_cdna2.kernels.common.reference.numerics import activation, bf16, combine, expert, route
+from vllm_cdna2.kernels.common.reference.reference import decode, error_metrics, matmul, stable_topk
+from vllm_cdna2.plugin import capability
 
 
 def gpu():
@@ -54,12 +54,14 @@ def test_device(torch, devices, trial, output):
 def _allreduce(rank, rendezvous, output):
     import os
     from datetime import timedelta
+
     import torch
     import torch.distributed as dist
 
     torch.cuda.set_device(rank)
     import time
-    from .io import read
+
+    from vllm_cdna2.io import read
     path = output / f"worker-{rank}.json"
     visible = os.environ["ROCR_VISIBLE_DEVICES"].split(",")
     if len(set(visible)) != 2 or len(visible) != 2:
@@ -85,7 +87,8 @@ def _allreduce(rank, rendezvous, output):
 def collective(torch, output):
     torch.multiprocessing.spawn(_allreduce, args=((output / "rendezvous").resolve().as_uri(), output), nprocs=2)
     import os
-    from .io import read
+
+    from vllm_cdna2.io import read
     workers = [read(output/f"worker-{i}.json") for i in range(2)]
     if any(r["rank"] != i or r["verdict"] != "pass" or r["nccl_p2p_disable"] != os.getenv("NCCL_P2P_DISABLE")
            for i,r in enumerate(workers)):
@@ -97,7 +100,7 @@ def collective(torch, output):
 
 def dynamic_tap_check(torch, batch_rows, seed):
     """Compare Mini's 96 per-token tap coefficients at its 2304-wide input."""
-    from cdna2_inkling.sconv import Inkling2ShortConv
+    from vllm_cdna2.models.inkling2.backend.sconv import Inkling2ShortConv
 
     def tensor(rows, seed):
         generator = torch.Generator(device="cpu").manual_seed(seed)
@@ -122,8 +125,8 @@ def dynamic_tap_check(torch, batch_rows, seed):
 
 def attention_batch_checks(torch):
     """Run the two 0018 kernels at the actual 65-row and 130-row shapes on gfx90a."""
-    from cdna2_inkling.ops.attn_res import attn_res
-    from cdna2_inkling.ops.linear import linear_k_groups
+    from vllm_cdna2.models.inkling2.backend.ops.attn_res import attn_res
+    from vllm_cdna2.models.inkling2.backend.ops.linear import linear_k_groups
 
     generator = torch.Generator(device="cpu").manual_seed(20261211)
 
@@ -155,8 +158,9 @@ def attention_batch_checks(torch):
 
 def plugin_smoke(torch, output):
     """Exercise the actual packed serving kernels, including activation rounding."""
-    from cdna2_inkling.ops.cdna2 import _quantize_rows, project
     from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+
+    from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows, project
 
     ids = torch.tensor([[0], [0]], device="cuda", dtype=torch.int32)
     routing = moe_align_block_size(ids, 16, 1, torch.zeros(1, dtype=torch.int32, device="cuda"),
@@ -211,7 +215,7 @@ def build_matrix(torch, n, k, fmt, row_group):
 
 
 def components(torch, trial, output):
-    from .triton_ops import packed_matvec
+    from vllm_cdna2.models.inkling2_mini.triton_ops import packed_matvec
 
     fmt, shape, row_group = trial["format"], trial["shape"], trial["row_group"]
     hidden, mid = shape["hidden"], shape["intermediate"]
@@ -255,7 +259,7 @@ def components(torch, trial, output):
                                 "latency_ms": statistics.median(samples), "samples_ms": samples,
                                 "weight_bytes": raw.numel() + scales.numel() if ident.startswith("triton") else dense.numel() * 2,
                                 "verdict": "pass" if good else "failed"})
-        del raw, scales, dense
+        raw = scales = dense = None
     router = [float(i % 13) for i in range(shape["experts"])]
     expected = stable_topk(router, shape["topk"])
     scores = torch.tensor(router, device="cuda")
@@ -288,7 +292,7 @@ def components(torch, trial, output):
 
 
 def grouped_screen(torch, trial):
-    from .triton_ops import grouped_matvec
+    from vllm_cdna2.models.inkling2_mini.triton_ops import grouped_matvec
 
     shape = trial["shape"]
     n, k, active = shape["intermediate"], shape["hidden"], shape["topk"]
@@ -329,7 +333,7 @@ def grouped_screen(torch, trial):
 
 
 def projection(torch, trial, output):
-    from .triton_ops import bf16_matvec
+    from vllm_cdna2.models.inkling2_mini.triton_ops import bf16_matvec
 
     k = trial["shape"]["hidden"]
     n = 2 * k
@@ -360,7 +364,7 @@ def layer_fixture(torch, trial):
     """Synthetic narrow expert arithmetic with the full router width, including ties."""
     shape = trial["shape"]
     ergo = bool(shape["shared_intermediate"])
-    from .models import models
+    from vllm_cdna2.catalog import models
     config = models()[trial["model"]]["config"]
     config = config.get("text_config", config)
     factor = config["moe_routed_scaling_factor"] if ergo else config["route_scale"]
@@ -416,8 +420,8 @@ def layer_fixture(torch, trial):
 
 
 def official_components(torch, trial, output):
-    from .sample_checks import prefixes
-    from .triton_ops import packed_matvec
+    from vllm_cdna2.models.inkling2_mini.triton_ops import packed_matvec
+    from vllm_cdna2.sample_checks import prefixes
     metrics, checks = [], []
     for row in prefixes("/samples", trial["sample_cap_bytes"], include_data=True):
         if row["model"] != trial["model"] or row["format"] != trial["format"]:

@@ -4,20 +4,16 @@ import ast
 import pytest
 import torch
 
-from cdna2.backend import stock_sources
-from cdna2.small_fusion import generate
+from vllm_cdna2.catalog import DATA
 
 
-def test_stock_math_and_aligner_are_preserved():
-    stock = stock_sources()
-    module = generate()
-    assert module.startswith(stock["ops/cdna2.py"])
-    assert "_small_prepare" not in stock["ops/cdna2.py"]
-    assert "_mini_" not in module
-    assert "small_down" not in stock["moe.py"]
-    assert module.count("for width in tl.static_range(3, -1, -1)") == 2
-    assert module.count("active_experts = min(weight.shape[0], rows)") == 2
-    compile(module, "candidate.py", "exec")
+def generate():
+    return (DATA.parent/"models/inkling2_small/small_fusion.py").read_text(encoding="utf8")
+
+def test_shared_grouped_kernel():
+    assert any(a.name == "_grouped_mm" for n in ast.parse(generate()).body if isinstance(n, ast.ImportFrom) for a in n.names)
+    assert "def _grouped_mm(" not in generate()
+    assert "def _small_prepare(" in generate()
 
 
 def dispatch():

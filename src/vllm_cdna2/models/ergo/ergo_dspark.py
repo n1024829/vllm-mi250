@@ -1,8 +1,8 @@
 """Offline metadata only. Ergo has no registered target backend in 0.35."""
 
-from .dspark import layer_shapes
-from .io import read
-from .models import DATA, models
+from vllm_cdna2.catalog import DATA, models
+from vllm_cdna2.io import read
+from vllm_cdna2.models.inkling2.dspark import layer_shapes
 
 
 def shapes(c):

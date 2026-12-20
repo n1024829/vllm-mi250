@@ -6,8 +6,6 @@ import copy
 import json
 
 import pytest
-from cdna2.cache import validate_loop_config
-
 from vllm.models.inkling2.configs import (
     Inkling2DSparkConfig,
     Inkling2LoopMMConfig,
@@ -16,6 +14,7 @@ from vllm.models.inkling2.configs import (
 )
 from vllm.transformers_utils.config import get_config
 
+from vllm_cdna2.models.inkling2.cache import validate_loop_config
 
 MINI_TEXT_CONFIG = {
     "model_type": "inkling2_loop_text",

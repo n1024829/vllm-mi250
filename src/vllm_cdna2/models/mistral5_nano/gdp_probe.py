@@ -4,8 +4,8 @@ from pathlib import Path
 
 import torch
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2.io import save
+from vllm_cdna2.io import save
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 
 
 def fixture():
@@ -51,7 +51,7 @@ def difference(a, b):
 def step(state, q, k, v, beta, log_decay):
     if not state.is_cuda:
         return cpu.gdp_step(state, q, k, v, beta, log_decay)
-    from cdna2.mistral5_launch import recurrent
+    from vllm_cdna2.models.mistral5.mistral5_launch import recurrent
     states = torch.full_like(state[None], float("nan"))
     out = torch.full_like(v[None, :, 0, :], float("nan"), memory_format=torch.contiguous_format)
     recurrent(q[None], k[None], v[None], beta[None], log_decay[None], state, states, out)
@@ -74,7 +74,7 @@ def prefixes(state, q, k, v, beta, log_decay):
 
 
 def device_info():
-    from scripts.mi210.nano_study import check_triton
+    from vllm_cdna2.models.mistral5_nano.nano_study import check_triton
     if (not torch.version.hip or torch.cuda.device_count() != 1 or
             torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] != "gfx90a"):
         raise ValueError("Expected one visible ROCm gfx90a device")

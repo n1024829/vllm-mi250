@@ -4,7 +4,7 @@
 import triton
 import triton.language as tl
 
-from .packed_ops import _decode
+from vllm_cdna2.kernels.common.nvfp4.packed_ops import _decode
 
 
 @triton.jit

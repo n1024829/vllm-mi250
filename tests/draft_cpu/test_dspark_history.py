@@ -3,9 +3,9 @@
 import pytest
 import torch
 
-from cdna2 import dspark_cpu, dspark_emulate
-from cdna2.models import MINI, models
-from cdna2.numerics import visits
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.kernels.common.reference.numerics import visits
+from vllm_cdna2.models.inkling2 import dspark_cpu, dspark_emulate
 
 PAGE = 16
 HIT = 1088

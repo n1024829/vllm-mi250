@@ -2,8 +2,9 @@
 import numpy as np
 import pytest
 
-from scripts import ergo_cpu_order as ordered, ergo_kernel_model as wave
-from scripts.fusion_reference import bf, unpack
+from tests.helpers import ergo_cpu_order as ordered
+from tests.helpers import ergo_kernel_model as wave
+from tests.helpers.fusion_reference import bf, unpack
 
 
 @pytest.mark.parametrize("lo,hi,folded,integer", [

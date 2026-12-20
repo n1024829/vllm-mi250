@@ -7,7 +7,7 @@ import torch
 import triton
 import triton.language as tl
 
-from cdna2.mistral5_ops import _weights
+from vllm_cdna2.models.mistral5.mistral5_ops import _weights
 
 
 def panel_sizes(k):

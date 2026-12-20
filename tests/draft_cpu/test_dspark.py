@@ -4,9 +4,12 @@ import pytest
 import torch
 from torch import nn
 
-from cdna2 import dflash_cpu, dspark, dspark_cpu as cpu, dspark_emulate as em
-from cdna2.numerics import visits
-from cdna2.models import MINI, models
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.kernels.common.reference.numerics import visits
+from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2 import dspark_cpu as cpu
+from vllm_cdna2.models.inkling2 import dspark_emulate as em
+from vllm_cdna2.models.inkling2_mini import dflash_cpu
 
 
 @pytest.mark.parametrize("produced,verified,accepted", [

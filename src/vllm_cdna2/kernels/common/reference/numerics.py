@@ -3,7 +3,7 @@ import math
 import struct
 from bisect import bisect_left
 
-from .reference import E2M1, e4m3fn, matmul, stable_topk
+from vllm_cdna2.kernels.common.reference.reference import E2M1, e4m3fn, matmul, stable_topk
 
 E4M3 = tuple(e4m3fn(i) for i in range(127))
 FMAX = float.fromhex("0x1.fffffep127")

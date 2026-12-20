@@ -5,7 +5,9 @@ import pytest
 def dist_init(tmp_path):
     from vllm.config import VllmConfig, set_current_vllm_config
     from vllm.distributed.parallel_state import (
-        cleanup_dist_env_and_memory, init_distributed_environment, initialize_model_parallel,
+        cleanup_dist_env_and_memory,
+        init_distributed_environment,
+        initialize_model_parallel,
     )
 
     with set_current_vllm_config(VllmConfig()):

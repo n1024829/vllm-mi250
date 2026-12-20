@@ -1,8 +1,8 @@
 import pytest
 
-from cdna2 import mistral5_store as store
-from cdna2.io import read
-from cdna2.models import DATA
+from vllm_cdna2.catalog import DATA
+from vllm_cdna2.io import read
+from vllm_cdna2.models.mistral5 import mistral5_store as store
 
 
 @pytest.mark.parametrize("name,total,reuse,tensors,segments", [

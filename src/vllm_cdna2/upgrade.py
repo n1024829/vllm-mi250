@@ -5,15 +5,15 @@ import re
 import subprocess
 from pathlib import Path
 
-from .compat import check_nano, check_source, registry_digest
-from .models import git_blob_id
-from .runtime import runtime, validate_lock
+from vllm_cdna2.catalog import git_blob_id
+from vllm_cdna2.cli.compat import check_nano, check_source, registry_digest
+from vllm_cdna2.runtime import runtime, validate_lock
 
 
 def release_commit(upstream, version):
     """Require a clean release checkout, including the Python files used for the hash."""
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError("Expected an X.Y.Z release. Use cdna2.compat --drift for development commits.")
+        raise ValueError("Expected an X.Y.Z release. Use vllm_cdna2.cli.compat --drift for development commits.")
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(upstream), *args], text=True).strip()
@@ -59,6 +59,6 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True, help="vLLM release number without the v prefix")
     parser.add_argument("--rocm", required=True, help="ROCm major.minor from the candidate image")
     parser.add_argument("--output", required=True, type=Path, help="Fresh path for the proposed lock")
-    parser.add_argument("--site", type=Path, default=Path("staging/plugin/site"))
-    parser.add_argument("--nano", type=Path, default=Path("nano/cdna2_nano"))
+    parser.add_argument("--site", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--nano", type=Path, default=Path(__file__).resolve().parent/"models/mistral5_nano")
     prepare(**vars(parser.parse_args()))

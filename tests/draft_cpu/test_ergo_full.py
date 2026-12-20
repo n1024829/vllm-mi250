@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 import torch
 
-from cdna2 import ergo_full as full
+from vllm_cdna2.models.ergo import ergo_full as full
 
 
 def fixture():

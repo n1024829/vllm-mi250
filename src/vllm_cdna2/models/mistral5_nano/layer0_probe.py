@@ -8,12 +8,12 @@ from unittest.mock import patch
 
 import torch
 
-from cdna2 import mistral5_cpu as cpu
-from cdna2.mistral5_probe import fingerprint
-from cdna2_nano import model, weights
-from gdp_probe import difference, prefixes
-from parity import pools, prepared
-from scripts.mi210.nano_full import layer_observer, require
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5.mistral5_probe import fingerprint
+from vllm_cdna2.models.mistral5_nano import model, weights
+from vllm_cdna2.models.mistral5_nano.gdp_probe import difference, prefixes
+from vllm_cdna2.models.mistral5_nano.nano_full import layer_observer, require
+from vllm_cdna2.models.mistral5_nano.parity import pools, prepared
 
 PREFIX = "layers.0."
 ATTN = PREFIX+"attention."
@@ -128,7 +128,7 @@ def capture(raw, embeddings, prompt_size, projection, mode="native", fixed=None)
 
     def project(x, name):
         if x.is_cuda and projection == "ordered":
-            from ordered_mv import project as ordered
+            from vllm_cdna2.models.mistral5_nano.ordered_mv import project as ordered
             y = ordered(x, raw[name+".weight"])
         else:
             y = linear(x, name)
@@ -174,7 +174,7 @@ def capture(raw, embeddings, prompt_size, projection, mode="native", fixed=None)
         stack.enter_context(patch.object(model, "gdp_window", observe))
         stack.enter_context(patch.object(model.F, "silu", activation))
         if embeddings.is_cuda:
-            from cdna2 import mistral5_launch
+            from vllm_cdna2.models.mistral5 import mistral5_launch
             launch = mistral5_launch.recurrent
             stack.enter_context(patch.object(mistral5_launch, "recurrent", gpu_step))
         else:

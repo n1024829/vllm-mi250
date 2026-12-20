@@ -4,13 +4,13 @@ from pathlib import Path
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 
 
 @pytest.fixture
 def fp(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    import ordered_fp32
+    from vllm_cdna2.models.mistral5_nano import ordered_fp32
     return ordered_fp32
 
 
@@ -45,7 +45,7 @@ def test_writer_rounding_and_scope(fp):
 
 
 def test_exact_state_and_immutability(fp):
-    from gdp_probe import fixture
+    from vllm_cdna2.models.mistral5_nano.gdp_probe import fixture
     args = fixture()
     before = args[0].clone()
     y, memory = fp.recurrent(*args)
@@ -56,7 +56,7 @@ def test_exact_state_and_immutability(fp):
 
 
 def test_tree_is_diagnostic(fp):
-    from rounding_followup import tree
+    from vllm_cdna2.models.mistral5_nano.rounding_followup import tree
     x = torch.zeros(1, 128)
     x[0, :2] = torch.tensor([2.**26, 1.])
     x[0, 64] = -(2.**26)
@@ -67,7 +67,7 @@ def test_tree_is_diagnostic(fp):
 
 
 def test_fp32_reciprocal_at_json_boundary(fp):
-    from rounding_followup import refined_rsqrt
+    from vllm_cdna2.models.mistral5_nano.rounding_followup import refined_rsqrt
     denominator = torch.tensor([1.6033049178076908e-05]*32)
     ref = denominator.double().rsqrt().float()
     assert torch.equal(refined_rsqrt(denominator, "direct"), ref)

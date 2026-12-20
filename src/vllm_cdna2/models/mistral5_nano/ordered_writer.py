@@ -2,7 +2,6 @@
 import triton
 import triton.language as tl
 
-
 OPTIONS = dict(num_warps=2, num_stages=1, enable_fp_fusion=False)
 
 

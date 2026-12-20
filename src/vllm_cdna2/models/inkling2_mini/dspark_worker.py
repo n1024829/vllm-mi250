@@ -6,11 +6,11 @@ from pathlib import Path
 from vllm.logger import init_logger
 from vllm.models.inkling2.speculator import Inkling2DSparkSpeculator
 
-from .draft_evidence import DraftExecution
-from .dspark import bindings, check_loaders, runtime_draft, snapshot_loaders
-from .dspark_observe import observe_worker
-from .io import save
-from . import mini_kv_dspark as joint
+from vllm_cdna2.io import save
+from vllm_cdna2.models.inkling2.dspark import bindings, check_loaders, runtime_draft, snapshot_loaders
+from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
+from vllm_cdna2.models.inkling2_mini.draft_evidence import DraftExecution
+from vllm_cdna2.models.inkling2_mini.dspark_observe import observe_worker
 
 logger = init_logger(__name__)
 
@@ -51,18 +51,18 @@ class MiniDSparkSpeculator(DraftExecution, Inkling2DSparkSpeculator):
         record = bindings(target_model.get_language_model(), draft, self)
         if "verified_width" in record:
             self._observed_target_width = record["verified_width"] + 1
-        directory = os.environ.get("CDNA2_EVIDENCE_DIR")
+        directory = os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
         if directory:
-            if os.environ.get("CDNA2_MINI_SNAPSHOT") == "1":
+            if os.environ.get("VLLM_CDNA2_MINI_SNAPSHOT") == "1":
                 loaders = snapshot_loaders(target_model.get_language_model(), draft,
                                            self.speculative_config, self.draft_model_config.model)
                 save(Path(directory) / "snapshot.json", dict(loaders=loaders, lock=lock))
             save(Path(directory) / "draft.json", record)
-            if "CDNA2_DSPARK_VARIANT" in os.environ:
+            if "VLLM_CDNA2_DSPARK_VARIANT" in os.environ:
                 save(Path(directory) / "draft-checkpoint.json", lock)
             self._verifier_launches = getattr(target_model.get_language_model(), "_verifier_launches", None)
             if (Path(directory) / "capture-routes.json").is_file():
-                from .verifier_routes import RouteRecorder
+                from vllm_cdna2.models.inkling2_mini.verifier_routes import RouteRecorder
                 self._route_recorder = RouteRecorder(target_model.get_language_model().model.layers,
                                                      Path(directory))
             observe_worker(self, directory)

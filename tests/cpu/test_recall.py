@@ -1,7 +1,7 @@
 import pytest
 
-from cdna2 import recall, serve
-from cdna2.io import rows
+from vllm_cdna2 import recall, serve
+from vllm_cdna2.io import rows
 
 
 def test_recall_diagnostics_never_replace_failure(tmp_path, monkeypatch):
@@ -56,7 +56,7 @@ def test_context_probe_is_bounded_and_leaves_failure_intact(monkeypatch):
         recall.context_limit(first, 1966)
 
 def test_unterminated_thinking_and_repetition_are_redacted():
-    from cdna2.mini_frames import END, EOS, MODEL, TEXT, THINK, summary
+    from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, MODEL, TEXT, THINK, summary
 
     ids = [MODEL, THINK] + [197] * 126
     message = dict(reasoning="private canary")
@@ -76,7 +76,8 @@ def test_unterminated_thinking_and_repetition_are_redacted():
 
 def test_original_suite_word_boundaries_and_markers(monkeypatch):
     import json
-    from cdna2.io import read
+
+    from vllm_cdna2.io import read
     cases = read(serve.DATA / "prompts.json")
     answers = iter([c.get("exact") or c.get("contains") or json.dumps(c["json"])
                     for group in ("screening", "confirmation") for c in cases[group]])

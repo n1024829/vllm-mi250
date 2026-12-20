@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from .io import canonical, read, rows, save, sha
+from vllm_cdna2.io import canonical, read, rows, save, sha
 
 
 def mark(directory, start_id, phase):
@@ -90,7 +90,7 @@ def verify_calls(directory, start_id, mode, blocks, warmups, steps, width):
 
 def verify_versioned(directory, start_id, mode, blocks, warmups, steps, width, *, version):
     """Select only the recorder pinned before launch. Never retry a refusal."""
-    from . import dspark_observe as obs
+    from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
 
     marker = directory / obs.MARKER
     if type(version) is int and version == 1:
@@ -100,7 +100,7 @@ def verify_versioned(directory, start_id, mode, blocks, warmups, steps, width, *
     if (type(version) is not int or version != 2 or not marker.is_file()
             or canonical(read(marker)) != canonical(dict(version=2, start_id=start_id, smoke=warmups == 0))):
         raise ValueError("Missing or mismatched DSpark v2 marker")
-    from . import dspark_proof
+    from vllm_cdna2.models.inkling2_mini import dspark_proof
 
     return dspark_proof.verify_calls(directory, start_id, mode, blocks, warmups, steps, width)
 
@@ -123,7 +123,7 @@ class DraftExecution:
         # During FULL replay the Python _generate_draft callback only ran at
         # capture. _prepare_graph_replay precedes run_fullgraph in stock 0.35.
         self._execution = None
-        directory = os.environ.get("CDNA2_EVIDENCE_DIR")
+        directory = os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
         active = directory and not kwargs.get("dummy_run", False) and not kwargs.get("is_profile", False)
         phase = Path(directory) / "draft-phase.json" if active else None
         marker = read(phase) if phase and (self._call_seq or phase.is_file()) else None

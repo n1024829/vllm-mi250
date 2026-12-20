@@ -11,9 +11,10 @@ programs (split-KV) and merge the partial outputs in a second launch.
 """
 
 import torch
-
 from vllm.triton_utils import tl, tldevice, triton
 from vllm.utils.platform_utils import num_compute_units
+
+from vllm_cdna2.runtime import profile
 
 _LOG2E = 1.4426950408889634
 _BLOCK_N = 64
@@ -683,3 +684,16 @@ def compute_log_scaling_tau(
         positions, output, n, n_floor, alpha, 256, enable_fp_fusion=False
     )
     return output
+
+# Choose once at worker import, before graphs are captured.
+
+if profile().tuned:
+    from vllm_cdna2.models.inkling2.backend.ops.parity import block_decode_attention as block_decode_attention
+    from vllm_cdna2.models.inkling2.backend.ops.parity import (
+        compute_log_scaling_tau as compute_log_scaling_tau,
+    )
+    from vllm_cdna2.models.inkling2.backend.ops.parity import gate_sink as gate_sink
+    from vllm_cdna2.models.inkling2.backend.ops.parity import gated_rel_attention as gated_rel_attention
+    from vllm_cdna2.models.inkling2.backend.ops.parity import plan_decode_attention as plan_decode_attention
+    from vllm_cdna2.models.inkling2.backend.ops.parity import rel_attention as rel_attention
+    from vllm_cdna2.models.inkling2.backend.ops.parity import rel_decode_attention as rel_decode_attention

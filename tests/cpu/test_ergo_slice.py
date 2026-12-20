@@ -3,9 +3,9 @@ import hashlib
 
 import pytest
 
-from cdna2 import ergo_slice as sample
-from cdna2.io import digest
-from cdna2.samples import Budget
+from vllm_cdna2.io import digest
+from vllm_cdna2.models.ergo import ergo_slice as sample
+from vllm_cdna2.samples import Budget
 
 
 def test_layer_one_plan_matches_sparse_probe_and_wide_offsets():

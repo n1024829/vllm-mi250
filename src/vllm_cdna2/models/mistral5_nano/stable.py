@@ -5,7 +5,8 @@ All paths are opt-in. These routines are intentionally unsuitable for timing.
 import torch
 import torch.nn.functional as F
 
-from cdna2 import mistral5_cpu as cpu, mistral5_fast as fast
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
 
 
 def rms(x, weight, eps=1e-5):

@@ -4,11 +4,11 @@ import heapq
 import json
 import math
 import re
-from pathlib import Path
 from functools import cache
+from pathlib import Path
 
-from .io import digest, read, save, sha
-from .models import MINI, models
+from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.io import digest, read, save, sha
 
 
 def recipe():

@@ -2,16 +2,14 @@
 
 import importlib.util
 import math
-import os
-from pathlib import Path
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
 
-from cdna2 import stage
-from cdna2.runtime import verified_site
+from vllm_cdna2.catalog import DATA
 
 
 def load_module(path):
@@ -23,16 +21,7 @@ def load_module(path):
 
 @pytest.fixture(scope="module")
 def backend(tmp_path_factory):
-    if site := os.environ.get("MINI_PARITY_TEST_SITE"):
-        verified_site(Path(site))
-        root = Path(site) / "cdna2_inkling"
-    else:
-        root = tmp_path_factory.mktemp("backend")
-        stage.assemble(
-            root, 2, "lut-32x128+lut-32x64", stage.read(stage.ROOT / "scripts/mini-mi210-linear.json"), 3,
-            mini_parity=True,
-        )
-    stage.check_tree(root, "mini-parity")
+    root = DATA.parent / "models/inkling2/backend"
     triton = SimpleNamespace(
         jit=lambda fn=None, **kw: fn or (lambda f: f),
         cdiv=lambda a, b: -(-a // b),
@@ -50,8 +39,8 @@ def backend(tmp_path_factory):
         )
         mp.setitem(sys.modules, "vllm.utils.platform_utils", SimpleNamespace(num_compute_units=None))
         yield (
-            load_module(root / "ops/attention.py"),
-            load_module(Path(__file__).parents[1] / "architecture/test_attention.py"),
+            load_module(root / "ops/parity.py"),
+            load_module(Path(__file__).parents[1] / "gpu/test_attention.py"),
         )
 
 

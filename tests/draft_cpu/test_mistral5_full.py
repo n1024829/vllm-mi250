@@ -3,10 +3,14 @@ import itertools
 import pytest
 import torch
 
-from cdna2 import mistral5_cpu as cpu, mistral5_draft as draft, mistral5_fast as fast
-from cdna2 import mistral5_spec as spec, mistral5_target as target, mistral5_vocab as vocab
-from cdna2.mistral5 import fixture
-from cdna2.mistral5_context import SparseHistory
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+from vllm_cdna2.models.mistral5 import mistral5_draft as draft
+from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5 import mistral5_spec as spec
+from vllm_cdna2.models.mistral5 import mistral5_target as target
+from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
+from vllm_cdna2.models.mistral5.mistral5 import fixture
+from vllm_cdna2.models.mistral5.mistral5_context import SparseHistory
 
 
 @pytest.mark.parametrize("tp", [1, 2, 4, 8])
@@ -148,7 +152,7 @@ def test_sparse_cache_rollback_does_not_reuse_rejected_values():
 
 
 def test_target_bank_download_once_and_reject_mutation(monkeypatch, tmp_path):
-    from cdna2 import mistral5_store
+    from vllm_cdna2.models.mistral5 import mistral5_store
     parts = {"a": dict(file="shard", offset=1, length=4, dtype="U8", shape=[4]),
              "b": dict(file="shard", offset=5, length=4, dtype="U8", shape=[4])}
     bank = object.__new__(target.TargetBank)
