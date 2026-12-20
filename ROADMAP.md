@@ -28,3 +28,7 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 
 - [ ] M5.1 Verify exact arithmetic and route order on device against Tiny Ergo and complete layer fixtures.
 - [ ] M5.2 Validate model integration and speculative decoding before serving.
+
+## P1 · Contribution guidance
+
+- [ ] P1.1 Document [when agents must require GPU qualification before merge](AGENTS.md#gpu-qualification-before-merge) on docs/gpu-qualification.
