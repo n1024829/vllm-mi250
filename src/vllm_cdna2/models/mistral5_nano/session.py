@@ -24,6 +24,9 @@ PATCHABLE = {
     PACKAGE + name + ".py"
     for name in (
         "candidate",
+        "decode_graph",
+        "prefill",
+        "prefill_attention",
         "integration",
         "model",
         "weights",

@@ -33,13 +33,17 @@ def preflight(model):
     from vllm.utils.argparse_utils import FlexibleArgumentParser
 
     identity = check(model)
-    command = serve.serve_command(trial(model))
-    parsed = make_arg_parser(FlexibleArgumentParser()).parse_args(command[2:])
-    validate_parsed_serve_args(parsed)
-    require(
-        parsed.max_model_len == 4096 and parsed.tensor_parallel_size == 1 and parsed.enforce_eager,
-        "Mini CLI drift",
-    )
+    for budget in (512, 1024):
+        command = serve.serve_command(dict(trial(model), chunk_budget=budget))
+        parsed = make_arg_parser(FlexibleArgumentParser()).parse_args(command[2:])
+        validate_parsed_serve_args(parsed)
+        require(
+            parsed.max_model_len == 4096
+            and parsed.tensor_parallel_size == 1
+            and parsed.enforce_eager
+            and parsed.max_num_batched_tokens == budget,
+            "Mini CLI drift",
+        )
     print("Verified Mini checkpoint and CLI", identity)
     print("Offline Mini draft inventory", draft_status(model))
 

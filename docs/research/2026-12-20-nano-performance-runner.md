@@ -36,6 +36,24 @@ Use separate approvals for separate campaigns. For a required qualification pref
 
 Ruff 0.14.10 lint and formatting, Bash syntax, offline wheel and sdist checks, bare imports and reference verification passed. The installed wheel passed 622 CPU, 423 draft CPU and 237 runtime CPU tests inside the disconnected pinned project image without device access. The standalone rehearsal wheel SHA256 was `6435752e6ec1f7c2f9a54f92e3b334df20f3d8714f63d5875491ffbb1a2074f1`. Synthetic workers exercised dispatch, changed references, rejection, missing results, crashes, timeout cleanup, approved replacement and recovery. Rebuild and verify the integrated kit independently.
 
+## Compatibility review
+
+The updated standalone wheel passed 630 CPU, 423 draft CPU and 237 pinned runtime CPU tests, with both candidates correctly unavailable. Wheel SHA256 `6d65d0576fb4da0b0b51e123a86041472ec1fa2f82171b925e8ee97430cc3ef4`. A separate temporary build used the candidate sources and tests from both PR heads and detected both flags. That build passed 630 CPU, 442 draft CPU and 250 pinned runtime CPU tests. Neither test build includes any GPU pass.
+
+The original runner could reject a valid graph qualification after the 4K request evicted the short graph. It also accepted a partially optimized trial if the phase counters increased. The revised runner incorporates the relevant [M2.7 fixes](https://github.com/n1024829/vllm-mi250/commit/03a6a15) and adds an exact dispatch check for the isolated 4K request. It measures capture during suffix and boundary requests and verifies a fresh short English completion after the long request, outside warm timing.
+
+The contracts below apply to [M2.4](https://github.com/n1024829/vllm-mi250/pull/8) at `dfae312` and [M2.5](https://github.com/n1024829/vllm-mi250/pull/9) at `396e2ab`. Disabled paths must stay at zero. Check each warm trial live and again when reading its evidence.
+
+| Request | Graph body replays when enabled | Optimized prefill calls when enabled |
+|---|---:|---:|
+| 6 or 7 in, 64 out | 63 | 0 |
+| 62 or 63 in, 8 out | 7 | 40 |
+| 4,088 in, 8 out, isolated after short requests | 6 | 320 |
+
+The first token comes from prefill. A cold 4K graph consumes one decode step warming up before six replays. Each of the eight prefill chunks runs 32 recurrent and eight attention layers. Mixed requests have a different schedule and retain the overlap and output checks. A local CPU simulation exercised both candidate controllers with synthetic caches and stubbed kernels and reproduced these counts. Device dispatch and memory still require separate qualification.
+
+Reviewed repairs can change the candidate modules `decode_graph.py`, `prefill.py` and `prefill_attention.py` within the original fixed wheel layout. The controller, tests, launcher, locks and references stay outside the repair allowlist. Mini preflight now validates both scheduled-token budgets.
+
 ## Integration and evidence
 
 Build one integrated wheel with M2.4 and/or M2.5. Use the [kit and preflight procedure](2026-12-20-nano-4k.md) with the new wheel, matching standalone `session.py`, launcher and new manifest hash. Retain the exact checkpoint, stock image, original oracle, plan, and extended reference SHA256 `da55a41563f9adb768714798f1aee46f91d88668985743f827cc311f51055317`. Run both offline checks before approval. The Nano check reports literal flag declarations in the wheel. This standalone branch has neither candidate. A missing declaration skips that arm and dependent combinations. Stop before booking if the desired selection is absent.

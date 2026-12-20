@@ -42,6 +42,7 @@ def mock_launch(name, limit, mode, level):
                 digest=digest(tokens),
                 finish="length",
                 length=len(tokens),
+                dispatch=[[0, 0], [graph * (len(tokens) - 1), prefill * 40 * case.startswith("suffix-")]],
                 elapsed=t,
                 ttft=1,
                 decode_tps=10,
@@ -62,7 +63,11 @@ def mock_launch(name, limit, mode, level):
         boundary=digest(BOUNDARY),
         boundary_perf=dict(ttft=1, elapsed=2, decode_tps=8, prompt_tps=4088),
         isolation=dict(overlap=True, recovered=True),
-        dispatch={phase: [[0, 0], [graph, prefill]] for phase in ("parity", "timing", "boundary")},
+        dispatch=dict(
+            parity=[[0, 0], [graph, prefill]],
+            timing=[[0, 0], [420 * graph, 240 * prefill]],
+            boundary=[[0, 0], [6 * graph, 320 * prefill]],
+        ),
         passes=[dict(digest=mode, errors=dict.fromkeys(REF, 0.10))] * (1 + int(full)),
     )
 
@@ -121,6 +126,10 @@ def test_only_installed_paths(tmp_path, features, modes):
         "missing",
         "parity",
         "dispatch",
+        "boundary-replay",
+        "boundary-prefill",
+        "partial-replay",
+        "partial-prefill",
         "timing",
         "boundary",
         "manifest",
@@ -146,6 +155,14 @@ def test_fail_closed(tmp_path, failure):
             row["passes"][0]["errors"]["english"] = 0.10001
         if failure == "dispatch":
             row["dispatch"]["timing"][1][0] = 0
+        if failure == "boundary-replay":
+            row["dispatch"]["boundary"][1][0] -= 1
+        if failure == "boundary-prefill":
+            row["dispatch"]["boundary"][1][1] -= 8
+        if failure == "partial-replay":
+            row["trials"]["code"][1]["dispatch"][1][0] -= 1
+        if failure == "partial-prefill":
+            row["trials"]["suffix-code"][2]["dispatch"][1][1] -= 8
         if failure == "timing":
             row["trials"]["code"][1]["digest"] = "wrong"
         if failure == "boundary":
@@ -237,6 +254,23 @@ def test_no_fallback_on_crash(tmp_path):
     assert read(tmp_path / "session.json")["attempted_order"] == ["nano"]
 
 
+@pytest.mark.parametrize(
+    "plan,features", [("qualify-graph", (True, False)), ("qualify-prefill", (False, True))]
+)
+def test_single_candidate_qualification(tmp_path, plan, features):
+    state = campaign(tmp_path, plan, features)
+    assert state["status"] == "complete" and state["http"] == "passed"
+    mode = plan.split("-")[1]
+    assert state["orders"] == [["eager-1", mode + "-1"], [mode + "-2", "eager-2"]]
+
+
+def test_repairs_include_kernels_but_exclude_controller_and_oracles():
+    for name in ("decode_graph", "prefill", "prefill_attention"):
+        assert session.PACKAGE + name + ".py" in session.PATCHABLE
+    for name in ("session", "run_4k", "qualification_worker", "performance", "reference_4k", "mini_4k"):
+        assert session.PACKAGE + name + ".py" not in session.PATCHABLE
+
+
 def test_counter_contract_and_capture_isolation():
     target = NS(decode_graph=NS(replay_count=1), model=NS(ordered=NS(prefill_count=2)))
     before = perf.counters(target)
@@ -308,8 +342,8 @@ def test_mini_grid(monkeypatch, tmp_path):
     ]
 
 
-@pytest.mark.parametrize("broken", [False, True])
-def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monkeypatch, broken):
+@pytest.mark.parametrize("broken,full", [(False, False), (True, False), (False, True)])
+def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monkeypatch, broken, full):
     arm = "combined-1"
     (tmp_path / arm).mkdir()
     target = NS(
@@ -346,21 +380,46 @@ def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monke
     def generate(engine, prompt, tag, params, *, cap=8):
         assert params == cap
         advance()
+        if tag.endswith("-rewarm"):
+            assert seen[-1] == "boundary"
+            seen.append("rewarm")
+            with cuda.graph():
+                return worker.prefix(REF["english"])
         name = tag.split("-")[-1]
         seen.append(name)
         return REF[name] if cap == 64 else worker.prefix(REF[name])
 
     def trial(engine, name, tag, ref, *, suffix):
-        assert len(seen) == 12
-        advance()
+        if full:
+            assert seen[-2:] == ["boundary", "rewarm"]
+        else:
+            assert len(seen) == 12
+        target.decode_graph.replay_count += 7 if suffix else 63
+        target.model.ordered.prefill_count += 40 if suffix else 0
         case = ("suffix-" if suffix else "") + name
         return mock_launch(arm, 1, "combined", "screen")["trials"][case][0]
 
     monkeypatch.setattr(worker.nf, "generate", generate)
     monkeypatch.setattr(worker, "trial", trial)
+    if full:
+        boundary = dict(worker.prefix(REF["english"]), ttft=1, elapsed=2, decode_tps=7)
+        (tmp_path / "eager-1").mkdir()
+        session.save(tmp_path / "eager-1" / "boundary.json", boundary)
+
+        def long_request(*args):
+            target.decode_graph.replay_count += 6
+            target.model.ordered.prefill_count += 320
+            seen.append("boundary")
+            with cuda.graph():
+                return boundary
+
+        monkeypatch.setattr(worker, "nf_generate_boundary", long_request)
+        monkeypatch.setattr(worker, "concurrent", lambda *a: dict(overlap=True, recovered=True))
+        monkeypatch.setattr(worker, "text_check", lambda *a: "same")
 
     def run():
-        worker.run("mock", None, tmp_path, arm, {}, mode="combined", level="screen", manifest="kit")
+        level = "qualify" if full else "screen"
+        worker.run("mock", None, tmp_path, arm, {}, mode="combined", level=level, manifest="kit")
 
     if broken:
         with pytest.raises(ValueError, match="dispatch"):
@@ -369,8 +428,9 @@ def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monke
     else:
         run()
         result = read(tmp_path / arm / "result.json")
-        assert perf.summary(result, "combined", False, REF, result)["capture_seconds"]
-        assert len(result["passes"]) == 1
+        summary = perf.summary(result, "combined", full, REF, result)
+        assert len(summary["capture_seconds"]) == (3 if full else 1)
+        assert len(result["passes"]) == (2 if full else 1)
 
 
 @pytest.mark.parametrize("failure", [None, "changed", "timeout", "missing"])

@@ -55,6 +55,27 @@ def dispatch(mode, before, after):
     return delta
 
 
+def boundary_dispatch(mode, before, after):
+    """Isolated 4088 + 8 after short requests, with a cold 4096-row graph."""
+    graph, prefill = MODES[mode]
+    # Eight chunks of 17–512 rows each hit 32 recurrent and 8 attention layers.
+    # Token one comes from prefill. Switching to 4K warms the first decode.
+    delta = dispatch(mode, before, after)
+    require(delta == [6 * graph, 8 * 40 * prefill], f"Partial 4K dispatch: {delta}")
+
+
+def trial_dispatch(mode, case, length, before, after):
+    """The fixed suffixes are one 62/63-row prefill. Short prompts stay eager."""
+    graph, prefill = MODES[mode]
+    suffix = case.startswith("suffix-")
+    require(all(type(x) is int and x >= 0 for x in (*before, *after)), "Invalid trial counters")
+    delta = [y - x for x, y in zip(before, after, strict=True)]
+    # The first token comes from prefill. The warm graph must handle every
+    # remaining token. Each eligible prefill has 32 GDP and 8 sparse layers.
+    require(delta == [graph * (length - 1), 40 * prefill * suffix], f"Wrong {case} dispatch: {delta}")
+    return delta
+
+
 @contextmanager
 def capture_times(torch, samples):
     """Host time in graph capture contexts, including entry and exit. Timed trials must have none."""
@@ -94,7 +115,7 @@ def summary(row, mode, full, expected, control):
         dispatch(mode, *row["dispatch"][phase])
     if full:
         if row["arm"].endswith("-1"):
-            dispatch(mode, *row["dispatch"]["boundary"])
+            boundary_dispatch(mode, *row["dispatch"]["boundary"])
             require(
                 all(row["boundary_perf"][k] > 0 for k in ("ttft", "prompt_tps", "elapsed", "decode_tps")),
                 "Missing 4K timing",
@@ -112,6 +133,8 @@ def summary(row, mode, full, expected, control):
         ref = expected[name]
         tokens = ref["tokens"][-q.nf.CAP :] if case != name else ref["tokens"]
         trials = row["trials"][case]
+        for trial in trials:
+            trial_dispatch(mode, case, len(tokens), *trial["dispatch"])
         require(
             all(
                 (r["digest"], r["length"], r["finish"]) == (digest(tokens), len(tokens), ref["finish"])
