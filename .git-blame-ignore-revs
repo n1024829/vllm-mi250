@@ -2,3 +2,5 @@
 ab4f66d808a36bfea41429b3e00444ee05a502c1
 # Relocate attention and MXFP8 kernels
 8dc69f877cfb0d89ea0a61537abec9ef446309fc
+# Ruff format
+0edc5cd6b3238e1e3fc795d44e9731a37bcdde64

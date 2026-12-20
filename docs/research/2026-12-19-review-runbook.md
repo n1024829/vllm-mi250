@@ -6,7 +6,7 @@ See [the checklist and observed numbers](2026-12-14-review.md), [open outcomes](
 
 ## Offline builds
 
-Use Python 3.10+ with the test dependencies, uv and a populated uv cache with the same interpreter, setuptools and wheel build tools for both builds. Preserve `uv --version`, `python -V` and the wheel's WHEEL metadata. Use one LF checkout. Set `UV_CACHE_DIR` to the prepared cache if necessary. The [plugin sources](../../plugin) ship with the checkout and source distribution. Staging works without Git or access to GitLab. The compatibility checks require the pinned vLLM source tree at `staging/vllm-0.35.0`. CI builds the controller wheel to populate the Python tool cache before offline assembly.
+Use Python 3.10+ with the test dependencies, uv and a populated uv cache with the same interpreter, setuptools and wheel build tools for both builds. Preserve `uv --version`, `python -V` and the wheel's WHEEL metadata. Use one LF checkout. Set `UV_CACHE_DIR` to the prepared cache if necessary. The [plugin sources](../../src/vllm_cdna2/models/inkling2/backend) ship with the checkout and source distribution. Staging works without Git or access to GitLab. The compatibility checks require the pinned vLLM source tree at `staging/vllm-0.35.0`. CI builds the controller wheel to populate the Python tool cache before offline assembly.
 
 ~~~sh
 set -euo pipefail
