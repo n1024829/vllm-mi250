@@ -28,3 +28,12 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 
 - [ ] M5.1 Verify exact arithmetic and route order on device against Tiny Ergo and complete layer fixtures.
 - [ ] M5.2 Validate model integration and speculative decoding before serving.
+
+## R1 · Migration follow-ups
+
+- [ ] R1.1 Fix stale linear settings and attention selection when switching profiles. Check both orders on CPU and qualify both paths on gfx90a before merge.
+- [ ] R1.2 Support weight-free GPU smoke checks and Python diagnostics in the container wrapper. Verify both modes on an approved GPU host before merge.
+- [ ] R1.3 Select the exact project wheel for Docker builds even when older versions remain in dist.
+- [ ] R1.4 Remove obsolete blame exclusions and document how to record mechanical squash commits.
+- [ ] R1.5 After M1.1 passes, remove the shared Inkling backend's dependency on Mini fusion code and consolidate equivalent FP8 and FP4 helpers in kernels/common. Preserve rounding semantics and repeat numerical and GPU parity checks before merge.
+- [ ] R1.6 As M1 through M5 complete, audit probe and study imports, CLI entry points and qualification jobs against the installed wheel. Move test-only helpers to tests/helpers, retire superseded studies and group controller helpers where useful. Preserve active probes and verify the affected workflows.
