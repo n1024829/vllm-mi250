@@ -1,5 +1,3 @@
-
-
 class Buffer:
     """Triton 3.9 interpreter storage protocol over contiguous CPU memory."""
 

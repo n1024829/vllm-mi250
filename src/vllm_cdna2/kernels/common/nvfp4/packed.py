@@ -4,6 +4,7 @@ The caller owns routing, nonlinearities, gain placement and collectives. Each
 projection consumes local [expert, output, input] weights and returns BF16 in
 original route-slot order. CPU tensors explicitly exercise the reference path.
 """
+
 from dataclasses import dataclass
 
 
@@ -53,8 +54,17 @@ class Projection:
         if self.k % bk or self.n % 32 or not aligned:
             # Avoid scalar register spills in the generic MXFP8 specialization.
             variant, bk = "direct", 32 if self.fmt == "mxfp8" and not aligned else 64
-        return dict(FMT=self.fmt, E=self.experts, K=self.k, N=self.n, REPEAT=self.repeat,
-                    BM=16, BN=32, BK=bk, VARIANT=variant)
+        return dict(
+            FMT=self.fmt,
+            E=self.experts,
+            K=self.k,
+            N=self.n,
+            REPEAT=self.repeat,
+            BM=16,
+            BN=32,
+            BK=bk,
+            VARIANT=variant,
+        )
 
 
 def align(ids, first, experts):
@@ -82,11 +92,16 @@ def align(ids, first, experts):
 def _check_input(x, weight):
     import torch
 
-    if (not isinstance(x, torch.Tensor) or x.ndim != 2 or not isinstance(weight, torch.Tensor)
-            or weight.ndim != 3):
+    if (
+        not isinstance(x, torch.Tensor)
+        or x.ndim != 2
+        or not isinstance(weight, torch.Tensor)
+        or weight.ndim != 3
+    ):
         raise ValueError("Expected a matrix and a rank-three weight bank")
     if x.device.type != "cpu" and (
-        not x.is_cuda or not torch.version.hip
+        not x.is_cuda
+        or not torch.version.hip
         or torch.cuda.get_device_properties(x.device).gcnArchName.split(":")[0] != "gfx90a"
     ):
         raise ValueError("Expected CPU or ROCm gfx90a tensors")
@@ -98,8 +113,13 @@ def _validate(p, x, weight, scales, routing, row_max, weight_max, denominator, *
     def check(t, shape, dtypes):
         if not isinstance(dtypes, tuple):
             dtypes = (dtypes,)
-        if (not isinstance(t, torch.Tensor) or t.device != x.device or t.dtype not in dtypes
-                or t.shape != shape or not t.is_contiguous()):
+        if (
+            not isinstance(t, torch.Tensor)
+            or t.device != x.device
+            or t.dtype not in dtypes
+            or t.shape != shape
+            or not t.is_contiguous()
+        ):
             raise ValueError(f"Expected contiguous {shape} on {x.device} with dtype in {dtypes}")
 
     nv = p.fmt == "nvfp4"
@@ -116,7 +136,11 @@ def _validate(p, x, weight, scales, routing, row_max, weight_max, denominator, *
         check(denominator, (1,), torch.float32)
     elif any(t is not None for t in (row_max, weight_max, denominator)):
         raise ValueError("MX projections have no outer factors")
-    if not isinstance(routing, (tuple, list)) or len(routing) != 3 or not isinstance(routing[1], torch.Tensor):
+    if (
+        not isinstance(routing, (tuple, list))
+        or len(routing) != 3
+        or not isinstance(routing[1], torch.Tensor)
+    ):
         raise ValueError("Expected sorted slots, expert indices and padded count")
     slots, owners, padded = routing
     check(owners, (owners.numel(),), torch.int32)
@@ -126,8 +150,9 @@ def _validate(p, x, weight, scales, routing, row_max, weight_max, denominator, *
         raise ValueError("Routing exceeds int32 storage")
 
 
-def project(p, x, weight, scales, routing, *, row_max=None, weight_max=None, denominator=None,
-            variant="lookup"):
+def project(
+    p, x, weight, scales, routing, *, row_max=None, weight_max=None, denominator=None, variant="lookup"
+):
     """Run a prepared projection. Routing must come from a trusted 16-row aligner.
 
     Each live slot occurs once. Trailing allocation after padded[0] is unused.
@@ -151,19 +176,36 @@ def _apply(p, x, weight, scales, routing, row_max, weight_max, denominator, vari
     w, s = weight.view(torch.uint8), scales.view(torch.uint8)
     if x.device.type == "cpu":
         from vllm_cdna2.kernels.common.reference.packed_cpu import reference
+
         return reference(p, x, w, s, routing, row_max, weight_max, denominator)
     with torch.cuda.device(x.device):
         from vllm_cdna2.kernels.common.nvfp4.packed_ops import grouped_mm
+
         out = x.new_zeros((rows, p.n), dtype=torch.bfloat16)
         if owners.numel():
             grouped_mm[(owners.numel(), (p.n + 31) // 32)](
-                x, w, s, row_max, weight_max, denominator, slots, owners, padded, out, rows,
-                **params, num_warps=2, num_stages=1, enable_fp_fusion=False)
+                x,
+                w,
+                s,
+                row_max,
+                weight_max,
+                denominator,
+                slots,
+                owners,
+                padded,
+                out,
+                rows,
+                **params,
+                num_warps=2,
+                num_stages=1,
+                enable_fp_fusion=False,
+            )
         return out
 
 
-def inkling_project(x, weight, scales, amax, denominator, routing, rows, repeat, *,
-                    prepared=None, variant="lookup"):
+def inkling_project(
+    x, weight, scales, amax, denominator, routing, rows, repeat, *, prepared=None, variant="lookup"
+):
     """Inkling W13/W2 adapter, also accepting already prepared Fusion A inputs."""
     import torch
 
@@ -173,27 +215,36 @@ def inkling_project(x, weight, scales, amax, denominator, routing, rows, repeat,
     if type(rows) is not int or rows != len(x) * repeat:
         raise ValueError("Invalid Inkling slot count")
     p.schedule(variant)
-    _validate(p, x, weight, scales, routing, prepared if nv else None, amax, denominator,
-              quantize=prepared is None)
+    _validate(
+        p, x, weight, scales, routing, prepared if nv else None, amax, denominator, quantize=prepared is None
+    )
     if prepared is not None:
-        if (repeat != 1 or not isinstance(prepared, torch.Tensor)
-                or prepared.dtype != torch.float32 or prepared.shape != (rows,)
-                or not prepared.is_contiguous() or prepared.device != x.device):
+        if (
+            repeat != 1
+            or not isinstance(prepared, torch.Tensor)
+            or prepared.dtype != torch.float32
+            or prepared.shape != (rows,)
+            or not prepared.is_contiguous()
+            or prepared.device != x.device
+        ):
             raise ValueError("Expected W2 preparation with matching row maxima")
         act, maxima = x, prepared
     elif x.device.type == "cpu":
         from vllm_cdna2.hf_reference import round_inputs
+
         act, maxima = round_inputs(torch, x, nv)
         if nv:
             maxima = maxima.flatten()
     else:
         # Reuse the plugin's exact four-over-six MAE / MX rounding rules.
         from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
+
         act = torch.empty_like(x, dtype=torch.float16 if nv else torch.bfloat16)
         maxima = x.new_empty(len(x), dtype=torch.float32)
         with torch.cuda.device(x.device):
-            _quantize_rows[(len(x),)](x, act, maxima, p.k, 1 << (p.k - 1).bit_length(),
-                                      nv, enable_fp_fusion=False)
+            _quantize_rows[(len(x),)](
+                x, act, maxima, p.k, 1 << (p.k - 1).bit_length(), nv, enable_fp_fusion=False
+            )
     return _apply(p, act, weight, scales, routing, maxima if nv else None, amax, denominator, variant)
 
 

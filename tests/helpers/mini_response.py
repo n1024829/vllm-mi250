@@ -1,4 +1,5 @@
 """Opt-in response diagnostics for Mini. No retries, tool dispatch or admission."""
+
 import argparse
 import re
 import sys
@@ -46,15 +47,23 @@ def inspect(key, arm, body, raw, tokenizer):
 
     prompt = raw["prompt_token_ids"]
     lock = check_input(key, arm, body, prompt)
-    choice, = raw["choices"]
+    (choice,) = raw["choices"]
     ids = choice["token_ids"]
     usage = raw["usage"]
-    need(len(prompt) == usage["prompt_tokens"] and
-         0 < len(ids) == usage["completion_tokens"] <= body["max_tokens"], "accounting")
+    need(
+        len(prompt) == usage["prompt_tokens"]
+        and 0 < len(ids) == usage["completion_tokens"] <= body["max_tokens"],
+        "accounting",
+    )
     sp = installed(body, tokenizer, prompt)
     direct = arm == "answer-first"
-    need(sp["max_tokens"] == body["max_tokens"] and sp["reasoning_effort"] == body["reasoning_effort"]
-         and sp["continued"] is direct and not sp["declaration"], "sampling")
+    need(
+        sp["max_tokens"] == body["max_tokens"]
+        and sp["reasoning_effort"] == body["reasoning_effort"]
+        and sp["continued"] is direct
+        and not sp["declaration"],
+        "sampling",
+    )
     # Prompt framing is part of the parser input only, never the output count or digest.
     framed = dict(raw, choices=[dict(choice, token_ids=prompt[-2:] + ids)]) if direct else raw
     frame = summary(framed)
@@ -64,12 +73,21 @@ def inspect(key, arm, body, raw, tokenizer):
     except (AssertionError, ValueError, ValidationError):
         pass
     else:
-        valid = (ids[-2:] == [END, EOS] and not frame["malformed"] and
-                 frame["reasoning_agrees"] is True and frame["state"] == "ended")
+        valid = (
+            ids[-2:] == [END, EOS]
+            and not frame["malformed"]
+            and frame["reasoning_agrees"] is True
+            and frame["state"] == "ended"
+        )
     if direct:
-        valid = (valid and not frame["thinking_blocks"] and not frame["reasoning_count"]
-                 and not choice["message"].get("reasoning") and not choice["message"].get("reasoning_content")
-                 and all(0 <= value < 199998 for value in ids[:-2]))
+        valid = (
+            valid
+            and not frame["thinking_blocks"]
+            and not frame["reasoning_count"]
+            and not choice["message"].get("reasoning")
+            and not choice["message"].get("reasoning_content")
+            and all(0 <= value < 199998 for value in ids[:-2])
+        )
     if key == "tool/none":
         # The native none contract requires visible output and zero tool calls.
         # Check for the symbol separately without exporting any of the prose.
@@ -78,47 +96,86 @@ def inspect(key, arm, body, raw, tokenizer):
     else:
         group, index = key.split("/")[0].split("-")
         with patch.object(serve, "call", return_value=raw):
-            row, = serve.application(group, only=int(index), effort="none", max_tokens=body["max_tokens"])
+            (row,) = serve.application(group, only=int(index), effort="none", max_tokens=body["max_tokens"])
         correct = row["verdict"] == "pass"
         symbol = None
-    return dict(case=key, arm=arm, prompt_sha256=digest(prompt), request_sha256=digest(body),
-                prompt_tokens=len(prompt), max_tokens=body["max_tokens"], generated=len(ids),
-                generated_sha256=digest(ids), token_match=None if direct else
-                digest(ids[:lock["budget"]]) == HISTORY[key], complete=valid, passed=correct,
-                symbol=symbol, raw_finish=frame["raw_finish"], visible_chars=frame["visible_chars"],
-                reasoning_count=frame["reasoning_count"], eos=frame["eos"], raw_calls=frame["raw_calls"],
-                parsed_calls=frame["parsed_calls"], malformed=frame["malformed"])
+    return dict(
+        case=key,
+        arm=arm,
+        prompt_sha256=digest(prompt),
+        request_sha256=digest(body),
+        prompt_tokens=len(prompt),
+        max_tokens=body["max_tokens"],
+        generated=len(ids),
+        generated_sha256=digest(ids),
+        token_match=None if direct else digest(ids[: lock["budget"]]) == HISTORY[key],
+        complete=valid,
+        passed=correct,
+        symbol=symbol,
+        raw_finish=frame["raw_finish"],
+        visible_chars=frame["visible_chars"],
+        reasoning_count=frame["reasoning_count"],
+        eos=frame["eos"],
+        raw_calls=frame["raw_calls"],
+        parsed_calls=frame["parsed_calls"],
+        malformed=frame["malformed"],
+    )
 
 
 def validate(receipt):
     """Validate measurement integrity. A failed answer remains useful evidence."""
     need(receipt["diagnostic"] is True, "wrong report")
     for row, (key, arm, body) in zip(receipt["checks"], requests(), strict=True):
-        need((row["case"], row["arm"], row["request_sha256"], row["max_tokens"]) ==
-             (key, arm, digest(body), body["max_tokens"]), "request mismatch")
+        need(
+            (row["case"], row["arm"], row["request_sha256"], row["max_tokens"])
+            == (key, arm, digest(body), body["max_tokens"]),
+            "request mismatch",
+        )
         need(0 < row["generated"] <= body["max_tokens"], "budget")
         if row["complete"]:
-            need(row["raw_finish"] == "stop" and row["eos"] and not row["malformed"]
-                 and row["visible_chars"] and row["raw_calls"] == row["parsed_calls"] == 0
-                 and (arm != "answer-first" or row["reasoning_count"] == 0), "false completion")
-    return dict(diagnostic=True, count=len(receipt["checks"]),
-                failures=sum(not r["complete"] or r["passed"] is False or r["token_match"] is False
-                             for r in receipt["checks"]))
+            need(
+                row["raw_finish"] == "stop"
+                and row["eos"]
+                and not row["malformed"]
+                and row["visible_chars"]
+                and row["raw_calls"] == row["parsed_calls"] == 0
+                and (arm != "answer-first" or row["reasoning_count"] == 0),
+                "false completion",
+            )
+    return dict(
+        diagnostic=True,
+        count=len(receipt["checks"]),
+        failures=sum(
+            not r["complete"] or r["passed"] is False or r["token_match"] is False for r in receipt["checks"]
+        ),
+    )
 
 
 def run(out, mode, cache):
     from tests.helpers.inkling_api_preflight import _tokenizer
     from vllm_cdna2.catalog import MINI, model_shape, models
+
     tokenizer = _tokenizer("/model")
-    trial = dict(runtime="plugin", checkpoint="/model", shape=model_shape(models()[MINI]),
-                 tp=1, prefix_cache=cache, api_validation=True, mode=mode)
+    trial = dict(
+        runtime="plugin",
+        checkpoint="/model",
+        shape=model_shape(models()[MINI]),
+        tp=1,
+        prefix_cache=cache,
+        api_validation=True,
+        mode=mode,
+    )
     out.mkdir()
     receipt = dict(diagnostic=True, mode=mode, prefix_cache=cache, checks=[])
     with serve.serving(trial, out) as dispatch:
         info = serve.call("/server_info?config_format=json")["vllm_config"]
-        need(dispatch["method"] == "none" and len(dispatch["workers"]) == 1
-             and info["parallel_config"]["world_size"] == 1 and
-             info["cache_config"]["enable_prefix_caching"] is cache, "ordinary worker")
+        need(
+            dispatch["method"] == "none"
+            and len(dispatch["workers"]) == 1
+            and info["parallel_config"]["world_size"] == 1
+            and info["cache_config"]["enable_prefix_caching"] is cache,
+            "ordinary worker",
+        )
         log = out / "logs/server.log"
         offset = log.stat().st_size
         for key, arm, body in requests():

@@ -65,8 +65,13 @@ def fake(root, mode, *, method="all", fault=None, blocks=5, smoke=False):
             return
         sizes = [8] * n
         batch = SimpleNamespace(
-            num_reqs=n, num_tokens=8*n, num_tokens_after_padding=8*n, num_draft_tokens=7*n,
-            num_scheduled_tokens=sizes, is_prefilling_np=[False]*n, has_prefill=False,
+            num_reqs=n,
+            num_tokens=8 * n,
+            num_tokens_after_padding=8 * n,
+            num_draft_tokens=7 * n,
+            num_scheduled_tokens=sizes,
+            is_prefilling_np=[False] * n,
+            has_prefill=False,
             decode_graph_eligible=True,
         )
         for i in range(count):
@@ -104,17 +109,38 @@ def fake(root, mode, *, method="all", fault=None, blocks=5, smoke=False):
                 record["model"] = "WrongModel"
             save(out / "draft.json", record)
             if arm != "dspark":
-                save(out / "draft-execution.json",
-                     dict(speculator=record["speculator"], width=8, modes=[] if fault == "execution" else [mode]))
+                save(
+                    out / "draft-execution.json",
+                    dict(
+                        speculator=record["speculator"], width=8, modes=[] if fault == "execution" else [mode]
+                    ),
+                )
         with patch.dict(os.environ, VLLM_CDNA2_EVIDENCE_DIR=str(out)):
             worker = MiniDSparkSpeculator() if arm == "dspark" else None
             proposals("startup", 2)
-            receipt = dict(rank=0, rocr="0", method=arm, vllm=runtime()["vllm"] + "+synthetic", device_name="synthetic MI210",
-                           formats=["nvfp4"]*20+["mxfp8"]*4, visits=[1]*6+[3]*12+[1]*6, loop_passes=3,
-                           model="vllm_cdna2.models.inkling2_mini.mini", experts="vllm_cdna2.models.inkling2.backend.moe", activation="nvfp4/mxfp8", kv="bfloat16")
+            receipt = dict(
+                rank=0,
+                rocr="0",
+                method=arm,
+                vllm=runtime()["vllm"] + "+synthetic",
+                device_name="synthetic MI210",
+                formats=["nvfp4"] * 20 + ["mxfp8"] * 4,
+                visits=[1] * 6 + [3] * 12 + [1] * 6,
+                loop_passes=3,
+                model="vllm_cdna2.models.inkling2_mini.mini",
+                experts="vllm_cdna2.models.inkling2.backend.moe",
+                activation="nvfp4/mxfp8",
+                kv="bfloat16",
+            )
             save(out / "worker-0.json", receipt)
-            yield dict(method=arm, engine=engine, prefix_cache=False, mode_requested=mode,
-                       device_name=receipt["device_name"], workers=[receipt])
+            yield dict(
+                method=arm,
+                engine=engine,
+                prefix_cache=False,
+                mode_requested=mode,
+                device_name=receipt["device_name"],
+                workers=[receipt],
+            )
         if mode == "decode-graph" and fault != "graph":
             width = 1 if arm == "none" else 8
             count = blocks * (127 if arm == "none" else 32)
@@ -208,12 +234,17 @@ def rehearse(root, *, method="all"):
     assert starts == graph_starts
     if method == "dspark":
         assert starts == [("none", 0), ("dspark", 0), ("dspark", 1), ("none", 1)]
-        assert eager_sha == sha(root / "eager/result.json") == read(root / "graph/result.json")["eager_sha256"]
+        assert (
+            eager_sha == sha(root / "eager/result.json") == read(root / "graph/result.json")["eager_sha256"]
+        )
         for mode in ("eager", "graph"):
             result = read(root / mode / "result.json")
             assert result["plan"]["methods"] == ["none", "dspark"] and result["gates_passed"]
             assert result["plan"]["warmups"] == 3 and result["plan"]["blocks"] == 5
-            assert result["dspark"]["counters"]["accepted"] > 0 and len(result["dspark"]["acceptance_by_position"]) == 7
+            assert (
+                result["dspark"]["counters"]["accepted"] > 0
+                and len(result["dspark"]["acceptance_by_position"]) == 7
+            )
     try:
         fake(root / "mismatch", "eager", method=method, fault="mismatch")
     except ValueError as exc:

@@ -2,6 +2,7 @@
 
 All paths are opt-in. These routines are intentionally unsuitable for timing.
 """
+
 import torch
 import torch.nn.functional as F
 
@@ -21,13 +22,13 @@ def wide_read(streams, logits, weight, eps):
 
 
 def wide_write(streams, update, tensors, key, max_forget):
-    write = 2 * tensors[key+".writer.write_logit"].double().sigmoid().float()
-    retain = 1 - max_forget * (-tensors[key+".writer.discount.retention_logit"].double()).sigmoid().float()
-    return (streams.float()*retain[:, None] + update.float().unsqueeze(-2)*write[:, None]).to(cpu.BF)
+    write = 2 * tensors[key + ".writer.write_logit"].double().sigmoid().float()
+    retain = 1 - max_forget * (-tensors[key + ".writer.discount.retention_logit"].double()).sigmoid().float()
+    return (streams.float() * retain[:, None] + update.float().unsqueeze(-2) * write[:, None]).to(cpu.BF)
 
 
 def activate(x, routed):
-    y = (16 * (x.double()/16).tanh()).float()
+    y = (16 * (x.double() / 16).tanh()).float()
     return (y.to(cpu.BF) if routed else y).relu().square().to(cpu.BF)
 
 
@@ -36,7 +37,7 @@ def recurrent(state, q, k, v, beta, decay, a_log, bias):
     q = F.normalize(q.double(), dim=-1).float()
     k = F.normalize(k.double(), dim=-1).float()
     beta = beta.double().sigmoid().float()
-    factor = (-a_log.double().exp() * F.softplus(decay.double()+bias.double())).exp().float()
+    factor = (-a_log.double().exp() * F.softplus(decay.double() + bias.double())).exp().float()
     state = state * factor[:, None, None]
 
     def project(key):
@@ -44,17 +45,17 @@ def recurrent(state, q, k, v, beta, decay, a_log, bias):
 
     for j in range(k.shape[1]):
         key = k[:, j]
-        error = v[:, j].float()-project(key)
-        state = state + (beta[:, j, None]*error).unsqueeze(-1)*key[:, None, :]
-    return (project(q)/q.shape[-1]**.5).to(cpu.BF), state
+        error = v[:, j].float() - project(key)
+        state = state + (beta[:, j, None] * error).unsqueeze(-1) * key[:, None, :]
+    return (project(q) / q.shape[-1] ** 0.5).to(cpu.BF), state
 
 
 def route(x, weight, bias):
     logits = F.linear(x.double(), weight.double()).float()
     score = logits.double().sigmoid().float()
-    ids = (score+bias.float()).argsort(dim=-1, descending=True, stable=True)[:, :10].contiguous()
+    ids = (score + bias.float()).argsort(dim=-1, descending=True, stable=True)[:, :10].contiguous()
     gains = score.gather(-1, ids).double()
-    return (gains/gains.sum(-1, keepdim=True)*3.16).float(), ids.int()
+    return (gains / gains.sum(-1, keepdim=True) * 3.16).float(), ids.int()
 
 
 def mx_linear(x, packed):
@@ -65,14 +66,28 @@ def mx_linear(x, packed):
 
 
 def expert_dot(x, raw, scale):
-    if (raw.ndim != 2 or raw.shape[1]*2 != x.numel() or scale.shape != (len(raw), x.numel()//32)
-            or raw.dtype != torch.uint8 or scale.dtype != torch.uint8 or (scale == 255).any()):
+    if (
+        raw.ndim != 2
+        or raw.shape[1] * 2 != x.numel()
+        or scale.shape != (len(raw), x.numel() // 32)
+        or raw.dtype != torch.uint8
+        or scale.dtype != torch.uint8
+        or (scale == 255).any()
+    ):
         raise ValueError("Invalid packed expert")
     vector = x.double().flatten()
     # Widen after decoding exact E2M1 x E8M0 weights. The cast between
     # projections is part of the checkpoint contract.
-    return torch.cat([fast._decode_pairs(w,s).double() @ vector
-                      for w,s in zip(raw.split(512), scale.split(512), strict=True)]).float().to(cpu.BF)[None]
+    return (
+        torch.cat(
+            [
+                fast._decode_pairs(w, s).double() @ vector
+                for w, s in zip(raw.split(512), scale.split(512), strict=True)
+            ]
+        )
+        .float()
+        .to(cpu.BF)[None]
+    )
 
 
 def experts(x, ids, gains, up, down):
@@ -84,9 +99,10 @@ def experts(x, ids, gains, up, down):
         h = expert_dot(a, up[0][e], up[1][e])
         b = cpu.mx_input(activate(h, True))
         slots.append(expert_dot(b, down[0][e], down[1][e]))
-    return (torch.stack(slots, 1).double()*gains.double()[..., None]).sum(1).float()
+    return (torch.stack(slots, 1).double() * gains.double()[..., None]).sum(1).float()
 
 
 def logits(hidden, weight):
-    return torch.cat([F.linear(hidden.double(), tile.double()).float()
-                      for tile in weight.split(4096)], dim=-1)
+    return torch.cat(
+        [F.linear(hidden.double(), tile.double()).float() for tile in weight.split(4096)], dim=-1
+    )

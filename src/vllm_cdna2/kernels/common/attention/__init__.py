@@ -1,4 +1,5 @@
 """Bind one reader module per worker so probes observe the actual launch."""
+
 from vllm_cdna2.runtime import profile
 
 if profile().tuned:

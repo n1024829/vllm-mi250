@@ -32,7 +32,9 @@ def test_mini_four_user_check_on_first_start_only(tmp_path, monkeypatch, serial_
     @contextmanager
     def server(trial, out, engine):
         command = serve.serve_command(trial)
-        captures.append(json.loads(command[command.index("--compilation-config") + 1])["cudagraph_capture_sizes"])
+        captures.append(
+            json.loads(command[command.index("--compilation-config") + 1])["cudagraph_capture_sizes"]
+        )
         (out / "logs").mkdir()
         (out / "logs/server.log").touch()
         yield dict(engine=engine, mode_requested=trial["mode"])
@@ -50,10 +52,25 @@ def test_mini_four_user_check_on_first_start_only(tmp_path, monkeypatch, serial_
                 with log.open("a", encoding="utf-8") as handle:
                     handle.write("| 4 | 4 | 0 | FULL | 90 |\n")
         start, first, last = slot / 100, 1 + slot / 10, 13 + slot / 5
-        return dict(status="pass", done=True, finish_reason="length", prompt_id=case, prompt_token_ids=tokens,
-                    input_tokens=len(tokens), output_tokens=length, output_token_ids=[2] * length,
-                    error=None, token_events=length, first_event_tokens=1, start=start, first=first, last=last,
-                    end=16 - slot / 2, ttft_s=first - start, tpot_s=(last - first) / 127)
+        return dict(
+            status="pass",
+            done=True,
+            finish_reason="length",
+            prompt_id=case,
+            prompt_token_ids=tokens,
+            input_tokens=len(tokens),
+            output_tokens=length,
+            output_token_ids=[2] * length,
+            error=None,
+            token_events=length,
+            first_event_tokens=1,
+            start=start,
+            first=first,
+            last=last,
+            end=16 - slot / 2,
+            ttft_s=first - start,
+            tpot_s=(last - first) / 127,
+        )
 
     monkeypatch.setattr(bench, "checkpoint_check", lambda *a, **k: [])
     monkeypatch.setattr(bench, "build_identity", lambda: dict(build_sha256="a" * 64))
@@ -80,7 +97,7 @@ def test_mini_four_user_check_on_first_start_only(tmp_path, monkeypatch, serial_
         return
     assert [r["prompt_id"] for r in raw] == [f"1024-c4-{i}" for i in range(4)]
     assert loads == read(out / "metrics.json")[1:]
-    result, = loads
+    (result,) = loads
     assert result["successes"] == result["concurrency"] == 4
     assert result["aggregate_tps"] == 4 * 128 / 16
     assert result["elapsed_s"] == 16 and result["full_graph_steps"] == 90
@@ -91,13 +108,24 @@ def test_mini_four_user_check_on_first_start_only(tmp_path, monkeypatch, serial_
 
     # No performance claims when even one stream is invalid or starts decoding too late.
     late = dict(raw[-1], start=12, first=13, last=26, end=28, ttft_s=1, tpot_s=13 / 127)
-    for batch in (raw[:-1], [*raw[:-1], dict(raw[-1], status="failed")],
-                  [*raw[:-1], dict(raw[-1], prompt_id=raw[0]["prompt_id"])], [*raw[:-1], late]):
+    for batch in (
+        raw[:-1],
+        [*raw[:-1], dict(raw[-1], status="failed")],
+        [*raw[:-1], dict(raw[-1], prompt_id=raw[0]["prompt_id"])],
+        [*raw[:-1], late],
+    ):
         save_rows(out / "concurrent.jsonl", batch)
-        invalid, = bench.concurrent_metrics(out, (4,))
+        (invalid,) = bench.concurrent_metrics(out, (4,))
         assert "error" in invalid
-        assert not {"aggregate_tps", "decode_tps", "user_decode_tps", "user_ttft_ms",
-                    "user_total_s", "decode_overlap_s", "elapsed_s"}.intersection(invalid)
+        assert not {
+            "aggregate_tps",
+            "decode_tps",
+            "user_decode_tps",
+            "user_ttft_ms",
+            "user_total_s",
+            "decode_overlap_s",
+            "elapsed_s",
+        }.intersection(invalid)
 
 
 def test_mini_cache_alignment_uses_live_group_sizes():
@@ -118,15 +146,35 @@ def matched(tmp_path, monkeypatch):
         save(root / "result.json", {"fresh_starts": 2, "failed_application_cases": ["screening-6"]})
 
         def fake(tokens, length, identifier):
-            return dict(status="pass", done=True, finish_reason="length", ttft_s=.1, tpot_s=.2 if mode == "eager" else .1,
-                        first_event_tokens=1, prompt_token_ids=tokens, output_token_ids=[3] * length,
-                        input_tokens=len(tokens), output_tokens=length, prompt_id=identifier, start=0, end=1)
+            return dict(
+                status="pass",
+                done=True,
+                finish_reason="length",
+                ttft_s=0.1,
+                tpot_s=0.2 if mode == "eager" else 0.1,
+                first_event_tokens=1,
+                prompt_token_ids=tokens,
+                output_token_ids=[3] * length,
+                input_tokens=len(tokens),
+                output_tokens=length,
+                prompt_id=identifier,
+                start=0,
+                end=1,
+            )
 
         monkeypatch.setattr(serve, "stream_request", fake)
         for i in range(2):
             engine = root / f"engine-{i}"
-            save(engine / "dispatch.json", {"server_pid": i + 10, "engine": i, "mode_requested": mode,
-                                            "full_graph_counts": {"1": 100}, "graph_replay_verified": True})
+            save(
+                engine / "dispatch.json",
+                {
+                    "server_pid": i + 10,
+                    "engine": i,
+                    "mode_requested": mode,
+                    "full_graph_counts": {"1": 100},
+                    "graph_replay_verified": True,
+                },
+            )
             bench.measure(engine, i)
             assert len(rows(engine / "warmups.jsonl")) == 3
     return tmp_path / "eager", tmp_path / "decode-graph"
@@ -161,15 +209,36 @@ def test_projection_pair_requires_verified_builds_and_streams(matched):
     for j, root in enumerate(matched):
         sha = ("a" if not j else "b") * 64
         path = root / "config.json"
-        save(path, dict(read(path), mode="decode-graph", mini_expert_warps=2, build_sha256=sha,
-                        mini_projection="direct-32x64+compact-32x64" if j else "grouped"))
+        save(
+            path,
+            dict(
+                read(path),
+                mode="decode-graph",
+                mini_expert_warps=2,
+                build_sha256=sha,
+                mini_projection="direct-32x64+compact-32x64" if j else "grouped",
+            ),
+        )
         for dispatch in root.glob("engine-*/dispatch.json"):
-            save(dispatch, dict(read(dispatch), mode_requested="decode-graph", build_sha256=sha,
-                                full_graph_counts={"1": 889}, prefix_cache=False))
+            save(
+                dispatch,
+                dict(
+                    read(dispatch),
+                    mode_requested="decode-graph",
+                    build_sha256=sha,
+                    full_graph_counts={"1": 889},
+                    prefix_cache=False,
+                ),
+            )
             for name in ("requests", "warmups"):
                 stream = dispatch.parent / f"{name}.jsonl"
-                save_rows(stream, [dict(r, first=.1, last=.1 + 127 * r["tpot_s"], end=26, token_events=128,
-                                        error=None) for r in rows(stream)])
+                save_rows(
+                    stream,
+                    [
+                        dict(r, first=0.1, last=0.1 + 127 * r["tpot_s"], end=26, token_events=128, error=None)
+                        for r in rows(stream)
+                    ],
+                )
     result = bench.compare(*matched)
     assert result["ratio"] == 2 and result["token_mismatches"] == 0
     assert result["change"] == {"mini_projection": ["grouped", "direct-32x64+compact-32x64"]}
@@ -187,8 +256,12 @@ def test_projection_pair_requires_verified_builds_and_streams(matched):
     save(path, dict(initial, mini_projection="grouped", mini_decode_waves=3))
     assert bench.compare(*matched)["change"] == {"mini_decode_waves": [None, 3]}
     save(path, initial)
-    for edit in (dict(graph_replay_verified=False), dict(full_graph_counts={"2": 1016}),
-                 dict(build_sha256="a" * 64), dict(prefix_cache=True)):
+    for edit in (
+        dict(graph_replay_verified=False),
+        dict(full_graph_counts={"2": 1016}),
+        dict(build_sha256="a" * 64),
+        dict(prefix_cache=True),
+    ):
         save(dispatch, dict(original, **edit))
         with pytest.raises(ValueError):
             bench.compare(*matched)
@@ -204,28 +277,19 @@ def test_projection_pair_requires_verified_builds_and_streams(matched):
         bench.compare(*matched)
 
 
-
-
 def test_weight_code_conversions():
     import struct
 
     from vllm_cdna2.kernels.common.reference import reference
+
     for code in range(16):
         mag = (-932957680 >> ((code & 7) * 4)) & 15
-        assert mag * (-.5 if code >= 8 else .5) == reference.e2m1(code)
+        assert mag * (-0.5 if code >= 8 else 0.5) == reference.e2m1(code)
     for code in range(256):
         bits = ((code & 127) << 7) | ((code & 128) << 8)
-        value, = struct.unpack("<e", struct.pack("<H", bits))
+        (value,) = struct.unpack("<e", struct.pack("<H", bits))
         if code & 127 != 127:
             assert value * 256 == reference.e4m3fn(code)
-
-
-
-
-
-
-
-
 
 
 def test_unmatched_evidence(matched):
@@ -267,13 +331,15 @@ def test_reject_reused_held_out_prompt(matched):
 def test_decode_comparison_keeps_all_positions_and_stream(tmp_path, monkeypatch):
     def teacher(prompts, *, details):
         assert prompts == [[3, 4, 5, 6]] and details
-        return [([-.8, -.47, -.1], [[(4, -.8)], [(5, -.47)], [(7, -.09)]])]
+        return [([-0.8, -0.47, -0.1], [[(4, -0.8)], [(5, -0.47)], [(7, -0.09)]])]
 
     monkeypatch.setattr(serve, "teacher", teacher)
-    monkeypatch.setattr(serve, "greedy_batch", lambda prompts: [{"token_ids": [5, 6], "logprobs": [-.5, -.1]}])
+    monkeypatch.setattr(
+        serve, "greedy_batch", lambda prompts: [{"token_ids": [5, 6], "logprobs": [-0.5, -0.1]}]
+    )
     monkeypatch.setattr(serve, "stream_request", lambda *args: dict(status="pass", output_token_ids=[5, 6]))
     result = serve.decode_consistency(tmp_path, [3, 4])
     assert read(tmp_path / "result.json") == result
-    assert result["stream_match"] and result["max_difference"] == pytest.approx(.03)
+    assert result["stream_match"] and result["max_difference"] == pytest.approx(0.03)
     assert [r["position"] for r in result["checks"] if not r["passed"]] == [1, 2]
     assert result["checks"][1]["teacher_top"] == 7

@@ -1,4 +1,5 @@
 """Offline expert residency estimates and a separate, opt-in bounded range pack."""
+
 import argparse
 import hashlib
 import json
@@ -27,8 +28,9 @@ def _profiles():
 
 
 def _routed(name):
-    return ".experts." in name or name.endswith((".up_proj", ".down_proj", ".up_proj_scale",
-                                                  ".down_proj_scale", ".expert_output_norm.scale"))
+    return ".experts." in name or name.endswith(
+        (".up_proj", ".down_proj", ".up_proj_scale", ".down_proj_scale", ".expert_output_norm.scale")
+    )
 
 
 def residency(*, gpus=1, hbm_gib=64, reserve_gib=8, bandwidth_gbs=24, hit_rate=0, host_gib=None):
@@ -36,9 +38,15 @@ def residency(*, gpus=1, hbm_gib=64, reserve_gib=8, bandwidth_gbs=24, hit_rate=0
     values = [hbm_gib, reserve_gib, bandwidth_gbs, hit_rate]
     if host_gib is not None:
         values.append(host_gib)
-    if (not all(math.isfinite(x) for x in values) or type(gpus) is not int or gpus not in (1, 2)
-            or not 0 <= reserve_gib < hbm_gib or bandwidth_gbs <= 0
-            or not 0 <= hit_rate <= 1 or (host_gib is not None and host_gib <= 0)):
+    if (
+        not all(math.isfinite(x) for x in values)
+        or type(gpus) is not int
+        or gpus not in (1, 2)
+        or not 0 <= reserve_gib < hbm_gib
+        or bandwidth_gbs <= 0
+        or not 0 <= hit_rate <= 1
+        or (host_gib is not None and host_gib <= 0)
+    ):
         raise ValueError("Invalid device, memory, cache or bandwidth assumption")
     result = {}
     for model, src, _ in _profiles():
@@ -58,8 +66,15 @@ def residency(*, gpus=1, hbm_gib=64, reserve_gib=8, bandwidth_gbs=24, hit_rate=0
                 if t["shape"][0] != shape["experts"] or t["tensor_bytes"] % shape["experts"]:
                     raise ValueError("Nonuniform expert storage")
                 per_expert += t["tensor_bytes"] // shape["experts"]
-        item = result.setdefault(model["id"], {"packed_file_bytes": model["weight_bytes"],
-             "formats": {}, "all_routed_bytes": 0, "active_bytes_per_token": 0})
+        item = result.setdefault(
+            model["id"],
+            {
+                "packed_file_bytes": model["weight_bytes"],
+                "formats": {},
+                "all_routed_bytes": 0,
+                "active_bytes_per_token": 0,
+            },
+        )
         item["formats"][fmt] = {"bytes_per_expert": per_expert, "layers": layers}
         item["all_routed_bytes"] += per_expert * layers * shape["experts"]
         item["active_bytes_per_token"] += per_expert * layers * shape["topk"]
@@ -72,17 +87,32 @@ def residency(*, gpus=1, hbm_gib=64, reserve_gib=8, bandwidth_gbs=24, hit_rate=0
         room = max(0, usable * gpus - fixed)
         moved = math.ceil(row["active_bytes_per_token"] * (1 - hit_rate))
         floor = max(0, row["packed_file_bytes"] - usable * gpus)
-        row.update(fixed_bytes_estimate=fixed, fixed_fits_balanced=fixed <= usable * gpus,
-                   full_fits_balanced=floor == 0, min_offloaded_bytes=floor,
-                   host_fits_offload_floor=None if host_gib is None else host_gib * (1 << 30) >= floor,
-                   routed_capacity_fraction=min(1, room / row["all_routed_bytes"]),
-                   transfer_bytes_per_token=moved, transfer_ms_per_token=moved / (bandwidth_gbs * 1e6))
+        row.update(
+            fixed_bytes_estimate=fixed,
+            fixed_fits_balanced=fixed <= usable * gpus,
+            full_fits_balanced=floor == 0,
+            min_offloaded_bytes=floor,
+            host_fits_offload_floor=None if host_gib is None else host_gib * (1 << 30) >= floor,
+            routed_capacity_fraction=min(1, room / row["all_routed_bytes"]),
+            transfer_bytes_per_token=moved,
+            transfer_ms_per_token=moved / (bandwidth_gbs * 1e6),
+        )
     if gpus == 8:
         from vllm_cdna2.layouts import SMALL, estimate
+
         result[SMALL]["tp8"] = estimate()
-    return {"assumptions": {"devices": gpus, "hbm_gib_each": hbm_gib, "reserved_gib_each": reserve_gib,
-            "host_gib": host_gib, "aggregate_GB_s": bandwidth_gbs, "assumed_hit_rate": hit_rate,
-            "scope": "estimated balanced storage and transfer-only cost for one decode token"}, "models": result}
+    return {
+        "assumptions": {
+            "devices": gpus,
+            "hbm_gib_each": hbm_gib,
+            "reserved_gib_each": reserve_gib,
+            "host_gib": host_gib,
+            "aggregate_GB_s": bandwidth_gbs,
+            "assumed_hit_rate": hit_rate,
+            "scope": "estimated balanced storage and transfer-only cost for one decode token",
+        },
+        "models": result,
+    }
 
 
 def range_plan():
@@ -109,9 +139,19 @@ def range_plan():
                 if not (0 < length <= size - offset and 0 < t["offset"] + size <= total):
                     raise ValueError("Range outside locked tensor")
                 for delta in range(0, length, MAX_SLICE):
-                    plan.append({"model": model["id"], "revision": model["revision"], "file": src["file"],
-                      "format": src["format"], "tensor": name, "expert": expert, "total": total,
-                      "offset": t["offset"] + offset + delta, "length": min(MAX_SLICE, length - delta)})
+                    plan.append(
+                        {
+                            "model": model["id"],
+                            "revision": model["revision"],
+                            "file": src["file"],
+                            "format": src["format"],
+                            "tensor": name,
+                            "expert": expert,
+                            "total": total,
+                            "offset": t["offset"] + offset + delta,
+                            "length": min(MAX_SLICE, length - delta),
+                        }
+                    )
     count = sum(p["length"] for p in plan)
     if not 0 < count <= MAX_PACK:
         raise ValueError("Expanded pack outside the hard transfer limit")
@@ -144,8 +184,11 @@ def acquire(directory, cap, *, reader=read_range):
 def verify(directory, expected):
     plan = range_plan()
     receipt = read(directory / "ranges.json")
-    if (digest(receipt) != expected or receipt.get("plan_sha256") != digest(plan)
-            or receipt.get("reserved_bytes") != plan["bytes"]):
+    if (
+        digest(receipt) != expected
+        or receipt.get("plan_sha256") != digest(plan)
+        or receipt.get("reserved_bytes") != plan["bytes"]
+    ):
         raise ValueError("Expanded sample receipt mismatch")
     for item, checksum in zip(plan["ranges"], receipt["sha256"], strict=True):
         if len(checksum) != 64 or any(c not in "0123456789abcdef" for c in checksum):
@@ -161,8 +204,13 @@ def main():
     sub = cli.add_subparsers(dest="action", required=True)
     costs = sub.add_parser("residency")
     costs.add_argument("--gpus", type=int, default=1)
-    for flag, default in (("hbm-gib", 64), ("reserve-gib", 8), ("bandwidth-gbs", 24),
-                          ("hit-rate", 0), ("host-gib", None)):
+    for flag, default in (
+        ("hbm-gib", 64),
+        ("reserve-gib", 8),
+        ("bandwidth-gbs", 24),
+        ("hit-rate", 0),
+        ("host-gib", None),
+    ):
         costs.add_argument("--" + flag, type=float, default=default)
     sub.add_parser("ranges")
     fetch = sub.add_parser("fetch")

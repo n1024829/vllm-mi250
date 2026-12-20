@@ -1,4 +1,5 @@
 """Pinned Layer 1 weights for the sparse, single-input Ergo CPU experiment."""
+
 import argparse
 import hashlib
 from pathlib import Path
@@ -16,9 +17,9 @@ TOTAL = 558_138_368
 
 def plan():
     """Absolute, end-exclusive byte ranges. Only the five expert-indexed tensors are sliced."""
-    source, = (s for s in read(DATA / "headers.lock.json")["sources"] if s["model"] == ERGO)
+    (source,) = (s for s in read(DATA / "headers.lock.json")["sources"] if s["model"] == ERGO)
     ergo(models()[ERGO]["config"], source)
-    job, = (j for j in sample_plan()["jobs"] if j["model"] == ERGO and j["file"] == source["file"])
+    (job,) = (j for j in sample_plan()["jobs"] if j["model"] == ERGO and j["file"] == source["file"])
     probe = read(DATA / "probes.lock.json")[ERGO + "/" + PREFIX + "up_proj"]["support"]
     ids = sorted(probe["sparse_input_topk"])
     if len(ids) != 8 or len(set(ids)) != 8 or not 0 <= ids[0] <= ids[-1] < 256:
@@ -30,8 +31,11 @@ def plan():
         size = tensor["tensor_bytes"] // (256 if bank else 1)
         for expert in ids if bank else [None]:
             start = tensor["offset"] + (expert or 0) * size
-            ranges.append(dict(tensor=tensor["tensor"], expert=expert, start=start, end_exclusive=start + size,
-                               size=size))
+            ranges.append(
+                dict(
+                    tensor=tensor["tensor"], expert=expert, start=start, end_exclusive=start + size, size=size
+                )
+            )
     ranges.sort(key=lambda r: r["start"])
     end = 0
     for row in ranges:
@@ -40,8 +44,14 @@ def plan():
         end = row["end_exclusive"]
     if len(ranges) != 45 or sum(r["size"] for r in ranges) != TOTAL:
         raise ValueError("Unexpected Ergo sample budget")
-    return dict(model=ERGO, revision=source["revision"], file=source["file"], file_bytes=job["bytes"],
-                experts=ids, ranges=ranges)
+    return dict(
+        model=ERGO,
+        revision=source["revision"],
+        file=source["file"],
+        file_bytes=job["bytes"],
+        experts=ids,
+        ranges=ranges,
+    )
 
 
 def filename(row):
@@ -60,8 +70,7 @@ def download(spec, row, budget):
 
 def locked():
     spec, lock = plan(), read(LOCK)
-    if (lock["plan_sha256"] != digest(spec) or
-            set(lock["sha256"]) != {filename(r) for r in spec["ranges"]}):
+    if lock["plan_sha256"] != digest(spec) or set(lock["sha256"]) != {filename(r) for r in spec["ranges"]}:
         raise ValueError("Changed Ergo slice plan")
     return spec, lock["sha256"]
 
@@ -86,7 +95,7 @@ def arrays(root):
     import numpy as np
 
     spec, hashes = locked()
-    header, = (s for s in read(DATA / "headers.lock.json")["sources"] if s["model"] == ERGO)
+    (header,) = (s for s in read(DATA / "headers.lock.json")["sources"] if s["model"] == ERGO)
     shapes = {t["tensor"]: t for t in header["tensors"]}
     dtypes = {"U8": np.uint8, "BF16": np.uint16, "F32": np.float32}
     weights = {}

@@ -1,4 +1,5 @@
 """CPU-only checks against a vLLM source tree. Never imports the candidate."""
+
 import argparse
 import ast
 import json
@@ -28,8 +29,10 @@ def check_release(upstream):
     lock = runtime()
     count, fingerprint = source_identity(upstream)
     if fingerprint != lock["vllm_python_sha256"]:
-        raise ValueError(f"Expected exact vLLM {lock['vllm']} Python sources at {lock['vllm_commit']}. "
-                         "Use --drift only to inspect a different release.")
+        raise ValueError(
+            f"Expected exact vLLM {lock['vllm']} Python sources at {lock['vllm_commit']}. "
+            "Use --drift only to inspect a different release."
+        )
     print(f"Verified {count} Python files for vLLM {lock['vllm']} ({lock['vllm_commit']}).")
     return fingerprint
 
@@ -43,6 +46,7 @@ def source_reader(upstream, errors):
             errors.append(f"Missing module {module}")
             return ""
         return file.read_text(encoding="utf-8")
+
     return source
 
 
@@ -70,12 +74,24 @@ def check_imports(source, packages, errors):
 # speculative/non-speculative fields. Import checks alone cannot cover these.
 NANO_FIELDS = {
     ("vllm.v1.attention.backend", "CommonAttentionMetadata"): (
-        "num_actual_tokens", "num_reqs", "query_start_loc", "seq_lens", "slot_mapping",
-        "block_table_tensor", "max_seq_len"),
+        "num_actual_tokens",
+        "num_reqs",
+        "query_start_loc",
+        "seq_lens",
+        "slot_mapping",
+        "block_table_tensor",
+        "max_seq_len",
+    ),
     ("vllm.v1.attention.backends.gdn_attn", "GDNAttentionMetadata"): (
-        "has_initial_state", "num_accepted_tokens", "spec_state_indices_tensor",
-        "non_spec_state_indices_tensor", "spec_query_start_loc", "non_spec_query_start_loc",
-        "spec_token_indx", "non_spec_token_indx"),
+        "has_initial_state",
+        "num_accepted_tokens",
+        "spec_state_indices_tensor",
+        "non_spec_state_indices_tensor",
+        "spec_query_start_loc",
+        "non_spec_query_start_loc",
+        "spec_token_indx",
+        "non_spec_token_indx",
+    ),
     ("vllm.v1.kv_cache_interface", "AttentionSpec"): ("state_content_bytes", "max_tp_shards"),
 }
 
@@ -87,13 +103,19 @@ def check_nano(upstream, package):
     if not count or not (package / "integration.py").is_file():
         raise ValueError(f"Missing Nano bindings in {package}")
     for (module, name), fields in NANO_FIELDS.items():
-        declared = {item.target.id for cls in ast.parse(source(module)).body
-                    if isinstance(cls, ast.ClassDef) and cls.name == name
-                    for item in cls.body if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)}
+        declared = {
+            item.target.id
+            for cls in ast.parse(source(module)).body
+            if isinstance(cls, ast.ClassDef) and cls.name == name
+            for item in cls.body
+            if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+        }
         errors.extend(f"Review {module}.{name}.{field}" for field in fields if field not in declared)
     if errors:
         raise ValueError("\n".join(sorted(set(errors))))
-    print(f"Nano static check passed for {count} vLLM imports and {sum(map(len, NANO_FIELDS.values()))} cache fields.")
+    print(
+        f"Nano static check passed for {count} vLLM imports and {sum(map(len, NANO_FIELDS.values()))} cache fields."
+    )
     return count
 
 
@@ -111,35 +133,57 @@ def check_source(upstream, site=None, *, drift=False):
     required = {
         "vllm.models.inkling2.speculator": ("model.attach_target(", "self.model.compute_f_rnn("),
         "vllm.models.inkling2.speculator_config": ("class Inkling2DSparkSpeculatorConfig",),
-        "vllm.config.speculative": ("Inkling2DSparkConfig.from_target(hf_config)", "config_cls.apply_options(self)"),
-        "vllm.v1.worker.gpu.spec_decode.dspark.utils": ("get_draft_quant_config(vllm_config)", "share_target_lm_head("),
-        "vllm.v1.attention.backends.triton_attn": ("def supports_non_causal(", "def do_kv_cache_update(",
-                                                   "kv_cache.transpose(1, 2).split(self.head_size, dim=-1)"),
+        "vllm.config.speculative": (
+            "Inkling2DSparkConfig.from_target(hf_config)",
+            "config_cls.apply_options(self)",
+        ),
+        "vllm.v1.worker.gpu.spec_decode.dspark.utils": (
+            "get_draft_quant_config(vllm_config)",
+            "share_target_lm_head(",
+        ),
+        "vllm.v1.attention.backends.triton_attn": (
+            "def supports_non_causal(",
+            "def do_kv_cache_update(",
+            "kv_cache.transpose(1, 2).split(self.head_size, dim=-1)",
+        ),
         "vllm.model_executor.model_loader.default_loader": ("if allow_patterns_overrides is not None:",),
         "vllm.v1.worker.gpu.spec_decode.speculator_config": ("def register_speculative_method(",),
         "vllm.v1.worker.gpu.spec_decode.dflash.speculator": ("def load_draft_model(",),
         "vllm.v1.worker.gpu.spec_decode.dflash2.speculator": (
-            "self._score_candidates(", "return self.model.model.candidate_selector("),
+            "self._score_candidates(",
+            "return self.model.model.candidate_selector(",
+        ),
         "vllm.model_executor.models.qwen3_dflash2": ("self.candidate_logits_processor.get_top_k_tokens(",),
-        "vllm.model_executor.layers.logits_processor": ("self._mask_outside_vocab(logits, lm_head)",
-                                                        "cutoff = self.org_vocab_size -"),
+        "vllm.model_executor.layers.logits_processor": (
+            "self._mask_outside_vocab(logits, lm_head)",
+            "cutoff = self.org_vocab_size -",
+        ),
         "vllm.v1.spec_decode.metrics": ("spec_decode_num_verified_tokens", "spec_decode_num_drafts"),
         "vllm.v1.metrics.loggers": ("request_prefill_time_seconds", "request_decode_time_seconds"),
-        "vllm.v1.worker.gpu.model_runner": ("batch_desc.cg_mode == CUDAGraphMode.FULL", "run_fullgraph(batch_desc)"),
+        "vllm.v1.worker.gpu.model_runner": (
+            "batch_desc.cg_mode == CUDAGraphMode.FULL",
+            "run_fullgraph(batch_desc)",
+        ),
         "vllm.v1.worker.gpu.cudagraph_utils": ("runtime_mode=str(batch_desc.cg_mode)",),
         "vllm.entrypoints.common.cli_args": ("def make_arg_parser(", "def validate_parsed_serve_args("),
         "vllm.config.model": ("quantization_methods + overrides", "method.override_quantization_method("),
         "vllm.plugins": ("vllm.general_plugins", "def load_general_plugins("),
         "vllm.v1.worker.worker_base": ("load_general_plugins()",),
         "vllm.model_executor.models.registry": ("def register_model(", "def resolve_model_cls("),
-        "vllm.model_executor.layers.quantization": ("def register_quantization_config(", "supported_quantization"),
+        "vllm.model_executor.layers.quantization": (
+            "def register_quantization_config(",
+            "supported_quantization",
+        ),
         "vllm.config.vllm": ("quant_config.maybe_update_config(",),
         "vllm.model_executor.layers.attention_layer_base": ("def get_kv_cache_config(",),
         "vllm.v1.core.single_type_kv_cache_manager": ("def layer_config(",),
         "vllm.models.inkling2.configs": ("def layer_visit_ids(", "def check_loop_options("),
         "vllm.models.inkling.amd.sconv_swa_attn": ("class InklingConvState", "class InklingSconvMetadata"),
         "vllm.model_executor.layers.fused_moe.moe_align_block_size": (
-            "def moe_align_block_size(", "ignore_invalid_experts", "pad_sorted_ids"),
+            "def moe_align_block_size(",
+            "ignore_invalid_experts",
+            "pad_sorted_ids",
+        ),
         "vllm.platforms.rocm": ("def on_gfx90a(",),
         "vllm.entrypoints.openai.completion.protocol": ("prompt_logprobs", "return_token_ids"),
     }
@@ -153,17 +197,23 @@ def check_source(upstream, site=None, *, drift=False):
     except ValueError as exc:
         errors.append(str(exc))
     flags = source("vllm.engine.arg_utils") + source("vllm.entrypoints.common.cli_args")
-    for profile in ({"mode": "eager"}, {"prefix_cache": True}, {"mode": "graph"},
-                    {"method": "dflash2", "draft": str(site.resolve())},
-                    {"method": "dspark", "mtp": str(site.resolve()), "mode": "decode-graph"}):
+    for profile in (
+        {"mode": "eager"},
+        {"prefix_cache": True},
+        {"mode": "graph"},
+        {"method": "dflash2", "draft": str(site.resolve())},
+        {"method": "dspark", "mtp": str(site.resolve()), "mode": "decode-graph"},
+    ):
         for flag in serve_command({"runtime": "plugin", **profile}):
             if flag.startswith("--"):
-                name = flag.replace("--no-enable-", "--enable-").replace("--disable-extensible-", "--enable-extensible-")
+                name = flag.replace("--no-enable-", "--enable-").replace(
+                    "--disable-extensible-", "--enable-extensible-"
+                )
                 if name not in flags and name[2:].replace("-", "_") not in flags:
                     errors.append(f"Review CLI option {flag}")
     if (upstream / "vllm/models/inkling2/amd").is_dir():
         print("Review upstream AMD Inkling support. Retire plugin components after matching gfx90a tests.")
-    if 'TODO: constrain required and named tool choices to tool calls.' not in source("vllm.parser.inkling"):
+    if "TODO: constrain required and named tool choices to tool calls." not in source("vllm.parser.inkling"):
         print("WARNING: Review Inkling adjust_request and rerun the live tool-choice matrix.")
     if "ErgoForCausalLM" in registry:
         print("Ergo is registered upstream. Check its platform dispatch and expert formats before reuse.")
@@ -192,7 +242,9 @@ def check_metadata():
 
 
 def registry_digest(tag):
-    with urllib.request.urlopen(f"https://hub.docker.com/v2/repositories/vllm/vllm/tags/{tag}", timeout=30) as response:
+    with urllib.request.urlopen(
+        f"https://hub.docker.com/v2/repositories/vllm/vllm/tags/{tag}", timeout=30
+    ) as response:
         value = json.load(response)["digest"]
     if not re.fullmatch("sha256:[0-9a-f]{64}", value):
         raise ValueError(f"Invalid registry digest for {tag}")
@@ -211,8 +263,15 @@ def check_digest():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("upstream", type=Path)
-    parser.add_argument("--nano", type=Path, default=Path(__file__).resolve().parents[1]/"models/mistral5_nano", help="Nano bindings")
-    parser.add_argument("--drift", action="store_true", help="Inspect an unpinned release without certifying it")
+    parser.add_argument(
+        "--nano",
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / "models/mistral5_nano",
+        help="Nano bindings",
+    )
+    parser.add_argument(
+        "--drift", action="store_true", help="Inspect an unpinned release without certifying it"
+    )
     parser.add_argument("--registry", action="store_true")
     parser.add_argument("--metadata", action="store_true")
     args = parser.parse_args(argv)

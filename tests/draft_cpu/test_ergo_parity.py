@@ -54,9 +54,9 @@ def test_projection_uses_each_experts_own_slot():
 def test_fp64_dot_compares_only_changed_values():
     a = torch.tensor([[1, 1, 1, 2]], dtype=torch.bfloat16)
     b = torch.full_like(a, 2)
-    weight = torch.tensor([[1., 2., 1.5, 99.]])
+    weight = torch.tensor([[1.0, 2.0, 1.5, 99.0]])
     got = probe.difference(a, b, (torch.ones(1, 1), weight, None))
-    assert got == dict(count=4, differing=3, max_abs=1., model_closer=1, cpu_closer=1, ties=1)
+    assert got == dict(count=4, differing=3, max_abs=1.0, model_closer=1, cpu_closer=1, ties=1)
     for invalid in (a.float(), a.T, torch.full_like(a, float("nan"))):
         with pytest.raises(ValueError):
             probe.difference(a, invalid)
@@ -88,9 +88,12 @@ def test_synthetic_end_to_end_and_export():
     # All eight experts are selected with distinct scores and scales.
     g = torch.Generator().manual_seed(210)
     x = torch.randint(-3, 4, (3, 128), generator=g).bfloat16()
-    w = {"gate_kernel": torch.zeros(128, 8), "router_bias": torch.arange(8).float(),
-         "expert_output_norm.scale": torch.arange(1, 9).float()[:, None].expand(8, 128) / 8,
-         "shared_expert_output_norm.scale": torch.ones(128)}
+    w = {
+        "gate_kernel": torch.zeros(128, 8),
+        "router_bias": torch.arange(8).float(),
+        "expert_output_norm.scale": torch.arange(1, 9).float()[:, None].expand(8, 128) / 8,
+        "shared_expert_output_norm.scale": torch.ones(128),
+    }
     decoded = {}
     for key in ("up_proj", "down_proj"):
         w[key] = torch.randint(0, 256, (8, 128, 64), dtype=torch.uint8, generator=g)
@@ -104,7 +107,9 @@ def test_synthetic_end_to_end_and_export():
     assert all(set(stages) == set(probe.STAGES) for stages in result["variants"].values())
     assert archive["test.routes"].shape == (len(result["exported_rows"]), 8)
     assert archive["test.x"].dtype.name == "uint16"
-    assert archive["test.routes"].tolist() == expected["ids"].gather(
-        1, expected["reduction_order"])[result["exported_rows"]].tolist()
+    assert (
+        archive["test.routes"].tolist()
+        == expected["ids"].gather(1, expected["reduction_order"])[result["exported_rows"]].tolist()
+    )
     with pytest.raises(ValueError, match="CPU reference changed"):
         probe.evaluate_case("test", dict(expected, mlp=expected["mlp"] + 1), w, {}, {})

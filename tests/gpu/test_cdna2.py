@@ -21,9 +21,7 @@ def round_nv(x):
     distances = (x.abs().clamp(max=6)[..., None] - levels).abs()
     even = distances[..., ::2].min(-1)
     odd = distances[..., 1::2].min(-1)
-    index = torch.where(
-        even.values <= odd.values, 2 * even.indices, 2 * odd.indices + 1
-    )
+    index = torch.where(even.values <= odd.values, 2 * even.indices, 2 * odd.indices + 1)
     rounded = levels[index] * x.sign()
     return torch.where(x == 0, x, rounded)
 
@@ -68,12 +66,7 @@ def activation_reference(x, nv):
         peak = blocks.abs().amax(-1, keepdim=True)
         candidates = []
         for factor in (1.0 / 6.0, 0.25):
-            scale = (
-                (peak * (enc[:, None, None] * factor))
-                .clamp(max=448)
-                .to(torch.float8_e4m3fn)
-                .float()
-            )
+            scale = (peak * (enc[:, None, None] * factor)).clamp(max=448).to(torch.float8_e4m3fn).float()
             inv = torch.minimum(
                 (1.0 / (scale * dec[:, None, None]).double()).float(),
                 torch.full_like(scale, 3.4028234663852886e38),
@@ -118,20 +111,13 @@ def activation_division_chain(x):
     peak = blocks.abs().amax(-1, keepdim=True)
     candidates = []
     for maximum in (6, 4):
-        scale = (
-            (peak / (safe_outer * maximum))
-            .clamp(max=448)
-            .to(torch.float8_e4m3fn)
-            .float()
-        )
+        scale = (peak / (safe_outer * maximum)).clamp(max=448).to(torch.float8_e4m3fn).float()
         unit = scale * outer
-        candidates.append(
-            round_nv(blocks / unit.masked_fill(unit == 0, 1)) * scale
-        )
+        candidates.append(round_nv(blocks / unit.masked_fill(unit == 0, 1)) * scale)
     six, four = candidates
-    better = (four * outer - blocks).abs().sum(-1, keepdim=True) < (
-        six * outer - blocks
-    ).abs().sum(-1, keepdim=True)
+    better = (four * outer - blocks).abs().sum(-1, keepdim=True) < (six * outer - blocks).abs().sum(
+        -1, keepdim=True
+    )
     return torch.where(better, four, six).flatten(1), amax
 
 
@@ -168,16 +154,12 @@ def test_packed_projection_with_remote_and_padded_slots(nv, repeat, n, k):
         weight = torch.randint(256, (2, n, k // 2), dtype=torch.uint8, generator=gen)
         scale = (torch.rand(2, n, k // 16, generator=gen) + 0.2).to(torch.float8_e4m3fn)
         codes = torch.stack((weight & 15, weight >> 4), -1).flatten(-2).long()
-        lut = torch.tensor(
-            [0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6]
-        )
+        lut = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6])
         w = lut[codes] * scale.float().repeat_interleave(16, -1)
         wa, den = torch.tensor([7.0, 11.0]), torch.tensor([16.0])
     else:
         weight = torch.randn(2, n, k, generator=gen).to(torch.float8_e4m3fn)
-        scale = torch.randint(
-            122, 129, (2, n, k // 32), generator=gen, dtype=torch.uint8
-        )
+        scale = torch.randint(122, 129, (2, n, k // 32), generator=gen, dtype=torch.uint8)
         w = weight.float() * (scale.float() - 127).exp2().repeat_interleave(32, -1)
         wa = den = None
     if nv:
@@ -205,8 +187,7 @@ def test_packed_projection_with_remote_and_padded_slots(nv, repeat, n, k):
         assert torch.equal(kernel_row_max.cpu(), rowmax)
         outside = (stored != source_act) & ~ambiguous
         assert not outside.any(), (
-            f"kernel NV quantisation left the two-chain envelope at "
-            f"{int(outside.sum())} elements"
+            f"kernel NV quantisation left the two-chain envelope at {int(outside.sum())} elements"
         )
         assert ((stored == source_act) | (stored == alt_act)).all(), (
             "kernel value matches neither exact chain at a boundary element"
@@ -282,9 +263,7 @@ def test_rounding_helpers_propagate_nonfinite_and_preserve_signed_zero():
     )
     e2 = torch.empty_like(values)
     e4 = torch.empty_like(values)
-    _rounding_kernel[(1,)](
-        values, e2, e4, N=values.numel(), BLOCK=8, enable_fp_fusion=False
-    )
+    _rounding_kernel[(1,)](values, e2, e4, N=values.numel(), BLOCK=8, enable_fp_fusion=False)
     assert torch.isnan(e2[:3]).all()
     assert torch.isnan(e4[:3]).all()
     assert torch.equal(torch.signbit(e2[3:5]), torch.signbit(values[3:5]))
@@ -350,17 +329,14 @@ def test_activation_quantization_reconstruction(nv, rows, k):
         stored = act.float()
         outside = (stored != ref) & ~ambiguous
         assert not outside.any(), (
-            f"kernel NV quantisation left the two-chain envelope at "
-            f"{int(outside.sum())} elements"
+            f"kernel NV quantisation left the two-chain envelope at {int(outside.sum())} elements"
         )
         assert ((stored == ref) | (stored == alt)).all(), (
             "kernel value matches neither exact chain at a boundary element"
         )
     else:
         ref, ref_max = activation_reference(x, False)
-        torch.testing.assert_close(
-            act.float(), ref.to(act.dtype).float(), atol=1e-5, rtol=1e-2
-        )
+        torch.testing.assert_close(act.float(), ref.to(act.dtype).float(), atol=1e-5, rtol=1e-2)
 
 
 def apply_nvfp4_outer_scale(values, row_max, weight_amax, denominator):
@@ -401,20 +377,14 @@ def make_cdna2_moe(nv):
             if name.endswith("_weight"):
                 shape = param.shape
                 if nv:
-                    value = torch.randint(
-                        256, shape, dtype=torch.uint8, device="cuda"
-                    )
+                    value = torch.randint(256, shape, dtype=torch.uint8, device="cuda")
                 else:
                     value = torch.randn(shape, device="cuda").to(torch.float8_e4m3fn)
             elif name.endswith("_weight_scale"):
                 if nv:
-                    value = (torch.rand(param.shape, device="cuda") + 0.2).to(
-                        torch.float8_e4m3fn
-                    )
+                    value = (torch.rand(param.shape, device="cuda") + 0.2).to(torch.float8_e4m3fn)
                 else:
-                    value = torch.randint(
-                        122, 129, param.shape, dtype=torch.uint8, device="cuda"
-                    )
+                    value = torch.randint(122, 129, param.shape, dtype=torch.uint8, device="cuda")
             elif name.endswith("_weight_amax"):
                 value = torch.rand(param.shape, device="cuda") * 20 + 5
             elif name.endswith("_outer_scale_denominator"):
@@ -437,9 +407,9 @@ def test_cdna2_moe_layer_matches_fp64_reference(dist_init, nv):
     actual = moe(x)
     gate = moe.gate
     logits = x.double() @ gate.weight.double().T
-    ids = torch.argsort(
-        logits.sigmoid() + gate.bias.double(), dim=-1, descending=True, stable=True
-    )[:, : gate.topk]
+    ids = torch.argsort(logits.sigmoid() + gate.bias.double(), dim=-1, descending=True, stable=True)[
+        :, : gate.topk
+    ]
     selected = torch.nn.functional.logsigmoid(logits.gather(1, ids))
     gamma = selected.softmax(-1) * gate.route_scale
     quantized_x, input_row_max = activation_reference(x, nv)
@@ -500,4 +470,5 @@ def test_cdna2_moe_layer_matches_fp64_reference(dist_init, nv):
     assert actual.dtype == torch.bfloat16
     torch.testing.assert_close(actual.float(), ref.float(), atol=2e-2, rtol=2e-2)
 
-pytestmark=pytest.mark.architecture
+
+pytestmark = pytest.mark.architecture

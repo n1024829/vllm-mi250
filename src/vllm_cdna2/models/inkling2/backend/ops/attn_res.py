@@ -14,9 +14,7 @@ from vllm.triton_utils import tl, tldevice, triton
 
 
 @triton.jit
-def _load_source(
-    Stack, stride_s, Last, Addend, row_off, offs, mask, n, N_STACK, HAS_ADDEND
-):
+def _load_source(Stack, stride_s, Last, Addend, row_off, offs, mask, n, N_STACK, HAS_ADDEND):
     if n < N_STACK:
         x = tl.load(Stack + n * stride_s.to(tl.int64) + row_off + offs, mask, other=0)
         x = x.to(tl.float32)
@@ -44,9 +42,7 @@ def _mix(
 ):
     acc = tl.zeros((BLOCK_D,), tl.float32)
     for n in tl.static_range(N_STACK + 1):
-        x = _load_source(
-            Stack, stride_s, Last, Addend, row_off, offs, mask, n, N_STACK, HAS_ADDEND
-        )
+        x = _load_source(Stack, stride_s, Last, Addend, row_off, offs, mask, n, N_STACK, HAS_ADDEND)
         acc = tl.fma(tl.sum(tl.where(n_idx == n, probs, 0.0)), x, acc)
     return acc
 
@@ -309,7 +305,5 @@ def attn_res(
         grid = (num_q * num_tokens,)
         block_a = triton.next_power_of_2(d + 1) // 2
         block_b = max(triton.next_power_of_2(d - block_a), 16)
-        _attn_res_row_kernel[grid](
-            *args, **meta, BLOCK_A=block_a, BLOCK_B=block_b, num_warps=8
-        )
+        _attn_res_row_kernel[grid](*args, **meta, BLOCK_A=block_a, BLOCK_B=block_b, num_warps=8)
     return out

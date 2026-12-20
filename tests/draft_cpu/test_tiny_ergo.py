@@ -17,8 +17,8 @@ def test_all_nibbles_scale_boundaries_and_expert_axes():
     values = tiny.unpack(packed, scales)
     assert values.shape == (2, 4, 64)
     assert torch.equal(values, tiny.scalar_bank(packed, scales))
-    assert values[0, 0, 2] == .5 * 2 ** -8
-    assert values[0, 0, 33] == .5 * 2 ** -7
+    assert values[0, 0, 2] == 0.5 * 2**-8
+    assert values[0, 0, 33] == 0.5 * 2**-7
     scales[0, 0, 0] = 255
     with pytest.raises(ValueError, match="scales"):
         tiny.unpack(packed, scales)
@@ -40,8 +40,10 @@ def test_replay_rejects_changed_tensor_file(tmp_path):
 
     data = tmp_path / "reference.safetensors"
     save_file({"test": torch.arange(2)}, str(data))
-    save(tmp_path / "manifest.json", dict(checkpoint=tiny.LOCK, verdict="passed",
-                                          device="cpu", reference_sha256=sha(data)))
+    save(
+        tmp_path / "manifest.json",
+        dict(checkpoint=tiny.LOCK, verdict="passed", device="cpu", reference_sha256=sha(data)),
+    )
     assert reference(tmp_path)["test"].tolist() == [0, 1]
     save_file({"test": torch.arange(2) + 1}, str(data))
     with pytest.raises(ValueError, match="unverified"):
@@ -55,7 +57,7 @@ def test_bias_changes_selection_only():
     ids, gamma = route(scores, bias)
     assert ids.tolist() == [[0, *range(249, 256)]]
     original = scores.sigmoid().gather(1, ids)
-    assert torch.equal(gamma, (original / original.sum() * 8 ** .5).bfloat16().float())
+    assert torch.equal(gamma, (original / original.sum() * 8**0.5).bfloat16().float())
 
 
 def test_oldest_value_drops_only_on_local_layers():
@@ -64,8 +66,12 @@ def test_oldest_value_drops_only_on_local_layers():
     x[0, 0] = 1
     qkv = torch.zeros(1024, 128, dtype=x.dtype)
     qkv[768, 0] = 1
-    w = {"attention.wqkv.weight": qkv, "attention.wo.weight": torch.eye(128, 512, dtype=x.dtype),
-         "attention.q_norm.weight": torch.ones(64), "attention.k_norm.weight": torch.ones(64)}
+    w = {
+        "attention.wqkv.weight": qkv,
+        "attention.wo.weight": torch.eye(128, 512, dtype=x.dtype),
+        "attention.q_norm.weight": torch.ones(64),
+        "attention.k_norm.weight": torch.ones(64),
+    }
     local, global_ = attention(x, w, True), attention(x, w, False)
     assert local[0, 0] == 1
     assert local[511, 0] == 1 / 512
@@ -80,4 +86,4 @@ def test_invalid_comparisons_fail_closed():
     with pytest.raises(ValueError, match="layout"):
         compare("x", values, values.T)
     with pytest.raises(ValueError, match="greedy"):
-        compare("test.logits", values, torch.tensor([[0., 1e-7]]), 2e-6)
+        compare("test.logits", values, torch.tensor([[0.0, 1e-7]]), 2e-6)

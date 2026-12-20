@@ -1,5 +1,3 @@
-
-
 from hashlib import sha256
 
 import numpy as np
@@ -17,16 +15,17 @@ def geometry(p):
 
 
 def check_bytes(x, shape):
-    if (not isinstance(x, np.ndarray) or x.dtype != np.uint8
-            or x.shape != shape or not x.flags.c_contiguous):
+    if not isinstance(x, np.ndarray) or x.dtype != np.uint8 or x.shape != shape or not x.flags.c_contiguous:
         raise ValueError(f"Expected contiguous uint8 {shape}")
 
 
 def tile(p, w, s):
     grid, codes, scales = geometry(p)
     result = np.empty((*grid, codes + scales), np.uint8)
-    for raw, shape, dst in ((w, p.weight_shape, result[..., :codes]),
-                            (s, p.scale_shape, result[..., codes:])):
+    for raw, shape, dst in (
+        (w, p.weight_shape, result[..., :codes]),
+        (s, p.scale_shape, result[..., codes:]),
+    ):
         check_bytes(raw, shape)
         dst.reshape(*grid, 32, -1)[:] = raw.reshape(grid[0], grid[1], 32, grid[2], -1).swapaxes(2, 3)
     return result
@@ -56,15 +55,15 @@ def fingerprint(p):
     powers = (((j[:, None] + np.arange(p.k // p.group)) % 3) - 1) * 4
     s = (56 + 8 * powers if nv else 127 + powers).astype(np.uint8)[None, :, :]
     response = []
-    for i, col in enumerate((0, 31, 64, p.k-1)):
-        x[i, col] = 1 if nv else 0x3f80
+    for i, col in enumerate((0, 31, 64, p.k - 1)):
+        x[i, col] = 1 if nv else 0x3F80
         digit = 1 + j // (7**i) % 7
         sign = (j + i) % 2
         if nv:
-            w[0, :, col//2] = (digit + sign * 8) << (4 * (col % 2))
+            w[0, :, col // 2] = (digit + sign * 8) << (4 * (col % 2))
         else:
             w[0, :, col] = np.array([0, 48, 56, 60, 64, 68, 72, 76])[digit] + sign * 128
-        exact = np.ldexp(np.asarray(E2M1)[digit] * (1-2*sign), powers[:, col // p.group])
+        exact = np.ldexp(np.asarray(E2M1)[digit] * (1 - 2 * sign), powers[:, col // p.group])
         # All these exact powers and small dyadics are representable in BF16.
         response.append((exact.astype(np.float32).view(np.uint32) >> 16).astype(np.uint16))
     return x, w, s, np.stack(response)
@@ -79,15 +78,30 @@ def scale_domain(fmt, counts):
     used = np.flatnonzero(counts)
     if counts.shape != (256,) or not len(used) or np.any(counts < 0):
         raise ValueError("Expected a nonempty byte histogram")
-    result = dict(groups=int(counts.sum()), first=int(used[0]), last=int(used[-1]),
-                  distinct=len(used), zero_byte=int(counts[0]))
+    result = dict(
+        groups=int(counts.sum()),
+        first=int(used[0]),
+        last=int(used[-1]),
+        distinct=len(used),
+        zero_byte=int(counts[0]),
+    )
     if fmt == "nvfp4":
         # E2M1 times E4M3FN spans 2**-10..2688. Row/expert factors follow MFMA.
-        return dict(result, negative=int(counts[129:255].sum()), negative_zero=int(counts[128]),
-                    invalid=int(counts[127] + counts[255]), possible_underflow=0, possible_overflow=0)
+        return dict(
+            result,
+            negative=int(counts[129:255].sum()),
+            negative_zero=int(counts[128]),
+            invalid=int(counts[127] + counts[255]),
+            possible_underflow=0,
+            possible_overflow=0,
+        )
     low, high = {"mxfp8": (10, 246), "mxfp4": (2, 252)}[fmt]
-    return dict(result, invalid=int(counts[255]), possible_underflow=int(counts[:low].sum()),
-                possible_overflow=int(counts[high+1:255].sum()))
+    return dict(
+        result,
+        invalid=int(counts[255]),
+        possible_underflow=int(counts[:low].sum()),
+        possible_overflow=int(counts[high + 1 : 255].sum()),
+    )
 
 
 def audit_bank(p, w, s):
@@ -99,7 +113,7 @@ def audit_bank(p, w, s):
     codes, scales, derived = sha256(), sha256(), sha256()
     negative_zero = nonfinite = 0
     for i in range(p.experts):
-        a, b = w[i:i+1], s[i:i+1]
+        a, b = w[i : i + 1], s[i : i + 1]
         hist += np.bincount(b.ravel(), minlength=256)
         if p.pack == 2:
             negative_zero += np.count_nonzero((a & 15) == 8) + np.count_nonzero((a >> 4) == 8)
@@ -113,7 +127,13 @@ def audit_bank(p, w, s):
         codes.update(a)
         scales.update(b)
         derived.update(t)
-    return dict(projection=vars(p), bytes=w.nbytes + s.nbytes,
-                scales=scale_domain(p.fmt, hist), negative_zero_codes=int(negative_zero),
-                nonfinite_codes=int(nonfinite), codes_sha256=codes.hexdigest(),
-                scales_sha256=scales.hexdigest(), tiled_sha256=derived.hexdigest())
+    return dict(
+        projection=vars(p),
+        bytes=w.nbytes + s.nbytes,
+        scales=scale_domain(p.fmt, hist),
+        negative_zero_codes=int(negative_zero),
+        nonfinite_codes=int(nonfinite),
+        codes_sha256=codes.hexdigest(),
+        scales_sha256=scales.hexdigest(),
+        tiled_sha256=derived.hexdigest(),
+    )

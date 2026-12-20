@@ -3,6 +3,7 @@
 Enter after loading the complete target and setting serial_projections. The
 patches are process-wide while active. Do not use in a shared serving process.
 """
+
 from contextlib import contextmanager
 
 
@@ -21,6 +22,10 @@ def ordered_target(bank, *, cpu_router=False):
         raise ValueError("Expected all Nano writer and decay tables")
     tables.divide_readout = True
     mode = "cpu_control" if cpu_router else "vector"
-    with (experiment(bank, tables), ordered_mx(experts=True, panels=True, four=True),
-          router(mode, panels=True), attention("sequential")):
+    with (
+        experiment(bank, tables),
+        ordered_mx(experts=True, panels=True, four=True),
+        router(mode, panels=True),
+        attention("sequential"),
+    ):
         yield

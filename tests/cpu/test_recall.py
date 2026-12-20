@@ -13,10 +13,19 @@ def test_recall_diagnostics_never_replace_failure(tmp_path, monkeypatch):
         assert timeout > data["max_tokens"] / 4
         failed = len(calls) == 1
         count = 256 if failed else 310 if len(calls) == 2 else 7
-        return {"choices": [{"message": {"reasoning": "private text", "content": None if failed else "V9J2"},
-                             "finish_reason": "length" if failed else "stop"}],
-                "usage": {"prompt_tokens": 1710, "completion_tokens": count,
-                          "completion_tokens_details": {"reasoning_tokens": count - 2}}}
+        return {
+            "choices": [
+                {
+                    "message": {"reasoning": "private text", "content": None if failed else "V9J2"},
+                    "finish_reason": "length" if failed else "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1710,
+                "completion_tokens": count,
+                "completion_tokens_details": {"reasoning_tokens": count - 2},
+            },
+        }
 
     monkeypatch.setattr(serve, "call", chat)
     result = recall.probe(tmp_path)
@@ -42,8 +51,15 @@ def test_recall_does_not_retry_wrong_answer_with_more_tokens(tmp_path, monkeypat
 
 
 def test_context_probe_is_bounded_and_leaves_failure_intact(monkeypatch):
-    first = dict(case="screening-6", reasoning_effort="low", finish_reason="length", prompt_tokens=1710,
-                 max_tokens=256, expected={"exact": "V9J2"}, verdict="failed")
+    first = dict(
+        case="screening-6",
+        reasoning_effort="low",
+        finish_reason="length",
+        prompt_tokens=1710,
+        max_tokens=256,
+        expected={"exact": "V9J2"},
+        verdict="failed",
+    )
 
     def retry(only, max_tokens, effort):
         assert (only, max_tokens, effort) == (6, 2386, "low")
@@ -54,6 +70,7 @@ def test_context_probe_is_bounded_and_leaves_failure_intact(monkeypatch):
     assert result["diagnostic"] and result["verdict"] == "pass" and first["verdict"] == "failed"
     with pytest.raises(ValueError, match="remaining context"):
         recall.context_limit(first, 1966)
+
 
 def test_unterminated_thinking_and_repetition_are_redacted():
     from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, MODEL, TEXT, THINK, summary
@@ -78,13 +95,24 @@ def test_original_suite_word_boundaries_and_markers(monkeypatch):
     import json
 
     from vllm_cdna2.io import read
+
     cases = read(serve.DATA / "prompts.json")
-    answers = iter([c.get("exact") or c.get("contains") or json.dumps(c["json"])
-                    for group in ("screening", "confirmation") for c in cases[group]])
+    answers = iter(
+        [
+            c.get("exact") or c.get("contains") or json.dumps(c["json"])
+            for group in ("screening", "confirmation")
+            for c in cases[group]
+        ]
+    )
 
     def call(*args, **kwargs):
-        return dict(usage=dict(prompt_tokens=1710, completion_tokens=4, completion_tokens_details=dict(reasoning_tokens=2)),
-                    choices=[dict(message=dict(content=next(answers)), finish_reason="stop")])
+        return dict(
+            usage=dict(
+                prompt_tokens=1710, completion_tokens=4, completion_tokens_details=dict(reasoning_tokens=2)
+            ),
+            choices=[dict(message=dict(content=next(answers)), finish_reason="stop")],
+        )
+
     monkeypatch.setattr(serve, "call", call)
     suite = serve.application() + serve.application("confirmation")
     suite[6]["prompt_sha256"] = recall.ORIGINAL

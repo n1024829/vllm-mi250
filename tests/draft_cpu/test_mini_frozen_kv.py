@@ -34,6 +34,7 @@ def test_frozen_pages_are_private_and_full_only(arm):
         for side in ("keys", "values"):
             actual = getattr(trial, side)
             assert actual[:, :, :64].all() and actual[:, :, 128:].all()
-            changed = (i in visits and (arm == "kv8" or (arm == "v8" and side == "values")
-                                        or (arm == "late4" and i in visits[-4:])))
+            changed = i in visits and (
+                arm == "kv8" or (arm == "v8" and side == "values") or (arm == "late4" and i in visits[-4:])
+            )
             assert torch.all(actual[:, :, 64:128] == int(not changed))

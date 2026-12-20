@@ -1,9 +1,3 @@
-
-
-
-
-
-
 import statistics
 
 
@@ -20,7 +14,7 @@ def fit(rows):
     limit = None
     for row in sorted(rows, key=lambda r: -r["multiplicity"]):
         ratios = row["ratios"]["reuse"]
-        if statistics.median(ratios) < 1.04 or sum(v > 1 for v in ratios) < .75 * len(ratios):
+        if statistics.median(ratios) < 1.04 or sum(v > 1 for v in ratios) < 0.75 * len(ratios):
             break
         limit = row["multiplicity"]
     return limit

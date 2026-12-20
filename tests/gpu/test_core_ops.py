@@ -20,10 +20,7 @@ pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available()
     or (
         _is_rocm
-        and not (
-            current_platform.is_device_capability(90)
-            or current_platform.is_device_capability(95)
-        )
+        and not (current_platform.is_device_capability(90) or current_platform.is_device_capability(95))
     ),
     reason="needs CUDA, gfx90a or gfx950",
 )
@@ -197,9 +194,7 @@ def test_prologue_shears_rel_logits(is_local):
 @pytest.mark.parametrize("normalize", [True, False])
 # Small batches keep rows in registers; large ones loop over D chunks.
 @pytest.mark.parametrize("tokens", [29, 300])
-def test_attn_res_matches_softmax_mix_then_norm(
-    num_stack, num_q, with_addend, normalize, tokens
-):
+def test_attn_res_matches_softmax_mix_then_norm(num_stack, num_q, with_addend, normalize, tokens):
     dim = 4608
     stack = torch.randn(num_stack, tokens, dim, device=DEVICE).bfloat16()
     last = torch.randn(tokens, dim, device=DEVICE).bfloat16()
@@ -236,9 +231,7 @@ def _dense_conv(x, weight, dyn):
             w = weight[:, width - 1 - lag].float()
         else:
             head_dim = x.shape[1] // dyn.shape[1]
-            w = weight[lag].float() + dyn[:, :, lag].float().repeat_interleave(
-                head_dim, dim=1
-            )
+            w = weight[lag].float() + dyn[:, :, lag].float().repeat_interleave(head_dim, dim=1)
         acc += value * w
     scale = (width * (2 if dyn is not None else 1) + 1) ** -0.5
     return ((acc + x.float()) * scale).to(x.dtype)
@@ -247,24 +240,15 @@ def _dense_conv(x, weight, dyn):
 _ConvMeta = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
 
 
-def _chunked_steps(
-    lengths_steps, block_table, block
-) -> Iterator[tuple[Any, Any, Any, _ConvMeta]]:
+def _chunked_steps(lengths_steps, block_table, block) -> Iterator[tuple[Any, Any, Any, _ConvMeta]]:
     """Yield per-step conv metadata for chunked prefill + decode."""
     done = [0] * len(lengths_steps[0])
     for step in lengths_steps:
         reqs = [i for i in range(len(step)) if step[i]]
         rows = [torch.arange(done[i], done[i] + step[i], device=DEVICE) for i in reqs]
         starts = torch.tensor([0, *[step[i] for i in reqs]]).cumsum(0)
-        seq_idx = torch.repeat_interleave(
-            torch.arange(len(reqs)), torch.tensor([step[i] for i in reqs])
-        )
-        slots = torch.cat(
-            [
-                block_table[i][r // block].long() * block + r % block
-                for i, r in zip(reqs, rows)
-            ]
-        )
+        seq_idx = torch.repeat_interleave(torch.arange(len(reqs)), torch.tensor([step[i] for i in reqs]))
+        slots = torch.cat([block_table[i][r // block].long() * block + r % block for i, r in zip(reqs, rows)])
         meta = (
             torch.cat(rows),
             block_table[reqs],
@@ -329,14 +313,8 @@ def test_attention_prologue_writes_clipped_k_and_normed_v(dynamic):
     width, block, heads, dim, kv_block = 4, 4, 2, 128, 16
     channels = heads * dim
     totals = [sum(s[i] for s in STEPS) for i in range(4)]
-    ks, vs = (
-        [torch.randn(n, channels, device=DEVICE).bfloat16() * 3 for n in totals]
-        for _ in range(2)
-    )
-    dks, dvs = (
-        [torch.randn(n, heads * width, device=DEVICE).bfloat16() for n in totals]
-        for _ in range(2)
-    )
+    ks, vs = ([torch.randn(n, channels, device=DEVICE).bfloat16() * 3 for n in totals] for _ in range(2))
+    dks, dvs = ([torch.randn(n, heads * width, device=DEVICE).bfloat16() for n in totals] for _ in range(2))
     shape = (width, channels) if dynamic else (channels, width)
     wk, wv = (torch.randn(shape, device=DEVICE).bfloat16() for _ in range(2))
     cache, block_table = _conv_cache_and_table(heads, block, 1024)
@@ -387,11 +365,7 @@ def test_attention_prologue_writes_clipped_k_and_normed_v(dynamic):
             norm_eps=1e-6,
         )
     for i in range(4):
-        dyn = (
-            (dks[i].view(-1, heads, width), dvs[i].view(-1, heads, width))
-            if dynamic
-            else (None, None)
-        )
+        dyn = (dks[i].view(-1, heads, width), dvs[i].view(-1, heads, width)) if dynamic else (None, None)
         k = _dense_conv(ks[i], wk, dyn[0]).float().view(-1, heads, dim)
         v = _dense_conv(vs[i], wv, dyn[1]).float().view(-1, heads, dim)
         ref_k = _clip(k, 22.6).bfloat16()
@@ -473,23 +447,17 @@ def test_pair_rms_norm_matches_torch(tokens, broadcast):
 @pytest.mark.parametrize("streams,rank", [(1, 1), (3, 64), (4, 64)])
 @pytest.mark.parametrize("direction", ["down", "up"])
 @pytest.mark.parametrize("out_dtype", [torch.float32, torch.bfloat16])
-def test_grouped_linear_matches_fp64_reference(
-    tokens, streams, rank, direction, out_dtype
-):
+def test_grouped_linear_matches_fp64_reference(tokens, streams, rank, direction, out_dtype):
     from vllm_cdna2.models.inkling2.backend.ops.loop import grouped_linear
 
     torch.manual_seed(7)
     width = 2304
     if direction == "down":
         x = torch.randn(streams, tokens, 2 * width, device=DEVICE).bfloat16()
-        weight = (
-            torch.randn(streams, rank, 2 * width, device=DEVICE) * 0.02
-        ).bfloat16()
+        weight = (torch.randn(streams, rank, 2 * width, device=DEVICE) * 0.02).bfloat16()
     else:
         x = torch.randn(streams, tokens, rank, device=DEVICE).bfloat16()
-        weight = (
-            torch.randn(streams, 2 * width, rank, device=DEVICE) * 0.1
-        ).bfloat16()
+        weight = (torch.randn(streams, 2 * width, rank, device=DEVICE) * 0.1).bfloat16()
     out = grouped_linear(x, weight, out_dtype)
     assert out.dtype == out_dtype
     ref = torch.bmm(x.double(), weight.double().transpose(1, 2)).to(out_dtype)
@@ -516,15 +484,9 @@ def test_loop_blend_matches_per_stream_controllers(tokens):
     out = blend_rms_norm(dest, message, gain_forget, norm_weight, 1e-6)
     assert out.dtype == torch.bfloat16 and out.shape == (streams, tokens, dim)
     for stream in range(streams):
-        controller = Inkling2MessageController(
-            down[stream], up[stream, :dim], up[stream, dim:]
-        )
-        ref = rms_norm(
-            controller(dest[stream], message[stream]), norm_weight[stream], 1e-6
-        )
-        torch.testing.assert_close(
-            out[stream].float(), ref.float(), atol=2e-2, rtol=2e-2
-        )
+        controller = Inkling2MessageController(down[stream], up[stream, :dim], up[stream, dim:])
+        ref = rms_norm(controller(dest[stream], message[stream]), norm_weight[stream], 1e-6)
+        torch.testing.assert_close(out[stream].float(), ref.float(), atol=2e-2, rtol=2e-2)
 
 
 @pytest.mark.skipif(not _is_rocm, reason="AMD loop controller kernels")
@@ -553,4 +515,5 @@ def test_blend_rms_norm_matches_per_stream_reference(tokens, streams, broadcast)
     assert out.dtype == torch.bfloat16
     torch.testing.assert_close(out, ref, atol=2e-2, rtol=2e-2)
 
-pytestmark=pytest.mark.architecture
+
+pytestmark = pytest.mark.architecture

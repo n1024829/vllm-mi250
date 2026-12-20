@@ -70,10 +70,7 @@ class FakeHfTokenizer:
 
 
 def decode(token_ids):
-    return "".join(
-        _ID_TO_SPECIAL.get(tid, chr(tid) if tid < 200000 else f"<{tid}>")
-        for tid in token_ids
-    )
+    return "".join(_ID_TO_SPECIAL.get(tid, chr(tid) if tid < 200000 else f"<{tid}>") for tid in token_ids)
 
 
 @pytest.fixture
@@ -104,9 +101,7 @@ class TestRustFixtureParity:
             },
             {"role": "tool", "tool_call_id": "call_1", "content": "sunny"},
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == (
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
             "<|message_model|><|content_thinking|>think<|end_message|>"
             "<|message_model|><|content_text|>answer<|end_message|>"
             "<|message_model|>get_weather<|content_invoke_tool_json|>"
@@ -240,9 +235,7 @@ class TestRenderingSemantics:
                 "content": "answer",
             }
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == (
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
             "<|message_model|><|content_thinking|>think<|end_message|>"
             "<|message_model|><|content_text|>answer<|end_message|>"
             "<|content_model_end_sampling|>"
@@ -255,9 +248,9 @@ class TestRenderingSemantics:
                 "content": [{"type": "input_audio", "input_audio": {}}],
             }
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == ("<|message_user|><|content_audio_input|><|audio_end|><|end_message|>")
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
+            "<|message_user|><|content_audio_input|><|audio_end|><|end_message|>"
+        )
 
     def test_tool_response_name_from_message(self, inkling_tokenizer):
         assert (
@@ -295,9 +288,7 @@ class TestRenderingSemantics:
                 ],
             }
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == (
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
             "<|message_tool|>screenshot<|content_text|>captured<|end_message|>"
             "<|message_tool|>screenshot<|content_image|><|end_message|>"
         )
@@ -325,9 +316,9 @@ class TestRenderingSemantics:
                 ],
             }
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == ("<|message_tool|>bash<|content_text|>stdoutstderr<|end_message|>")
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
+            "<|message_tool|>bash<|content_text|>stdoutstderr<|end_message|>"
+        )
 
     def test_tool_response_coalesces_text_around_media(self, inkling_tokenizer):
         image = {
@@ -347,9 +338,7 @@ class TestRenderingSemantics:
                 ],
             }
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == (
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
             "<|message_tool|>shot<|content_text|>before and <|end_message|>"
             "<|message_tool|>shot<|content_image|><|end_message|>"
             "<|message_tool|>shot<|content_text|>after image<|end_message|>"
@@ -374,9 +363,7 @@ class TestRenderingSemantics:
                 "content": [{"type": "input_audio", "input_audio": {}}],
             }
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == (
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
             "<|message_tool|>record<|content_audio_input|><|audio_end|><|end_message|>"
         )
 
@@ -396,9 +383,7 @@ class TestRenderingSemantics:
                 ],
             }
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == (
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
             "<|message_model|>f<|content_invoke_tool_json|>"
             '{"name":"f","args":{"a":2,"z":1}}<|end_message|>'
             "<|content_model_end_sampling|>"
@@ -411,9 +396,7 @@ class TestRenderingSemantics:
                 "tool_calls": [{"id": "x", "function": {"name": "f", "arguments": ""}}],
             }
         ]
-        assert render_text(
-            inkling_tokenizer, messages, add_generation_prompt=False
-        ) == (
+        assert render_text(inkling_tokenizer, messages, add_generation_prompt=False) == (
             "<|message_model|>f<|content_invoke_tool_json|>"
             '{"name":"f","args":{}}<|end_message|>'
             "<|content_model_end_sampling|>"
@@ -423,21 +406,15 @@ class TestRenderingSemantics:
         messages = [
             {
                 "role": "assistant",
-                "tool_calls": [
-                    {"id": "x", "function": {"name": "f", "arguments": "[1]"}}
-                ],
+                "tool_calls": [{"id": "x", "function": {"name": "f", "arguments": "[1]"}}],
             }
         ]
         with pytest.raises(TypeError, match="decode to an object"):
-            render_inkling_messages(
-                messages, inkling_tokenizer, add_generation_prompt=False
-            )
+            render_inkling_messages(messages, inkling_tokenizer, add_generation_prompt=False)
 
     def test_unsupported_role_rejected(self, inkling_tokenizer):
         with pytest.raises(ValueError, match="unsupported Inkling message role"):
-            render_inkling_messages(
-                [{"role": "narrator", "content": "hi"}], inkling_tokenizer
-            )
+            render_inkling_messages([{"role": "narrator", "content": "hi"}], inkling_tokenizer)
 
 
 class TestReasoningEffort:
@@ -475,16 +452,10 @@ class TestReasoningEffort:
             )
         )
 
-        assert text.startswith(
-            "<|message_system|><|content_text|>Thinking effort level: 0.0"
-            "<|end_message|>"
-        )
+        assert text.startswith("<|message_system|><|content_text|>Thinking effort level: 0.0<|end_message|>")
 
     def test_emits_one_effort_after_initial_prefix(self, inkling_tokenizer):
-        effort_block = (
-            "<|message_system|><|content_text|>Thinking effort level: 0.7"
-            "<|end_message|>"
-        )
+        effort_block = "<|message_system|><|content_text|>Thinking effort level: 0.7<|end_message|>"
         text = render_text(
             inkling_tokenizer,
             [
@@ -519,8 +490,7 @@ class TestReasoningEffort:
         )
         declare_end = text.index("<|end_message|>") + len("<|end_message|>")
         assert text[declare_end:].startswith(
-            "<|message_system|><|content_text|>Thinking effort level: 0.8"
-            "<|end_message|>"
+            "<|message_system|><|content_text|>Thinking effort level: 0.8<|end_message|>"
         )
 
     @pytest.mark.parametrize(
@@ -570,9 +540,7 @@ class TestSpecialTokenResolution:
 
         inkling_tokenizer = _HfBackedTmlTokenizer(SemanticSpellingTokenizer())
         tools = [{"type": "function", "function": {"name": "f"}}]
-        ids = render_inkling_messages(
-            [{"role": "user", "content": "hi"}], inkling_tokenizer, tools=tools
-        )
+        ids = render_inkling_messages([{"role": "user", "content": "hi"}], inkling_tokenizer, tools=tools)
         assert 200024 in ids
 
     def test_all_spellings_covered(self):
@@ -667,9 +635,7 @@ class FakeInkling2HfTokenizer:
 
 
 def render_inkling2_text(messages, **kwargs):
-    tokenizer = _HfBackedTmlTokenizer(
-        FakeInkling2HfTokenizer(), split_special_tokens=True
-    )
+    tokenizer = _HfBackedTmlTokenizer(FakeInkling2HfTokenizer(), split_special_tokens=True)
     return "".join(
         _INKLING2_ID_TO_SPECIAL.get(tid, chr(tid))
         for tid in render_inkling2_messages(messages, tokenizer, **kwargs)
@@ -740,9 +706,7 @@ class TestInkling2Rendering:
             },
             {"role": "assistant", "content": "Wear a light jacket."},
         ]
-        assert render_inkling2_text(
-            messages, tools=[_WEATHER_TOOL], reasoning_effort=0.8
-        ) == (
+        assert render_inkling2_text(messages, tools=[_WEATHER_TOOL], reasoning_effort=0.8) == (
             "<|message_system|>tool_declare<|content_xml|>"
             '[{"description":"Get weather information","name":"get_weather",'
             '"parameters":{"properties":{"city":{"type":"string"}},'
@@ -826,10 +790,7 @@ class TestInkling2Rendering:
         )
 
     def test_sorts_only_top_level_argument_names(self):
-        arguments = (
-            '{"zeta":1,"filters":{"status":"open","assignee":"me"},'
-            '"alpha":[{"y":2,"b":3}]}'
-        )
+        arguments = '{"zeta":1,"filters":{"status":"open","assignee":"me"},"alpha":[{"y":2,"b":3}]}'
         call = {"id": "c", "function": {"name": "f", "arguments": arguments}}
         text = render_inkling2_text(
             [
@@ -886,9 +847,7 @@ class TestInkling2Rendering:
             ),
         ],
     )
-    def test_tool_choice_renders_as_an_instruction(
-        self, messages, request_fields, expected
-    ):
+    def test_tool_choice_renders_as_an_instruction(self, messages, request_fields, expected):
         messages = [*messages, {"role": "user", "content": "q"}]
         tools = [_WEATHER_TOOL, _SEARCH_TOOL]
         request = ChatCompletionRequest(
@@ -902,8 +861,7 @@ class TestInkling2Rendering:
         renderer._is_inkling2 = True
 
         assert "".join(
-            _INKLING2_ID_TO_SPECIAL.get(tid, chr(tid))
-            for tid in renderer._render(messages, params)
+            _INKLING2_ID_TO_SPECIAL.get(tid, chr(tid)) for tid in renderer._render(messages, params)
         ) == (expected + "<|message_user|><|content_text|>q<|end_message|>")
 
     def test_responses_named_tool_choice_matches_chat_completions(self):
@@ -969,8 +927,7 @@ class TestInkling2Rendering:
         `image_url`."""
         image = {"type": "image_pil", "image_pil": Image.new("RGB", (2, 2))}
         assert render_inkling2_text([{"role": "user", "content": [image]}]) == (
-            _EFFORT_09 + "<|end_message|><|message_user|><|content_image|>"
-            "<|end_message|>"
+            _EFFORT_09 + "<|end_message|><|message_user|><|content_image|><|end_message|>"
         )
 
     def test_continue_final_message(self):
@@ -987,8 +944,7 @@ class TestInkling2Rendering:
         # Only a plain text answer is continued; others render as closed turns.
         messages[-1]["reasoning_content"] = "r"
         assert render_inkling2_text(messages, continue_final_message=True).endswith(
-            "<|message_model|><|content_text|>The answer is<|end_message|>"
-            "<|content_model_end_sampling|>"
+            "<|message_model|><|content_text|>The answer is<|end_message|><|content_model_end_sampling|>"
         )
 
     @pytest.mark.parametrize(
@@ -1008,12 +964,9 @@ class TestInkling2Rendering:
     )
     def test_reasoning_effort(self, value, expected):
         effort = _resolve_inkling2_reasoning_effort(value)
-        text = render_inkling2_text(
-            [{"role": "user", "content": "hi"}], reasoning_effort=effort
-        )
+        text = render_inkling2_text([{"role": "user", "content": "hi"}], reasoning_effort=effort)
         assert text.startswith(
-            f"<|message_system|><|content_text|>Thinking effort level: {expected}"
-            "<|end_message|>"
+            f"<|message_system|><|content_text|>Thinking effort level: {expected}<|end_message|>"
         )
 
     @pytest.mark.parametrize("value", ["extreme", True, 1.0, -0.1])

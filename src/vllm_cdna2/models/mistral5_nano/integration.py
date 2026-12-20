@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Experimental stock-vLLM 0.35.0 bindings. Only imported by the Nano plugin."""
+
 from math import lcm
 
 import torch
@@ -40,7 +41,7 @@ class NanoConfig(PretrainedConfig):
 
 def draft_config(cfg):
     # vLLM's HF parser calls the override on a dummy type before AutoConfig.
-    if cfg.model_type == "dummy_"+NanoConfig.model_type:
+    if cfg.model_type == "dummy_" + NanoConfig.model_type:
         return cfg
     if cfg.model_type != NanoConfig.model_type:
         raise ValueError("Expected Nano sidecar config")
@@ -101,9 +102,14 @@ class SparseLayer(nn.Module, AttentionLayerBase):
         return Backend
 
     def get_kv_cache_config(self, vllm_config):
-        spec = AttentionSpec(block_size=vllm_config.cache_config.block_size, num_kv_heads=1,
-                             head_size=256, dtype=torch.uint8, max_tp_shards=1,
-                             state_content_bytes=page_bytes(self.is_draft_layer))
+        spec = AttentionSpec(
+            block_size=vllm_config.cache_config.block_size,
+            num_kv_heads=1,
+            head_size=256,
+            dtype=torch.uint8,
+            max_tp_shards=1,
+            state_content_bytes=page_bytes(self.is_draft_layer),
+        )
         return FullAttentionManager.layer_config(spec)
 
     def pool(self):
@@ -111,7 +117,7 @@ class SparseLayer(nn.Module, AttentionLayerBase):
 
 
 def shapes(depth):
-    conv = (3+depth, 16896)
+    conv = (3 + depth, 16896)
     return (conv[::-1] if is_conv_state_dim_first() else conv), (24, 64, 128)
 
 
@@ -150,18 +156,27 @@ class Nano(nn.Module):
         super().__init__()
         cfg = vllm_config
         parallel = cfg.parallel_config
-        if (not cfg.model_config.enforce_eager or cfg.cache_config.enable_prefix_caching
-                or cfg.cache_config.use_replayssm or cfg.model_config.dtype != torch.bfloat16
-                or parallel.pipeline_parallel_size != 1 or parallel.decode_context_parallel_size != 1
-                or parallel.prefill_context_parallel_size != 1 or parallel.enable_expert_parallel
-                or cfg.num_speculative_tokens not in (0, 1, 2, 3)):
+        if (
+            not cfg.model_config.enforce_eager
+            or cfg.cache_config.enable_prefix_caching
+            or cfg.cache_config.use_replayssm
+            or cfg.model_config.dtype != torch.bfloat16
+            or parallel.pipeline_parallel_size != 1
+            or parallel.decode_context_parallel_size != 1
+            or parallel.prefill_context_parallel_size != 1
+            or parallel.enable_expert_parallel
+            or cfg.num_speculative_tokens not in (0, 1, 2, 3)
+        ):
             raise ValueError("Nano requires eager BF16 TP1/2, no prefix cache, ReplaySSM, PP, CP or EP")
         self.tp = get_tensor_model_parallel_world_size()
         if self.tp not in (1, 2):
             raise ValueError("Nano requires TP1 or TP2")
         device = torch.device(cfg.device_config.device)
-        if (device.type != "cuda" or not torch.version.hip or
-                torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] != "gfx90a"):
+        if (
+            device.type != "cuda"
+            or not torch.version.hip
+            or torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] != "gfx90a"
+        ):
             raise RuntimeError("Nano runtime requires ROCm gfx90a")
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft)
         self.model.embed_tokens = None
@@ -169,10 +184,10 @@ class Nano(nn.Module):
         self.cache_layers = nn.ModuleDict()
         self.names = {}
         context = cfg.compilation_config.static_forward_context
-        for i, kind, _ in ([(0, "*", True)] if self.draft else layers()):
+        for i, kind, _ in [(0, "*", True)] if self.draft else layers():
             if kind == "-":
                 continue
-            name = f"{prefix+'.' if prefix else ''}model.layers.{72 if self.draft else i}.attention"
+            name = f"{prefix + '.' if prefix else ''}model.layers.{72 if self.draft else i}.attention"
             if name in context:
                 raise ValueError(f"Duplicate Nano cache layer {name}")
             layer = RecurrentLayer(cfg.num_speculative_tokens) if kind == "M" else SparseLayer(self.draft)
@@ -189,6 +204,7 @@ class Nano(nn.Module):
 
     def is_unused_checkpoint_weight(self, name):
         from vllm_cdna2.models.mistral5_nano.layout import VISION
+
         return name.startswith(VISION) or name.startswith("mtp_") != self.draft
 
     def embed_input_ids(self, input_ids):
@@ -225,10 +241,10 @@ class CDNA2NanoForCausalLM(Nano, HasInnerState, IsHybrid):
     @classmethod
     def get_packed_hybrid_block_size(cls, vllm_config, attn_page_size_1_token, mamba_page_size, alignment):
         # 32 recurrent layers grouped eight to a row. Index + K/V share a page.
-        row = 8*page_bytes(False)+(page_bytes(True) if vllm_config.num_speculative_tokens else 0)
-        size = max(vllm_config.cache_config.block_size, (8*mamba_page_size+row-1)//row)
+        row = 8 * page_bytes(False) + (page_bytes(True) if vllm_config.num_speculative_tokens else 0)
+        size = max(vllm_config.cache_config.block_size, (8 * mamba_page_size + row - 1) // row)
         unit = lcm(alignment, 64)
-        return ((size+unit-1)//unit)*unit
+        return ((size + unit - 1) // unit) * unit
 
     def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None):
         x = self.embed_input_ids(input_ids) if inputs_embeds is None else inputs_embeds

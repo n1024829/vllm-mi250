@@ -1,4 +1,5 @@
 """Short, teacher-forced DFlash2 diagnostic using CPU PyTorch and local files."""
+
 import argparse
 from pathlib import Path
 
@@ -108,8 +109,11 @@ def attention(x, context, w):
     v = F.linear(both, w["self_attn.v_proj.weight"]).view(len(both), 8, 128)
     q = rotate(norm(q, w["self_attn.q_norm.weight"]), len(context))
     k = rotate(norm(k, w["self_attn.k_norm.weight"]), 0)
-    y = F.scaled_dot_product_attention(q.transpose(0, 1).float(),
-        k.repeat_interleave(4, 1).transpose(0, 1).float(), v.repeat_interleave(4, 1).transpose(0, 1).float())
+    y = F.scaled_dot_product_attention(
+        q.transpose(0, 1).float(),
+        k.repeat_interleave(4, 1).transpose(0, 1).float(),
+        v.repeat_interleave(4, 1).transpose(0, 1).float(),
+    )
     return F.linear(y.transpose(0, 1).reshape(len(x), -1).bfloat16(), w["self_attn.o_proj.weight"])
 
 
@@ -146,7 +150,7 @@ def propose(w, target, features, anchor, *, normalise=True):
     context = norm(F.linear(features, w["fc.weight"]), w["hidden_norm.weight"])
     for i in range(5):
         prefix = f"layers.{i}."
-        layer = {k[len(prefix):]: value for k, value in w.items() if k.startswith(prefix)}
+        layer = {k[len(prefix) :]: value for k, value in w.items() if k.startswith(prefix)}
         a = norm(x, layer["input_layernorm.weight"])
         x = x + branch(a, layer, "attention_conv", lambda y: attention(y, context, layer))
         m = norm(x, layer["post_attention_layernorm.weight"])
@@ -172,29 +176,42 @@ def decode(target, weights, ids, steps):
         states, scores = target_features(target, torch.tensor(batch))
         if int(scores[len(context) - 1]) != anchor:
             raise ValueError("Target anchor changed on verification")
-        expected = scores[len(context):].tolist()
+        expected = scores[len(context) :].tolist()
         n = accepted_prefix(draft, expected[:-1])
         # A miss supplies a correction. Full acceptance supplies a bonus.
         # Neither has gone through the target yet, so it is the next anchor.
-        record = dict(prefix=len(context), anchor=anchor, draft=draft, accepted=n,
-                      next_anchor=expected[n], bonus=n == TOKENS)
+        record = dict(
+            prefix=len(context),
+            anchor=anchor,
+            draft=draft,
+            accepted=n,
+            next_anchor=expected[n],
+            bonus=n == TOKENS,
+        )
         print(record, flush=True)
         records.append(record)
-        context = batch[:len(context) + 1 + n]
-        features = states[:len(context)]
+        context = batch[: len(context) + 1 + n]
+        features = states[: len(context)]
         anchor = expected[n]
-    generated = context[len(ids):] + [anchor]
+    generated = context[len(ids) :] + [anchor]
     # Recompute on exactly the committed sequence, without rejected rows.
     _, baseline = target_features(target, torch.tensor(context))
-    expected = baseline[len(ids) - 1:].tolist()
-    return dict(steps=records, generated=generated, greedy=expected, parity=generated == expected,
-                accepted=sum(r["accepted"] for r in records), proposed=TOKENS * steps)
+    expected = baseline[len(ids) - 1 :].tolist()
+    return dict(
+        steps=records,
+        generated=generated,
+        greedy=expected,
+        parity=generated == expected,
+        accepted=sum(r["accepted"] for r in records),
+        proposed=TOKENS * steps,
+    )
 
 
 @torch.inference_mode()
 def run(checkpoint, draft, output, text, lengths, steps=0):
     import transformers
     from tokenizers import Tokenizer
+
     if output.exists():
         raise ValueError("Choose a new output file")
     lock = verify_draft(draft)
@@ -206,12 +223,20 @@ def run(checkpoint, draft, output, text, lengths, steps=0):
     if not steps and (not lengths or min(lengths) < 1 or max(lengths) + TOKENS > len(ids)):
         raise ValueError("Use a short input with seven or more tokens after every prefix")
     hf_reference.check_rounding(torch, "cpu")
-    name, = [p["name"] for p in models()[MINI]["files"] if p["name"].startswith("model-")]
+    (name,) = [p["name"] for p in models()[MINI]["files"] if p["name"].startswith("model-")]
     with safe_open(str(checkpoint / name), framework="pt", device="cpu") as weights:
-        target, _, source = hf_reference.load(torch, checkpoint, weights, "cpu", cpu_projection=CPUProjection())
-    data = dict(diagnostic=True, target_revision=lock["target_revision"], draft_revision=lock["revision"],
-                transformers=transformers.__version__, target_source=source, torch=torch.__version__,
-                input_ids=ids)
+        target, _, source = hf_reference.load(
+            torch, checkpoint, weights, "cpu", cpu_projection=CPUProjection()
+        )
+    data = dict(
+        diagnostic=True,
+        target_revision=lock["target_revision"],
+        draft_revision=lock["revision"],
+        transformers=transformers.__version__,
+        target_source=source,
+        torch=torch.__version__,
+        input_ids=ids,
+    )
     with safe_open(str(draft / "model.safetensors"), framework="pt", device="cpu") as weights:
         w = {k: weights.get_tensor(k) for k in weights.keys()}
         if len(w) != 81 or any(t.dtype != torch.bfloat16 or not t.isfinite().all() for t in w.values()):
@@ -228,10 +253,10 @@ def run(checkpoint, draft, output, text, lengths, steps=0):
             # The teacher-forced suffix is valid only until the target itself
             # diverges. Never count later coincidental matches as acceptance.
             anchor = int(greedy[n - 1])
-            if ids[n:n + TOKENS] != greedy[n - 1:n + TOKENS - 1].tolist():
+            if ids[n : n + TOKENS] != greedy[n - 1 : n + TOKENS - 1].tolist():
                 data["windows"].append(dict(prefix=n, status="non_greedy_suffix"))
                 continue
-            expected = greedy[n:n + TOKENS].tolist()
+            expected = greedy[n : n + TOKENS].tolist()
             row = dict(prefix=n, status="compared", anchor=anchor, expected=expected)
             for key in ("normalised", "raw"):
                 proposed = propose(w, target, features[:n], anchor, normalise=key == "normalised")
@@ -250,7 +275,9 @@ if __name__ == "__main__":
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--text", default="1, 2, 3, 4, 5, 6, 7, 8, 9, 10")
     p.add_argument("--lengths", nargs="+", type=int, default=[11, 14, 17, 20])
-    p.add_argument("--steps", type=int, default=0, help="Run N greedy verification steps instead of fixed windows")
+    p.add_argument(
+        "--steps", type=int, default=0, help="Run N greedy verification steps instead of fixed windows"
+    )
     args = p.parse_args()
     torch.set_num_threads(4)
     run(args.checkpoint, args.draft, args.output, args.text, args.lengths, args.steps)

@@ -1,4 +1,5 @@
 """Diagnostic AVX2-order Triton specialisations for the full-width Ergo layer."""
+
 import triton
 import triton.language as tl
 
@@ -7,8 +8,19 @@ from vllm_cdna2.models.ergo.ergo_kernel_ops import _output, _weights
 
 
 @triton.jit
-def routed(X, Packed, Scale, Routes, Select, Y, K: tl.constexpr, N: tl.constexpr,
-           ROWS: tl.constexpr, DOWN: tl.constexpr, RELU2: tl.constexpr):
+def routed(
+    X,
+    Packed,
+    Scale,
+    Routes,
+    Select,
+    Y,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    ROWS: tl.constexpr,
+    DOWN: tl.constexpr,
+    RELU2: tl.constexpr,
+):
     """Fixed order. Optional gather list lets diagnostics keep original K and bank offsets."""
     tl.static_assert(K % 32 == 0 and N % ROWS == 0 and not (DOWN and RELU2))
     idx = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
@@ -24,7 +36,7 @@ def routed(X, Packed, Scale, Routes, Select, Y, K: tl.constexpr, N: tl.constexpr
     expert = tl.load(Routes + route).to(tl.int64)
     offset = expert * N + channel
     source = route if DOWN else route // 8
-    acc = tl.full((ROWS * 4,), 0., tl.float32)
+    acc = tl.full((ROWS * 4,), 0.0, tl.float32)
     for j in range(K // 32):
         raw = tl.load(Packed + offset[:, None] * (K // 2) + j * 16 + tl.arange(0, 16)[None, :])
         s = tl.load(Scale + offset * (K // 32) + j)
@@ -55,7 +67,7 @@ def shared(X, Weight, Select, Y, ROWS: tl.constexpr, RELU2: tl.constexpr):
         token = selected // 8192
         channel = selected % 8192
         dest = idx
-    acc = tl.full((64, ROWS), 0., tl.float32)
+    acc = tl.full((64, ROWS), 0.0, tl.float32)
     for j in range(128):
         k = j * 64 + tl.arange(0, 64)
         w = tl.load(Weight + k[:, None] * 8192 + channel[None, :]).to(tl.float32)
@@ -81,7 +93,7 @@ def inverse(Down, Shared, Inv):
     else:
         base = Down + (row * 8 + slot) * 8192
     offsets = tl.arange(0, 16)[:, None] * 512 + tl.arange(0, 32)[None, :]
-    acc = tl.full((16, 32), 0., tl.float32)
+    acc = tl.full((16, 32), 0.0, tl.float32)
     for j in range(16):
         x = tl.load(base + offsets + j * 32).to(tl.float32)
         acc += x * x

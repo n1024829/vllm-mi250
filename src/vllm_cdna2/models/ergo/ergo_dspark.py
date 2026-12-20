@@ -75,8 +75,10 @@ def check_registry(registry, speculative):
         or '"DSparkDraftModel": ("vllm.models.deepseek_v4"' not in registry
         # Newer releases register the target separately. The draft still
         # needs the Qwen3 rewrite above. Target serving remains disabled.
-        or ("ErgoForCausalLM" in registry
-            and '"ErgoForCausalLM": ("vllm.models.ergo", "ErgoForCausalLM")' not in registry)
+        or (
+            "ErgoForCausalLM" in registry
+            and '"ErgoForCausalLM": ("vllm.models.ergo", "ErgoForCausalLM")' not in registry
+        )
     ):
         raise ValueError("Review stock Ergo target and Qwen3 DSpark draft resolution")
     return configuration()

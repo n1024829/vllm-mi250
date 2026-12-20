@@ -1,4 +1,5 @@
 """Stage only the pinned Small and Ergo draft pairs for offline diagnostics."""
+
 import argparse
 import os
 import time
@@ -19,10 +20,16 @@ def spec(name):
     small = read(DATA / "small.lock.json")["small"]
     if small["revision"] != "885d78bfca61a7e9a498e33cfa7ad35850533b8c":
         raise ValueError("Review Small draft pin")
-    return dict(id=SMALL, revision=small["revision"], files={
-        "config.json": small["files"]["config.json"],
-        WEIGHT: dict(size=3423429800, sha256="3b265640ec84ba66e928a2844c4c022c94be731336b0f63755a20a247bfd2a36"),
-    })
+    return dict(
+        id=SMALL,
+        revision=small["revision"],
+        files={
+            "config.json": small["files"]["config.json"],
+            WEIGHT: dict(
+                size=3423429800, sha256="3b265640ec84ba66e928a2844c4c022c94be731336b0f63755a20a247bfd2a36"
+            ),
+        },
+    )
 
 
 def check(path, meta):
@@ -56,15 +63,15 @@ def retrieve(url, dest, size):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=90) as res:
                 if res.status == 206:
-                    if res.headers.get("Content-Range") != f"bytes {start}-{size-1}/{size}":
+                    if res.headers.get("Content-Range") != f"bytes {start}-{size - 1}/{size}":
                         raise ValueError("Incorrect byte range")
                 elif res.status != 200 or start:
                     raise ValueError("Expected a complete or precisely resumed response")
-                if int(res.headers.get("Content-Length", size-start)) != size-start:
+                if int(res.headers.get("Content-Length", size - start)) != size - start:
                     raise ValueError("Incorrect response length")
                 with dest.open("ab" if start else "xb") as out:
                     while start < size:
-                        chunk = res.read(min(4 << 20, size-start))
+                        chunk = res.read(min(4 << 20, size - start))
                         if not chunk:
                             raise OSError("Truncated transfer")
                         out.write(chunk)
@@ -76,7 +83,7 @@ def retrieve(url, dest, size):
             if attempt == 5:
                 raise
             print(f"{dest.name} retrying after {type(exc).__name__} at {start}", flush=True)
-            time.sleep(2 ** attempt)
+            time.sleep(2**attempt)
 
 
 def stage(name, root):

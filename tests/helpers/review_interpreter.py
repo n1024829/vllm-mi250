@@ -37,14 +37,10 @@ def _rounding_kernel(X, E2, E4, N: tl.constexpr, BLOCK: tl.constexpr):
 
 
 def test_rounding_propagates_nonfinite_and_preserves_signed_zero():
-    values = torch.tensor(
-        [float("nan"), float("inf"), -float("inf"), 0.0, -0.0, 1.0]
-    )
+    values = torch.tensor([float("nan"), float("inf"), -float("inf"), 0.0, -0.0, 1.0])
     e2 = torch.empty_like(values)
     e4 = torch.empty_like(values)
-    _rounding_kernel[(1,)](
-        values, e2, e4, N=values.numel(), BLOCK=8, enable_fp_fusion=False
-    )
+    _rounding_kernel[(1,)](values, e2, e4, N=values.numel(), BLOCK=8, enable_fp_fusion=False)
     assert torch.isnan(e2[:3]).all()
     assert torch.isnan(e4[:3]).all()
     assert torch.equal(torch.signbit(e2[3:5]), torch.signbit(values[3:5]))
@@ -64,9 +60,7 @@ def test_quantize_rows_fails_closed_for_every_nonfinite_row(nv):
     ).repeat(1, 64)
     act = torch.empty_like(row, dtype=torch.float16 if nv else torch.bfloat16)
     row_max = torch.empty(4, dtype=torch.float32)
-    _quantize_rows[(4,)](
-        row, act, row_max, 128, 128, nv, enable_fp_fusion=False
-    )
+    _quantize_rows[(4,)](row, act, row_max, 128, 128, nv, enable_fp_fusion=False)
     assert torch.isnan(act.float()).all()
     assert torch.isnan(row_max).all()
 

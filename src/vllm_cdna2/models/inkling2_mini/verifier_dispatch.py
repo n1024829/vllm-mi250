@@ -1,4 +1,5 @@
 """Dispatch only inside the target's full TP1 DSpark decode graph."""
+
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -8,8 +9,12 @@ _active = ContextVar("mini_verifier", default=0)
 
 
 def eligible(ctx, tokens, widths=(8, 16)):
-    if (tokens not in widths or getattr(getattr(ctx, "cudagraph_runtime_mode", None), "name", None) != "FULL"
-            or getattr(ctx, "ubatch_slices", None) is not None or getattr(ctx, "dp_metadata", None) is not None):
+    if (
+        tokens not in widths
+        or getattr(getattr(ctx, "cudagraph_runtime_mode", None), "name", None) != "FULL"
+        or getattr(ctx, "ubatch_slices", None) is not None
+        or getattr(ctx, "dp_metadata", None) is not None
+    ):
         return False
     metadata = getattr(ctx, "attn_metadata", None)
     if not isinstance(metadata, dict):
@@ -26,9 +31,12 @@ def eligible(ctx, tokens, widths=(8, 16)):
                 return False
         if not hasattr(md, "max_query_len") and not hasattr(md, "query_start_loc"):
             continue
-        if (getattr(md, "max_query_len", None) != 8 or getattr(md, "num_actual_tokens", None) != tokens
-                or getattr(getattr(md, "query_start_loc", None), "shape", None) != (tokens // 8 + 1,)
-                or getattr(getattr(md, "seq_lens", None), "shape", None) != (tokens // 8,)):
+        if (
+            getattr(md, "max_query_len", None) != 8
+            or getattr(md, "num_actual_tokens", None) != tokens
+            or getattr(getattr(md, "query_start_loc", None), "shape", None) != (tokens // 8 + 1,)
+            or getattr(getattr(md, "seq_lens", None), "shape", None) != (tokens // 8,)
+        ):
             return False
         found = True
     return found
@@ -57,8 +65,13 @@ class Dispatch:
     @contextmanager
     def target(self, tokens):
         from vllm.forward_context import get_forward_context, is_forward_context_available
-        enabled = ((self.serving or self.directory is not None) and tokens in self.widths and is_forward_context_available()
-                   and eligible(get_forward_context(), tokens, self.widths))
+
+        enabled = (
+            (self.serving or self.directory is not None)
+            and tokens in self.widths
+            and is_forward_context_available()
+            and eligible(get_forward_context(), tokens, self.widths)
+        )
         reset = _active.set(tokens if enabled else 0)
         try:
             yield
@@ -84,7 +97,10 @@ class Dispatch:
     def flush(self):
         # Called from the proposal observer, outside capture and replay.
         if self.directory is not None and self.seen != self.saved:
-            save(self.directory / "verifier-dispatch.json", dict(table=digest(self.table), keys=sorted(self.seen)))
+            save(
+                self.directory / "verifier-dispatch.json",
+                dict(table=digest(self.table), keys=sorted(self.seen)),
+            )
             self.saved = self.seen.copy()
 
 

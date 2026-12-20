@@ -5,6 +5,7 @@ decode copies fresh sparse metadata and recurrent slot indices into stable
 storage. Prefill, traces, drafts, and multi-user capture are deliberately
 outside this experiment.
 """
+
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -24,7 +25,7 @@ def recurrent_one(bank, prefix, x, pool, indices):
     conv, memory = pool
     history = conv.index_select(0, indices)[0]
     initial = memory.index_select(0, indices)[0]
-    y, past, states = model.gdp_window(bank, prefix+"attention.", x, history, initial)
+    y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
     conv.index_copy_(0, indices, past[None])
     memory.index_copy_(0, indices, states)
     return y
@@ -35,9 +36,14 @@ def slot(meta, count):
     offsets = meta.non_spec_query_start_loc
     perm = meta.non_spec_token_indx
     initial = meta.has_initial_state
-    check(meta.spec_state_indices_tensor is None and indices.shape == (1,)
-          and offsets.tolist() == [0, 1] and (perm is None or perm.tolist() == [0])
-          and (initial is None or initial.tolist() == [True]), "Expected one live decode slot")
+    check(
+        meta.spec_state_indices_tensor is None
+        and indices.shape == (1,)
+        and offsets.tolist() == [0, 1]
+        and (perm is None or perm.tolist() == [0])
+        and (initial is None or initial.tolist() == [True]),
+        "Expected one live decode slot",
+    )
     check(0 < indices.item() < count, "Out-of-range recurrent slot")
     return indices.long()
 
@@ -72,25 +78,33 @@ class Buffers:
                         self.inputs[i] = torch.empty_like(row)
                     self.inputs[i].copy_(row)
                 else:
-                    check(len(meta.slots) == 1 and len(meta.table) == 1 and
-                          0 < meta.maximum <= min(128, pool.p*meta.table.shape[1]),
-                          "Expected a short single-user paged batch")
+                    check(
+                        len(meta.slots) == 1
+                        and len(meta.table) == 1
+                        and 0 < meta.maximum <= min(128, pool.p * meta.table.shape[1]),
+                        "Expected a short single-user paged batch",
+                    )
                     src = meta.table, meta.slots, meta.requests, meta.ends
                     if i not in self.inputs:
-                        self.inputs[i] = Batch(*(torch.empty_like(t) for t in src),
-                                               min(128, pool.p*meta.table.shape[1]))
+                        self.inputs[i] = Batch(
+                            *(torch.empty_like(t) for t in src), min(128, pool.p * meta.table.shape[1])
+                        )
                     dst = self.inputs[i]
                     for d, s in zip((dst.table, dst.slots, dst.requests, dst.ends), src):
-                        check(d.shape==s.shape and d.dtype==s.dtype and d.device==s.device,
-                              "Sparse input changed shape")
+                        check(
+                            d.shape == s.shape and d.dtype == s.dtype and d.device == s.device,
+                            "Sparse input changed shape",
+                        )
                         d.copy_(s)
             elif kind == "M":
-                check(len(pool[0]) == len(pool[1]) == len(prepared[group][0][0]),
-                      "Unequal recurrent slot capacity")
+                check(
+                    len(pool[0]) == len(pool[1]) == len(prepared[group][0][0]),
+                    "Unequal recurrent slot capacity",
+                )
             else:
                 check(pool.p == prepared[group][0].p, "Unequal sparse block sizes")
             prepared[i] = pool, self.inputs[group]
-        check(len(prepared)==40, "Expected all cache layers")
+        check(len(prepared) == 40, "Expected all cache layers")
         return prepared
 
 
@@ -100,8 +114,7 @@ class Replay:
         self.calls = 0
 
     def run(self, fn, x):
-        check(x.shape == (1,3072) and x.dtype == torch.bfloat16 and x.is_cuda,
-              "Expected a single Nano row")
+        check(x.shape == (1, 3072) and x.dtype == torch.bfloat16 and x.is_cuda, "Expected a single Nano row")
         if self.graph is None:
             self.buffer = x.clone()
             self.graph = torch.cuda.CUDAGraph()
@@ -117,8 +130,13 @@ class Replay:
 
 @contextmanager
 def replay(target):
-    check(target.tp == 1 and not target.draft and target.model.serial_projections
-          and target.model.observer is None, "Expected serial target-only engine")
+    check(
+        target.tp == 1
+        and not target.draft
+        and target.model.serial_projections
+        and target.model.observer is None,
+        "Expected serial target-only engine",
+    )
     inputs = Buffers()
     body, head = Replay(), Replay()
     original = model.target
@@ -140,6 +158,8 @@ def replay(target):
 
         return body.run(forward, embeddings)
 
-    with patch.object(model, "target", run), patch.object(target, "compute_logits",
-                                                          lambda x: head.run(logits, x)):
+    with (
+        patch.object(model, "target", run),
+        patch.object(target, "compute_logits", lambda x: head.run(logits, x)),
+    ):
         yield body, head

@@ -1,6 +1,5 @@
 """No server, GPU, network or model files. Exercise real proposal receipts."""
 
-
 import pytest
 
 from tests.helpers.dspark_rehearse import fake
@@ -144,10 +143,6 @@ def test_rederive_eager_even_after_manifest_rewritten(tmp_path, fault):
         spec_bench.require_eager(directory, report["plan"])
 
 
-
-
-
-
 def test_graph_requires_original_target_log(tmp_path):
     simulate(tmp_path / "eager")
     graph = tmp_path / "graph"
@@ -226,6 +221,7 @@ def test_strict_teacher_gate_recomputes_scores():
     with pytest.raises(ValueError, match="stream mismatch"):
         parity_check.scores(data)
 
+
 @pytest.mark.parametrize("fault", ["ratio", "total", "position", "eager"])
 def test_rederive_graph_rollup_and_bind_eager(tmp_path, fault):
     eager = tmp_path / "eager"
@@ -246,14 +242,15 @@ def test_rederive_graph_rollup_and_bind_eager(tmp_path, fault):
         spec_bench.verify_complete(graph, report, report["plan"], "decode-graph", eager)
 
 
-@pytest.mark.parametrize("gap", [float("nan"), float("inf"), .10, .09999])
+@pytest.mark.parametrize("gap", [float("nan"), float("inf"), 0.10, 0.09999])
 def test_isolation_strict_and_finite(gap):
     from vllm_cdna2 import isolation
-    ref = dict(prompt_token_ids=[1], token_ids=[2], logprobs=[0.])
+
+    ref = dict(prompt_token_ids=[1], token_ids=[2], logprobs=[0.0])
     actual = dict(ref, logprobs=[-gap])
-    if gap in (.10, .09999):
+    if gap in (0.10, 0.09999):
         row = isolation.compare_continuations("slot", ref, actual)
-        assert (row["verdict"] == "pass") == (gap < .10)
+        assert (row["verdict"] == "pass") == (gap < 0.10)
     else:
         with pytest.raises(ValueError):
             isolation.compare_continuations("slot", ref, actual)

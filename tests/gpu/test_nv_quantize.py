@@ -25,10 +25,7 @@ from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
 pytestmark = [
     pytest.mark.accuracy,
     pytest.mark.skipif(
-        not (
-            current_platform.is_rocm()
-            and current_platform.is_device_capability(90)
-        ),
+        not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
         reason="NV quantisation determinism requires gfx90a",
     ),
 ]
@@ -48,9 +45,7 @@ def test_quantize_rows_is_run_to_run_deterministic(repeat, k):
     def run():
         act = torch.empty_like(x, dtype=torch.float16)
         row_max = x.new_empty(x.shape[0], dtype=torch.float32)
-        _quantize_rows[(x.shape[0],)](
-            x, act, row_max, k, block, True, enable_fp_fusion=False
-        )
+        _quantize_rows[(x.shape[0],)](x, act, row_max, k, block, True, enable_fp_fusion=False)
         return act, row_max
 
     act1, max1 = run()

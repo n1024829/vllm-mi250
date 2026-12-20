@@ -37,7 +37,9 @@ from vllm_cdna2.plugin import METHOD
 def test_incompatible(change, tmp_path):
     trial = dict(runtime="plugin", method="dspark", mtp=str(tmp_path))
     args = json.loads(serve.serve_command(trial)[-1])
-    assert args["model"] == str(tmp_path) and args["method"] == "dspark" and args["num_speculative_tokens"] == 7
+    assert (
+        args["model"] == str(tmp_path) and args["method"] == "dspark" and args["num_speculative_tokens"] == 7
+    )
     assert "quantization" not in args and args["kv_cache_dtype"] == "bfloat16"
     with pytest.raises(ValueError):
         serve.serve_command(dict(trial, **change))

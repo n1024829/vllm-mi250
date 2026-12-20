@@ -1,4 +1,5 @@
 """Exercise upgrade checks without network, vLLM imports or a real GPU."""
+
 import json
 import subprocess
 from pathlib import Path
@@ -50,10 +51,14 @@ def test_nano_checks_lazy_imports_and_declared_fields(tmp_path):
 
 
 def test_ergo_registration_keeps_draft_resolution_and_serving_guard():
-    registry = ('"Qwen3DSparkModel": ("qwen3_dspark", "Qwen3DSparkForCausalLM"),\n'
-                '"DSparkDraftModel": ("vllm.models.deepseek_v4", "DSparkDeepseekV4ForCausalLM")')
-    speculative = ('initial_architecture == "DSparkDraftModel" and hf_config.model_type == "qwen3"\n'
-                   'hf_config.update({"architectures": ["Qwen3DSparkModel"]})')
+    registry = (
+        '"Qwen3DSparkModel": ("qwen3_dspark", "Qwen3DSparkForCausalLM"),\n'
+        '"DSparkDraftModel": ("vllm.models.deepseek_v4", "DSparkDeepseekV4ForCausalLM")'
+    )
+    speculative = (
+        'initial_architecture == "DSparkDraftModel" and hf_config.model_type == "qwen3"\n'
+        'hf_config.update({"architectures": ["Qwen3DSparkModel"]})'
+    )
     updated = registry + '\n"ErgoForCausalLM": ("vllm.models.ergo", "ErgoForCausalLM")'
     for text in (registry, updated):
         assert not check_registry(text, speculative)["serving"]
@@ -65,9 +70,22 @@ def test_ergo_registration_keeps_draft_resolution_and_serving_guard():
 
 def test_release_lock_is_separate_and_matches_checkout(tmp_path, monkeypatch):
     def git(*args):
-        return subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false",
-                                        "-c", "user.name=Test", "-c", "user.email=test@example.org",
-                                        *args], cwd=tmp_path, text=True).strip()
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                *args,
+            ],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
 
     git("init", "--quiet")
     source = tmp_path / "vllm/__init__.py"
@@ -80,13 +98,19 @@ def test_release_lock_is_separate_and_matches_checkout(tmp_path, monkeypatch):
     original = compat.source_identity(tmp_path)[1]
     monkeypatch.setattr(upgrade, "check_source", lambda root, site, drift: original if drift else None)
     monkeypatch.setattr(upgrade, "check_nano", lambda root, package: 22)
-    monkeypatch.setattr(upgrade, "registry_digest", lambda tag: {"v1.2.3-rocm": "sha256:" + "a"*64}[tag])
+    monkeypatch.setattr(upgrade, "registry_digest", lambda tag: {"v1.2.3-rocm": "sha256:" + "a" * 64}[tag])
     out = tmp_path / "candidate/runtime.lock.json"
     args = tmp_path, tmp_path, tmp_path, "1.2.3", "11.2", out
     upgrade.prepare(*args)
     lock = json.loads(out.read_text())
-    assert lock == dict(baseline, vllm="1.2.3", rocm="11.2", vllm_commit=git("rev-parse", "HEAD"),
-                        vllm_python_sha256=original, stock_image="docker.io/vllm/vllm@sha256:" + "a"*64)
+    assert lock == dict(
+        baseline,
+        vllm="1.2.3",
+        rocm="11.2",
+        vllm_commit=git("rev-parse", "HEAD"),
+        vllm_python_sha256=original,
+        stock_image="docker.io/vllm/vllm@sha256:" + "a" * 64,
+    )
     assert runtime.runtime() == baseline
     with pytest.raises(FileExistsError):
         upgrade.prepare(*args)

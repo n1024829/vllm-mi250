@@ -1,4 +1,5 @@
 """Component-only routing for one or two full Mini verification blocks."""
+
 import triton
 import triton.language as tl
 

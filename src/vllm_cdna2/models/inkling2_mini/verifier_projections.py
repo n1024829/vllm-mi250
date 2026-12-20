@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Diagnostic thin and packed projections adapted from the grouped kernel."""
+
 from vllm.triton_utils import tl, triton
 
 from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _e2m1, _e4m3
@@ -73,12 +74,14 @@ def _thin_mm(
                 else:
                     q = _e2m1(codes)
                 scale = _e4m3(s)
-                w = tl.reshape(tl.reshape(q, (BN, BK // 16, 16)) * scale[:, :, None],
-                               (BN, BK)).to(tl.float16)
+                w = tl.reshape(tl.reshape(q, (BN, BK // 16, 16)) * scale[:, :, None], (BN, BK)).to(tl.float16)
             else:
                 exponent = s.to(tl.int32)
-                scale = tl.where(exponent == 0, tl.full((), 2.0**-127, tl.float32),
-                                 (exponent << 23).to(tl.float32, bitcast=True))
+                scale = tl.where(
+                    exponent == 0,
+                    tl.full((), 2.0**-127, tl.float32),
+                    (exponent << 23).to(tl.float32, bitcast=True),
+                )
                 scale = tl.where(exponent == 255, float("nan"), scale)
                 if LOADER == 2:
                     # Exact exponent rebias including subnormals via IEEE FP16.
@@ -88,8 +91,9 @@ def _thin_mm(
                     q = tl.where((u & 127) == 127, float("nan"), q)
                 else:
                     q = _e4m3(raw)
-                w = tl.reshape(tl.reshape(q, (BN, BK // 32, 32)) * scale[:, :, None],
-                               (BN, BK)).to(tl.bfloat16)
+                w = tl.reshape(tl.reshape(q, (BN, BK // 32, 32)) * scale[:, :, None], (BN, BK)).to(
+                    tl.bfloat16
+                )
         else:
             raw = tl.load(W + wrow * (K // pack) + col[None, :] // pack)
             s = tl.load(S + wrow * (K // group) + col[None, :] // group)
@@ -111,6 +115,7 @@ def _thin_mm(
         outer = (amax * tl.load(WeightMax + e)) * tl.div_rn(1.0, 1536.0 * tl.load(Den))
         acc = acc * outer[:, None]
     tl.store(Out + r[:, None] * N + n[None, :], acc.to(tl.bfloat16), r[:, None] < R)
+
 
 @triton.jit
 def _packed_mm(
@@ -162,15 +167,18 @@ def _packed_mm(
                 pair = tl.join(hb.to(tl.uint16), (hb >> 16).to(tl.uint16))
                 q0 = tl.reshape(pair, (BN, BK)).to(tl.float16, bitcast=True)
                 u = s.to(tl.int32)
-                sb = tl.where((u & 127) == 127, 0x7e00, (u & 127) << 7) | ((u & 128) << 8)
+                sb = tl.where((u & 127) == 127, 0x7E00, (u & 127) << 7) | ((u & 128) << 8)
                 s0 = sb.to(tl.uint16).to(tl.float16, bitcast=True)
                 q = q0 * tl.full((), 16384.0, tl.float16)
                 scale = s0 * tl.full((), 256.0, tl.float16)
                 w = tl.reshape(tl.reshape(q, (BN, BK // 16, 16)) * scale[:, :, None], (BN, BK))
             else:
                 exponent = s.to(tl.int32)
-                scale = tl.where(exponent == 0, tl.full((), 2.0**-127, tl.float32),
-                                 (exponent << 23).to(tl.float32, bitcast=True))
+                scale = tl.where(
+                    exponent == 0,
+                    tl.full((), 2.0**-127, tl.float32),
+                    (exponent << 23).to(tl.float32, bitcast=True),
+                )
                 scale = tl.where(exponent == 255, float("nan"), scale)
                 if LOADER == 2:
                     # Exact exponent rebias including subnormals via IEEE FP16.
@@ -180,8 +188,9 @@ def _packed_mm(
                     q = tl.where((u & 127) == 127, float("nan"), q)
                 else:
                     q = _e4m3(raw)
-                w = tl.reshape(tl.reshape(q, (BN, BK // 32, 32)) * scale[:, :, None],
-                               (BN, BK)).to(tl.bfloat16)
+                w = tl.reshape(tl.reshape(q, (BN, BK // 32, 32)) * scale[:, :, None], (BN, BK)).to(
+                    tl.bfloat16
+                )
         else:
             raw = tl.load(W + wrow * (K // pack) + col[None, :] // pack)
             s = tl.load(S + wrow * (K // group) + col[None, :] // group)
@@ -203,4 +212,3 @@ def _packed_mm(
         outer = (amax * tl.load(WeightMax + e)) * tl.div_rn(1.0, 1536.0 * tl.load(Den))
         acc = acc * outer[:, None]
     tl.store(Out + r[:, None] * N + n[None, :], acc.to(tl.bfloat16), r[:, None] < R)
-

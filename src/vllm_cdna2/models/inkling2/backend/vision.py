@@ -123,28 +123,18 @@ class Inkling2VisionEmbeddings(nn.Module):
     def __init__(self, config: Mapping[str, Any]) -> None:
         super().__init__()
         width, grid = config["hidden_size"], config["posemb_grid_size"]
-        self.patch_embedding = _linear(
-            3 * config["native_patch_size"] ** 2, width, bias=False
-        )
-        self.position_embedding = nn.Parameter(
-            torch.empty(grid * grid, width, dtype=torch.bfloat16)
-        )
+        self.patch_embedding = _linear(3 * config["native_patch_size"] ** 2, width, bias=False)
+        self.position_embedding = nn.Parameter(torch.empty(grid * grid, width, dtype=torch.bfloat16))
         self.class_embedding = nn.Parameter(torch.empty(width, dtype=torch.bfloat16))
-        self.cls_position_embedding = nn.Parameter(
-            torch.empty(width, dtype=torch.bfloat16)
-        )
+        self.cls_position_embedding = nn.Parameter(torch.empty(width, dtype=torch.bfloat16))
 
 
 class Inkling2VisionBackbone(nn.Module):
     def __init__(self, config: Mapping[str, Any]) -> None:
         super().__init__()
         self.embeddings = Inkling2VisionEmbeddings(config)
-        self.ln_pre = nn.LayerNorm(
-            config["hidden_size"], eps=config["layer_norm_eps"], dtype=torch.bfloat16
-        )
-        self.layers = nn.ModuleList(
-            Inkling2VisionLayer(config) for _ in range(config["num_hidden_layers"])
-        )
+        self.ln_pre = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"], dtype=torch.bfloat16)
+        self.layers = nn.ModuleList(Inkling2VisionLayer(config) for _ in range(config["num_hidden_layers"]))
 
 
 class Inkling2VisionEncoder(nn.Module):
@@ -214,9 +204,7 @@ class Inkling2VisionEncoder(nn.Module):
         meta_t, patch_rows_t, offsets_t, pool_t, cu_t = packed_t.split(sizes)
         # The reference's bound on the tokens of any one image.
         max_seqlen = max(257, num_tokens - len(lengths) + 1)
-        return VisionMetadata(
-            meta_t.view(-1, 4), patch_rows_t, offsets_t, pool_t, cu_t, max_seqlen
-        )
+        return VisionMetadata(meta_t.view(-1, 4), patch_rows_t, offsets_t, pool_t, cu_t, max_seqlen)
 
     def forward(self, pixels: torch.Tensor, grid_thw: torch.Tensor) -> torch.Tensor:
         side = self.patch_size * self.merge_size
@@ -270,9 +258,7 @@ class Inkling2VisionEncoder(nn.Module):
                     name = name.replace(proj, "qkv_proj")
                     param = params[name]
                     size = param.shape[0] // 3
-                    default_weight_loader(
-                        param.data[shard * size : (shard + 1) * size], weight
-                    )
+                    default_weight_loader(param.data[shard * size : (shard + 1) * size], weight)
                     qkv_shards[name] += 1
                     break
             else:

@@ -14,10 +14,7 @@ from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
 pytestmark = [
     pytest.mark.accuracy,
     pytest.mark.skipif(
-        not (
-            current_platform.is_rocm()
-            and current_platform.is_device_capability(90)
-        ),
+        not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
         reason="compiled CDNA2 TTIR inspection requires gfx90a",
     ),
 ]

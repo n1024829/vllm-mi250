@@ -18,7 +18,7 @@ def test_tiled_logits_and_cross_rank_ties(tp):
     gen = torch.Generator().manual_seed(3)
     weight = torch.randint(-8, 9, (128, 32), generator=gen).to(cpu.BF)
     h = torch.randint(-8, 9, (1, 32), generator=gen).to(cpu.BF)
-    weight[[3, 15, 16, 80, 127]] = h*16
+    weight[[3, 15, 16, 80, 127]] = h * 16
     ref = h.float() @ weight.float().T
     assert torch.equal(vocab.logits(h, weight, tp=tp, tile=11), ref)
     assert vocab.greedy(h, weight, tp=tp, tile=11) == 3
@@ -36,11 +36,11 @@ def test_verify_every_acceptance_and_later_coincidental_matches(width):
     for matched in itertools.product((True, False), repeat=width):
         n = next((i for i, hit in enumerate(matched) if not hit), width)
         proposed = [i if hit else 99 for i, hit in enumerate(matched)]
-        result = spec.verify(proposed, list(range(width+1)))
-        assert result.accepted == n and result.emitted == tuple(range(n+1))
+        result = spec.verify(proposed, list(range(width + 1)))
+        assert result.accepted == n and result.emitted == tuple(range(n + 1))
         assert result.bonus == (n == width)
     with pytest.raises(ValueError):
-        spec.verify([1]*width, [1]*width)
+        spec.verify([1] * width, [1] * width)
 
 
 def test_sampled_residual_correction_and_bonus():
@@ -55,24 +55,24 @@ def test_sampled_residual_correction_and_bonus():
     with pytest.raises(ValueError, match="Impossible"):
         spec.sample_verify([1, 0, 2], p, q, gen)
     with pytest.raises(ValueError):
-        spec.sample_verify([0], p[:2], q[:1]*2, gen)
+        spec.sample_verify([0], p[:2], q[:1] * 2, gen)
 
 
 def test_sampling_restores_target_distribution():
     gen = torch.Generator().manual_seed(11)
-    p = torch.tensor([[.55, .15, .3], [.2, .5, .3]])
-    q = torch.tensor([[.05, .75, .2]])
+    p = torch.tensor([[0.55, 0.15, 0.3], [0.2, 0.5, 0.3]])
+    q = torch.tensor([[0.05, 0.75, 0.2]])
     draws = torch.multinomial(q[0], 4000, replacement=True, generator=gen)
     output = [spec.sample_verify([t], p, q, gen).emitted[0] for t in draws.tolist()]
-    torch.testing.assert_close(torch.tensor(output).bincount()/len(output), p[0], rtol=0, atol=.026)
+    torch.testing.assert_close(torch.tensor(output).bincount() / len(output), p[0], rtol=0, atol=0.026)
 
 
 def test_depth_and_round_summary():
     r = spec.summarize([(1, 0), (2, 1), (3, 3)])
-    assert r["by_position"] == [2/3, 1/2, 1.] and r["rate"] == 4/6 and r["full"] == 1/3
-    assert spec.depth_choice([0, 0, 0], [1]*4, [.1]*3)[0] == 0
-    assert spec.depth_choice([1, 1, 1], [1]*4, [.1]*3)[0] == 3
-    assert spec.depth_choice([1, 0, 0], [1]*4, [.1]*3)[0] == 1
+    assert r["by_position"] == [2 / 3, 1 / 2, 1.0] and r["rate"] == 4 / 6 and r["full"] == 1 / 3
+    assert spec.depth_choice([0, 0, 0], [1] * 4, [0.1] * 3)[0] == 0
+    assert spec.depth_choice([1, 1, 1], [1] * 4, [0.1] * 3)[0] == 3
+    assert spec.depth_choice([1, 0, 0], [1] * 4, [0.1] * 3)[0] == 1
     with pytest.raises(ValueError):
         spec.summarize([(1, 2)])
 
@@ -88,13 +88,13 @@ def test_greedy_replay_rebuilds_only_committed_cache(monkeypatch):
         assert token == int(hidden.argmax())
         assert (cache or []) == list(range(1, token))
         committed.append(token)
-        return [list(range(1, token+1))]
+        return [list(range(1, token + 1))]
 
     def step(state, w, cfg, pool, *, head):
         token, hidden, cache = state
-        choice = 11 if token == 3 else min(11, token+1)
-        next_id = head(torch.eye(12)[choice:choice+1], w["output.weight"])
-        return None, (next_id, hidden, (cache or [])+[-1])
+        choice = 11 if token == 3 else min(11, token + 1)
+        next_id = head(torch.eye(12)[choice : choice + 1], w["output.weight"])
+        return None, (next_id, hidden, (cache or []) + [-1])
 
     monkeypatch.setattr(draft, "prepare", prepare)
     monkeypatch.setattr(draft, "optimized_step", step)
@@ -104,7 +104,7 @@ def test_greedy_replay_rebuilds_only_committed_cache(monkeypatch):
     assert result["emitted"] == tokens[2:]
     assert committed == list(range(1, 8))
     committed.clear()
-    short = spec.replay(tokens, h, 2, w, cfg, margin=2.)
+    short = spec.replay(tokens, h, 2, w, cfg, margin=2.0)
     assert all(len(event["proposed"]) == 1 for event in short["events"])
     singleton = spec.replay(tokens[:4], h[:3], 2, w, cfg)
     assert singleton["summary"] is None and singleton["emitted"] == [2, 3]
@@ -123,8 +123,12 @@ def test_target_layer_ownership_and_retained_router(name, physical, count):
 
 
 def test_target_range_shapes_offsets_and_strict_budget(tmp_path):
-    parts = {"a": dict(file="a", offset=1, length=8), "b": dict(file="a", offset=9, length=4),
-             "c": dict(file="a", offset=14, length=3), "d": dict(file="b", offset=17, length=1)}
+    parts = {
+        "a": dict(file="a", offset=1, length=8),
+        "b": dict(file="a", offset=9, length=4),
+        "c": dict(file="a", offset=14, length=3),
+        "d": dict(file="b", offset=17, length=1),
+    }
     blocks = target.ranges(parts)
     assert [b[:3] for b in blocks] == [["a", 1, 12], ["a", 14, 3], ["b", 17, 1]]
     bank = object.__new__(target.TargetBank)
@@ -140,8 +144,8 @@ def test_target_range_shapes_offsets_and_strict_budget(tmp_path):
 def test_sparse_cache_rollback_does_not_reuse_rejected_values():
     cache = SparseHistory(3, {"fp8_kv_cache": False})
     cache.end = 3
-    cache.kv.fill_(1.)
-    cache.kv[2].fill_(3.)
+    cache.kv.fill_(1.0)
+    cache.kv[2].fill_(3.0)
     cache.rollback(2)
     q = torch.zeros(2, 256)
     assert (cache.gather(q, torch.arange(2), len(cache)) == 1).all()
@@ -153,8 +157,11 @@ def test_sparse_cache_rollback_does_not_reuse_rejected_values():
 
 def test_target_bank_download_once_and_reject_mutation(monkeypatch, tmp_path):
     from vllm_cdna2.models.mistral5 import mistral5_store
-    parts = {"a": dict(file="shard", offset=1, length=4, dtype="U8", shape=[4]),
-             "b": dict(file="shard", offset=5, length=4, dtype="U8", shape=[4])}
+
+    parts = {
+        "a": dict(file="shard", offset=1, length=4, dtype="U8", shape=[4]),
+        "b": dict(file="shard", offset=5, length=4, dtype="U8", shape=[4]),
+    }
     bank = object.__new__(target.TargetBank)
     bank.root, bank.local, bank.fetched, bank.cap = tmp_path, {}, 0, 8
     bank.lock = dict(id="test", revision="test", shards={"shard": dict(size=9)})
@@ -163,7 +170,7 @@ def test_target_bank_download_once_and_reject_mutation(monkeypatch, tmp_path):
 
     def download(url, start, length, total):
         calls.append((start, length, total))
-        return bytes(range(start, start+length))
+        return bytes(range(start, start + length))
 
     monkeypatch.setattr(mistral5_store, "download", download)
     assert bank.get(parts)["b"].tolist() == [5, 6, 7, 8]
@@ -180,19 +187,28 @@ def test_target_bank_download_once_and_reject_mutation(monkeypatch, tmp_path):
 def test_sequential_cpu_target_generates_and_resets():
     # Tiny dense text stack exercises tied-in vocabulary projection, residual
     # writes and final readout independently of the staged mixer tests.
-    cfg = dict(dim=32, n_layers=1, hybrid_layer_pattern="-", norm_eps=1e-5,
-               residual={"wide_residual": {"retention": {"max_forget": .1}}},
-               squared_relu_tanh_clamp_scale=16.)
+    cfg = dict(
+        dim=32,
+        n_layers=1,
+        hybrid_layer_pattern="-",
+        norm_eps=1e-5,
+        residual={"wide_residual": {"retention": {"max_forget": 0.1}}},
+        squared_relu_tanh_clamp_scale=16.0,
+    )
     eye = torch.eye(32, dtype=cpu.BF)
     w = {"tok_embeddings.weight": eye, "output.weight": eye}
 
     class Bank:
-        core = {"norm.weight": torch.ones(32), "wide_residual_readout.read_logit": torch.zeros(3),
-                "layers.0.ffn.ffn.w1.weight": eye, "layers.0.ffn.ffn.w2.weight": eye,
-                "layers.0.ffn_norm.weight": torch.ones(32),
-                "layers.0.ffn_connection.reader.read_logit": torch.zeros(3),
-                "layers.0.ffn_connection.writer.write_logit": torch.zeros(3),
-                "layers.0.ffn_connection.writer.discount.retention_logit": torch.zeros(3)}
+        core = {
+            "norm.weight": torch.ones(32),
+            "wide_residual_readout.read_logit": torch.zeros(3),
+            "layers.0.ffn.ffn.w1.weight": eye,
+            "layers.0.ffn.ffn.w2.weight": eye,
+            "layers.0.ffn_norm.weight": torch.ones(32),
+            "layers.0.ffn_connection.reader.read_logit": torch.zeros(3),
+            "layers.0.ffn_connection.writer.write_logit": torch.zeros(3),
+            "layers.0.ffn_connection.writer.discount.retention_logit": torch.zeros(3),
+        }
 
         def get(self, group):
             return group

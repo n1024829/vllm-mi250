@@ -1,4 +1,5 @@
 """Bounded FP32 scoring, global token selection, and pinned Tekken text encoding."""
+
 import base64
 import json
 
@@ -12,34 +13,51 @@ from vllm_cdna2.models.mistral5.mistral5_store import TEKKEN
 
 def tokenizer(path):
     import tiktoken
+
     if sha(path) != TEKKEN:
         raise ValueError("Unexpected Tekken revision")
     t = json.loads(path.read_bytes())
     c = t["config"]
     count = c["default_num_special_tokens"]
-    ranks = {base64.b64decode(v["token_bytes"], validate=True): v["rank"]+count for v in t["vocab"]}
+    ranks = {base64.b64decode(v["token_bytes"], validate=True): v["rank"] + count for v in t["vocab"]}
     specials = {v["token_str"]: v["rank"] for v in t["special_tokens"]}
-    if (len(specials) != count or set(specials.values()) != set(range(count))
-            or set(ranks.values()) != set(range(count, c["default_vocab_size"]))):
+    if (
+        len(specials) != count
+        or set(specials.values()) != set(range(count))
+        or set(ranks.values()) != set(range(count, c["default_vocab_size"]))
+    ):
         raise ValueError("Incomplete Tekken vocabulary")
     # Keep raw ranks while merging bytes. The public vocabulary reserves
     # the first 1,000 IDs for controls. Adding a constant preserves BPE order.
-    return tiktoken.Encoding(name="mistral5-tekken", pat_str=c["pattern"], mergeable_ranks=ranks,
-                             special_tokens=specials, explicit_n_vocab=c["default_vocab_size"])
+    return tiktoken.Encoding(
+        name="mistral5-tekken",
+        pat_str=c["pattern"],
+        mergeable_ranks=ranks,
+        special_tokens=specials,
+        explicit_n_vocab=c["default_vocab_size"],
+    )
 
 
 def tiles(hidden, weight, *, tile=4096, tp=1):
     """One FP32 tile at a time. Yield rank, absolute row offset and scores."""
-    if (hidden.ndim != 2 or weight.ndim != 2 or hidden.size(1) != weight.size(1)
-            or not len(hidden) or not len(weight) or type(tile) is not int or tile <= 0
-            or tp not in (1, 2, 4, 8) or len(weight) % tp):
+    if (
+        hidden.ndim != 2
+        or weight.ndim != 2
+        or hidden.size(1) != weight.size(1)
+        or not len(hidden)
+        or not len(weight)
+        or type(tile) is not int
+        or tile <= 0
+        or tp not in (1, 2, 4, 8)
+        or len(weight) % tp
+    ):
         raise ValueError("Invalid vocabulary layout")
-    width = len(weight)//tp
+    width = len(weight) // tp
     x = hidden.float()
     for rank in range(tp):
-        end = (rank+1)*width
-        for start in range(rank*width, end, tile):
-            scores = F.linear(x, weight[start:min(start+tile, end)].float())
+        end = (rank + 1) * width
+        for start in range(rank * width, end, tile):
+            scores = F.linear(x, weight[start : min(start + tile, end)].float())
             if not torch.isfinite(scores).all():
                 raise ValueError("Non-finite vocabulary score")
             yield rank, start, scores
@@ -64,7 +82,7 @@ def select(scores, ids, k):
     threshold = torch.topk(scores, k).values[-1]
     above = (scores > threshold).nonzero().flatten()
     ties = (scores == threshold).nonzero().flatten()
-    ties = ties[ids[ties].argsort()[:k-len(above)]]
+    ties = ties[ids[ties].argsort()[: k - len(above)]]
     take = torch.cat((above, ties))
     take = take[ids[take].argsort()]
     take = take[scores[take].argsort(descending=True, stable=True)]
@@ -72,13 +90,12 @@ def select(scores, ids, k):
 
 
 def distributed_topk(scores, k, tp):
-    if (tp not in (1, 2, 4, 8) or scores.ndim != 1 or len(scores) % tp
-            or not torch.isfinite(scores).all()):
+    if tp not in (1, 2, 4, 8) or scores.ndim != 1 or len(scores) % tp or not torch.isfinite(scores).all():
         raise ValueError("Invalid shard scores")
-    width = len(scores)//tp
+    width = len(scores) // tp
     local = []
     for rank, shard in enumerate(scores.split(width)):
-        ids = torch.arange(rank*width, (rank+1)*width)
+        ids = torch.arange(rank * width, (rank + 1) * width)
         local.append(select(shard, ids, min(k, width)))
     return select(torch.cat([a for a, _ in local]), torch.cat([b for _, b in local]), k)
 

@@ -110,9 +110,7 @@ def test_mini_config_json_round_trip(tmp_path):
     assert restored.text_config.loop_config == MINI_TEXT_CONFIG["loop_config"]
     assert restored.text_config.num_layer_visits == 48
     assert restored.architectures == ["Inkling2LoopForConditionalGeneration"]
-    assert json.loads((tmp_path / "config.json").read_text())["model_type"] == (
-        "inkling2_loop"
-    )
+    assert json.loads((tmp_path / "config.json").read_text())["model_type"] == ("inkling2_loop")
 
 
 def test_local_checkpoint_uses_loop_config_class(tmp_path):

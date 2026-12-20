@@ -1,4 +1,5 @@
 """Nano regression suite for routing, TP loading and speculative GDP recovery."""
+
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -17,16 +18,19 @@ def test_precise_bf16_projection_rounding():
     matrix[-1, 2] = 2**-21
     y = weights.precise_bf16(x, matrix)
     assert y.shape == (1, 1025) and y.dtype == cpu.BF
-    assert (y[0, :-1] == 1).all() and y[0, -1] == 1+2**-7
+    assert (y[0, :-1] == 1).all() and y[0, -1] == 1 + 2**-7
     with pytest.raises(ValueError):
         weights.precise_bf16(x.repeat(2, 1), matrix)
 
 
 def test_serial_projections_cover_activation_and_router():
     bank = weights.Bank("cpu", 0, 1, False)
-    bank.values = {"test.weight": torch.ones(8, 8, dtype=cpu.BF),
-                   "gate.weight": torch.zeros(512, 8), "router_biases": torch.zeros(512),
-                   "routed_expert_norm.weight": torch.ones(8)}
+    bank.values = {
+        "test.weight": torch.ones(8, 8, dtype=cpu.BF),
+        "gate.weight": torch.zeros(512, 8),
+        "router_biases": torch.zeros(512),
+        "routed_expert_norm.weight": torch.ones(8),
+    }
     x = torch.ones(7, 8, dtype=cpu.BF)
     with patch.object(cpu, "linear", side_effect=lambda x, *_: x) as called:
         bank.linear(x, "test")
@@ -34,18 +38,21 @@ def test_serial_projections_cover_activation_and_router():
         bank.serial_projections = True
         called.reset_mock()
         result = bank.linear(x, "test", activate=True)
-        assert [len(c.args[0]) for c in called.call_args_list] == [1]*7
-        assert torch.equal(result, cpu.activate(x, 16., routed=False))
-    with (patch.object(bank, "linear", side_effect=lambda x, *_: x),
-          patch.object(bank, "partial", side_effect=lambda x, *_: x) as calls):
+        assert [len(c.args[0]) for c in called.call_args_list] == [1] * 7
+        assert torch.equal(result, cpu.activate(x, 16.0, routed=False))
+    with (
+        patch.object(bank, "linear", side_effect=lambda x, *_: x),
+        patch.object(bank, "partial", side_effect=lambda x, *_: x) as calls,
+    ):
         y, ids = model.routed(bank, "", x, lambda a: a)
-        assert y.shape == x.shape and ids.tolist() == [list(range(10))]*7
-        assert [len(c.args[0]) for c in calls.call_args_list] == [1]*7
+        assert y.shape == x.shape and ids.tolist() == [list(range(10))] * 7
+        assert [len(c.args[0]) for c in calls.call_args_list] == [1] * 7
 
 
 def test_inventory_and_no_nvidia_imports():
     import ast
     from pathlib import Path
+
     for f in Path(layout.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(f.read_bytes())):
             if isinstance(node, ast.ImportFrom):
@@ -103,14 +110,23 @@ def test_loader_orders_duplicates_and_non_finite():
 def test_draft_shortcut_is_pre_attention():
     w = weights.Bank("cpu", 0, 1, True)
     p = "mtp_layers.0."
-    for key in ["mtp_norm", "mtp_norm_e", "mtp_norm_h", p+"shortcut_moe_pre_norm",
-                p+"attention_norm", p+"ffn_norm"]:
-        w.values[key+".weight"] = torch.ones(4, dtype=cpu.BF)
+    for key in [
+        "mtp_norm",
+        "mtp_norm_e",
+        "mtp_norm_h",
+        p + "shortcut_moe_pre_norm",
+        p + "attention_norm",
+        p + "ffn_norm",
+    ]:
+        w.values[key + ".weight"] = torch.ones(4, dtype=cpu.BF)
     w.values["mtp_linear.weight"] = torch.eye(4, 8, dtype=cpu.BF)
     x = torch.tensor([[1, 2, 3, 4]], dtype=cpu.BF)
-    saved = cpu.rms(cpu.rms(x, w["mtp_norm_e.weight"]), w[p+"shortcut_moe_pre_norm.weight"])
-    with patch.object(model, "attention", return_value=x.flip(1)), patch.object(
-            model, "ffn", return_value=x), patch.object(model, "routed", return_value=(x, None)) as expert:
+    saved = cpu.rms(cpu.rms(x, w["mtp_norm_e.weight"]), w[p + "shortcut_moe_pre_norm.weight"])
+    with (
+        patch.object(model, "attention", return_value=x.flip(1)),
+        patch.object(model, "ffn", return_value=x),
+        patch.object(model, "routed", return_value=(x, None)) as expert,
+    ):
         model.draft_step(w, x, x, None, None, None)
     torch.testing.assert_close(saved, expert.call_args.args[2], atol=0, rtol=0)
 
@@ -119,29 +135,31 @@ def test_draft_shortcut_is_pre_attention():
 def test_padded_gdp_uses_last_accepted_snapshot(accepted):
     # Isolate scheduler addressing from projection arithmetic, which is
     # checked separately with all four snapshots of the real layer.
-    backing = torch.arange(16.).view(16, 1, 1).expand(-1, 6, 1).clone()
-    memory = torch.arange(16.).view(16, 1).clone()
+    backing = torch.arange(16.0).view(16, 1, 1).expand(-1, 6, 1).clone()
+    memory = torch.arange(16.0).view(16, 1).clone()
     conv = backing[::2]
-    conv[1, :, 0] = torch.arange(6.)
+    conv[1, :, 0] = torch.arange(6.0)
     original = backing.clone()
     states = memory[::2]
     ids = [1, 4, 3, 2]
-    meta = SimpleNamespace(non_spec_state_indices_tensor=None,
-                           spec_state_indices_tensor=torch.tensor([ids, [0]*4, [-1]*4]),
-                           spec_query_start_loc=torch.tensor([0, 3, 4, 4]),
-                           spec_token_indx=torch.tensor([1, 2, 0, 3]),
-                           num_accepted_tokens=torch.tensor([accepted, 1, 1]))
+    meta = SimpleNamespace(
+        non_spec_state_indices_tensor=None,
+        spec_state_indices_tensor=torch.tensor([ids, [0] * 4, [-1] * 4]),
+        spec_query_start_loc=torch.tensor([0, 3, 4, 4]),
+        spec_token_indx=torch.tensor([1, 2, 0, 3]),
+        num_accepted_tokens=torch.tensor([accepted, 1, 1]),
+    )
 
     def window(w, p, x, history, state):
-        assert history[:, 0].tolist() == list(range(accepted-1, accepted+2))
-        assert state.item() == 2*ids[accepted-1]
-        return x+1, torch.cat((history, x))[1:], x+10
+        assert history[:, 0].tolist() == list(range(accepted - 1, accepted + 2))
+        assert state.item() == 2 * ids[accepted - 1]
+        return x + 1, torch.cat((history, x))[1:], x + 10
 
-    x = torch.arange(4.).view(-1, 1)
+    x = torch.arange(4.0).view(-1, 1)
     with patch.object(model, "gdp_window", window):
         result = model.gdp(None, "", x, (conv, states), meta)
     assert result[:, 0].tolist() == [1, 2, 3, 0]
     assert states[ids, 0].tolist() == [11, 12, 10, 4]
     assert torch.equal(backing[1::2], original[1::2])
     assert torch.equal(backing[0], original[0])
-    assert torch.equal(memory[1::2, 0], torch.arange(1., 16., 2))
+    assert torch.equal(memory[1::2, 0], torch.arange(1.0, 16.0, 2))

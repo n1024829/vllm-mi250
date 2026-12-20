@@ -1,4 +1,5 @@
 """Independent, small scalar fixtures. No candidate imports or GPU dependencies."""
+
 import math
 import struct
 from bisect import bisect_left
@@ -14,8 +15,8 @@ def f32(x):
 
 
 def bf16(x):
-    bits, = struct.unpack("<I", struct.pack("<f", x))
-    rounded = (bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff0000
+    (bits,) = struct.unpack("<I", struct.pack("<f", x))
+    rounded = (bits + 0x7FFF + ((bits >> 16) & 1)) & 0xFFFF0000
     return struct.unpack("<f", struct.pack("<I", rounded))[0]
 
 
@@ -49,10 +50,11 @@ def activation(row, fmt):
     dec = f32(1 / enc)
     out = []
     for start in range(0, len(row), size):
-        block = row[start:start + size]
+        block = row[start : start + size]
         block += [0.0] * (size - len(block))
         peak = max(map(abs, block))
         if nv:
+
             def candidate(divisor):
                 scale = nearest(f32(peak * f32(enc * f32(1 / divisor))), E4M3)
                 divisor_value = f32(scale * dec)
@@ -60,15 +62,16 @@ def activation(row, fmt):
                 values = [nearest(f32(x * inv), E2M1) * scale for x in block]
                 error = _pairwise([abs(f32(f32(v * outer) - x)) for v, x in zip(values, block)])
                 return error, values
+
             # Six precedes four so exact MAE ties choose six.
             out.extend(min(map(candidate, (6, 4)), key=lambda pair: pair[0])[1])
         else:
             raw = f32(peak * f32(1 / 448))
             mantissa, exponent = math.frexp(raw)
             power = max(-127, exponent - (mantissa == 0.5)) if raw else -127
-            scale = 2.0 ** power
+            scale = 2.0**power
             out.extend(bf16(nearest(x / scale, E4M3) * scale) for x in block)
-    return out[:len(row)], outer
+    return out[: len(row)], outer
 
 
 def visits(config):
@@ -78,9 +81,11 @@ def visits(config):
     start, end, count = (loop[k] for k in ("core_start", "core_end", "num_passes"))
     if not 0 < start < end <= config["num_hidden_layers"] or count < 2:
         raise ValueError("Invalid loop geometry")
-    return ([(i, 0) for i in range(start)] +
-            [(i, p) for p in range(count) for i in range(start, end)] +
-            [(i, 0) for i in range(end, config["num_hidden_layers"])])
+    return (
+        [(i, 0) for i in range(start)]
+        + [(i, p) for p in range(count) for i in range(start, end)]
+        + [(i, 0) for i in range(end, config["num_hidden_layers"])]
+    )
 
 
 def shard_slots(ids, experts, ranks):
@@ -108,10 +113,14 @@ def expert(x, up, down, *, norm=None, gamma=1.0, caps=(4, 25)):
     if norm is not None:
         activated = [max(0, v) ** 2 for v in projected]
     else:
+
         def cap(x, limit):
             return limit * math.tanh(x / limit) if limit > 0 else x
-        activated = [cap(g, caps[0]) / (1 + math.exp(-g)) * cap(u, caps[1]) * gamma
-                     for g, u in zip(projected[::2], projected[1::2], strict=True)]
+
+        activated = [
+            cap(g, caps[0]) / (1 + math.exp(-g)) * cap(u, caps[1]) * gamma
+            for g, u in zip(projected[::2], projected[1::2], strict=True)
+        ]
     result = matmul([activated], down)[0]
     if norm is not None:
         rms = math.sqrt(math.fsum(x * x for x in result) / len(result) + 1e-12)

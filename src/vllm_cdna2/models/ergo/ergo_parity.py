@@ -13,8 +13,17 @@ from vllm_cdna2.models.ergo.tiny_ergo_replay import reference, replay
 
 DRIFT_SHA256 = "b1d48b7be209a4a6f1301246e3ab4900667e259a5e123d8d90b13f9448a437d2"
 CASES = ["control"] + [f"{prefix}.layer{i}" for prefix in ("short", "window") for i in (1, 2, 3)]
-STAGES = ("up", "down", "shared_up", "fixed_shared_down", "shared_down",
-          "mlp", "fixed_routed", "fixed_shared", "fixed_both")
+STAGES = (
+    "up",
+    "down",
+    "shared_up",
+    "fixed_shared_down",
+    "shared_down",
+    "mlp",
+    "fixed_routed",
+    "fixed_shared",
+    "fixed_both",
+)
 
 
 def read_history(path, reference_hash):
@@ -24,9 +33,12 @@ def read_history(path, reference_hash):
         raise ValueError("Expected the verified 13 December 2026 drift summary")
     data = read(path)
     rows = {(r["case"], r["stage"]): r for r in data["checks"]}
-    if (data["reference"] != reference_hash or data["original_status"] != "failed"
-            or len(data["checks"]) != len(rows)
-            or set(rows) != {(case, stage) for case in CASES for stage in STAGES}):
+    if (
+        data["reference"] != reference_hash
+        or data["original_status"] != "failed"
+        or len(data["checks"]) != len(rows)
+        or set(rows) != {(case, stage) for case in CASES for stage in STAGES}
+    ):
         raise ValueError("Mismatched reference or missing stage")
     return rows
 
@@ -81,11 +93,16 @@ def serial_sum(norm, gamma, order):
 
 
 def difference(a, b, operands=None):
-    if (a.shape != b.shape or a.dtype != BF or b.dtype != BF
-            or not a.isfinite().all() or not b.isfinite().all()):
+    if (
+        a.shape != b.shape
+        or a.dtype != BF
+        or b.dtype != BF
+        or not a.isfinite().all()
+        or not b.isfinite().all()
+    ):
         raise ValueError("Invalid replay shape, dtype or values")
     idx = (a != b).nonzero()
-    counts = dict(count=b.numel(), differing=len(idx), max_abs=(a.float()-b.float()).abs().max().item())
+    counts = dict(count=b.numel(), differing=len(idx), max_abs=(a.float() - b.float()).abs().max().item())
     if operands is not None and len(idx):
         lhs, rhs, ids = operands
         if a.ndim == 3:
@@ -96,9 +113,12 @@ def difference(a, b, operands=None):
             token, channel = idx.T
             left, right = lhs[token], rhs.T[channel]
         dot = (left.double() * right.double()).sum(1)
-        delta = (a[tuple(idx.T)].double()-dot).abs() - (b[tuple(idx.T)].double()-dot).abs()
-        counts.update(model_closer=int((delta < 0).sum()), cpu_closer=int((delta > 0).sum()),
-                      ties=int((delta == 0).sum()))
+        delta = (a[tuple(idx.T)].double() - dot).abs() - (b[tuple(idx.T)].double() - dot).abs()
+        counts.update(
+            model_closer=int((delta < 0).sum()),
+            cpu_closer=int((delta > 0).sum()),
+            ties=int((delta == 0).sum()),
+        )
     return counts
 
 
@@ -118,9 +138,17 @@ def predict(e, banks, weights, reduce, pairs):
     fixed_routed = serial_sum(normalize(e["down"], scale, reduce), gamma, order)
     shared = normalize(shared_down, other, reduce)
     fixed_shared = normalize(e["shared_down"], other, reduce)
-    return dict(up=up, down=down, shared_up=shared_up, fixed_shared_down=fixed,
-                shared_down=shared_down, mlp=routed + shared, fixed_routed=fixed_routed + shared,
-                fixed_shared=routed + fixed_shared, fixed_both=fixed_routed + fixed_shared)
+    return dict(
+        up=up,
+        down=down,
+        shared_up=shared_up,
+        fixed_shared_down=fixed,
+        shared_down=shared_down,
+        mlp=routed + shared,
+        fixed_routed=fixed_routed + shared,
+        fixed_shared=routed + fixed_shared,
+        fixed_both=fixed_routed + fixed_shared,
+    )
 
 
 def evaluate_case(case, e, w, history, archive):
@@ -131,12 +159,19 @@ def evaluate_case(case, e, w, history, archive):
     u, v = w["shared_up_proj"], w["shared_down_proj"]
     base = x @ u.T.contiguous().T
     act = base.relu().square()
-    if (not torch.equal(base, e["shared_up"]) or not torch.equal(rms(e["down"], scale), e["norm"])
-            or not torch.equal(e["routed"] + e["shared"], e["mlp"])):
+    if (
+        not torch.equal(base, e["shared_up"])
+        or not torch.equal(rms(e["down"], scale), e["norm"])
+        or not torch.equal(e["routed"] + e["shared"], e["mlp"])
+    ):
         raise ValueError(f"Changed intermediate for {case}")
     banks = {k: unpack(w[k + "_proj"], w[k + "_proj_scale"]) for k in ("up", "down")}
-    operands = dict(up=(x, banks["up"], ids), down=(e["activation"], banks["down"], ids),
-                    shared_up=(x, u, None), fixed_shared_down=(act, v, None))
+    operands = dict(
+        up=(x, banks["up"], ids),
+        down=(e["activation"], banks["down"], ids),
+        shared_up=(x, u, None),
+        fixed_shared_down=(act, v, None),
+    )
     variants, stages = {}, {}
     for pairs in (False, True):
         for reduce in (halves, wave_sum):
@@ -160,33 +195,53 @@ def evaluate_case(case, e, w, history, archive):
     norm = normalize(e["down"], scale, wave_sum)
     gains = norm.float() * gamma[..., None]
     eager = gains.gather(1, order[..., None].expand_as(gains)).sum(1).bfloat16()
-    controls = dict(serial_gains=serial_sum(e["norm"], gamma, order) + e["shared"],
-                    routed_rms=eager + e["shared"],
-                    shared_rms=e["routed"] + normalize(e["shared_down"], other, wave_sum),
-                    shared_up_only=e["routed"] + rms(
-                        stages["shared_up"].relu().square() @ v.T.contiguous().T, other),
-                    shared_down_only=e["routed"] + rms(stages["fixed_shared_down"], other))
+    controls = dict(
+        serial_gains=serial_sum(e["norm"], gamma, order) + e["shared"],
+        routed_rms=eager + e["shared"],
+        shared_rms=e["routed"] + normalize(e["shared_down"], other, wave_sum),
+        shared_up_only=e["routed"] + rms(stages["shared_up"].relu().square() @ v.T.contiguous().T, other),
+        shared_down_only=e["routed"] + rms(stages["fixed_shared_down"], other),
+    )
     controls = {name: difference(value, e["mlp"]) for name, value in controls.items()}
     # Preserve zero-based predicted coordinates, never attribute them to the historical GPU.
-    indices = {key: (value != e["mlp"]).nonzero().tolist() for key, value in stages.items()
-               if key in ("mlp", "fixed_both")}
+    indices = {
+        key: (value != e["mlp"]).nonzero().tolist()
+        for key, value in stages.items()
+        if key in ("mlp", "fixed_both")
+    }
     changed = (norm != e["norm"]).nonzero()
     witnesses = []
     for t, slot, col in changed.tolist():
         squares = e["down"][t, slot].float().square()
-        witnesses.append(dict(index=[t, slot, col], expert=int(ids[t, slot]),
-                              cpu_sum=float(squares.sum()), wave_sum=float(wave_sum(squares)),
-                              fp64_sum=float(squares.double().sum()), cpu=float(e["norm"][t, slot, col]),
-                              predicted=float(norm[t, slot, col])))
+        witnesses.append(
+            dict(
+                index=[t, slot, col],
+                expert=int(ids[t, slot]),
+                cpu_sum=float(squares.sum()),
+                wave_sum=float(wave_sum(squares)),
+                fp64_sum=float(squares.double().sum()),
+                cpu=float(e["norm"][t, slot, col]),
+                predicted=float(norm[t, slot, col]),
+            )
+        )
     # Export just the affected rows and one control row per case for the independent interpreter.
     rows = sorted({0, *(t for t, _ in indices["mlp"])})
     selected = torch.tensor(rows)
     slots = order[selected]
     experts, local = ids[selected].gather(1, slots).unique(sorted=True, return_inverse=True)
-    arrays = dict(x=x[selected], routes=local.int(), gamma=gamma[selected].gather(1, slots),
-                  scale=w["expert_output_norm.scale"][experts], other=other, u=u, v=v,
-                  shared_up=stages["shared_up"][selected], shared_down=stages["shared_down"][selected],
-                  mlp=stages["mlp"][selected], cpu_mlp=e["mlp"][selected])
+    arrays = dict(
+        x=x[selected],
+        routes=local.int(),
+        gamma=gamma[selected].gather(1, slots),
+        scale=w["expert_output_norm.scale"][experts],
+        other=other,
+        u=u,
+        v=v,
+        shared_up=stages["shared_up"][selected],
+        shared_down=stages["shared_down"][selected],
+        mlp=stages["mlp"][selected],
+        cpu_mlp=e["mlp"][selected],
+    )
     for name in ("up", "down"):
         for key in (name + "_proj", name + "_proj_scale"):
             arrays[key] = w[key][experts]
@@ -196,8 +251,14 @@ def evaluate_case(case, e, w, history, archive):
         raise ValueError("Routed activation changed. Recompute the sequential down reference.")
     for key, tensor in arrays.items():
         archive[case + "." + key] = (tensor.view(torch.uint16) if tensor.dtype == BF else tensor).numpy()
-    return dict(cpu_replay_exact=True, variants=variants, controls=controls,
-                predicted_indices=indices, routed_rms_witnesses=witnesses, exported_rows=rows)
+    return dict(
+        cpu_replay_exact=True,
+        variants=variants,
+        controls=controls,
+        predicted_indices=indices,
+        routed_rms_witnesses=witnesses,
+        exported_rows=rows,
+    )
 
 
 @torch.inference_mode()
@@ -213,8 +274,8 @@ def run(snapshot, directory, output, drift=None):
     for case in CASES:
         layer = 1 if case == "control" else int(case[-1])
         prefix = f"layers.{layer}.feed_forward."
-        w = {k[len(prefix):]: v for k, v in raw.items() if k.startswith(prefix)}
-        e = {k[len(case)+1:]: v for k, v in refs.items() if k.startswith(case + ".")}
+        w = {k[len(prefix) :]: v for k, v in raw.items() if k.startswith(prefix)}
+        e = {k[len(case) + 1 :]: v for k, v in refs.items() if k.startswith(case + ".")}
         if case == "control":
             for key in ("router_bias", "expert_output_norm.scale", "shared_expert_output_norm.scale"):
                 w[key] = e[key]
@@ -225,15 +286,27 @@ def run(snapshot, directory, output, drift=None):
         summary[variant] = dict(
             differing_mlp=sum(r["mlp"]["differing"] for r in rows),
             mismatched_stages=sum(bool(r[s]["differing"]) for r in rows for s in STAGES),
-            matching_history=sum(r[s]["matches_history"] for r in rows for s in STAGES) if history else None)
+            matching_history=sum(r[s]["matches_history"] for r in rows for s in STAGES) if history else None,
+        )
     output.mkdir(parents=True, exist_ok=False)
     np.savez(output / "rows.npz", **archive)
-    save(output / "report.json", dict(
-        device="cpu", torch=torch.__version__, triton_execution=False, qualified=False,
-        interpretation="Post-hoc reduction hypotheses. Historical data have no coordinate-level outputs.",
-        reference_sha256=ref_hash, drift_sha256=sha(drift) if history else None,
-        source_sha256=sha(__file__), rows_sha256=sha(output / "rows.npz"), summary=summary,
-        historical_checks=len(history), cases=results))
+    save(
+        output / "report.json",
+        dict(
+            device="cpu",
+            torch=torch.__version__,
+            triton_execution=False,
+            qualified=False,
+            interpretation="Post-hoc reduction hypotheses. Historical data have no coordinate-level outputs.",
+            reference_sha256=ref_hash,
+            drift_sha256=sha(drift) if history else None,
+            source_sha256=sha(__file__),
+            rows_sha256=sha(output / "rows.npz"),
+            summary=summary,
+            historical_checks=len(history),
+            cases=results,
+        ),
+    )
     print(summary)
 
 

@@ -26,7 +26,10 @@ def test_configuration_and_resolution():
         custom_method=None,
         method="dspark",
         num_speculative_tokens=7,
-        draft_model_config=NS(hf_config=hf, speculator_config_class="vllm_cdna2.models.inkling2_mini.dspark_config.MiniDSparkConfig"),
+        draft_model_config=NS(
+            hf_config=hf,
+            speculator_config_class="vllm_cdna2.models.inkling2_mini.dspark_config.MiniDSparkConfig",
+        ),
     )
     cls = get_speculator_config_class(spec)
     assert cls is MiniDSparkConfig and cls(spec).num_query_tokens == 8

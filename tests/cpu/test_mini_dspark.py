@@ -1,4 +1,5 @@
 """Isolated mixed target, BF16 draft, and sampled serving diagnostics."""
+
 import json
 import sys
 from types import SimpleNamespace as NS
@@ -18,16 +19,32 @@ from vllm_cdna2.runtime import runtime
 
 def draft(sampler):
     c = dspark.profile()
-    hf = NS(**c, architectures=[dspark.ARCH], is_causal=False, sample_from_anchor=False,
-            draft_block_size=8, dspark_block_size=7)
-    return NS(method="dspark", custom_method=None, draft_sample_method=sampler,
-              use_local_argmax_reduction=False, num_speculative_tokens=7,
-              rejection_sample_method="standard", enable_adaptive_verification=False,
-              prefill_context_kv_only=False, kv_cache_dtype="bfloat16", quantization=None,
-              draft_tensor_parallel_size=1, target_parallel_config=NS(tensor_parallel_size=1, pipeline_parallel_size=1),
-              target_model_config=NS(quantization=METHOD, hf_config=NS(model_type="inkling2_loop",
-                                                                        text_config=NS(num_loop_passes=3))),
-              draft_model_config=NS(hf_config=hf, dtype="bfloat16", quantization=None))
+    hf = NS(
+        **c,
+        architectures=[dspark.ARCH],
+        is_causal=False,
+        sample_from_anchor=False,
+        draft_block_size=8,
+        dspark_block_size=7,
+    )
+    return NS(
+        method="dspark",
+        custom_method=None,
+        draft_sample_method=sampler,
+        use_local_argmax_reduction=False,
+        num_speculative_tokens=7,
+        rejection_sample_method="standard",
+        enable_adaptive_verification=False,
+        prefill_context_kv_only=False,
+        kv_cache_dtype="bfloat16",
+        quantization=None,
+        draft_tensor_parallel_size=1,
+        target_parallel_config=NS(tensor_parallel_size=1, pipeline_parallel_size=1),
+        target_model_config=NS(
+            quantization=METHOD, hf_config=NS(model_type="inkling2_loop", text_config=NS(num_loop_passes=3))
+        ),
+        draft_model_config=NS(hf_config=hf, dtype="bfloat16", quantization=None),
+    )
 
 
 def enable(monkeypatch, arm, sampler):
@@ -64,31 +81,59 @@ def test_direct_probabilistic(monkeypatch, tmp_path, arm, slots):
     assert spec.target_model_config.logits_processors == [joint.POLICY]
     model = spec.target_model_config
     model.dtype = "bfloat16"
-    model.hf_config.text_config = NS(**models()[MINI]["config"]["text_config"], loop_core_layers=range(6, 18),
-                                    loop_share_cache=False, num_loop_passes=3)
-    config = NS(speculative_config=spec, model_config=model, parallel_config=spec.target_parallel_config,
-                scheduler_config=NS(max_num_seqs=slots, max_num_batched_tokens=512),
-                cache_config=NS(enable_prefix_caching=False, block_size=32, cache_dtype="bfloat16"),
-                load_config=NS(load_format="safetensors", model_loader_extra_config={}))
-    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.inkling2_mini.dspark_config", NS(get_eagle3_aux_layers_from_config=lambda s: capture))
-    monkeypatch.setattr("vllm_cdna2.catalog.checkpoint_check", lambda path, hash_weights: [] if (
-        path == str(tmp_path) and hash_weights) else ["missing"])
+    model.hf_config.text_config = NS(
+        **models()[MINI]["config"]["text_config"],
+        loop_core_layers=range(6, 18),
+        loop_share_cache=False,
+        num_loop_passes=3,
+    )
+    config = NS(
+        speculative_config=spec,
+        model_config=model,
+        parallel_config=spec.target_parallel_config,
+        scheduler_config=NS(max_num_seqs=slots, max_num_batched_tokens=512),
+        cache_config=NS(enable_prefix_caching=False, block_size=32, cache_dtype="bfloat16"),
+        load_config=NS(load_format="safetensors", model_loader_extra_config={}),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_cdna2.models.inkling2_mini.dspark_config",
+        NS(get_eagle3_aux_layers_from_config=lambda s: capture),
+    )
+    monkeypatch.setattr(
+        "vllm_cdna2.catalog.checkpoint_check",
+        lambda path, hash_weights: [] if (path == str(tmp_path) and hash_weights) else ["missing"],
+    )
     joint.validate_target(config)
-    for obj, key, bad in ((config.cache_config, "enable_prefix_caching", True),
-                          (config.scheduler_config, "max_num_seqs", 5),
-                          (config.load_config, "load_format", "dummy"), (model, "model", "bad"),
-                          (model, "logits_processors", [])):
+    for obj, key, bad in (
+        (config.cache_config, "enable_prefix_caching", True),
+        (config.scheduler_config, "max_num_seqs", 5),
+        (config.load_config, "load_format", "dummy"),
+        (model, "model", "bad"),
+        (model, "logits_processors", []),
+    ):
         with monkeypatch.context() as patch, pytest.raises(ValueError):
             patch.setattr(obj, key, bad)
             joint.validate_target(config)
     logits = NS(values=NS(shape=(slots, 7, 200058), dtype="torch.bfloat16"), row_mapping=None)
-    worker = NS(speculative_config=spec, scheduler_config=config.scheduler_config, num_query_per_req=8,
-                num_speculative_steps=7, draft_logits=logits, use_local_argmax_reduction=False,
-                draft_watermarker=None, use_draft_logits=True)
+    worker = NS(
+        speculative_config=spec,
+        scheduler_config=config.scheduler_config,
+        num_query_per_req=8,
+        num_speculative_steps=7,
+        draft_logits=logits,
+        use_local_argmax_reduction=False,
+        draft_watermarker=None,
+        use_draft_logits=True,
+    )
     assert joint.sampler_record(worker)["logits_shape"] == [slots, 7, 200058]
-    for obj, key, bad in ((worker, "draft_logits", None), (worker, "use_draft_logits", False),
-                          (logits, "row_mapping", object()), (logits.values, "shape", (slots, 7, 201024)),
-                          (logits.values, "dtype", "torch.float32")):
+    for obj, key, bad in (
+        (worker, "draft_logits", None),
+        (worker, "use_draft_logits", False),
+        (logits, "row_mapping", object()),
+        (logits.values, "shape", (slots, 7, 201024)),
+        (logits.values, "dtype", "torch.float32"),
+    ):
         with monkeypatch.context() as patch, pytest.raises(ValueError):
             patch.setattr(obj, key, bad)
             joint.sampler_record(worker)
@@ -104,8 +149,12 @@ def test_direct_draft_isolation(tmp_path, monkeypatch):
     spec.quantization = spec.draft_model_config.quantization = None
     joint.validate_draft(spec, (5, 23, 41, 48))
     joint.configure_admission(spec)
-    for key, value in (("rejection_sample_method", "synthetic"), ("use_local_argmax_reduction", True),
-                       ("num_speculative_tokens_per_batch_size", [(1, 4, 4)]), ("dspark_draft_topk", 3)):
+    for key, value in (
+        ("rejection_sample_method", "synthetic"),
+        ("use_local_argmax_reduction", True),
+        ("num_speculative_tokens_per_batch_size", [(1, 4, 4)]),
+        ("dspark_draft_topk", 3),
+    ):
         with monkeypatch.context() as patch, pytest.raises(ValueError):
             patch.setattr(spec, key, value, raising=False)
             joint.validate_draft(spec, (5, 23, 41, 48))
@@ -157,7 +206,9 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
     monkeypatch.delenv("VLLM_CDNA2_EVIDENCE_DIR", raising=False)
     monkeypatch.setitem(sys.modules, "vllm.logger", NS(init_logger=logging.getLogger))
     monkeypatch.setitem(sys.modules, "vllm.models.inkling2.speculator", NS(Inkling2DSparkSpeculator=Stock))
-    module = importlib.util.spec_from_file_location("vllm_cdna2.test_worker", DATA.parent / "models/inkling2_mini/dspark_worker.py")
+    module = importlib.util.spec_from_file_location(
+        "vllm_cdna2.test_worker", DATA.parent / "models/inkling2_mini/dspark_worker.py"
+    )
     implementation = importlib.util.module_from_spec(module)
     module.loader.exec_module(implementation)
     monkeypatch.setattr(implementation, "runtime_draft", lambda path: events.append(path))
@@ -174,8 +225,14 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
     worker.propose(dummy_run=True)
     worker.propose(is_profile=True)
     assert worker.propose() == worker.propose() == 123
-    assert events == [str(tmp_path), "propose", "propose", (target.model.layers, mtp, "bf16"),
-                      "propose", "propose"]
+    assert events == [
+        str(tmp_path),
+        "propose",
+        "propose",
+        (target.model.layers, mtp, "bf16"),
+        "propose",
+        "propose",
+    ]
     assert not hasattr(worker, "_joint_layers") and not list(tmp_path.iterdir())
     mtp.secondary_weights = ["unexpected"]
     with pytest.raises(ValueError, match="mtp.safetensors"):
@@ -183,20 +240,39 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
 
 
 def test_admission():
-    params = dict(bench.SAMPLING, min_tokens=0, bad_words=[], logit_bias=None, watermarking=None,
-                  trace_decode_token_ids=None, allowed_token_ids=None, thinking_token_budget=None,
-                  structured_outputs=None)
+    params = dict(
+        bench.SAMPLING,
+        min_tokens=0,
+        bad_words=[],
+        logit_bias=None,
+        watermarking=None,
+        trace_decode_token_ids=None,
+        allowed_token_ids=None,
+        thinking_token_budget=None,
+        structured_outputs=None,
+    )
     joint.validate_sampling(NS(**params))
     joint.validate_sampling(NS(**dict(params, top_k=0, seed=123, ignore_eos=True)))
-    for key, bad in (("temperature", 0.0), ("temperature", float("nan")), ("top_p", 0.9),
-                     ("top_k", 10), ("min_p", 0.1), ("repetition_penalty", 1.1), ("presence_penalty", 1),
-                     ("frequency_penalty", 1), ("min_tokens", 2), ("bad_words", ["x"]), ("logit_bias", {1: 2}),
-                     ("allowed_token_ids", [1]), ("watermarking", True), ("thinking_token_budget", 0),
-                     ("structured_outputs", object()), ("trace_decode_token_ids", [2])):
+    for key, bad in (
+        ("temperature", 0.0),
+        ("temperature", float("nan")),
+        ("top_p", 0.9),
+        ("top_k", 10),
+        ("min_p", 0.1),
+        ("repetition_penalty", 1.1),
+        ("presence_penalty", 1),
+        ("frequency_penalty", 1),
+        ("min_tokens", 2),
+        ("bad_words", ["x"]),
+        ("logit_bias", {1: 2}),
+        ("allowed_token_ids", [1]),
+        ("watermarking", True),
+        ("thinking_token_budget", 0),
+        ("structured_outputs", object()),
+        ("trace_decode_token_ids", [2]),
+    ):
         with pytest.raises(ValueError, match=key):
             joint.validate_sampling(NS(**dict(params, **{key: bad})))
-
-
 
 
 def test_packed_mini_still_requires_fixed_width(monkeypatch):
@@ -215,10 +291,16 @@ def test_fail_closed(monkeypatch):
     with pytest.raises(ValueError):
         joint.settings()
     enable(monkeypatch, "int8", "probabilistic")
-    for key, value in (("draft_sample_method", "greedy"), ("rejection_sample_method", "synthetic"),
-                       ("use_local_argmax_reduction", True), ("dspark_draft_topk", 128),
-                       ("kv_cache_dtype", "fp8"), ("num_speculative_tokens_per_batch_size", [(1, 4, 4)]),
-                       ("custom_method", "other"), ("prefill_context_kv_only", True)):
+    for key, value in (
+        ("draft_sample_method", "greedy"),
+        ("rejection_sample_method", "synthetic"),
+        ("use_local_argmax_reduction", True),
+        ("dspark_draft_topk", 128),
+        ("kv_cache_dtype", "fp8"),
+        ("num_speculative_tokens_per_batch_size", [(1, 4, 4)]),
+        ("custom_method", "other"),
+        ("prefill_context_kv_only", True),
+    ):
         spec = draft("probabilistic")
         setattr(spec, key, value)
         with pytest.raises(ValueError):
@@ -232,18 +314,21 @@ def test_fail_closed(monkeypatch):
         serve.mini_dspark_command("greedy", 1048576)
 
 
-
-
-
-
 @pytest.mark.parametrize("width", joint.WIDTHS)
 def test_dispatch_only_full_decode(monkeypatch, width):
-    md = NS(max_query_len=8, num_actual_tokens=width, query_start_loc=NS(shape=(width//8+1,)),
-            seq_lens=NS(shape=(width//8,)))
+    md = NS(
+        max_query_len=8,
+        num_actual_tokens=width,
+        query_start_loc=NS(shape=(width // 8 + 1,)),
+        seq_lens=NS(shape=(width // 8,)),
+    )
     ctx = NS(attn_metadata={"owner": md}, cudagraph_runtime_mode=NS(name="FULL"))
     assert verifier_dispatch.eligible(ctx, width) == (width <= 16)
-    monkeypatch.setitem(sys.modules, "vllm.forward_context", NS(
-        get_forward_context=lambda: ctx, is_forward_context_available=lambda: True))
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.forward_context",
+        NS(get_forward_context=lambda: ctx, is_forward_context_available=lambda: True),
+    )
     dispatch = verifier_dispatch.Dispatch(joint.TABLE)
     dispatch.widths = joint.WIDTHS
     dispatch.enable_serving(joint.TABLE, joint.WIDTHS)
@@ -258,23 +343,46 @@ def test_dispatch_only_full_decode(monkeypatch, width):
 
 
 def test_live_proof(tmp_path):
-    directory = tmp_path/"evidence"
+    directory = tmp_path / "evidence"
     cfg = dict(target="int8", sampler="probabilistic", site_sha256="site")
     bench.initialize(directory, cfg)
-    formats = ["nvfp4"]*20 + ["mxfp8"]*4
-    save(directory/"worker-0.json", dict(site_sha256="site", model="vllm_cdna2.models.inkling2_mini.mini", experts="vllm_cdna2.models.inkling2.backend.moe",
-         rank=0, visits=[1]*6+[3]*12+[1]*6, loop_passes=3, method="dspark", formats=formats,
-         activation="nvfp4/mxfp8", mini_fusion=None, fusion_enabled=False, kv="int8_full_bf16_sliding",
-         kv_scale="fp32_per_token_head", vllm=runtime()["vllm"]))
-    save(directory/"verifier-dispatch.json", dict(table=digest(joint.TABLE),
-         keys=sorted("expert/"+k for k in joint.TABLE["expert"])))
-    save(directory/"draft.json", dspark.expected_dispatch())
-    receipt = dict(target="int8", sampler="probabilistic", rejection="standard", layout=joint.layout("int8"),
-                   bound=dict(full=8, local=40, conv=48, draft=3), logits_shape=[4, 7, 200058])
-    save(directory/"joint.json", receipt)
+    formats = ["nvfp4"] * 20 + ["mxfp8"] * 4
+    save(
+        directory / "worker-0.json",
+        dict(
+            site_sha256="site",
+            model="vllm_cdna2.models.inkling2_mini.mini",
+            experts="vllm_cdna2.models.inkling2.backend.moe",
+            rank=0,
+            visits=[1] * 6 + [3] * 12 + [1] * 6,
+            loop_passes=3,
+            method="dspark",
+            formats=formats,
+            activation="nvfp4/mxfp8",
+            mini_fusion=None,
+            fusion_enabled=False,
+            kv="int8_full_bf16_sliding",
+            kv_scale="fp32_per_token_head",
+            vllm=runtime()["vllm"],
+        ),
+    )
+    save(
+        directory / "verifier-dispatch.json",
+        dict(table=digest(joint.TABLE), keys=sorted("expert/" + k for k in joint.TABLE["expert"])),
+    )
+    save(directory / "draft.json", dspark.expected_dispatch())
+    receipt = dict(
+        target="int8",
+        sampler="probabilistic",
+        rejection="standard",
+        layout=joint.layout("int8"),
+        bound=dict(full=8, local=40, conv=48, draft=3),
+        logits_shape=[4, 7, 200058],
+    )
+    save(directory / "joint.json", receipt)
     bench.check(directory, cfg, formats)
     for change in (dict(logits_shape=None), dict(target="bf16"), dict(bound={}), dict(sampler="greedy")):
-        save(directory/"joint.json", dict(receipt, **change))
+        save(directory / "joint.json", dict(receipt, **change))
         with pytest.raises(ValueError):
             bench.check(directory, cfg, formats)
 
@@ -282,7 +390,8 @@ def test_live_proof(tmp_path):
 def test_sampled_bodies_and_overlap(monkeypatch):
     import contextlib
     from threading import Barrier
-    prompts = [[5]*16384+[i]*32 for i in range(4)]
+
+    prompts = [[5] * 16384 + [i] * 32 for i in range(4)]
     items = [dict(input_ids=p, max_tokens=256) for p in prompts]
     sync = Barrier(4, timeout=3)
 
@@ -290,64 +399,139 @@ def test_sampled_bodies_and_overlap(monkeypatch):
         data = json.loads(req.data)
         assert data["stream"] and data["ignore_eos"] and data["seed"] == 31
         assert all(data[k] == v for k, v in bench.SAMPLING.items())
+
         def event(obj):
-            return b"data: " + json.dumps(obj).encode()+b"\n"
+            return b"data: " + json.dumps(obj).encode() + b"\n"
+
         def stream():
             yield event(dict(choices=[dict(index=0, prompt_token_ids=data["prompt"], token_ids=[8])]))
             sync.wait()
-            yield event(dict(choices=[dict(index=0, token_ids=[7]*255, finish_reason="length")]))
-            yield event(dict(usage=dict(prompt_tokens=16416, completion_tokens=256,
-                                        prompt_tokens_details=dict(cached_tokens=16384))))
+            yield event(dict(choices=[dict(index=0, token_ids=[7] * 255, finish_reason="length")]))
+            yield event(
+                dict(
+                    usage=dict(
+                        prompt_tokens=16416,
+                        completion_tokens=256,
+                        prompt_tokens_details=dict(cached_tokens=16384),
+                    )
+                )
+            )
             yield b"data: [DONE]\n"
+
         return contextlib.nullcontext(stream())
 
     monkeypatch.setattr(bench.urllib.request, "urlopen", reply)
     assert len(bench.batch(items, 31, hits=16384)) == 4
     assert not bench.request(items[0], 31)["ignore_eos"]
-    for invalid in (items[:2], items[:3], items[:1]*4):
+    for invalid in (items[:2], items[:3], items[:1] * 4):
         with pytest.raises(ValueError):
             bench.batch(invalid, 31, hits=16384)
 
 
 @pytest.mark.parametrize("bad", [None, "preempt", "serial", "replay", "miss"])
 def test_measure_shared_history(tmp_path, monkeypatch, bad):
-    directory = tmp_path/"evidence"
+    directory = tmp_path / "evidence"
     bench.initialize(directory, dict(length=joint.LONG))
-    items = [dict(input_ids=[1]*262144+[i]*32, max_tokens=256) for i in range(4)]
+    items = [dict(input_ids=[1] * 262144 + [i] * 32, max_tokens=256) for i in range(4)]
 
     def fake_batch(requests, seed, hits, probe):
-        marker = read(directory/"draft-phase.json")
+        marker = read(directory / "draft-phase.json")
         start = marker["start_id"]
         phase = marker["phase"]
         # C4 verifications followed by the K=0 terminal store. Populate
         # the observer logs so the real drain check must succeed as well.
         fingerprints = [digest(x["input_ids"]) for x in requests]
-        for seq, steps in enumerate([7]*32+[0]):
+        for seq, steps in enumerate([7] * 32 + [0]):
             common = dict(start_sha256=digest(start), phase=phase, seq=seq)
             n = 1 if bad == "serial" else len(requests)
-            slots = [dict(owner_sha256=digest(i), prompt_sha256=fingerprints[i],
-                          computed=hits+min(seq*8,255) if bad != "miss" else 0, admitted=seq == 0, width=8,
-                          incoming=7, slot=i)
-                     for i, x in enumerate(requests)]
-            append(directory/"draft-schedule.jsonl", dict(common, returned=False, slots=slots,
-                                                         configured_steps=7, skip_drafts=not steps,
-                                                         preempted=bad == "preempt"))
+            slots = [
+                dict(
+                    owner_sha256=digest(i),
+                    prompt_sha256=fingerprints[i],
+                    computed=hits + min(seq * 8, 255) if bad != "miss" else 0,
+                    admitted=seq == 0,
+                    width=8,
+                    incoming=7,
+                    slot=i,
+                )
+                for i, x in enumerate(requests)
+            ]
+            append(
+                directory / "draft-schedule.jsonl",
+                dict(
+                    common,
+                    returned=False,
+                    slots=slots,
+                    configured_steps=7,
+                    skip_drafts=not steps,
+                    preempted=bad == "preempt",
+                ),
+            )
             count = 8 if seq < 31 else 7 if steps else 1
-            append(directory/"draft-schedule.jsonl", dict(common, returned=True, slots=[
-                dict(slot, retired=False, finish="length" if not steps else None,
-                     sampled=count, output_tokens=min(8*(seq+1),255) if steps else 256,
-                     emitted_sha256=digest([8]*count)) for slot in slots]))
+            append(
+                directory / "draft-schedule.jsonl",
+                dict(
+                    common,
+                    returned=True,
+                    slots=[
+                        dict(
+                            slot,
+                            retired=False,
+                            finish="length" if not steps else None,
+                            sampled=count,
+                            output_tokens=min(8 * (seq + 1), 255) if steps else 256,
+                            emitted_sha256=digest([8] * count),
+                        )
+                        for slot in slots
+                    ],
+                ),
+            )
             mode = "decode-graph" if steps else None
-            append(directory/"draft-worker.jsonl", dict(common, execution=mode, slots=slots[:n],
-                   replays=int(bad != "replay" and steps > 0), graph_reqs=n if steps else 0,
-                   requested_steps=steps, generations=0, storage=[] if steps else [[0, 8*n]]))
-            append(directory/"draft-calls.jsonl", dict(marker, seq=seq, execution=mode, requested_steps=steps,
-                   speculator="MiniDSparkSpeculator", query_width=8,
-                   num_reqs=n, scheduled=[8]*n, is_prefilling=[False]*n, has_prefill=False, draft_tokens=7*n,
-                   width=8*n, padded=8*n, decode_graph_eligible=True))
-        return [dict(prompt_token_ids=x["input_ids"], output_token_ids=[8]*256,
-                     start=1., first=2., last=4., end=5., completion_tokens=256, finish="length")
-                for x in requests]
+            append(
+                directory / "draft-worker.jsonl",
+                dict(
+                    common,
+                    execution=mode,
+                    slots=slots[:n],
+                    replays=int(bad != "replay" and steps > 0),
+                    graph_reqs=n if steps else 0,
+                    requested_steps=steps,
+                    generations=0,
+                    storage=[] if steps else [[0, 8 * n]],
+                ),
+            )
+            append(
+                directory / "draft-calls.jsonl",
+                dict(
+                    marker,
+                    seq=seq,
+                    execution=mode,
+                    requested_steps=steps,
+                    speculator="MiniDSparkSpeculator",
+                    query_width=8,
+                    num_reqs=n,
+                    scheduled=[8] * n,
+                    is_prefilling=[False] * n,
+                    has_prefill=False,
+                    draft_tokens=7 * n,
+                    width=8 * n,
+                    padded=8 * n,
+                    decode_graph_eligible=True,
+                ),
+            )
+        return [
+            dict(
+                prompt_token_ids=x["input_ids"],
+                output_token_ids=[8] * 256,
+                start=1.0,
+                first=2.0,
+                last=4.0,
+                end=5.0,
+                completion_tokens=256,
+                finish="length",
+            )
+            for x in requests
+        ]
 
     monkeypatch.setattr(bench, "batch", fake_batch)
     if bad:

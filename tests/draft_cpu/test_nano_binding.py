@@ -1,4 +1,5 @@
 """Exercise the vLLM boundary with CPU stand-ins and real HF config parsing."""
+
 import importlib
 import json
 import sys
@@ -22,7 +23,7 @@ def binding(monkeypatch):
     modules = {}
 
     def provide(name, **values):
-        mod = ModuleType("vllm"+name)
+        mod = ModuleType("vllm" + name)
         vars(mod).update(values)
         modules[mod.__name__] = mod
 
@@ -31,16 +32,29 @@ def binding(monkeypatch):
 
     provide("", ModelRegistry=Mock())
     provide(".distributed.communication_op", tensor_model_parallel_all_reduce=Mock())
-    provide(".distributed.parallel_state", get_tensor_model_parallel_rank=lambda: 0,
-            get_tensor_model_parallel_world_size=lambda: 1)
+    provide(
+        ".distributed.parallel_state",
+        get_tensor_model_parallel_rank=lambda: 0,
+        get_tensor_model_parallel_world_size=lambda: 1,
+    )
     provide(".forward_context", get_forward_context=lambda: NS(attn_metadata=None))
     provide(".model_executor.layers.attention_layer_base", AttentionLayerBase=base("AttentionLayerBase"))
     provide(".model_executor.layers.mamba.abstract", MambaBase=base("MambaBase"))
-    provide(".model_executor.layers.mamba.mamba_utils", MambaStateCopyFuncCalculator=Mock(),
-            is_conv_state_dim_first=lambda: False)
-    provide(".model_executor.models.interfaces", HasInnerState=base("HasInnerState"), IsHybrid=base("IsHybrid"))
-    provide(".v1.attention.backend", AttentionBackend=base("AttentionBackend"),
-            AttentionImplBase=base("AttentionImplBase"), AttentionMetadataBuilder=base("Metadata"), MultipleOf=int)
+    provide(
+        ".model_executor.layers.mamba.mamba_utils",
+        MambaStateCopyFuncCalculator=Mock(),
+        is_conv_state_dim_first=lambda: False,
+    )
+    provide(
+        ".model_executor.models.interfaces", HasInnerState=base("HasInnerState"), IsHybrid=base("IsHybrid")
+    )
+    provide(
+        ".v1.attention.backend",
+        AttentionBackend=base("AttentionBackend"),
+        AttentionImplBase=base("AttentionImplBase"),
+        AttentionMetadataBuilder=base("Metadata"),
+        MultipleOf=int,
+    )
     provide(".v1.attention.backends.registry", MambaAttentionBackendEnum=NS(GDN_ATTN="gdn"))
     provide(".v1.core.single_type_kv_cache_manager", FullAttentionManager=NS(layer_config=lambda x: x))
     provide(".v1.kv_cache_interface", AttentionSpec=NS)
@@ -64,12 +78,19 @@ def binding(monkeypatch):
 
 
 def cfg(depth):
-    return NS(model_config=NS(enforce_eager=True, dtype=torch.bfloat16),
-              parallel_config=NS(pipeline_parallel_size=1, decode_context_parallel_size=1,
-                                 prefill_context_parallel_size=1, enable_expert_parallel=False),
-              cache_config=NS(enable_prefix_caching=False, use_replayssm=False, block_size=16),
-              num_speculative_tokens=depth, device_config=NS(device="cuda"),
-              compilation_config=NS(static_forward_context={}))
+    return NS(
+        model_config=NS(enforce_eager=True, dtype=torch.bfloat16),
+        parallel_config=NS(
+            pipeline_parallel_size=1,
+            decode_context_parallel_size=1,
+            prefill_context_parallel_size=1,
+            enable_expert_parallel=False,
+        ),
+        cache_config=NS(enable_prefix_caching=False, use_replayssm=False, block_size=16),
+        num_speculative_tokens=depth,
+        device_config=NS(device="cuda"),
+        compilation_config=NS(static_forward_context={}),
+    )
 
 
 def test_opt_in_and_hf_round_trip(binding, monkeypatch, tmp_path):
@@ -83,11 +104,13 @@ def test_opt_in_and_hf_round_trip(binding, monkeypatch, tmp_path):
     assert [c.args[0] for c in registry.register_model.call_args_list] == [layout.TARGET, layout.DRAFT]
     spec = sys.modules["vllm.v1.worker.gpu.spec_decode.speculator_config"]
     spec.register_speculative_method.assert_called_once_with(
-        "cdna2_nano_mtp", "vllm_cdna2.models.mistral5_nano.integration.NanoSpeculatorConfig")
-    (tmp_path/"config.json").write_text(json.dumps(layout.hf_config()))
+        "cdna2_nano_mtp", "vllm_cdna2.models.mistral5_nano.integration.NanoSpeculatorConfig"
+    )
+    (tmp_path / "config.json").write_text(json.dumps(layout.hf_config()))
     config = AutoConfig.from_pretrained(tmp_path, local_files_only=True)
     assert config.architectures == [layout.TARGET] and config.dtype == torch.bfloat16
     from transformers import PreTrainedConfig
+
     probe = PreTrainedConfig(architectures=[""], model_type="dummy_cdna2_nano")
     assert binding.draft_config(probe) is probe
     draft = binding.NanoSpeculatorConfig.draft_hf_overrides(None)(config)
@@ -103,13 +126,13 @@ def test_hybrid_cache_plan(binding, depth, block):
     t = binding.CDNA2NanoForCausalLM(vllm_config=c)
     ctx = c.compilation_config.static_forward_context
     assert len(ctx) == 40
-    assert t.get_mamba_state_shape_from_config(c) == ((depth+3, 16896), (24, 64, 128))
-    mbytes = (depth+3)*16896*2 + 24*64*128*4
+    assert t.get_mamba_state_shape_from_config(c) == ((depth + 3, 16896), (24, 64, 128))
+    mbytes = (depth + 3) * 16896 * 2 + 24 * 64 * 128 * 4
     assert t.get_packed_hybrid_block_size(c, 1024, mbytes, 16) == block
     assert sum(isinstance(layer, binding.RecurrentLayer) for layer in ctx.values()) == 32
     if depth:
         binding.CDNA2NanoMTP(vllm_config=c)
-    assert len(ctx) == 40+bool(depth)
+    assert len(ctx) == 40 + bool(depth)
     c.cache_config.block_size = block
     for layer in ctx.values():
         if isinstance(layer, binding.SparseLayer):
@@ -124,7 +147,7 @@ def test_shared_embedding_precedes_mtp_and_full_logits(binding):
     c = cfg(3)
     t = binding.CDNA2NanoForCausalLM(vllm_config=c)
     d = binding.CDNA2NanoMTP(vllm_config=c)
-    w = torch.arange(4100*4).reshape(-1, 4).to(torch.bfloat16)
+    w = torch.arange(4100 * 4).reshape(-1, 4).to(torch.bfloat16)
     with patch.object(t.model, "load"):
         t.model.values = {"tok_embeddings.weight": w, "output.weight": w.flip(1)}
         t.load_weights([])
@@ -154,4 +177,5 @@ def test_reject_unverified_modes(binding):
     for depth in (0, 4):
         with pytest.raises(ValueError):
             binding.NanoSpeculatorConfig.adapt_draft_model_config(
-                NS(num_speculative_tokens=depth, draft_lm_head_quantization=None))
+                NS(num_speculative_tokens=depth, draft_lm_head_quantization=None)
+            )

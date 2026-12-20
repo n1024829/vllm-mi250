@@ -1,4 +1,5 @@
 """Streaming, strict Nano text loader. Only routed intermediate channels are split."""
+
 from dataclasses import dataclass
 
 import torch
@@ -25,8 +26,14 @@ def precise_bf16(x, matrix):
     Diagnostic only. Tile the output dimension to bound temporary memory,
     preserving the full inner dimension on both CPU and ROCm.
     """
-    if (x.ndim != 2 or len(x) != 1 or matrix.ndim != 2 or matrix.shape[1] != x.shape[1]
-            or x.dtype != cpu.BF or matrix.dtype not in (cpu.BF, torch.float32)):
+    if (
+        x.ndim != 2
+        or len(x) != 1
+        or matrix.ndim != 2
+        or matrix.shape[1] != x.shape[1]
+        or x.dtype != cpu.BF
+        or matrix.dtype not in (cpu.BF, torch.float32)
+    ):
         raise ValueError("Expected a single unscaled BF16 projection")
     vector = x[0].double()
     result = [torch.mv(tile.double(), vector).float().to(cpu.BF) for tile in matrix.split(1024)]
@@ -38,7 +45,7 @@ def unpack_key(name):
         return name, None
     prefix, suffix = name.split(".experts.")
     expert, param = suffix.split(".", 1)
-    return prefix+".experts."+param, int(expert)
+    return prefix + ".experts." + param, int(expert)
 
 
 def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False):
@@ -69,7 +76,7 @@ def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False):
             result[key][expert].copy_(piece)
             continue
         base = key.rsplit(".", 1)[0]
-        if base+".qscale_weight" in expected:
+        if base + ".qscale_weight" in expected:
             if base not in pending:
                 pending[base] = tensor.cpu()
                 continue
@@ -77,17 +84,21 @@ def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False):
             w, s = (tensor.cpu(), first) if key.endswith(".weight") else (first, tensor.cpu())
             with torch.device("cpu"):
                 packed = fast.MXLinear.pack(w, s)
-            result[base+".weight"] = (packed if device.type == "cpu" else
-                                      MX(packed.raw.to(device), packed.codes.to(device), packed.variant))
+            result[base + ".weight"] = (
+                packed
+                if device.type == "cpu"
+                else MX(packed.raw.to(device), packed.codes.to(device), packed.variant)
+            )
         else:
             result[key] = tensor.to(device).contiguous()
     if pending or len(seen) != len(expected):
-        raise ValueError(f"Missing Nano weights including {next(iter(expected.keys()-seen), 'scale')}")
+        raise ValueError(f"Missing Nano weights including {next(iter(expected.keys() - seen), 'scale')}")
     return result
 
 
 class Bank(nn.Module):
     """Keep the device tensors visible to nn.Module without trainable parameters."""
+
     def __init__(self, device, rank, tp, draft):
         super().__init__()
         self.device, self.rank, self.tp, self.draft = device, rank, tp, draft
@@ -121,7 +132,7 @@ class Bank(nn.Module):
             # Keep the same reduction as decode, including at the 4/5-row
             # GEMV/MFMA boundary and before quantising the shared activation.
             return torch.cat([self.linear(row, name, activate) for row in x.split(1)])
-        w = self[name+".weight"]
+        w = self[name + ".weight"]
         if self.stable_cpu:
             if x.is_cuda or len(x) != 1 or self.tp != 1 or not self.precise_bf16:
                 raise ValueError("Expected precise serial TP1 CPU mode")
@@ -132,25 +143,37 @@ class Bank(nn.Module):
                 return stable.mx_linear(x, w)
         if self.precise_bf16 and isinstance(w, (torch.Tensor, fast.BFLinear)):
             if activate:
-                x = cpu.activate(x, 16., routed=False)
+                x = cpu.activate(x, 16.0, routed=False)
             return precise_bf16(x, w.weight if isinstance(w, fast.BFLinear) else w)
         if not x.is_cuda:
             if activate:
-                x = cpu.activate(x, 16., routed=False)
+                x = cpu.activate(x, 16.0, routed=False)
             return cpu.linear(x, self.values, name)
         from vllm_cdna2.models.mistral5.mistral5_launch import linear
+
         if isinstance(w, MX):
             raw, codes, mode = w.raw, w.codes, w.variant
         else:
             raw, codes, mode = w, self.clamp.view(torch.uint8), "bf16"
         out = x.new_empty((len(x), len(raw)))
-        linear(x.contiguous(), raw, codes, out, mode, scratch=torch.empty_like(x.contiguous()),
-               activation=self.shared if activate else None)
+        linear(
+            x.contiguous(),
+            raw,
+            codes,
+            out,
+            mode,
+            scratch=torch.empty_like(x.contiguous()),
+            activation=self.shared if activate else None,
+        )
         return out
 
     def partial(self, x, ids, gains, prefix):
         def pair(key):
-            return (self[prefix+"experts."+key+".weight"], self[prefix+"experts."+key+".weight_scale"])
+            return (
+                self[prefix + "experts." + key + ".weight"],
+                self[prefix + "experts." + key + ".weight_scale"],
+            )
+
         up, down = pair("w1"), pair("w2")
         if self.stable_cpu:
             return stable.experts(x, ids, gains, up, down)
@@ -160,40 +183,50 @@ class Bank(nn.Module):
                 parts = []
                 for e in route:
                     h = fast._expert_dot(a[None], up[0][e], up[1][e])
-                    b = cpu.mx_input(cpu.activate(h, 16., routed=True))
+                    b = cpu.mx_input(cpu.activate(h, 16.0, routed=True))
                     if self.tp == 1:
                         parts.append(fast._expert_dot(b, down[0][e], down[1][e])[0])
                     else:
-                        parts.append(torch.cat([
-                            fast._decode_pairs(r, s).float() @ b[0].float()
-                            for r, s in zip(down[0][e].split(256), down[1][e].split(256))]))
+                        parts.append(
+                            torch.cat(
+                                [
+                                    fast._decode_pairs(r, s).float() @ b[0].float()
+                                    for r, s in zip(down[0][e].split(256), down[1][e].split(256))
+                                ]
+                            )
+                        )
                 rows.append(torch.stack(parts))
             if self.tp == 2:
                 return torch.stack(rows)
-            return (torch.stack(rows).float()*gains[..., None]).sum(1)
+            return (torch.stack(rows).float() * gains[..., None]).sum(1)
         from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+
         n = len(x)
-        y1 = x.new_zeros((n*10, up[0].size(1)))
+        y1 = x.new_zeros((n * 10, up[0].size(1)))
         hidden = torch.empty_like(y1)
         routing = None
         if n > 4:
             from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+
             routing = moe_align_block_size(ids, 32 if n >= 256 else 16, 512, pad_sorted_ids=True)
         a = torch.empty_like(x)
         if self.tp == 1:
-            y2 = x.new_zeros((n*10, x.size(1)))
+            y2 = x.new_zeros((n * 10, x.size(1)))
             mixed = torch.empty_like(x)
-            launch.expert_block(x, ids, gains, up, down, self.clamp,
-                                (a, y1, hidden, y2), mixed, routing=routing)
+            launch.expert_block(
+                x, ids, gains, up, down, self.clamp, (a, y1, hidden, y2), mixed, routing=routing
+            )
             return mixed
         # Reduce each W2 slot before BF16 conversion or applying the gain.
         from vllm_cdna2.models.mistral5_nano.ops import partial_w2
+
         launch.prepare(x, self.clamp, a)
         launch.project(a, *up, ids, y1, "packed", repeat=10, routing=routing)
         launch.prepare(y1, self.clamp, hidden, activate=True)
         y2 = x.new_zeros((n, 10, x.size(1)), dtype=torch.float32)
         slots, owners, end = routing or (ids, ids, ids)
         bm = (32 if n >= 256 else 16) if routing else 1
-        partial_w2[(len(owners) if routing else n*10, 768//(32 if routing else 8))](
-            hidden, *down, slots, owners, end, y2, n*10, BM=bm, **launch.OPTIONS)
+        partial_w2[(len(owners) if routing else n * 10, 768 // (32 if routing else 8))](
+            hidden, *down, slots, owners, end, y2, n * 10, BM=bm, **launch.OPTIONS
+        )
         return y2

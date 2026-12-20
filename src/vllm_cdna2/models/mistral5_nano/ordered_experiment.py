@@ -1,4 +1,5 @@
 """Experimental single-token TP1 arithmetic. Only used by standalone studies."""
+
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
@@ -33,6 +34,7 @@ def decay_table(a_log, bias, grid):
 
 class Tables:
     """Uniform functions of BF16 inputs, generated from model weights on the CPU."""
+
     def __init__(self, values, *, convolution="native"):
         if convolution not in ("native", "divide", "cpu_control"):
             raise ValueError("Unknown convolution arithmetic")
@@ -53,69 +55,81 @@ class Tables:
         for k, v in values.items():
             if k.endswith(".writer.write_logit"):
                 p = k.removesuffix(".writer.write_logit")
-                self.writer[p] = coefficients(v.cpu(), values[p+".writer.discount.retention_logit"].cpu()).to(device)
+                self.writer[p] = coefficients(
+                    v.cpu(), values[p + ".writer.discount.retention_logit"].cpu()
+                ).to(device)
             if k.endswith(".read_logit"):
                 self.reader[v.data_ptr()] = v.cpu().float().sigmoid().to(cpu.BF).to(device)
             if k.endswith("decay.A_log"):
                 p = k.removesuffix("decay.A_log")
-                bias = values[p+"decay.dt_bias"].cpu()
+                bias = values[p + "decay.dt_bias"].cpu()
                 self.decay[p] = decay_table(v.cpu(), bias, grid).to(device)
 
     def read(self, streams, logits, weight, eps):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
+
         gain = self.reader[logits.data_ptr()]
-        a, b, c = (streams.float()*gain.float()[:, None]).unbind(-2)
-        return ordered.rms((a+b+c).bfloat16(), weight, eps)
+        a, b, c = (streams.float() * gain.float()[:, None]).unbind(-2)
+        return ordered.rms((a + b + c).bfloat16(), weight, eps)
 
     def write(self, streams, update, bank, key, limit):
-        if limit != .1:
+        if limit != 0.1:
             raise ValueError("Unexpected retention")
         return write(streams, update, self.writer[key])
 
     def window(self, w, a, x, conv, state):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
+
         if len(x) != 1 or not x.is_cuda:
             raise ValueError("Only single-token GDP is supported")
-        raw = torch.cat([w.linear(x, a+"w"+part) for part in "qkv"], -1)
+        raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
         history = torch.cat((conv, raw))
-        kernel = torch.cat([w[a+part+"_conv1d.weight"] for part in "qkv"])
-        terms = (history.T.float()*kernel.float()).unbind(-1)
-        z = terms[0]+terms[1]+terms[2]+terms[3]
+        kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
+        terms = (history.T.float() * kernel.float()).unbind(-1)
+        z = terms[0] + terms[1] + terms[2] + terms[3]
         if self.convolution == "divide":
             # Round exp and the denominator independently before division.
-            denom = 1. + (-z.double()).exp().float()
-            mixed = (z.double()/denom.double()).float().bfloat16()
+            denom = 1.0 + (-z.double()).exp().float()
+            mixed = (z.double() / denom.double()).float().bfloat16()
         elif self.convolution == "cpu_control":
             mixed = F.silu(z.cpu()).bfloat16().to(z.device)
         else:
             mixed = F.silu(z).bfloat16()
         q, k, v = mixed.split((3072, 9216, 4608), -1)
-        beta = self.beta[_index(w.linear(x, a+"w_beta")[0]), self.beta_column].view(24, 3)
-        decay = self.decay[a][_index(w.linear(x, a+"w_decay")[0]), self.head]
-        y, memory = ordered.recurrent(state, q.view(24,128), k.view(24,3,128),
-                                      v.view(24,3,64), beta, decay, divide=self.divide_readout)
-        gate = self.gate[_index(w.linear(x, a+"wo_gate"))].view(24,64)
-        z = ordered.rms(y.float()*gate, w[a+"o_norm.weight"].view(24,64))
-        return w.linear(z.view(1,-1), a+"wo"), history[1:], memory[None]
+        beta = self.beta[_index(w.linear(x, a + "w_beta")[0]), self.beta_column].view(24, 3)
+        decay = self.decay[a][_index(w.linear(x, a + "w_decay")[0]), self.head]
+        y, memory = ordered.recurrent(
+            state,
+            q.view(24, 128),
+            k.view(24, 3, 128),
+            v.view(24, 3, 64),
+            beta,
+            decay,
+            divide=self.divide_readout,
+        )
+        gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(24, 64)
+        z = ordered.rms(y.float() * gate, w[a + "o_norm.weight"].view(24, 64))
+        return w.linear(z.view(1, -1), a + "wo"), history[1:], memory[None]
 
 
 @contextmanager
 def experiment(bank, tables, *, ordered_projection=True, ordered_step=True):
     from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
     from vllm_cdna2.models.mistral5_nano.ordered_mv import project
+
     if not bank.serial_projections or bank.tp != 1 or bank.draft:
         raise ValueError("Only serial TP1 target diagnostics are supported")
     original = Bank.linear
 
     def linear(self, x, name, activate=False):
-        if len(x)>1:
-            return torch.cat([linear(self,t,name,activate) for t in x.split(1)])
-        weight = self[name+".weight"]
-        if isinstance(weight,torch.Tensor):
+        if len(x) > 1:
+            return torch.cat([linear(self, t, name, activate) for t in x.split(1)])
+        weight = self[name + ".weight"]
+        if isinstance(weight, torch.Tensor):
             if activate:
-                x = cpu.activate(x,16.,routed=False)
-            return project(x,weight)
-        return original(self,x,name,activate)
+                x = cpu.activate(x, 16.0, routed=False)
+            return project(x, weight)
+        return original(self, x, name, activate)
 
     with ExitStack() as st:
         st.enter_context(patch.object(cpu, "wide_write", tables.write))

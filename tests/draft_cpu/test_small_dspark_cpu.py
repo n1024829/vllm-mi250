@@ -1,4 +1,5 @@
 """Small-specific rank, recurrence and capture tests without downloads."""
+
 from functools import partial
 
 import pytest
@@ -14,7 +15,7 @@ from vllm_cdna2.models.inkling2_small.small_dspark_numerics import reduced
 
 def test_global_first_winner():
     ids = torch.tensor([[30, 10, 20], [3, 5, 7]], dtype=torch.int32)
-    scores = torch.tensor([[2., 2., 1.], [-3., -4., -2.]])
+    scores = torch.tensor([[2.0, 2.0, 1.0], [-3.0, -4.0, -2.0]])
     assert small.first_winner(scores, ids).tolist() == [10, 7]
     assert small.first_winner(scores.flip(1), ids.flip(1)).tolist() == [10, 7]
     with pytest.raises(ValueError):
@@ -66,7 +67,7 @@ def test_five_layers_and_recurrence():
     assert expected[0] == [5, 5, 5, 10, 10, 5, 5]
     assert errors["first_difference"] == 4
     assert errors["matching_positions"] == 6
-    assert errors["max_abs"]["hidden"] < .03
+    assert errors["max_abs"]["hidden"] < 0.03
     assert all(errors["max_abs"][f"layers.{i}.mix"] == 0 for i in range(5))
     with pytest.raises(ValueError):
         small.tp_forward(c, w, embed, head, taps[:, :-1], 19)
@@ -105,12 +106,12 @@ def test_carry_order(k):
     # in the next lane or a later rank survive that cancellation.
     data = torch.ones(8, k, dtype=small.BF)
     weight = torch.zeros(4, k, dtype=small.BF)
-    weight[:, 0] = 2.**30
-    weight[:, k//8] = -(2.**30)
-    weight[torch.arange(4), [64, 1, 32, k//8+64]] = 1.
+    weight[:, 0] = 2.0**30
+    weight[:, k // 8] = -(2.0**30)
+    weight[torch.arange(4), [64, 1, 32, k // 8 + 64]] = 1.0
     parts, matrices = data.chunk(8, 1), weight.chunk(8, 1)
     result = numeric.carried_dot(parts, matrices)
-    assert result.tolist() == [[0., 1., 1., 1.]] * 8
+    assert result.tolist() == [[0.0, 1.0, 1.0, 1.0]] * 8
     with pytest.raises(ValueError):
         numeric.carried_dot(parts[:-1], matrices[:-1])
     with pytest.raises(ValueError):
@@ -130,8 +131,13 @@ def test_baseline_requires_the_recorded_disagreement():
     args = reduced()
     control = reference.reference(*args)
     tp = small.tp_forward(*args)
-    old = dict(anchor=args[-1], context=len(args[-2]), independent=control[0],
-               tp8_vs_independent=small.compare(tp, control), stock_cpu_vs_independent=small.compare(control, control))
+    old = dict(
+        anchor=args[-1],
+        context=len(args[-2]),
+        independent=control[0],
+        tp8_vs_independent=small.compare(tp, control),
+        stock_cpu_vs_independent=small.compare(control, control),
+    )
     paths = dict(tp8=numeric.compare(tp, control), stock=numeric.compare(control, control))
     numeric.check_baseline(old, paths, args[-1], control)
     del old["tp8_vs_independent"]["max_abs"]["hidden"]
@@ -143,11 +149,13 @@ def test_baseline_requires_the_recorded_disagreement():
 def test_seven_proposals_and_bonus(accepted):
     # A verifier that emits a known sequence. A mismatch must discard the entire suffix.
     def target(prefix):
-        return torch.tensor(prefix)[:, None], [i+1 for i in prefix]
+        return torch.tensor(prefix)[:, None], [i + 1 for i in prefix]
+
     def propose(taps, anchor):
         assert taps[:, 0].tolist() == list(range(anchor))
-        return list(range(anchor+1, anchor+1+accepted)) + [999]*(7-accepted), {}
+        return list(range(anchor + 1, anchor + 1 + accepted)) + [999] * (7 - accepted), {}
+
     replay = reference.decode(target, propose, [0], 3)
-    assert replay["parity"] and replay["accepted"] == 3*accepted
+    assert replay["parity"] and replay["accepted"] == 3 * accepted
     assert all(s["bonus"] == (accepted == 7) for s in replay["steps"])
-    assert replay["generated"] == list(range(1, 5+3*accepted))
+    assert replay["generated"] == list(range(1, 5 + 3 * accepted))

@@ -59,9 +59,7 @@ def launch(backend, monkeypatch):
                 events.append((q.size(1), 4 * (parts.numel() + mass.numel())))
                 if not q.is_meta:
                     # A distinct value per row and head detects misplaced views.
-                    val = (
-                        q.float() + (k[0, 0].float() + v[0, 0]).repeat_interleave(group, 0) + bias[:, :, :1]
-                    )
+                    val = q.float() + (k[0, 0].float() + v[0, 0]).repeat_interleave(group, 0) + bias[:, :, :1]
                     parts[: len(q)] = val
                     mass[:, : len(q)] = val[:, :, 0].T
 
@@ -139,11 +137,20 @@ def test_bounded_prefill(backend, launch, monkeypatch):
 
         def run(requests):
             op.gated_rel_attention(
-                q, k, v, bias, gate, gate[:, :h], torch.empty_like(gate),
+                q,
+                k,
+                v,
+                bias,
+                gate,
+                gate[:, :h],
+                torch.empty_like(gate),
                 block_table=torch.empty(requests, blocks, dtype=torch.int32),
                 cache_seqlens=torch.empty(requests, dtype=torch.int32),
                 cu_seqlens_q=torch.empty(requests + 1, dtype=torch.int32),
-                max_seqlen_q=n, num_actual_tokens=n, softmax_scale=dim**-.5, window=-1,
+                max_seqlen_q=n,
+                num_actual_tokens=n,
+                softmax_scale=dim**-0.5,
+                window=-1,
             )
 
         run(1)
@@ -154,11 +161,20 @@ def test_bounded_prefill(backend, launch, monkeypatch):
         events.clear()
         gated.clear()
         op.rel_decode_attention(
-            q[:32], k, v, bias[:32], gate[:32], gate[:32, :h], torch.empty_like(gate[:32]),
+            q[:32],
+            k,
+            v,
+            bias[:32],
+            gate[:32],
+            gate[:32, :h],
+            torch.empty_like(gate[:32]),
             block_table=torch.empty(16, blocks, dtype=torch.int32),
             cache_seqlens=torch.empty(16, dtype=torch.int32),
             cu_seqlens_q=torch.empty(17, dtype=torch.int32),
-            max_query_len=2, num_actual_tokens=32, softmax_scale=dim**-.5, is_local=False,
+            max_query_len=2,
+            num_actual_tokens=32,
+            softmax_scale=dim**-0.5,
+            is_local=False,
             num_splits=1,
         )
         assert gated == [32] and events == [(12, 4 * blocks * 32 * 12 * 129)] * 2
@@ -242,6 +258,5 @@ def test_raw_head_views(backend, launch, monkeypatch, kv, group):
         grouped = run()
         assert len(events) == math.ceil(kv / size)
         assert all(
-            torch.equal(x.view(torch.int32), y.view(torch.int32))
-            for x, y in zip(whole, grouped, strict=True)
+            torch.equal(x.view(torch.int32), y.view(torch.int32)) for x, y in zip(whole, grouped, strict=True)
         )

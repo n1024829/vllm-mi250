@@ -1,4 +1,5 @@
 """Loopback Mini probes used inside the pinned container."""
+
 import concurrent.futures
 import json
 import math
@@ -26,9 +27,11 @@ CURVE_CONCURRENCY = (1, 2, 4, 16)
 
 
 def call(path, data=None, timeout=120):
-    request = urllib.request.Request(ADDRESS + path,
-                                     json.dumps(data).encode() if data is not None else None,
-                                     {"Content-Type": "application/json"})
+    request = urllib.request.Request(
+        ADDRESS + path,
+        json.dumps(data).encode() if data is not None else None,
+        {"Content-Type": "application/json"},
+    )
     with urllib.request.urlopen(request, timeout=timeout) as stream:
         payload = stream.read()
         return json.loads(payload) if payload else None
@@ -41,13 +44,22 @@ def prompt_tokens(text):
     return ids
 
 
-def stream_request(tokens, length, case_id, *, progress=None, deadline=None, timeout=150,
-                   report_cache=False):
-    data = {"model": MODEL, "prompt": tokens, "max_tokens": length,
-            "temperature": 0, "seed": 7, "ignore_eos": True, "stream": True, "add_special_tokens": False,
-            "stream_options": {"include_usage": True}, "return_token_ids": True}
-    request = urllib.request.Request(ADDRESS + "/v1/completions", json.dumps(data).encode(),
-                                     {"Content-Type": "application/json"})
+def stream_request(tokens, length, case_id, *, progress=None, deadline=None, timeout=150, report_cache=False):
+    data = {
+        "model": MODEL,
+        "prompt": tokens,
+        "max_tokens": length,
+        "temperature": 0,
+        "seed": 7,
+        "ignore_eos": True,
+        "stream": True,
+        "add_special_tokens": False,
+        "stream_options": {"include_usage": True},
+        "return_token_ids": True,
+    }
+    request = urllib.request.Request(
+        ADDRESS + "/v1/completions", json.dumps(data).encode(), {"Content-Type": "application/json"}
+    )
     start = time.perf_counter()
     first = last = None
     observed = []
@@ -57,7 +69,9 @@ def stream_request(tokens, length, case_id, *, progress=None, deadline=None, tim
     token_events = 0
     first_event_tokens = 0
     event_times = []
-    with urllib.request.urlopen(request, timeout=timeout if deadline is None else min(15, timeout)) as response:
+    with urllib.request.urlopen(
+        request, timeout=timeout if deadline is None else min(15, timeout)
+    ) as response:
         for line in response:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("Stream deadline")
@@ -93,23 +107,41 @@ def stream_request(tokens, length, case_id, *, progress=None, deadline=None, tim
             if chunk.get("usage"):
                 usage = chunk["usage"]
     end = time.perf_counter()
-    trusted_count = (done and prompt_match and finish == "length" and usage
-                     and usage.get("completion_tokens") == len(observed)
-                     and usage.get("prompt_tokens") == len(tokens))
+    trusted_count = (
+        done
+        and prompt_match
+        and finish == "length"
+        and usage
+        and usage.get("completion_tokens") == len(observed)
+        and usage.get("prompt_tokens") == len(tokens)
+    )
     cache = {}
     if report_cache:
         hits = ((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens")
         if type(hits) is not int or not 0 <= hits < len(tokens):
             raise ValueError("Missing or invalid prefix-cache accounting")
         cache["cached_tokens"] = hits
-    return {**cache, **({"event_times": event_times} if progress else {}), "prompt_id": case_id, "start": start, "end": end, "input_tokens": len(tokens),
-            "output_tokens": len(observed), "finish_reason": finish, "token_events": token_events,
-            "first_event_tokens": first_event_tokens,
-            "first": first, "last": last, "done": done, "output_token_ids": observed, "prompt_token_ids": tokens,
-            "status": "pass" if trusted_count and len(observed) == length else "failed",
-            "error": None if trusted_count and len(observed) == length else "length or token accounting mismatch",
-            "ttft_s": first - start if first is not None else None,
-            "tpot_s": (last - first) / (len(observed) - 1) if len(observed) > 1 and token_events > 1 else None}
+    return {
+        **cache,
+        **({"event_times": event_times} if progress else {}),
+        "prompt_id": case_id,
+        "start": start,
+        "end": end,
+        "input_tokens": len(tokens),
+        "output_tokens": len(observed),
+        "finish_reason": finish,
+        "token_events": token_events,
+        "first_event_tokens": first_event_tokens,
+        "first": first,
+        "last": last,
+        "done": done,
+        "output_token_ids": observed,
+        "prompt_token_ids": tokens,
+        "status": "pass" if trusted_count and len(observed) == length else "failed",
+        "error": None if trusted_count and len(observed) == length else "length or token accounting mismatch",
+        "ttft_s": first - start if first is not None else None,
+        "tpot_s": (last - first) / (len(observed) - 1) if len(observed) > 1 and token_events > 1 else None,
+    }
 
 
 def forced_logprobs(value):
@@ -128,29 +160,56 @@ def forced_logprobs(value):
 
 
 def greedy_batch(prompts, *, max_tokens=GREEDY_TOKENS):
-    result = call("/v1/completions", {"model": MODEL, "prompt": prompts, "max_tokens": max_tokens,
-                                      "temperature": 0, "seed": 7, "ignore_eos": True, "stream": False,
-                                      "return_token_ids": True, "add_special_tokens": False, "logprobs": 1})
+    result = call(
+        "/v1/completions",
+        {
+            "model": MODEL,
+            "prompt": prompts,
+            "max_tokens": max_tokens,
+            "temperature": 0,
+            "seed": 7,
+            "ignore_eos": True,
+            "stream": False,
+            "return_token_ids": True,
+            "add_special_tokens": False,
+            "logprobs": 1,
+        },
+    )
     choices = sorted(result["choices"], key=lambda choice: choice["index"])
     outputs = []
     for index, (prompt, choice) in enumerate(zip(prompts, choices, strict=True)):
         ids = choice["token_ids"]
         scores = choice["logprobs"]["token_logprobs"]
-        if (choice["index"] != index or choice["prompt_token_ids"] != prompt
-                or choice["finish_reason"] != "length" or len(ids) != max_tokens
-                or any(type(token) is not int or token < 0 for token in ids)
-                or len(scores) != len(ids) or any(type(s) not in (int, float) or not math.isfinite(s)
-                                                   or s > 0 for s in scores)):
+        if (
+            choice["index"] != index
+            or choice["prompt_token_ids"] != prompt
+            or choice["finish_reason"] != "length"
+            or len(ids) != max_tokens
+            or any(type(token) is not int or token < 0 for token in ids)
+            or len(scores) != len(ids)
+            or any(type(s) not in (int, float) or not math.isfinite(s) or s > 0 for s in scores)
+        ):
             raise ValueError("Incomplete or mismatched greedy isolation response")
         outputs.append({"prompt_token_ids": prompt, "token_ids": ids, "logprobs": scores})
     return outputs
 
 
 def teacher(prompts, *, details=False):
-    result = call("/v1/completions", {"model": MODEL, "prompt": prompts, "max_tokens": 1,
-                                     "temperature": 0, "seed": 7, "logprobs": 1,
-                                     "prompt_logprobs": 8, "return_token_ids": True,
-                                     "add_special_tokens": False, "return_tokens_as_token_ids": True})
+    result = call(
+        "/v1/completions",
+        {
+            "model": MODEL,
+            "prompt": prompts,
+            "max_tokens": 1,
+            "temperature": 0,
+            "seed": 7,
+            "logprobs": 1,
+            "prompt_logprobs": 8,
+            "return_token_ids": True,
+            "add_special_tokens": False,
+            "return_tokens_as_token_ids": True,
+        },
+    )
     choices = sorted(result["choices"], key=lambda choice: choice["index"])
     out = []
     for i, (ids, choice) in enumerate(zip(prompts, choices, strict=True)):
@@ -160,8 +219,10 @@ def teacher(prompts, *, details=False):
         if details:
             top = []
             for mapping in choice["prompt_logprobs"][1:]:
-                candidates = sorted(((int(k), float(v["logprob"])) for k, v in mapping.items()),
-                                    key=lambda pair: (-pair[1], pair[0]))[:8]
+                candidates = sorted(
+                    ((int(k), float(v["logprob"])) for k, v in mapping.items()),
+                    key=lambda pair: (-pair[1], pair[0]),
+                )[:8]
                 if len(candidates) < 2 or any(not math.isfinite(p) or p > 0 for _, p in candidates):
                     raise ValueError("Missing or invalid top candidates")
                 top.append(candidates)
@@ -173,7 +234,7 @@ def teacher(prompts, *, details=False):
 
 def decode_consistency(output, prompt):
     """Retain the full decode comparison even when an early position fails."""
-    generated, = greedy_batch([prompt])
+    (generated,) = greedy_batch([prompt])
     ids = generated["token_ids"]
     stream = stream_request(prompt, len(ids), "full-model")
     save(output / "result.json", {"generated": generated, "stream": stream})
@@ -184,12 +245,24 @@ def decode_consistency(output, prompt):
         i = len(prompt) + step - 1
         delta = abs(scores[i] - score)
         winner = top[i][0][0]
-        checks.append(dict(position=step + 1, token=token, teacher_top=winner,
-                           teacher_logprob=scores[i], decode_logprob=score, difference=delta,
-                           passed=winner == token and delta < .02))
-    result = {"generated": generated, "stream": stream, "checks": checks,
-              "stream_match": stream["status"] == "pass" and stream["output_token_ids"] == ids,
-              "max_difference": max(row["difference"] for row in checks)}
+        checks.append(
+            dict(
+                position=step + 1,
+                token=token,
+                teacher_top=winner,
+                teacher_logprob=scores[i],
+                decode_logprob=score,
+                difference=delta,
+                passed=winner == token and delta < 0.02,
+            )
+        )
+    result = {
+        "generated": generated,
+        "stream": stream,
+        "checks": checks,
+        "stream_match": stream["status"] == "pass" and stream["output_token_ids"] == ids,
+        "max_difference": max(row["difference"] for row in checks),
+    }
     save(output / "result.json", result)
     return result
 
@@ -206,33 +279,67 @@ def compare_oracle(path, revision, *, diagnostic=False):
         max_diff = max(abs(x) for x in delta)
         nll = -math.fsum(actual) / len(actual)
         nll_delta = -math.fsum(delta) / len(actual)
-        changes = [{"position": i, "margin": ref[0][1] - ref[1][1],
-                    "expected": ref[0][0], "observed": obs[0][0]}
-                   for i, (ref, obs) in enumerate(zip(case["top"], top, strict=True), 1)
-                   if ref[0][0] != obs[0][0]]
-        ok = max_diff <= .10 and nll_delta <= .01 and not any(c["margin"] > .10 for c in changes)
-        out.append({"stage": "independent_teacher_forcing", "case": case["id"],
-                    "reference_id": data["implementation"], "source_sha256": data["source_sha256"],
-                    "target_tokens": len(actual), "token_ids": ids, "top": top, "expected_top": case["top"],
-                    "top_margins": [r[0][1] - r[1][1] for r in case["top"]], "greedy_changes": changes, "first_divergence": changes[0] if changes else None,
-                    "expected": refs, "observed": actual, "mean_nll_delta": nll_delta, "nll": nll,
-                    "perplexity": math.exp(nll) if nll < 700 else None, "max_difference": max_diff,
-                    "verdict": "pass" if ok else "failed"})
+        changes = [
+            {"position": i, "margin": ref[0][1] - ref[1][1], "expected": ref[0][0], "observed": obs[0][0]}
+            for i, (ref, obs) in enumerate(zip(case["top"], top, strict=True), 1)
+            if ref[0][0] != obs[0][0]
+        ]
+        ok = max_diff <= 0.10 and nll_delta <= 0.01 and not any(c["margin"] > 0.10 for c in changes)
+        out.append(
+            {
+                "stage": "independent_teacher_forcing",
+                "case": case["id"],
+                "reference_id": data["implementation"],
+                "source_sha256": data["source_sha256"],
+                "target_tokens": len(actual),
+                "token_ids": ids,
+                "top": top,
+                "expected_top": case["top"],
+                "top_margins": [r[0][1] - r[1][1] for r in case["top"]],
+                "greedy_changes": changes,
+                "first_divergence": changes[0] if changes else None,
+                "expected": refs,
+                "observed": actual,
+                "mean_nll_delta": nll_delta,
+                "nll": nll,
+                "perplexity": math.exp(nll) if nll < 700 else None,
+                "max_difference": max_diff,
+                "verdict": "pass" if ok else "failed",
+            }
+        )
         if "greedy_token_ids" in case:
             expected = case["greedy_token_ids"]
-            response = call("/v1/completions", {"model": MODEL, "prompt": ids,
-                "max_tokens": len(expected), "temperature": 0, "seed": 7, "return_token_ids": True,
-                "add_special_tokens": False})
-            choice, = response["choices"]
+            response = call(
+                "/v1/completions",
+                {
+                    "model": MODEL,
+                    "prompt": ids,
+                    "max_tokens": len(expected),
+                    "temperature": 0,
+                    "seed": 7,
+                    "return_token_ids": True,
+                    "add_special_tokens": False,
+                },
+            )
+            (choice,) = response["choices"]
             actual_ids = choice["token_ids"]
             if choice["prompt_token_ids"] != ids or not isinstance(actual_ids, list):
                 raise ValueError("Mismatched greedy response")
             first = next((i for i, (a, b) in enumerate(zip(expected, actual_ids), 1) if a != b), None)
             if first is None and len(expected) != len(actual_ids):
                 first = min(len(expected), len(actual_ids)) + 1
-            out.append({"stage": "independent_greedy", "case": case["id"], "position": first,
-                        "reference_id": data["implementation"], "token_ids": ids, "expected": expected, "observed": actual_ids,
-                        "verdict": "pass" if first is None else "failed"})
+            out.append(
+                {
+                    "stage": "independent_greedy",
+                    "case": case["id"],
+                    "position": first,
+                    "reference_id": data["implementation"],
+                    "token_ids": ids,
+                    "expected": expected,
+                    "observed": actual_ids,
+                    "verdict": "pass" if first is None else "failed",
+                }
+            )
     if diagnostic:
         for row in out:
             row["diagnostic"] = True
@@ -244,12 +351,25 @@ def application(group="screening", *, only=None, max_tokens=256, effort="low", d
     for index, case in enumerate(read(DATA / "prompts.json")[group]):
         if only is not None and index != only:
             continue
-        messages = case.get("messages") or [{"role": "user", "content": case["prompt"].replace(
-            "{context}", "blue pebble " * case.get("context_repetitions", 0))}]
-        question = {"model": MODEL, "messages": messages, "temperature": 0, "seed": 7,
-                    "reasoning_effort": effort, "max_tokens": max_tokens, "return_token_ids": True}
+        messages = case.get("messages") or [
+            {
+                "role": "user",
+                "content": case["prompt"].replace(
+                    "{context}", "blue pebble " * case.get("context_repetitions", 0)
+                ),
+            }
+        ]
+        question = {
+            "model": MODEL,
+            "messages": messages,
+            "temperature": 0,
+            "seed": 7,
+            "reasoning_effort": effort,
+            "max_tokens": max_tokens,
+            "return_token_ids": True,
+        }
         result = call("/v1/chat/completions", question, timeout=max(180, max_tokens // 2))
-        choice, = result["choices"]
+        (choice,) = result["choices"]
         message = choice["message"]
         text = message.get("content") or ""
         ok = choice["finish_reason"] == "stop" and not message.get("tool_calls")
@@ -270,21 +390,32 @@ def application(group="screening", *, only=None, max_tokens=256, effort="low", d
         generated = choice.get("token_ids")
         if diagnostics is not None and group == "screening" and index == 6 and effort == "low":
             from vllm_cdna2.models.inkling2_mini.mini_frames import summary
+
             save(diagnostics / "recall-private.json", result)
             save(diagnostics / "recall-frames.json", summary(result))
-        records.append({"prompt_sha256": digest(ids) if ids else None,
-                        "request_sha256": digest(question), "stop_policy": "model-eos",
-                        "stop_reason": choice.get("stop_reason"),
-                        "last_token": generated[-1] if generated else None,
-                        "generated_sha256": digest(generated) if generated else None,
-                        "tool_calls": bool(message.get("tool_calls")), "stage": "application", "case": f"{group}-{index}", "observed": text,
-                        "max_tokens": max_tokens, "reasoning_effort": effort,
-                        "prompt_tokens": usage.get("prompt_tokens"),
-                        "completion_tokens": usage.get("completion_tokens"),
-                        "reasoning_tokens": details.get("reasoning_tokens"),
-                        "reasoning_chars": len(reasoning) if isinstance(reasoning, str) else None,
-                        "finish_reason": choice["finish_reason"], "expected": case,
-                        "verdict": "pass" if ok else "failed"})
+        records.append(
+            {
+                "prompt_sha256": digest(ids) if ids else None,
+                "request_sha256": digest(question),
+                "stop_policy": "model-eos",
+                "stop_reason": choice.get("stop_reason"),
+                "last_token": generated[-1] if generated else None,
+                "generated_sha256": digest(generated) if generated else None,
+                "tool_calls": bool(message.get("tool_calls")),
+                "stage": "application",
+                "case": f"{group}-{index}",
+                "observed": text,
+                "max_tokens": max_tokens,
+                "reasoning_effort": effort,
+                "prompt_tokens": usage.get("prompt_tokens"),
+                "completion_tokens": usage.get("completion_tokens"),
+                "reasoning_tokens": details.get("reasoning_tokens"),
+                "reasoning_chars": len(reasoning) if isinstance(reasoning, str) else None,
+                "finish_reason": choice["finish_reason"],
+                "expected": case,
+                "verdict": "pass" if ok else "failed",
+            }
+        )
     return records
 
 
@@ -299,8 +430,7 @@ def mini_cache_alignment(cache):
         return reported
     local = cache["block_size"]
     full = cache.get("effective_attention_block_size")
-    if (any(type(n) is not int or n < 1 for n in (local, full))
-            or cache.get("prefix_match_unit") is not None):
+    if any(type(n) is not int or n < 1 for n in (local, full)) or cache.get("prefix_match_unit") is not None:
         raise ValueError("Missing Mini hybrid prefix alignment evidence")
     return math.lcm(local, full)
 
@@ -309,7 +439,8 @@ def graph_counts(log):
     """Only stock runtime FULL statistics correspond to the full-graph replay branch."""
     counts = {}
     for raw, padded, extra, count in re.findall(
-            r"\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(?:CUDAGraphMode\.)?FULL\s*\|\s*(\d+)\s*\|", log):
+        r"\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(?:CUDAGraphMode\.)?FULL\s*\|\s*(\d+)\s*\|", log
+    ):
         if int(padded) == int(raw) + int(extra) and int(count) > 0:
             counts[raw] = counts.get(raw, 0) + int(count)
     return counts
@@ -329,7 +460,12 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
     """Keep long-context diagnostics separate from ordinary 4K trial configs."""
     spec = spec_args(trial)
     if type(max_model_len) is not int or max_model_len not in (
-            4096, MINI_256K, MINI_CHAT_LEN, MINI_1M, *MINI_SCAN_LENGTHS):
+        4096,
+        MINI_256K,
+        MINI_CHAT_LEN,
+        MINI_1M,
+        *MINI_SCAN_LENGTHS,
+    ):
         raise ValueError("Unsupported Mini context length")
     if type(retention) is not int or retention < 0 or retention % 64:
         raise ValueError("Expected a nonnegative, block-aligned retention interval")
@@ -338,19 +474,30 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
     expected_cache = not scan
     budget = trial.get("chunk_budget", 512)
     if max_model_len != 4096:
-        if (spec or trial.get("model", MINI) != MINI or trial.get("runtime") != "plugin"
-                or trial.get("tp") != 1 or trial.get("prefix_cache") is not expected_cache
-                or trial.get("mode") != "decode-graph" or trial.get("api_validation") is not True
-                or type(budget) is not int or budget not in MINI_SCAN_BUDGETS
-                or trial.get("kv_cache_dtype", "auto") not in ("auto", "bfloat16")):
+        if (
+            spec
+            or trial.get("model", MINI) != MINI
+            or trial.get("runtime") != "plugin"
+            or trial.get("tp") != 1
+            or trial.get("prefix_cache") is not expected_cache
+            or trial.get("mode") != "decode-graph"
+            or trial.get("api_validation") is not True
+            or type(budget) is not int
+            or budget not in MINI_SCAN_BUDGETS
+            or trial.get("kv_cache_dtype", "auto") not in ("auto", "bfloat16")
+        ):
             raise ValueError("Expected the Mini TP1 BF16 diagnostic profile and a supported prefill budget")
         if scan and (retention or budget > max_model_len or trial.get("max_seqs") != 1):
             raise ValueError("Prefill scan requires one sequence, no retention and a fitting budget")
         if max_model_len == MINI_256K and (budget <= 512 or trial.get("max_seqs") != 1):
             raise ValueError("256K requires one sequence and an explicit tested prefill budget above 512")
         if chat:
-            if (budget not in (1024, 2048, 4096, 8192) or retention not in MINI_CHAT_INTERVALS
-                    or type(trial.get("max_seqs")) is not int or trial["max_seqs"] != 1):
+            if (
+                budget not in (1024, 2048, 4096, 8192)
+                or retention not in MINI_CHAT_INTERVALS
+                or type(trial.get("max_seqs")) is not int
+                or trial["max_seqs"] != 1
+            ):
                 raise ValueError("Invalid Mini 256K chat scheduler or retention settings")
         elif retention and (max_model_len - 512 - 256) % retention:
             raise ValueError("History boundary falls between checkpoints")
@@ -362,33 +509,81 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
 def mini_dspark_command(sampler, length, *, bundled=False):
     """Preserve the benchmark mount unless the 4K snapshot profile is requested."""
     from vllm_cdna2.models.inkling2_mini.mini_kv_dspark import SAMPLERS, WIDTHS
+
     if sampler not in SAMPLERS or type(length) is not int or length not in (4096, MINI_256K):
         raise ValueError("Expected a Mini DSpark sampler and supported context")
     long = length == MINI_256K
     if type(bundled) is not bool or (bundled and long):
         raise ValueError("Bundled Mini serving requires the 4096-token profile")
-    trial = dict(runtime="plugin", mode="decode-graph", prefix_cache=long, tp=1,
-                 chunk_budget=4096 if long else 512, max_seqs=4, api_validation=True)
-    spec = dict(method="dspark", model="/model" if bundled else "/mtp", num_speculative_tokens=7,
-                draft_sample_method=sampler, rejection_sample_method="standard",
-                use_local_argmax_reduction=False, kv_cache_dtype="bfloat16", attention_backend="TRITON_ATTN")
-    command = _serve_args(trial, spec, length, 16384 if long else 0, None,
-                          capture_requests=[width // 8 for width in WIDTHS])
-    return command + ["--block-size", "32", "--enable-chunked-prefill",
-                      "--enable-hybrid-kv-cache-manager", "--kv-cache-dtype", "bfloat16"]
+    trial = dict(
+        runtime="plugin",
+        mode="decode-graph",
+        prefix_cache=long,
+        tp=1,
+        chunk_budget=4096 if long else 512,
+        max_seqs=4,
+        api_validation=True,
+    )
+    spec = dict(
+        method="dspark",
+        model="/model" if bundled else "/mtp",
+        num_speculative_tokens=7,
+        draft_sample_method=sampler,
+        rejection_sample_method="standard",
+        use_local_argmax_reduction=False,
+        kv_cache_dtype="bfloat16",
+        attention_backend="TRITON_ATTN",
+    )
+    command = _serve_args(
+        trial, spec, length, 16384 if long else 0, None, capture_requests=[width // 8 for width in WIDTHS]
+    )
+    return command + [
+        "--block-size",
+        "32",
+        "--enable-chunked-prefill",
+        "--enable-hybrid-kv-cache-manager",
+        "--kv-cache-dtype",
+        "bfloat16",
+    ]
 
 
 def _serve_args(trial, spec, max_model_len, retention, response_policy, *, capture_requests=None):
     chat = max_model_len == MINI_CHAT_LEN
     budget = trial.get("chunk_budget", 512)
-    command = ["vllm", "serve", str(trial.get("checkpoint", "/model")), "--served-model-name", MODEL,
-               "--host", "127.0.0.1", "--port", "18080", "--tokenizer-mode", "inkling",
-               "--reasoning-parser", "inkling", "--tool-call-parser", "inkling",
-               "--tensor-parallel-size", str(trial.get("tp", 1)), "--distributed-executor-backend", "mp",
-               "--dtype", "bfloat16",
-               "--enable-prefix-caching" if trial.get("prefix_cache") else "--no-enable-prefix-caching", "--max-model-len", str(max_model_len),
-               "--max-num-batched-tokens", str(trial.get("chunk_budget", 512)), "--max-num-seqs", str(trial.get("max_seqs", 16)),
-               "--disable-custom-all-reduce", "--disable-extensible-kv-cache", "--limit-mm-per-prompt", '{"image":0}']
+    command = [
+        "vllm",
+        "serve",
+        str(trial.get("checkpoint", "/model")),
+        "--served-model-name",
+        MODEL,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "18080",
+        "--tokenizer-mode",
+        "inkling",
+        "--reasoning-parser",
+        "inkling",
+        "--tool-call-parser",
+        "inkling",
+        "--tensor-parallel-size",
+        str(trial.get("tp", 1)),
+        "--distributed-executor-backend",
+        "mp",
+        "--dtype",
+        "bfloat16",
+        "--enable-prefix-caching" if trial.get("prefix_cache") else "--no-enable-prefix-caching",
+        "--max-model-len",
+        str(max_model_len),
+        "--max-num-batched-tokens",
+        str(trial.get("chunk_budget", 512)),
+        "--max-num-seqs",
+        str(trial.get("max_seqs", 16)),
+        "--disable-custom-all-reduce",
+        "--disable-extensible-kv-cache",
+        "--limit-mm-per-prompt",
+        '{"image":0}',
+    ]
     if trial.get("mode", "eager") == "eager":
         command.append("--enforce-eager")
     elif trial["mode"] == "decode-graph":
@@ -397,18 +592,35 @@ def _serve_args(trial, spec, max_model_len, retention, response_policy, *, captu
             # Trimmed four needs 16 draft rows for two requests. Two target
             # requests give only 10 rows, so also capture four (20 rows).
             requests = [1, 2, 4] if trial.get("width_arm") == "trim4" else [1, 2]
-            sizes = {"decode_cudagraph_capture_request_sizes": capture_requests or requests,
-                     "prefill_cudagraph_capture_token_sizes": []}
+            sizes = {
+                "decode_cudagraph_capture_request_sizes": capture_requests or requests,
+                "prefill_cudagraph_capture_token_sizes": [],
+            }
         else:
             sizes = {"cudagraph_capture_sizes": [1, 2, *trial.get("concurrent_users", [])]}
         if (max_model_len != 4096 or trial.get("conv_tail_study")) and trial.get("max_seqs") == 1:
             sizes = {"cudagraph_capture_sizes": [1]}
-        command.extend(["--cudagraph-metrics", "--compilation-config", json.dumps({
-            "mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", **sizes,
-        })])
+        command.extend(
+            [
+                "--cudagraph-metrics",
+                "--compilation-config",
+                json.dumps(
+                    {
+                        "mode": 0,
+                        "cudagraph_mode": "FULL_DECODE_ONLY",
+                        **sizes,
+                    }
+                ),
+            ]
+        )
     else:
-        command.extend(["--cudagraph-metrics", "--compilation-config",
-                        json.dumps({"cudagraph_capture_sizes": CURVE_CONCURRENCY})])
+        command.extend(
+            [
+                "--cudagraph-metrics",
+                "--compilation-config",
+                json.dumps({"cudagraph_capture_sizes": CURVE_CONCURRENCY}),
+            ]
+        )
     if trial.get("api_validation"):
         command.extend(["--enable-auto-tool-choice", "--enable-prompt-tokens-details"])
     if trial["runtime"] == "plugin":
@@ -416,24 +628,53 @@ def _serve_args(trial, spec, max_model_len, retention, response_policy, *, captu
     if spec:
         command.extend(["--speculative-config", json.dumps(spec)])
     if trial.get("conv_tail_study"):
-        if (trial["conv_tail_study"] not in ("control", "tail") or spec or trial["runtime"] != "plugin"
-                or trial.get("tp") != 1 or trial.get("max_seqs") != 1 or trial.get("model", MINI) != MINI
-                or max_model_len not in (4096, MINI_256K) or trial.get("prefix_cache") != (max_model_len != 4096)):
+        if (
+            trial["conv_tail_study"] not in ("control", "tail")
+            or spec
+            or trial["runtime"] != "plugin"
+            or trial.get("tp") != 1
+            or trial.get("max_seqs") != 1
+            or trial.get("model", MINI) != MINI
+            or max_model_len not in (4096, MINI_256K)
+            or trial.get("prefix_cache") != (max_model_len != 4096)
+        ):
             raise ValueError("Unexpected convolution study profile")
-        command.extend(["--block-size", "32", "--enable-chunked-prefill",
-                        "--enable-hybrid-kv-cache-manager", "--kv-cache-dtype", "bfloat16"])
+        command.extend(
+            [
+                "--block-size",
+                "32",
+                "--enable-chunked-prefill",
+                "--enable-hybrid-kv-cache-manager",
+                "--kv-cache-dtype",
+                "bfloat16",
+            ]
+        )
     if chat:
-        command.extend([
-            "--enable-chunked-prefill", "--enable-hybrid-kv-cache-manager", "--kv-cache-dtype", "bfloat16",
-            "--default-chat-template-kwargs", json.dumps({"reasoning_effort": "high"}),
-            "--override-generation-config", json.dumps({"max_new_tokens": MINI_CHAT_OUTPUT}),
-        ])
+        command.extend(
+            [
+                "--enable-chunked-prefill",
+                "--enable-hybrid-kv-cache-manager",
+                "--kv-cache-dtype",
+                "bfloat16",
+                "--default-chat-template-kwargs",
+                json.dumps({"reasoning_effort": "high"}),
+                "--override-generation-config",
+                json.dumps({"max_new_tokens": MINI_CHAT_OUTPUT}),
+            ]
+        )
     if retention:
         command.extend(["--prefix-cache-retention-interval", str(retention)])
     if response_policy is not None:
-        if (response_policy not in ("reserve64", "reserve64-zero") or max_model_len != 4096 or budget != 512
-                or trial.get("api_validation") is not True or trial.get("runtime") != "plugin"
-                or trial.get("tp", 1) != 1 or trial.get("model", MINI) != MINI or spec):
+        if (
+            response_policy not in ("reserve64", "reserve64-zero")
+            or max_model_len != 4096
+            or budget != 512
+            or trial.get("api_validation") is not True
+            or trial.get("runtime") != "plugin"
+            or trial.get("tp", 1) != 1
+            or trial.get("model", MINI) != MINI
+            or spec
+        ):
             raise ValueError("Response policy requires ordinary Mini TP1 API validation at 4096/512")
         policy = "MiniZeroBudgetPolicy" if response_policy == "reserve64-zero" else "MiniResponsePolicy"
         command.extend(["--logits-processors", f"vllm_cdna2.models.inkling2_mini.response_policy:{policy}"])
@@ -450,18 +691,25 @@ def worker_evidence(trial, output, formats, version):
                 raise ValueError("Wrong worker transport")
         if record.get("method", "none") != method(trial):
             raise ValueError("Unexpected speculative method on Mini worker")
-        if (record["vllm"] != version or record["rank"] != rank
-                or record["model"] != "vllm_cdna2.models.inkling2_mini.mini" or record["experts"] != "vllm_cdna2.models.inkling2.backend.moe"
-                or record["loop_passes"] != trial["shape"]["loop_passes"]
-                or tuple(record["formats"]) != formats):
+        if (
+            record["vllm"] != version
+            or record["rank"] != rank
+            or record["model"] != "vllm_cdna2.models.inkling2_mini.mini"
+            or record["experts"] != "vllm_cdna2.models.inkling2.backend.moe"
+            or record["loop_passes"] != trial["shape"]["loop_passes"]
+            or tuple(record["formats"]) != formats
+        ):
             raise ValueError(f"Unexpected Mini backend or precision on worker {rank}")
         if trial.get("runtime") == "plugin":
             cfg = models()[MINI]["config"]["text_config"]
             counts = [0] * cfg["num_hidden_layers"]
             for i, _ in visits(cfg):
                 counts[i] += 1
-            if (record.get("visits") != counts or record.get("kv") != "bfloat16"
-                    or record.get("activation") != "nvfp4/mxfp8"):
+            if (
+                record.get("visits") != counts
+                or record.get("kv") != "bfloat16"
+                or record.get("activation") != "nvfp4/mxfp8"
+            ):
                 raise ValueError(f"Missing pass or dtype evidence on worker {rank}")
         workers.append(record)
     return workers
@@ -474,8 +722,12 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         port_check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         port_check.bind(("127.0.0.1", 18080))
     (output / "logs").mkdir(parents=True, exist_ok=True)
-    command = serve_command(trial, max_model_len=max_model_len, retention=retention,
-                            response_policy=os.environ.get("VLLM_CDNA2_MINI_RESPONSE_POLICY"))
+    command = serve_command(
+        trial,
+        max_model_len=max_model_len,
+        retention=retention,
+        response_policy=os.environ.get("VLLM_CDNA2_MINI_RESPONSE_POLICY"),
+    )
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
     env.pop("VLLM_CDNA2_DSPARK_VARIANT", None)
     env.pop("VLLM_CDNA2_MINI_WIDTH", None)
@@ -486,17 +738,27 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         env["VLLM_CDNA2_MINI_WIDTH"] = trial["width_arm"]
     if "dspark_variant" in trial:
         from vllm_cdna2.models.inkling2.dspark import VARIANTS
+
         if method(trial) != "dspark" or trial["dspark_variant"] not in VARIANTS:
             raise ValueError("Invalid DSpark checkpoint selection")
         env["VLLM_CDNA2_DSPARK_VARIANT"] = trial["dspark_variant"]
-    for key in ("VLLM_CDNA2_TRAFFIC", "VLLM_CDNA2_SLOT_DIAGNOSTIC", "VLLM_CDNA2_CHUNK_DIAGNOSTIC",
-                "VLLM_CDNA2_LAYER_DIAGNOSTIC", "VLLM_CDNA2_UNSPLIT_DIAGNOSTIC"):
+    for key in (
+        "VLLM_CDNA2_TRAFFIC",
+        "VLLM_CDNA2_SLOT_DIAGNOSTIC",
+        "VLLM_CDNA2_CHUNK_DIAGNOSTIC",
+        "VLLM_CDNA2_LAYER_DIAGNOSTIC",
+        "VLLM_CDNA2_UNSPLIT_DIAGNOSTIC",
+    ):
         env.pop(key, None)
     if trial.get("api_validation"):
         env["VLLM_SERVER_DEV_MODE"] = "1"
     if trial["runtime"] == "plugin":
-        env.update(VLLM_CDNA2_EVIDENCE_DIR=str(output.resolve()), VLLM_CDNA2_ENABLE="1",
-                   VLLM_PLUGINS="vllm_cdna2", VLLM_ROCM_USE_AITER="0")
+        env.update(
+            VLLM_CDNA2_EVIDENCE_DIR=str(output.resolve()),
+            VLLM_CDNA2_ENABLE="1",
+            VLLM_PLUGINS="vllm_cdna2",
+            VLLM_ROCM_USE_AITER="0",
+        )
     if trial.get("slot_diagnostic"):
         env["VLLM_CDNA2_SLOT_DIAGNOSTIC"] = "1"
     if trial.get("traffic"):
@@ -510,15 +772,26 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         env["VLLM_CDNA2_LAYER_DIAGNOSTIC"] = "1"
         env["VLLM_CDNA2_UNSPLIT_DIAGNOSTIC"] = str(int(trial.get("unsplit", False)))
     if profile:
-        command.extend(["--profiler-config", json.dumps({
-            "profiler": "torch", "torch_profiler_dir": str((output / "traces").resolve()),
-            "ignore_frontend": True, "torch_profiler_with_stack": False,
-            "torch_profiler_dump_cuda_time_total": False, "torch_profiler_use_gzip": False,
-        })])
+        command.extend(
+            [
+                "--profiler-config",
+                json.dumps(
+                    {
+                        "profiler": "torch",
+                        "torch_profiler_dir": str((output / "traces").resolve()),
+                        "ignore_frontend": True,
+                        "torch_profiler_with_stack": False,
+                        "torch_profiler_dump_cuda_time_total": False,
+                        "torch_profiler_use_gzip": False,
+                    }
+                ),
+            ]
+        )
     save(output / "server-command.json", command)
     with (output / "logs/server.log").open("w", encoding="utf-8") as logs:
-        process = subprocess.Popen(command, env=env, stdout=logs, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
+        process = subprocess.Popen(
+            command, env=env, stdout=logs, stderr=subprocess.STDOUT, start_new_session=True
+        )
         try:
             start = time.monotonic()
             while True:
@@ -536,15 +809,25 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
             workers = []
             if trial["runtime"] == "plugin":
                 from vllm_cdna2.runtime import check_version
+
                 layers = models()[MINI]["config"]["text_config"]["num_hidden_layers"]
-                formats = expert_formats(read(Path(trial.get("checkpoint", "/model")) / "hf_quant_config.json"), layers)
+                formats = expert_formats(
+                    read(Path(trial.get("checkpoint", "/model")) / "hf_quant_config.json"), layers
+                )
                 workers = worker_evidence(trial, output, formats, check_version())
             names = {r.get("device_name") for r in workers}
             if len(names) > 1:
                 raise ValueError("Mixed device families")
-            dispatch = {"device_name": next(iter(names), None), "mode_requested": trial.get("mode", "eager"), "workers": workers, "method": method(trial),
-                        "engine": engine, "prefix_cache": trial.get("prefix_cache", False),
-                        "server_pid": process.pid, "graph_replay_verified": False}
+            dispatch = {
+                "device_name": next(iter(names), None),
+                "mode_requested": trial.get("mode", "eager"),
+                "workers": workers,
+                "method": method(trial),
+                "engine": engine,
+                "prefix_cache": trial.get("prefix_cache", False),
+                "server_pid": process.pid,
+                "graph_replay_verified": False,
+            }
             save(output / "dispatch.json", dispatch)
             yield dispatch
         finally:
@@ -561,11 +844,16 @@ def run_engine(trial, output, profile, engine, first_request=None):
     with serving(trial, output, profile=profile, engine=engine) as dispatch:
         if profile:
             from vllm_cdna2.profile import collect
-            collect(output, trial.get("input_tokens", 512), trial.get("output_tokens", 32),
-                    trial.get("blocks", 3))
+
+            collect(
+                output, trial.get("input_tokens", 512), trial.get("output_tokens", 32), trial.get("blocks", 3)
+            )
             return {"verdict": "diagnostic", "trace": "torch ROCm worker kernels"}
-        long = prompt_tokens(" Benchmark prompt using integers, names, and repeated words." if engine == 0
-                             else " Held-out measurements for a forest station on the hill.")
+        long = prompt_tokens(
+            " Benchmark prompt using integers, names, and repeated words."
+            if engine == 0
+            else " Held-out measurements for a forest station on the hill."
+        )
         alpha, beta = seeds(prompt_tokens)
         greedy_setup = None
         if trial["runtime"] == "plugin" and not trial.get("prefix_cache"):
@@ -576,18 +864,26 @@ def run_engine(trial, output, profile, engine, first_request=None):
             for row in greedy_checks(greedy_batch, **greedy_setup):
                 append(output / "accuracy.jsonl", dict(row, engine=engine))
                 if row["verdict"] == "failed":
-                    save(output / "first-failure.json", {"schema_version": 2, "greedy_setup": greedy_setup,
-                                                         "failure": row})
-                    return {"verdict": "failed", "isolation_failed": True,
-                            "error": f"First divergence {row['case']} at generated token {row['position']}"}
+                    save(
+                        output / "first-failure.json",
+                        {"schema_version": 2, "greedy_setup": greedy_setup, "failure": row},
+                    )
+                    return {
+                        "verdict": "failed",
+                        "isolation_failed": True,
+                        "error": f"First divergence {row['case']} at generated token {row['position']}",
+                    }
                 if engine == 0 and row["case"] == "A-vs-AB":
                     first_request = row["expected"]
         geometries = [(65, 65)] if trial.get("screen") else GEOMETRIES
         for row in matrix(teacher, alpha, beta, output, geometries=geometries, greedy_setup=greedy_setup):
             append(output / "accuracy.jsonl", dict(row, engine=engine))
             if row["verdict"] != "pass":
-                return {"verdict": "failed", "isolation_failed": row["stage"] == "isolation",
-                        "error": f"First divergence {row['case']} at position {row['position']}"}
+                return {
+                    "verdict": "failed",
+                    "isolation_failed": row["stage"] == "isolation",
+                    "error": f"First divergence {row['case']} at position {row['position']}",
+                }
         if trial.get("slot_diagnostic"):
             if not all((output / f"rank-{r}/slots.jsonl").is_file() for r in range(trial["tp"])):
                 raise ValueError("Missing per-rank diagnostic slot evidence")
@@ -602,7 +898,10 @@ def run_engine(trial, output, profile, engine, first_request=None):
             append(output / "accuracy.jsonl", dict(row, engine=engine))
             if row["verdict"] != "pass":
                 return {"verdict": "failed", "error": "Application regression"}
-        for length, size, label in [(128, 32, "smoke"), *((trial["input_tokens"], trial["output_tokens"], f"warmup-{i}") for i in range(3))]:
+        for length, size, label in [
+            (128, 32, "smoke"),
+            *((trial["input_tokens"], trial["output_tokens"], f"warmup-{i}") for i in range(3)),
+        ]:
             row = stream_request((long * length)[:length], size, label)
             append(output / "warmups.jsonl", row)
             if row["status"] != "pass":
@@ -623,35 +922,61 @@ def run_engine(trial, output, profile, engine, first_request=None):
                         if concurrency > 1:
                             tokens[0] = 151 + slot
                         start = time.perf_counter()
-                        batch.append((pool.submit(stream_request, tokens, trial["output_tokens"], case),
-                                      case, start))
+                        batch.append(
+                            (pool.submit(stream_request, tokens, trial["output_tokens"], case), case, start)
+                        )
                     for job, case, start in batch:
                         try:
                             row = job.result()
                         except (OSError, ValueError, KeyError) as exc:
-                            row = {"status": "failed", "error": str(exc), "prompt_id": case,
-                                   "start": start, "end": time.perf_counter(), "input_tokens": length,
-                                   "output_tokens": None, "ttft_s": None, "tpot_s": None}
-                        row.update(block=block, concurrency=concurrency, engine=engine,
-                                   trial=trial["id"], attempt=trial.get("attempt"))
+                            row = {
+                                "status": "failed",
+                                "error": str(exc),
+                                "prompt_id": case,
+                                "start": start,
+                                "end": time.perf_counter(),
+                                "input_tokens": length,
+                                "output_tokens": None,
+                                "ttft_s": None,
+                                "tpot_s": None,
+                            }
+                        row.update(
+                            block=block,
+                            concurrency=concurrency,
+                            engine=engine,
+                            trial=trial["id"],
+                            attempt=trial.get("attempt"),
+                        )
                         append(output / "requests.jsonl", row)
             if trial.get("mode") == "graph":
                 with logpath.open("rb") as handle:
                     handle.seek(offset)
                     counts = graph_counts(handle.read().decode(errors="replace"))
-                dispatch.setdefault("graph_cells", []).append({
-                    "length": length, "concurrency": concurrency, "full_graph_counts": counts,
-                    "observed": counts.get(str(concurrency), 0) >= 2})
+                dispatch.setdefault("graph_cells", []).append(
+                    {
+                        "length": length,
+                        "concurrency": concurrency,
+                        "full_graph_counts": counts,
+                        "observed": counts.get(str(concurrency), 0) >= 2,
+                    }
+                )
         log = logpath.read_text(encoding="utf-8", errors="replace")
-        dispatch["backend_log_lines"] = [line.strip() for line in log.splitlines()
-            if any(k in line.lower() for k in ("backend", "graph", "aiter", "triton"))][-60:]
+        dispatch["backend_log_lines"] = [
+            line.strip()
+            for line in log.splitlines()
+            if any(k in line.lower() for k in ("backend", "graph", "aiter", "triton"))
+        ][-60:]
         if trial.get("mode") == "graph":
             dispatch["graph_replay_verified"] = all(c["observed"] for c in dispatch["graph_cells"])
         save(output / "dispatch.json", dispatch)
-        ok = all(r["status"] == "pass" and r["tpot_s"] and r["tpot_s"] > 0
-                 for r in rows(output / "requests.jsonl"))
-        return {"verdict": "provisional" if ok else "failed", "independent_reference": scores,
-                "first_request": first_request}
+        ok = all(
+            r["status"] == "pass" and r["tpot_s"] and r["tpot_s"] > 0 for r in rows(output / "requests.jsonl")
+        )
+        return {
+            "verdict": "provisional" if ok else "failed",
+            "independent_reference": scores,
+            "first_request": first_request,
+        }
 
 
 def mini(trial, output, profile=False):
@@ -670,14 +995,24 @@ def mini(trial, output, profile=False):
                     save_rows(output / filename, rows(output / filename) + items)
             if (directory / "dispatch.json").exists():
                 engines.append(read(directory / "dispatch.json"))
-            save(output / "dispatch.json", {"engines": engines,
-                 "graph_replay_verified": bool(engines) and all(e["graph_replay_verified"] for e in engines)})
+            save(
+                output / "dispatch.json",
+                {
+                    "engines": engines,
+                    "graph_replay_verified": bool(engines)
+                    and all(e["graph_replay_verified"] for e in engines),
+                },
+            )
         if profile and result.get("verdict") == "diagnostic":
             save(output / "trace-summary.json", read(directory / "profile.json"))
         if result["verdict"] != "provisional":
             break
     if profile or trial.get("slot_diagnostic"):
         return result
-    result.update(fresh_starts=len(engines), coverage="Mini HTTP regression and supplied scores"
-                  if result.get("independent_reference") else "Mini HTTP regression only")
+    result.update(
+        fresh_starts=len(engines),
+        coverage="Mini HTTP regression and supplied scores"
+        if result.get("independent_reference")
+        else "Mini HTTP regression only",
+    )
     return result

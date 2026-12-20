@@ -1,4 +1,5 @@
 """Offline and component-only experiments for Mini's TP1 DSpark verifier."""
+
 from collections import Counter
 from contextlib import contextmanager
 from random import Random
@@ -28,7 +29,7 @@ def routes(tokens, pattern, seed=SEED):
             row = bank[:3] + rng.sample(bank[3:], 5)
         else:
             start = 8 * {"spread": i, "pair": i // 2, "reuse": 0}[pattern]
-            row = bank[start:start + 8]
+            row = bank[start : start + 8]
         rng.shuffle(row)
         rows.append(row)
     return rows
@@ -44,9 +45,13 @@ def histogram(ids):
             raise ValueError("Invalid top-eight route")
         by_expert.update(row)
     hist = Counter(by_expert.values())
-    return dict(tokens=len(ids), active=len(by_expert), slots=8 * len(ids),
-                padded_rows=16 * len(by_expert) - 8 * len(ids),
-                experts_by_rows=[hist[i] for i in range(1, 17)])
+    return dict(
+        tokens=len(ids),
+        active=len(by_expert),
+        slots=8 * len(ids),
+        padded_rows=16 * len(by_expert) - 8 * len(ids),
+        experts_by_rows=[hist[i] for i in range(1, 17)],
+    )
 
 
 @contextmanager
@@ -59,7 +64,9 @@ def capture_routes(layers, buffer, *, both=False):
     config = models()[MINI]["config"]["text_config"]
     schedule = visits(config)
     if len(layers) != config["num_hidden_layers"] or tuple(buffer.shape) not in (
-            (len(schedule), 8, 8), (len(schedule), 16, 8)):
+        (len(schedule), 8, 8),
+        (len(schedule), 16, 8),
+    ):
         raise ValueError("Expected Mini layers and a fixed-width visit buffer")
     width = buffer.shape[1]
     hooks, formats = [], []
@@ -80,14 +87,26 @@ def capture_routes(layers, buffer, *, both=False):
 
     def collect(live):
         n = len(live)
-        if (n != width and not (both and width == 16 and n == 8)
-                or any(type(item) is not bool for item in live) or not any(live)):
+        if (
+            n != width
+            and not (both and width == 16 and n == 8)
+            or any(type(item) is not bool for item in live)
+            or not any(live)
+        ):
             raise ValueError("Expected a nonempty scheduler mask for this replay")
         result = []
         for index, ((layer, step), rows) in enumerate(zip(schedule, buffer.tolist(), strict=True)):
             actual = [row for row, keep in zip(rows[:n], live, strict=True) if keep]
-            result.append(dict(visit=index, layer=layer, loop_pass=step, format=formats[index],
-                               width=n, **histogram(actual)))
+            result.append(
+                dict(
+                    visit=index,
+                    layer=layer,
+                    loop_pass=step,
+                    format=formats[index],
+                    width=n,
+                    **histogram(actual),
+                )
+            )
         return result
 
     try:
@@ -112,7 +131,7 @@ def audit(ids, slots, owners, padded):
                 raise ValueError("Duplicate owner")
             continue
         expected = [i for i, e in enumerate(flat) if e == expert]
-        tile = slots[16*b:16*b+16]
+        tile = slots[16 * b : 16 * b + 16]
         if owners[b] != expert or tile != expected + [r] * (16 - len(expected)):
             raise ValueError("Wrong leader, slot order or sentinel")
     return stats
@@ -123,4 +142,5 @@ def kernels():
 
     from .verifier_ops import _verify_plan
     from .verifier_projections import _packed_mm, _thin_mm
+
     return dict(_grouped_mm=_grouped_mm, _thin_mm=_thin_mm, _packed_mm=_packed_mm, _verify_plan=_verify_plan)

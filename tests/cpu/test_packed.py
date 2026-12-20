@@ -1,4 +1,5 @@
 """Packed projection metadata and routing. Requires no torch or GPU stack."""
+
 from collections import Counter
 from random import Random
 
@@ -9,10 +10,16 @@ from vllm_cdna2.kernels.common.nvfp4.packed import Projection, align
 from vllm_cdna2.layouts import ERGO, SMALL
 
 
-@pytest.mark.parametrize("name,tp,fmt", [
-    (MINI, 1, "nvfp4"), (MINI, 1, "mxfp8"), (SMALL, 8, "nvfp4"), (SMALL, 8, "mxfp8"),
-    (ERGO, 1, "mxfp4"),
-])
+@pytest.mark.parametrize(
+    "name,tp,fmt",
+    [
+        (MINI, 1, "nvfp4"),
+        (MINI, 1, "mxfp8"),
+        (SMALL, 8, "nvfp4"),
+        (SMALL, 8, "mxfp8"),
+        (ERGO, 1, "mxfp4"),
+    ],
+)
 def test_pinned_banks(name, tp, fmt):
     shape = model_shape(models()[name])
     h, inner = shape["hidden"], shape["intermediate"]
@@ -42,9 +49,20 @@ def test_partial_tiles(fmt, k):
     assert Projection(fmt, 3, 32, 128, 3).schedule()["REPEAT"] == 3
 
 
-@pytest.mark.parametrize("change", [dict(fmt="fp8"), dict(k=129), dict(k=-128), dict(experts=0),
-                                    dict(n=False), dict(repeat=0), dict(k=128.), dict(n=2**31),
-                                    dict(experts=2**29, n=2**29)])
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(fmt="fp8"),
+        dict(k=129),
+        dict(k=-128),
+        dict(experts=0),
+        dict(n=False),
+        dict(repeat=0),
+        dict(k=128.0),
+        dict(n=2**31),
+        dict(experts=2**29, n=2**29),
+    ],
+)
 def test_invalid_layout(change):
     with pytest.raises(ValueError):
         Projection(**(dict(fmt="nvfp4", experts=2, n=32, k=128, repeat=1) | change))
@@ -55,8 +73,11 @@ def test_invalid_layout(change):
 def test_all_local_slots_once(count, tp, experts):
     rng = Random(825 + count)
     local = experts // tp
-    for batch in ([[0] * 8] * count, [rng.sample(range(experts), 8) for _ in range(count)],
-                  [[-1] * 8 if i % 4 == 0 else [0, 1, 47, 48, 95, 96, 97, experts-1] for i in range(count)]):
+    for batch in (
+        [[0] * 8] * count,
+        [rng.sample(range(experts), 8) for _ in range(count)],
+        [[-1] * 8 if i % 4 == 0 else [0, 1, 47, 48, 95, 96, 97, experts - 1] for i in range(count)],
+    ):
         ids = sum(batch, [])
         seen = Counter()
         for rank in range(tp):
@@ -64,7 +85,7 @@ def test_all_local_slots_once(count, tp, experts):
             assert len(slots) == padded[0] == len(owners) * 16
             for i, owner in enumerate(owners):
                 assert 0 <= owner < local
-                tile = slots[i*16:i*16+16]
+                tile = slots[i * 16 : i * 16 + 16]
                 assert tile == sorted(tile) and tile[0] != len(ids)
                 for slot in tile:
                     if slot != len(ids):

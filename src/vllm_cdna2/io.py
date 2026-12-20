@@ -43,7 +43,7 @@ def retry_sharing_violation(operation, *args):
         except PermissionError as exc:
             if getattr(exc, "winerror", None) not in (5, 32) or attempt == 5:
                 raise
-            time.sleep(.01 * (attempt + 1))
+            time.sleep(0.01 * (attempt + 1))
 
 
 def atomic(path, text):

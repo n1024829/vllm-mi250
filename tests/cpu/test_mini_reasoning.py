@@ -1,4 +1,5 @@
 """No model or network needed. Exercise the diagnostic and original validator together."""
+
 import json
 from pathlib import Path
 
@@ -21,9 +22,15 @@ from vllm_cdna2.models.inkling2_mini.mini_frames import (
 
 FN = "get_helium_symbol"
 NAME = list(HELIUM_NAME)
-SYMBOLS = {MODEL: "message_model", THINK: "content_thinking", END: "end_message",
-           CALL: "content_invoke_tool_json", TEXT: "content_text",
-           EOS: "content_model_end_sampling", 200000: "message_user"}
+SYMBOLS = {
+    MODEL: "message_model",
+    THINK: "content_thinking",
+    END: "end_message",
+    CALL: "content_invoke_tool_json",
+    TEXT: "content_text",
+    EOS: "content_model_end_sampling",
+    200000: "message_user",
+}
 PAYLOAD = {1: "{}", 2: json.dumps({"name": FN, "args": {}}), 3: "wrong", 4: "x"}
 
 
@@ -55,9 +62,15 @@ def test_visible(spans):
     assert info["state"] == "ended" and not info["malformed"]
 
 
-@pytest.mark.parametrize("tail,state", [
-    ([MODEL, THINK, 4], "thinking"), ([MODEL, TEXT, 1], "text"),
-    ([MODEL, TEXT, 1, END], "between"), ([MODEL, TEXT, 1, END, EOS], "ended")])
+@pytest.mark.parametrize(
+    "tail,state",
+    [
+        ([MODEL, THINK, 4], "thinking"),
+        ([MODEL, TEXT, 1], "text"),
+        ([MODEL, TEXT, 1, END], "between"),
+        ([MODEL, TEXT, 1, END, EOS], "ended"),
+    ],
+)
 def test_cutoff(tail, state):
     ids = [MODEL, THINK] + [4] * (249 - len(tail)) + [END, MODEL, THINK, 4, END] + tail
     assert len(ids) == 256
@@ -89,10 +102,19 @@ def test_explicit_or_anonymous(mode, header):
         tool_choice(raw, Tokens(), mode)
 
 
-@pytest.mark.parametrize("middle", [
-    [3, CALL, 2], [*NAME[:-1], CALL, 2], [*NAME, TEXT, 1],
-    [*NAME, 3, CALL, 2], [THINK, 200000, END, MODEL, CALL, 2],
-    [TEXT, 4, CALL, 2], [CALL, 2, EOS], [CALL, 2, MODEL, CALL, 2]])
+@pytest.mark.parametrize(
+    "middle",
+    [
+        [3, CALL, 2],
+        [*NAME[:-1], CALL, 2],
+        [*NAME, TEXT, 1],
+        [*NAME, 3, CALL, 2],
+        [THINK, 200000, END, MODEL, CALL, 2],
+        [TEXT, 4, CALL, 2],
+        [CALL, 2, EOS],
+        [CALL, 2, MODEL, CALL, 2],
+    ],
+)
 def test_malformed(middle):
     raw = response([MODEL, *middle, END, EOS], calls=True, content="")
     assert summary(raw)["malformed"]
@@ -107,8 +129,7 @@ def test_reserved_payload():
 def test_raw_disagreements():
     for content, calls in [("other", False), ("{}", True)]:
         with pytest.raises(AssertionError):
-            tool_choice(response([MODEL, TEXT, 1, END, EOS], content=content, calls=calls),
-                        Tokens(), "none")
+            tool_choice(response([MODEL, TEXT, 1, END, EOS], content=content, calls=calls), Tokens(), "none")
     raw = response([MODEL, THINK, *([4] * 126)], "length", content="")
     assert summary(raw)["reasoning_count"] == 126 and not summary(raw)["eos"]
     with pytest.raises(AssertionError):

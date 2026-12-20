@@ -52,7 +52,7 @@ def _small_sum8(Down, Padding, Out, H: tl.constexpr, BLOCK: tl.constexpr):
     token = tl.program_id(0).to(tl.int64)
     col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     if tl.load(Padding + token):
-        tl.store(Out + token * H + col, 0.)
+        tl.store(Out + token * H + col, 0.0)
         return
     # Historical ReduceOp<..., float, 4, 8> on the non-contiguous axis.
     # Preserve its four accumulators, including the initial positive zero.
@@ -66,7 +66,9 @@ def _small_sum8(Down, Padding, Out, H: tl.constexpr, BLOCK: tl.constexpr):
 
 
 @triton.jit
-def _small_prepare(Pairs, Gamma, Table, Ids, Padding, First, Out, RowMax, K: tl.constexpr, B: tl.constexpr, NV: tl.constexpr):
+def _small_prepare(
+    Pairs, Gamma, Table, Ids, Padding, First, Out, RowMax, K: tl.constexpr, B: tl.constexpr, NV: tl.constexpr
+):
     row = tl.program_id(0).to(tl.int64)
     cols = tl.arange(0, B)
     expert = tl.load(Ids + row)
@@ -108,9 +110,7 @@ def _small_prepare(Pairs, Gamma, Table, Ids, Padding, First, Out, RowMax, K: tl.
         raw = peak * (1.0 / 448.0)
         e = (raw.to(tl.int32, bitcast=True) + 0x007FFFFF) >> 23
         e = tl.where(raw <= tl.full((), 2.0**-127, tl.float32), 0, tl.minimum(e, 254))
-        scale = tl.maximum(
-            (e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32)
-        )
+        scale = tl.maximum((e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32))
         inv = tl.where(e == 0, tl.full((), 2.0**127, tl.float32), tl.div_rn(1.0, scale))
         result = _round_e4m3(groups * inv[:, None]) * scale[:, None]
     tl.store(Out + row * K + cols, tl.reshape(result, (B,)), cols < K)
@@ -119,13 +119,21 @@ def _small_prepare(Pairs, Gamma, Table, Ids, Padding, First, Out, RowMax, K: tl.
 def small_combine(down, padding):
     """Per-rank BF16 partials. The caller still owns the TP all-reduce."""
     tokens = padding.numel()
-    if (tokens < 1 or padding.shape != (tokens,) or padding.dtype != torch.bool
-            or down.shape != (tokens * 8, 4608) or down.dtype != torch.bfloat16
-            or not down.is_contiguous() or not padding.is_contiguous() or down.device != padding.device):
+    if (
+        tokens < 1
+        or padding.shape != (tokens,)
+        or padding.dtype != torch.bool
+        or down.shape != (tokens * 8, 4608)
+        or down.dtype != torch.bfloat16
+        or not down.is_contiguous()
+        or not padding.is_contiguous()
+        or down.device != padding.device
+    ):
         raise ValueError("Invalid Small combine")
     out = down.new_empty((tokens, 4608))
-    _small_sum8[(tokens, 18)](down, padding, out, H=4608, BLOCK=256,
-                              num_warps=1, num_stages=1, enable_fp_fusion=False)
+    _small_sum8[(tokens, 18)](
+        down, padding, out, H=4608, BLOCK=256, num_warps=1, num_stages=1, enable_fp_fusion=False
+    )
     return out
 
 
@@ -137,26 +145,47 @@ def small_down(x, gamma, table, ids, padding, rank, weight, scales, amax, denomi
     if type(rank) is not int or not 0 <= rank < 8 or tokens == 0 or nv != (denominator is not None):
         raise ValueError("Invalid Small rank, routes or NV scale pair")
     expected = [
-        (x, (rows, n), torch.bfloat16), (gamma, (tokens, 8), torch.float32),
-        (table, (2, 65536), torch.float32), (ids, (tokens, 8), torch.int64),
+        (x, (rows, n), torch.bfloat16),
+        (gamma, (tokens, 8), torch.float32),
+        (table, (2, 65536), torch.float32),
+        (ids, (tokens, 8), torch.int64),
         (padding, (tokens,), torch.bool),
         (weight, (48, n, k // (2 if nv else 1)), torch.uint8 if nv else torch.float8_e4m3fn),
         (scales, (48, n, k // (16 if nv else 32)), torch.float8_e4m3fn if nv else torch.uint8),
     ]
     if nv:
         expected.extend([(amax, (48,), torch.float32), (denominator, (1,), torch.float32)])
-    if any(v.device != x.device or v.dtype != dtype or v.shape != shape or not v.is_contiguous()
-           for v, shape, dtype in expected):
+    if any(
+        v.device != x.device or v.dtype != dtype or v.shape != shape or not v.is_contiguous()
+        for v, shape, dtype in expected
+    ):
         raise ValueError("Unexpected Small operand")
     sorted_ids, expert_ids, padded = routing
-    if any(v.device != x.device or v.dtype != torch.int32 or not v.is_contiguous()
-           for v in routing) or padded.numel() != 1 or sorted_ids.numel() < rows:
+    if (
+        any(v.device != x.device or v.dtype != torch.int32 or not v.is_contiguous() for v in routing)
+        or padded.numel() != 1
+        or sorted_ids.numel() < rows
+    ):
         raise ValueError("Unexpected Small routing")
     act = x.new_zeros((rows, k), dtype=torch.float16 if nv else torch.bfloat16)
     row_max = x.new_zeros((rows,), dtype=torch.float32)
     # The 4-warp NV shape spills registers in the offline gfx90a compiler.
-    _small_prepare[(rows,)](x.view(torch.int32), gamma, table, ids, padding, rank * 48, act, row_max,
-                            K=k, B=4096, NV=nv, num_warps=8 if nv else 4, num_stages=1, enable_fp_fusion=False)
+    _small_prepare[(rows,)](
+        x.view(torch.int32),
+        gamma,
+        table,
+        ids,
+        padding,
+        rank * 48,
+        act,
+        row_max,
+        K=k,
+        B=4096,
+        NV=nv,
+        num_warps=8 if nv else 4,
+        num_stages=1,
+        enable_fp_fusion=False,
+    )
     out = x.new_zeros((rows, n), dtype=torch.bfloat16)
     # The native aligner allocates for every global expert. Its local mapped
     # tiles are dense at the front, so bound launches using this EP shard.

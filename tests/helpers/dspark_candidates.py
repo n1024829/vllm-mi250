@@ -1,9 +1,3 @@
-
-
-
-
-
-
 from types import SimpleNamespace
 
 import torch
@@ -28,14 +22,17 @@ def phases(ids):
 def backbone(engine, caches, taps, offsets, anchors):
     m, b = engine.draft, len(anchors)
     block = m.config.draft_block_size
-    pages = (int(offsets[-1])+block+15)//16
+    pages = (int(offsets[-1]) + block + 15) // 16
     positions = offsets[:, None] + torch.arange(block)[None]
-    slots = positions + torch.arange(b)[:, None] * (16*pages)
-    md = SimpleNamespace(slot_mapping=slots.flatten(), block_table=torch.arange(b*pages).view(b, pages),
-                         seq_lens=offsets+block)
+    slots = positions + torch.arange(b)[:, None] * (16 * pages)
+    md = SimpleNamespace(
+        slot_mapping=slots.flatten(),
+        block_table=torch.arange(b * pages).view(b, pages),
+        seq_lens=offsets + block,
+    )
     for layer, cache in zip(m.model.layers, caches, strict=True):
         a = layer.self_attn
-        a.cu_seqlens_q = torch.arange(b+1, dtype=torch.int32)*block
+        a.cu_seqlens_q = torch.arange(b + 1, dtype=torch.int32) * block
         dst = cache.new_zeros(b, pages, *cache.shape[1:])
         for i, n in enumerate(offsets.tolist()):
             full, partial = divmod(n, 16)
@@ -48,8 +45,8 @@ def backbone(engine, caches, taps, offsets, anchors):
     tokens[:, 0] = anchors
     engine.mixes = []
     output = m(tokens.flatten(), positions.flatten()).view(b, block, -1)[:, 1:]
-    hidden = output.reshape(b*(block-1), -1)
-    f = m.compute_f_rnn(taps[offsets-1].flatten(1))
+    hidden = output.reshape(b * (block - 1), -1)
+    f = m.compute_f_rnn(taps[offsets - 1].flatten(1))
     return hidden, m.model.markov_head.context(hidden, f)
 
 
@@ -81,8 +78,10 @@ def paths(m, anchors, hidden, contexts):
             probabilities.append(logits[:batch].softmax(-1).amax(-1))
         result.append(prev)
     probs = torch.stack(probabilities, dim=1)
-    require(torch.isfinite(probs).all() and original.isfinite().all() and torch.isfinite(logits).all(),
-            "Invalid draft probabilities")
+    require(
+        torch.isfinite(probs).all() and original.isfinite().all() and torch.isfinite(logits).all(),
+        "Invalid draft probabilities",
+    )
     main, alternate = torch.stack(result, dim=1).chunk(2)
     return main.tolist(), alternate.tolist(), probs.tolist(), second_p.tolist(), original
 
@@ -99,6 +98,6 @@ def single_fork(model, trace):
     base = model.compute_base_logits(hidden)
     for j in range(1, 7):
         state, bias = model.markov_step(state, token, contexts[j])
-        token = model.markov_argmax(base[j:j+1], bias)
+        token = model.markov_argmax(base[j : j + 1], bias)
         branch.append(int(token))
     return branch

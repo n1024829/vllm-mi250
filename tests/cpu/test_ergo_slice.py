@@ -1,4 +1,5 @@
 """Check the real-weight sample plan offline. No checkpoint or network required."""
+
 import hashlib
 
 import pytest
@@ -47,7 +48,7 @@ def test_download_splits_only_inside_range(monkeypatch):
     row = dict(row, size=12, end_exclusive=row["start"] + 12)
     assert sample.download(spec, row, Budget(12)) == bytes(12)
     start = row["start"]
-    assert calls == [(start, start+4), (start+5, start+9), (start+10, start+11)]
+    assert calls == [(start, start + 4), (start + 5, start + 9), (start + 10, start + 11)]
 
 
 def test_offline_default_budget_resume_and_corrupt_byte(tmp_path, monkeypatch):

@@ -1,4 +1,5 @@
 """Mini BF16 projection screen for ordinary decode or fixed-width verification."""
+
 import argparse
 from pathlib import Path
 from statistics import median
@@ -10,8 +11,7 @@ from vllm_cdna2.runtime import build_identity, check_version
 
 def shapes():
     """(streams, output columns, input columns, FP32 output)."""
-    for n, k in ((8600, 2304), (6552, 2304), (1024, 2304), (2304, 3072),
-                 (128, 2304), (96, 2304), (32, 2304)):
+    for n, k in ((8600, 2304), (6552, 2304), (1024, 2304), (2304, 3072), (128, 2304), (96, 2304), (32, 2304)):
         yield 0, n, k, n == 128
     for streams in (1, 3):
         for n, k in ((64, 4608), (4608, 64)):
@@ -23,7 +23,7 @@ def launches(streams, n):
     yield baseline
     for bn in (16, 32, 64):
         for warps in (1, 2, 4):
-            for split in ((False,) if streams else (True, False)):
+            for split in (False,) if streams else (True, False):
                 if (bn, warps, split) != baseline:
                     yield bn, warps, split
 
@@ -50,6 +50,7 @@ def measure(torch, streams, n, k, dtype, tokens=1, *, ring_bytes=0, rotate=False
         linear_k_groups,
     )
     from vllm_cdna2.models.inkling2.backend.ops.loop import _grouped_linear_kernel, grouped_linear
+
     shape = (streams,) if streams else ()
     x = torch.randn((*shape, tokens, k), device="cuda", dtype=torch.bfloat16)
     slots, footprint, repetitions = rotation(streams, n, k, ring_bytes) if ring_bytes else (1, 0, 32)
@@ -70,19 +71,43 @@ def measure(torch, streams, n, k, dtype, tokens=1, *, ring_bytes=0, rotate=False
     def launch(bn, warps, split, weight=w, result=y):
         blocks = triton.cdiv(n, bn)
         if streams:
-            _grouped_linear_kernel[(streams, 1, blocks)](x, weight, result, tokens, n, k, 16, bn, 64,
-                num_warps=warps, num_stages=1, enable_fp_fusion=False)
+            _grouped_linear_kernel[(streams, 1, blocks)](
+                x,
+                weight,
+                result,
+                tokens,
+                n,
+                k,
+                16,
+                bn,
+                64,
+                num_warps=warps,
+                num_stages=1,
+                enable_fp_fusion=False,
+            )
         else:
             _k_group_kernel[(blocks, 1, groups if split else 1)](
-                x, weight, partial if split else result, tokens, n, k, 16, bn, split, num_warps=warps,
-                num_stages=1, enable_fp_fusion=False)
+                x,
+                weight,
+                partial if split else result,
+                tokens,
+                n,
+                k,
+                16,
+                bn,
+                split,
+                num_warps=warps,
+                num_stages=1,
+                enable_fp_fusion=False,
+            )
             if split:
                 _k_group_sum_kernel[(triton.cdiv(tokens * n, 1024),)](
-                    partial, result, tokens * n, groups, 1024)
+                    partial, result, tokens * n, groups, 1024
+                )
 
     variants = list(launches(streams, n))
     cycle = weights if rotate else [w] * slots
-    outputs = [y] + [torch.empty_like(y) for _ in range(slots-1)]
+    outputs = [y] + [torch.empty_like(y) for _ in range(slots - 1)]
     checks = [(changed, [second]), (original, [ref])]
     if slots > 1:
         if len({v.data_ptr() for v in weights}) != slots:
@@ -112,8 +137,10 @@ def measure(torch, streams, n, k, dtype, tokens=1, *, ring_bytes=0, rotate=False
                 buf.fill_(float("nan"))
             partial.fill_(float("nan"))
             graph.replay()
-            if any(not torch.equal(buf.view(torch.int16), wanted.view(torch.int16))
-                   for buf, wanted in zip(outputs, expected, strict=True)):
+            if any(
+                not torch.equal(buf.view(torch.int16), wanted.view(torch.int16))
+                for buf, wanted in zip(outputs, expected, strict=True)
+            ):
                 raise ValueError(f"Graph replay mismatch for {params} at width {tokens}")
         graphs[name] = graph
     order = list(graphs)
@@ -129,12 +156,38 @@ def measure(torch, streams, n, k, dtype, tokens=1, *, ring_bytes=0, rotate=False
         order = order[1:] + order[:1]
     medians = {name: median(v) for name, v in samples.items()}
     control = next(iter(medians))
-    print(streams, n, k, control, round(medians[control], 2), sorted(medians.items(), key=lambda p: p[1])[:3],
-          "rejected", rejected, flush=True)
-    return dict(streams=streams, n=n, k=k, tokens=tokens, dtype=str(dtype), control=control, rejected=rejected,
-                samples_us=samples, median_us=medians,
-                **(dict(rotation=rotate, slots=slots, graph_launches=repetitions,
-                        weight_bytes=footprint if rotate else footprint // slots) if ring_bytes else {}))
+    print(
+        streams,
+        n,
+        k,
+        control,
+        round(medians[control], 2),
+        sorted(medians.items(), key=lambda p: p[1])[:3],
+        "rejected",
+        rejected,
+        flush=True,
+    )
+    return dict(
+        streams=streams,
+        n=n,
+        k=k,
+        tokens=tokens,
+        dtype=str(dtype),
+        control=control,
+        rejected=rejected,
+        samples_us=samples,
+        median_us=medians,
+        **(
+            dict(
+                rotation=rotate,
+                slots=slots,
+                graph_launches=repetitions,
+                weight_bytes=footprint if rotate else footprint // slots,
+            )
+            if ring_bytes
+            else {}
+        ),
+    )
 
 
 def main():
@@ -150,14 +203,24 @@ def main():
     if len(devices) != 1:
         parser.error("Expose one gfx90a device")
     torch.manual_seed(20261212)
-    save(out / "config.json", dict(seed=20261212, tokens=args.tokens, devices=devices, vllm=check_version(),
-                                   fixture="synthetic BF16 Mini projections",
-                                   **build_identity()))
+    save(
+        out / "config.json",
+        dict(
+            seed=20261212,
+            tokens=args.tokens,
+            devices=devices,
+            vllm=check_version(),
+            fixture="synthetic BF16 Mini projections",
+            **build_identity(),
+        ),
+    )
     for streams, n, k, fp32 in shapes():
         dtype = torch.float32 if fp32 else torch.bfloat16
         append(out / "components.jsonl", measure(torch, streams, n, k, dtype, args.tokens))
-    save(out / "complete.json", dict(cases=len(list(shapes())), config=sha(out / "config.json"),
-                                    data=sha(out / "components.jsonl")))
+    save(
+        out / "complete.json",
+        dict(cases=len(list(shapes())), config=sha(out / "config.json"), data=sha(out / "components.jsonl")),
+    )
 
 
 if __name__ == "__main__":

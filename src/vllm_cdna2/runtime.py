@@ -1,4 +1,5 @@
 """Runtime identity and validation shared by staging, the controller and workers."""
+
 import os
 import re
 from functools import cache
@@ -15,10 +16,13 @@ def runtime():
 
 
 def validate_lock(lock):
-    if (lock["schema_version"] != 3 or not re.fullmatch(r"\d+\.\d+\.\d+", lock["vllm"])
-            or not re.fullmatch(r"\d+\.\d+", lock["rocm"])
-            or not re.fullmatch(r"[0-9a-f]{40}", lock["vllm_commit"])
-            or not re.fullmatch(r"[0-9a-f]{64}", lock["vllm_python_sha256"])):
+    if (
+        lock["schema_version"] != 3
+        or not re.fullmatch(r"\d+\.\d+\.\d+", lock["vllm"])
+        or not re.fullmatch(r"\d+\.\d+", lock["rocm"])
+        or not re.fullmatch(r"[0-9a-f]{40}", lock["vllm_commit"])
+        or not re.fullmatch(r"[0-9a-f]{64}", lock["vllm_python_sha256"])
+    ):
         raise ValueError("Invalid runtime lock")
     for name in ("stock_image", "legacy_base"):
         if not re.fullmatch(r"docker.io/vllm/vllm@sha256:[0-9a-f]{64}", lock[name]):
@@ -41,10 +45,10 @@ def check_version():
     installed = version("vllm")
     expected = runtime()["vllm"]
     if installed.split("+")[0] != expected:
-        raise RuntimeError(f"Expected vLLM {expected}, found {installed}. Review the plugin before upgrading.")
+        raise RuntimeError(
+            f"Expected vLLM {expected}, found {installed}. Review the plugin before upgrading."
+        )
     return installed
-
-
 
 
 class Profile(NamedTuple):
@@ -79,11 +83,11 @@ def linear_plan():
 def linear_settings():
     if not profile().tuned:
         return {}
-    return {(streams,n,k):(bn,warps,split) for streams,n,k,bn,warps,split in linear_plan()}
+    return {(streams, n, k): (bn, warps, split) for streams, n, k, bn, warps, split in linear_plan()}
 
 
 def backend_source(name):
-    return (DATA.parent/"models/inkling2/backend"/name).read_text(encoding="utf8")
+    return (DATA.parent / "models/inkling2/backend" / name).read_text(encoding="utf8")
 
 
 def plugin_site(config=None):
@@ -92,7 +96,7 @@ def plugin_site(config=None):
 
 def site_hash(site=None):
     root = DATA.parent
-    files = {p.relative_to(root).as_posix(): sha(p) for p in root.rglob("*") if p.suffix in (".py",".json")}
+    files = {p.relative_to(root).as_posix(): sha(p) for p in root.rglob("*") if p.suffix in (".py", ".json")}
     return digest(files)
 
 
@@ -104,10 +108,12 @@ def verified_site(site):
 
 def build_identity():
     tuning = profile()
-    identity = dict(build_sha256=site_hash(), mini_fusion=tuning.fusion, mini_expert_warps=tuning.warps,
-                    mini_projection=tuning.projection)
+    identity = dict(
+        build_sha256=site_hash(),
+        mini_fusion=tuning.fusion,
+        mini_expert_warps=tuning.warps,
+        mini_projection=tuning.projection,
+    )
     if tuning.tuned:
-        identity.update(mini_linear=linear_plan(),mini_decode_waves=3)
+        identity.update(mini_linear=linear_plan(), mini_decode_waves=3)
     return identity
-
-

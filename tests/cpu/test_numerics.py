@@ -42,7 +42,7 @@ class NumericsTests(unittest.TestCase):
 
     def test_activation_rounding_and_padding(self):
         for fmt in ("nvfp4", "mxfp8"):
-            self.assertEqual(n.activation([0.] * 33, fmt)[0], [0.] * 33)
+            self.assertEqual(n.activation([0.0] * 33, fmt)[0], [0.0] * 33)
             for invalid in (math.nan, math.inf, -math.inf):
                 with self.assertRaises(ValueError):
                     n.activation([invalid], fmt)
@@ -53,21 +53,27 @@ class NumericsTests(unittest.TestCase):
         self.assertEqual(values[:3], [448, 1, 1.25])
         self.assertEqual(values[-2:], [896, 2])
         self.assertEqual(scale, 1)
-        self.assertEqual(n.activation([6, -6, .25, -.75, 1.25, 1.75, 2.5, -3.5, 5, 0, 1, -1, 2, -2, 3, -3],
-                                      "nvfp4")[0][:4], [1536, -1536, 0, -256])
+        self.assertEqual(
+            n.activation([6, -6, 0.25, -0.75, 1.25, 1.75, 2.5, -3.5, 5, 0, 1, -1, 2, -2, 3, -3], "nvfp4")[0][
+                :4
+            ],
+            [1536, -1536, 0, -256],
+        )
 
     def test_router_bias_ties_empty_shards_and_skew(self):
         for width in (128, 256, 384):
-            bias = [0.] * width
+            bias = [0.0] * width
             bias[-1] = 2
             ids, weights = n.route([0] * width, bias, 8, 8)
             self.assertEqual(ids, [width - 1, *range(7)])
             self.assertEqual(weights, [1] * 8)
             middle = width // 2
-            self.assertEqual(n.shard_slots([middle - 1, middle, middle, width - 1], width, 2),
-                             [[(0, middle - 1)], [(1, 0), (2, 0), (3, middle - 1)]])
+            self.assertEqual(
+                n.shard_slots([middle - 1, middle, middle, width - 1], width, 2),
+                [[(0, middle - 1)], [(1, 0), (2, 0), (3, middle - 1)]],
+            )
             self.assertEqual(n.shard_slots([0, 0], width, 2)[1], [])
-        self.assertAlmostEqual(sum(n.route([-1000., -1001.], [0, 0], 2, 8)[1]), 8)
+        self.assertAlmostEqual(sum(n.route([-1000.0, -1001.0], [0, 0], 2, 8)[1]), 8)
         with self.assertRaises(ValueError):
             n.shard_slots([128], 128, 2)
 
@@ -76,16 +82,18 @@ class NumericsTests(unittest.TestCase):
         order = n.visits(cfg)
         self.assertEqual(len(order), len(set(order)))
         self.assertEqual(len(order), 48)
-        self.assertEqual([order[i] for i in (5, 6, 18, 30, 42, 44)], [(5, 0), (6, 0), (6, 1), (6, 2), (18, 0), (20, 0)])
+        self.assertEqual(
+            [order[i] for i in (5, 6, 18, 30, 42, 44)], [(5, 0), (6, 0), (6, 1), (6, 2), (18, 0), (20, 0)]
+        )
         self.assertEqual(sum(i >= 20 for i, _ in order), 4)
 
     def test_interleaved_gate_up_and_shared_expert_order(self):
-        unit = [[1., 0.], [0., 1.]]
-        stage = n.expert([2., -1.], unit, [[1.], [-1.]], caps=(0, 0), gamma=2)
+        unit = [[1.0, 0.0], [0.0, 1.0]]
+        stage = n.expert([2.0, -1.0], unit, [[1.0], [-1.0]], caps=(0, 0), gamma=2)
         self.assertAlmostEqual(stage["down"][0], -4 / (1 + math.exp(-2)))
-        routed = n.expert([2., -1.], unit, unit, norm=[2., 1.], gamma=.5)
-        shared = n.expert([-2., 1.], unit, unit, norm=[1., 3.])
-        self.assertEqual(routed["activation"], [4., 0.])
+        routed = n.expert([2.0, -1.0], unit, unit, norm=[2.0, 1.0], gamma=0.5)
+        shared = n.expert([-2.0, 1.0], unit, unit, norm=[1.0, 3.0])
+        self.assertEqual(routed["activation"], [4.0, 0.0])
         result = n.combine([routed["down"]] * 2, shared["down"])
         self.assertAlmostEqual(result[0], 2 * math.sqrt(2))
         self.assertAlmostEqual(result[1], 3 * math.sqrt(2))
@@ -93,18 +101,29 @@ class NumericsTests(unittest.TestCase):
     def test_reference_logsumexp_and_provenance(self):
         score, top = oracle.score_logits([10001, 10000], 1)
         self.assertAlmostEqual(score, -math.log1p(math.e))
-        data = dict(oracle.recipe(), schema_version=1, implementation="publisher-independent",
-                    independent=True, source_sha256="a" * 64,
-                    cases=[{"id": "test", "token_ids": [0, 1], "target_logprobs": [score], "top": [top]}])
+        data = dict(
+            oracle.recipe(),
+            schema_version=1,
+            implementation="publisher-independent",
+            independent=True,
+            source_sha256="a" * 64,
+            cases=[{"id": "test", "token_ids": [0, 1], "target_logprobs": [score], "top": [top]}],
+        )
         self.assertEqual(oracle.validate(data), data)
         diagnostic = dict(data, diagnostic=True)
         with self.assertRaisesRegex(ValueError, "Diagnostic scores"):
             oracle.validate(diagnostic)
         self.assertEqual(oracle.validate(diagnostic, allow_diagnostic=True), diagnostic)
-        for changes in ({"revision": "bad"}, {"implementation": "vLLM"}, {"activation": "bf16"},
-                        {"loop_passes": 1}, {"independent": False}, {"cases": data["cases"] * 2}):
+        for changes in (
+            {"revision": "bad"},
+            {"implementation": "vLLM"},
+            {"activation": "bf16"},
+            {"loop_passes": 1},
+            {"independent": False},
+            {"cases": data["cases"] * 2},
+        ):
             with self.assertRaises(ValueError):
                 oracle.validate(dict(data, **changes))
-        for value in (float("nan"), .2, -5):
+        for value in (float("nan"), 0.2, -5):
             with self.assertRaises(ValueError):
                 oracle.validate(dict(data, cases=[dict(data["cases"][0], target_logprobs=[value])]))

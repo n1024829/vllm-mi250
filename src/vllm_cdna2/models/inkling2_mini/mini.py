@@ -1,4 +1,5 @@
 """Worker-side evidence for the looped, text-only gfx90a model."""
+
 import os
 from pathlib import Path
 
@@ -18,14 +19,21 @@ def enable_draft_fusion(config, variant, requested, single_rank):
     if requested is None:
         return False
     spec = config.speculative_config
-    if (requested not in ("A", "B") or requested != variant or not single_rank
-            or spec is None or spec.method != "dspark" or spec.custom_method
-            or config.cache_config.enable_prefix_caching
-            or config.parallel_config.tensor_parallel_size != 1
-            or config.parallel_config.pipeline_parallel_size != 1):
+    if (
+        requested not in ("A", "B")
+        or requested != variant
+        or not single_rank
+        or spec is None
+        or spec.method != "dspark"
+        or spec.custom_method
+        or config.cache_config.enable_prefix_caching
+        or config.parallel_config.tensor_parallel_size != 1
+        or config.parallel_config.pipeline_parallel_size != 1
+    ):
         raise ValueError("Expected the requested Mini fusion variant with cache-off TP1 DSpark")
     from vllm_cdna2.models.inkling2.dspark import validate_spec
     from vllm_cdna2.models.inkling2_mini.dspark_config import get_eagle3_aux_layers_from_config
+
     validate_spec(spec, get_eagle3_aux_layers_from_config(spec))
     return True
 
@@ -40,6 +48,7 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             raise ValueError("CDNA 2 Mini requires the plugin quantisation method")
         validate_loop_config(vllm_config.model_config.hf_config.text_config)
         from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
+
         direct = joint.direct(vllm_config.speculative_config)
         if direct or joint.ARM is not None:
             joint.validate_target(vllm_config)
@@ -52,6 +61,7 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             raise ValueError("Expected BF16 model and KV cache")
         visits = inspect_pass_caches(self.model.layers, self.text_config)
         from vllm_cdna2.models.inkling2.backend.ops import cdna2 as ops
+
         fusion = getattr(ops, "MINI_FUSION", None)
         requested = os.environ.get("VLLM_CDNA2_DSPARK_FUSION")
         if fusion or requested is not None:
@@ -67,17 +77,23 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         directory = os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
         if directory:
             import torch
+
             rank = get_tensor_model_parallel_rank()
             spec = vllm_config.speculative_config
             launches = getattr(ops, "verifier_launches", None)
             if (Path(directory) / "verifier-enable.json").is_file():
-                if (launches is None or spec is None or spec.method != "dspark"
-                        or (vllm_config.cache_config.enable_prefix_caching and joint.ARM is None)
-                        or vllm_config.parallel_config.tensor_parallel_size != 1
-                        or any(layer.mlp.experts.ep_size != 1 for layer in self.model.layers)):
+                if (
+                    launches is None
+                    or spec is None
+                    or spec.method != "dspark"
+                    or (vllm_config.cache_config.enable_prefix_caching and joint.ARM is None)
+                    or vllm_config.parallel_config.tensor_parallel_size != 1
+                    or any(layer.mlp.experts.ep_size != 1 for layer in self.model.layers)
+                ):
                     raise ValueError("Verifier launch plan requires an opt-in TP1 DSpark target")
                 from vllm_cdna2.models.inkling2.dspark import validate_spec
                 from vllm_cdna2.models.inkling2_mini.dspark_config import get_eagle3_aux_layers_from_config
+
                 validate = validate_spec if joint.ARM is None else joint.validate_draft
                 validate(spec, get_eagle3_aux_layers_from_config(spec))
                 launches.enable(Path(directory))
@@ -91,33 +107,55 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
                 install_slot_probe(self.model.layers, Path(directory) / f"rank-{rank}" / "slots.jsonl")
             if os.environ.get("VLLM_CDNA2_CHUNK_DIAGNOSTIC") == "1":
                 from vllm_cdna2.models.inkling2_mini.chunk_probe import install as install_chunks
+
                 install_chunks(self.model, Path(directory))
             if os.environ.get("VLLM_CDNA2_LAYER_DIAGNOSTIC") == "1":
                 from vllm_cdna2.models.inkling2_mini.layer_probe import install
+
                 if os.environ.get("VLLM_CDNA2_UNSPLIT_DIAGNOSTIC") == "1":
                     # Isolated diagnostic worker only. Use the existing prefill
                     # implementation for decode and verification as well.
                     from vllm_cdna2.models.inkling2.backend import attention
+
                     attention.plan_decode_attention = lambda *args, **kwargs: 0
                 install(self.model.layers, Path(directory))
             from vllm_cdna2.runtime import site_hash
-            selection = {"mini_fusion": fusion, "site_sha256": site_hash(Path(ops.__file__).resolve().parents[2]),
-                         "fusion_enabled": bool(fusion and all(m.mlp._mini_fusion for m in self.model.layers))}
+
+            selection = {
+                "mini_fusion": fusion,
+                "site_sha256": site_hash(Path(ops.__file__).resolve().parents[2]),
+                "fusion_enabled": bool(fusion and all(m.mlp._mini_fusion for m in self.model.layers)),
+            }
             if requested is not None:
                 selection["dspark_fusion"] = requested
-            save(Path(directory) / f"worker-{rank}.json",
-                 {**selection, "vllm": check_version(), "rank": rank, "nccl_p2p_disable": os.getenv("NCCL_P2P_DISABLE"),
-                  "device_name": torch.cuda.get_device_name(), "rocr": os.getenv("ROCR_VISIBLE_DEVICES"), "model": type(self).__module__,
-                  "experts": Cdna2MoE.__module__, "formats": formats,
-                  "visits": visits, "activation": "/".join(dict.fromkeys(formats)), "kv": dtype,
-                  "loop_passes": self.text_config.num_loop_passes, "method": selected})
+            save(
+                Path(directory) / f"worker-{rank}.json",
+                {
+                    **selection,
+                    "vllm": check_version(),
+                    "rank": rank,
+                    "nccl_p2p_disable": os.getenv("NCCL_P2P_DISABLE"),
+                    "device_name": torch.cuda.get_device_name(),
+                    "rocr": os.getenv("ROCR_VISIBLE_DEVICES"),
+                    "model": type(self).__module__,
+                    "experts": Cdna2MoE.__module__,
+                    "formats": formats,
+                    "visits": visits,
+                    "activation": "/".join(dict.fromkeys(formats)),
+                    "kv": dtype,
+                    "loop_passes": self.text_config.num_loop_passes,
+                    "method": selected,
+                },
+            )
 
 
 def install_slot_probe(layers, path):
     """Opt-in eager diagnostic. Synchronizing metadata reads are excluded from timed runs."""
     from vllm.forward_context import get_forward_context
+
     path.parent.mkdir(exist_ok=True)
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
+
     steps = {}
     req_ids = []
     original = GPUModelRunner.prepare_inputs
@@ -142,11 +180,22 @@ def install_slot_probe(layers, path):
         steps[owner.prefix] = step + 1
         attn_md, conv_md = metadata[owner.prefix], metadata[conv.prefix]
         positions = args[0] if args else kwargs["positions"]
-        append(path, {"requests": req_ids, "layer": owner.prefix, "pass": p, "step": step,
-                      "positions": positions.tolist(), "query_start_loc": attn_md.query_start_loc.tolist(),
-                      "seq_lens": attn_md.seq_lens.tolist(), "slots": attn_md.slot_mapping.tolist(),
-                      "conv_slots": conv_md.slot_mapping.tolist(), "seq_idx": conv_md.seq_idx.tolist(),
-                      "query_start": conv_md.query_start.tolist()})
+        append(
+            path,
+            {
+                "requests": req_ids,
+                "layer": owner.prefix,
+                "pass": p,
+                "step": step,
+                "positions": positions.tolist(),
+                "query_start_loc": attn_md.query_start_loc.tolist(),
+                "seq_lens": attn_md.seq_lens.tolist(),
+                "slots": attn_md.slot_mapping.tolist(),
+                "conv_slots": conv_md.slot_mapping.tolist(),
+                "seq_idx": conv_md.seq_idx.tolist(),
+                "query_start": conv_md.query_start.tolist(),
+            },
+        )
 
     for i in (0, 6, 17, 20):
         layers[i].attn.register_forward_pre_hook(observe, with_kwargs=True)

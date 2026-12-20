@@ -3,8 +3,8 @@
 
 from vllm_cdna2.runtime import linear_plan, profile
 
-MINI_EXPERT_WARPS=profile().warps
-MINI_PROJECTION=profile().projection
+MINI_EXPERT_WARPS = profile().warps
+MINI_PROJECTION = profile().projection
 if profile().tuned:
-    MINI_LINEAR=linear_plan()
-    MINI_DECODE_WAVES=3
+    MINI_LINEAR = linear_plan()
+    MINI_DECODE_WAVES = 3

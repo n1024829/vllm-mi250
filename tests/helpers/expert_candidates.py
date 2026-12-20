@@ -1,9 +1,3 @@
-
-
-
-
-
-
 from tests.helpers import mini_loader
 
 LIMITS = {"nvfp4": (8, 126), "mxfp8": (10, 246)}
@@ -16,7 +10,9 @@ def eligible(fmt, raw, scales):
     low, high = LIMITS[fmt]
     if any(a.dtype != np.uint8 or not a.size or not a.flags.c_contiguous for a in (raw, scales)):
         raise ValueError("Expected contiguous nonempty byte banks")
-    if raw.shape[:-1] != scales.shape[:-1] or raw.shape[-1] != scales.shape[-1] * (8 if fmt == "nvfp4" else 32):
+    if raw.shape[:-1] != scales.shape[:-1] or raw.shape[-1] != scales.shape[-1] * (
+        8 if fmt == "nvfp4" else 32
+    ):
         raise ValueError("Mismatched scale groups")
     if int(scales.min()) < low or int(scales.max()) > high:
         return False
@@ -25,7 +21,7 @@ def eligible(fmt, raw, scales):
         data = raw.reshape(-1)
         step = 1 << 22
         for start in range(0, data.size, step):
-            if np.any((data[start:start + step] & 127) == 127):
+            if np.any((data[start : start + step] & 127) == 127):
                 return False
     return True
 
@@ -58,7 +54,7 @@ def fixtures(fmt):
                 value = (table[raw] * power[:, None, None]).astype(np.float32)
             bits = value.view(np.uint32)
             rounded = (bits + 32767 + ((bits >> 16) & 1)) >> 16
-            expected = np.where(np.isnan(value), 0x7fc0, rounded).astype(np.uint16)
+            expected = np.where(np.isnan(value), 0x7FC0, rounded).astype(np.uint16)
         count = len(raw) * (254 if not nv and name == "direct" else 2 if name == "nan" else 256)
         yield name, raw, scales, expected, count
 
@@ -69,7 +65,7 @@ def compare_words(fmt, got, expected):
 
     if got.dtype != np.uint16 or expected.dtype != np.uint16 or got.shape != expected.shape:
         raise ValueError("Malformed operand output")
-    inf = 0x7c00 if fmt == "nvfp4" else 0x7f80
-    nan = (expected & 0x7fff) > inf
-    np.testing.assert_array_equal((got & 0x7fff) > inf, nan)
+    inf = 0x7C00 if fmt == "nvfp4" else 0x7F80
+    nan = (expected & 0x7FFF) > inf
+    np.testing.assert_array_equal((got & 0x7FFF) > inf, nan)
     np.testing.assert_array_equal(got[~nan], expected[~nan])

@@ -1,7 +1,3 @@
-
-
-
-
 import torch
 
 from vllm_cdna2.models.ergo.tiny_ergo_exact import BF
@@ -16,9 +12,9 @@ def witnesses():
     y = torch.zeros_like(x)
     rows = torch.arange(len(a))
     x[:, 0] = 2**26
-    x[rows, a+1] = -(2**26)
-    x[rows, b+1] = 1
+    x[rows, a + 1] = -(2**26)
+    x[rows, b + 1] = 1
     y[:, 0] = 1
-    y[rows, a+1] = 1
-    y[rows, b+1] = 4096
+    y[rows, a + 1] = 1
+    y[rows, b + 1] = 4096
     return x, y

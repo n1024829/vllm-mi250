@@ -131,9 +131,7 @@ def _quantize_rows(X, Out, RowMax, K: tl.constexpr, B: tl.constexpr, NV: tl.cons
         raw = peak * (1.0 / 448.0)
         e = (raw.to(tl.int32, bitcast=True) + 0x007FFFFF) >> 23
         e = tl.where(raw <= tl.full((), 2.0**-127, tl.float32), 0, tl.minimum(e, 254))
-        scale = tl.maximum(
-            (e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32)
-        )
+        scale = tl.maximum((e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32))
         inv = tl.where(e == 0, tl.full((), 2.0**127, tl.float32), tl.div_rn(1.0, scale))
         result = _round_e4m3(groups * inv[:, None]) * scale[:, None]
     tl.store(Out + row * K + cols, tl.reshape(result, (B,)), cols < K)
@@ -194,12 +192,14 @@ def _grouped_mm(
                 else:
                     q = _e2m1(codes)
                 scale = _e4m3(s)
-                w = tl.reshape(tl.reshape(q, (BN, BK // 16, 16)) * scale[:, :, None],
-                               (BN, BK)).to(tl.float16)
+                w = tl.reshape(tl.reshape(q, (BN, BK // 16, 16)) * scale[:, :, None], (BN, BK)).to(tl.float16)
             else:
                 exponent = s.to(tl.int32)
-                scale = tl.where(exponent == 0, tl.full((), 2.0**-127, tl.float32),
-                                 (exponent << 23).to(tl.float32, bitcast=True))
+                scale = tl.where(
+                    exponent == 0,
+                    tl.full((), 2.0**-127, tl.float32),
+                    (exponent << 23).to(tl.float32, bitcast=True),
+                )
                 scale = tl.where(exponent == 255, float("nan"), scale)
                 if LOADER == 2:
                     # Exact exponent rebias including subnormals via IEEE FP16.
@@ -209,8 +209,9 @@ def _grouped_mm(
                     q = tl.where((u & 127) == 127, float("nan"), q)
                 else:
                     q = _e4m3(raw)
-                w = tl.reshape(tl.reshape(q, (BN, BK // 32, 32)) * scale[:, :, None],
-                               (BN, BK)).to(tl.bfloat16)
+                w = tl.reshape(tl.reshape(q, (BN, BK // 32, 32)) * scale[:, :, None], (BN, BK)).to(
+                    tl.bfloat16
+                )
         else:
             raw = tl.load(W + wrow * (K // pack) + col[None, :] // pack)
             s = tl.load(S + wrow * (K // group) + col[None, :] // group)
@@ -244,14 +245,20 @@ def project(x, weight, scales, amax, denominator, routing, rows, repeat, *, prep
     if prepared is None:
         act = torch.empty_like(x, dtype=torch.float16 if nv else torch.bfloat16)
         row_max = x.new_empty(m, dtype=torch.float32)
-        _quantize_rows[(m,)](
-            x, act, row_max, k, triton.next_power_of_2(k), nv, enable_fp_fusion=False
-        )
+        _quantize_rows[(m,)](x, act, row_max, k, triton.next_power_of_2(k), nv, enable_fp_fusion=False)
     else:
-        if (repeat != 1 or m != rows or k != 1152 or n != 2304 or weight.shape[0] != 128
-                or x.dtype != (torch.float16 if nv else torch.bfloat16)
-                or prepared.dtype != torch.float32 or prepared.shape != (m,)
-                or prepared.device != x.device or not prepared.is_contiguous()):
+        if (
+            repeat != 1
+            or m != rows
+            or k != 1152
+            or n != 2304
+            or weight.shape[0] != 128
+            or x.dtype != (torch.float16 if nv else torch.bfloat16)
+            or prepared.dtype != torch.float32
+            or prepared.shape != (m,)
+            or prepared.device != x.device
+            or not prepared.is_contiguous()
+        ):
             raise ValueError("Invalid prepared Mini W2 operands")
         act, row_max = x, prepared
     out = x.new_zeros((rows, n), dtype=torch.bfloat16)
@@ -333,9 +340,7 @@ def _mini_prepare(Pairs, Gamma, Table, Out, RowMax, K: tl.constexpr, B: tl.const
         raw = peak * (1.0 / 448.0)
         e = (raw.to(tl.int32, bitcast=True) + 0x007FFFFF) >> 23
         e = tl.where(raw <= tl.full((), 2.0**-127, tl.float32), 0, tl.minimum(e, 254))
-        scale = tl.maximum(
-            (e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32)
-        )
+        scale = tl.maximum((e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32))
         inv = tl.where(e == 0, tl.full((), 2.0**127, tl.float32), tl.div_rn(1.0, scale))
         result = _round_e4m3(groups * inv[:, None]) * scale[:, None]
     tl.store(Out + row * K + cols, tl.reshape(result, (B,)), cols < K)
@@ -345,6 +350,17 @@ def prepare(pairs, gamma, table, nv):
     m = pairs.shape[0]
     act = pairs.new_empty((m, 1152), dtype=torch.float16 if nv else torch.bfloat16)
     maxima = pairs.new_empty(m, dtype=torch.float32)
-    _mini_prepare[(m,)](pairs.view(torch.int32), gamma, table, act, maxima, 1152, 2048, nv,
-                        num_warps=4, num_stages=1, enable_fp_fusion=False)
+    _mini_prepare[(m,)](
+        pairs.view(torch.int32),
+        gamma,
+        table,
+        act,
+        maxima,
+        1152,
+        2048,
+        nv,
+        num_warps=4,
+        num_stages=1,
+        enable_fp_fusion=False,
+    )
     return act, maxima

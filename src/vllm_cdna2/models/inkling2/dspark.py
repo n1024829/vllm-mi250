@@ -89,6 +89,7 @@ def validate_spec(spec, capture, *, sampler="greedy"):
 
 def expected_dispatch(width_arm=None):
     from vllm_cdna2.models.inkling2_mini.mini_width import width
+
     c = profile()
     size = width(width_arm)
     return dict(
@@ -99,8 +100,11 @@ def expected_dispatch(width_arm=None):
         capture=c["target_layer_ids"],
         vocab=c["vocab_size"],
         steps=size.draft,
-        **(dict(width_arm=width_arm, verified_width=size.verify, draft_rows=size.draft+1)
-           if width_arm else {}),
+        **(
+            dict(width_arm=width_arm, verified_width=size.verify, draft_rows=size.draft + 1)
+            if width_arm
+            else {}
+        ),
         embedding_norm="Inkling2RMSNorm",
         shared=True,
         windows=[1024, None, 1024],
@@ -140,6 +144,7 @@ def bindings(target, draft, worker):
         non_causal=worker.requires_non_causal,
     )
     from vllm_cdna2.models.inkling2_mini.mini_width import ENV, check_worker
+
     arm = os.environ.get(ENV)
     if arm is not None:
         record.update(check_worker(worker, arm))
@@ -168,8 +173,11 @@ def layer_shapes(c, *, separate_context):
         "mlp.up_proj": (m, h),
         "mlp.down_proj": (h, m),
     }
-    return {f"layers.{i}.{key}.weight": shape
-            for i in range(c["num_hidden_layers"]) for key, shape in layer.items()}
+    return {
+        f"layers.{i}.{key}.weight": shape
+        for i in range(c["num_hidden_layers"])
+        for key, shape in layer.items()
+    }
 
 
 def shapes(c):
@@ -235,8 +243,10 @@ def verify_draft(directory, variant="original"):
     lock = draft_lock(variant)
     names = {p.name for p in root.iterdir()}
     if WEIGHT not in names:
-        raise ValueError(f"Missing {WEIGHT} in {root}. Add the pinned Mini draft or set "
-                         "speculative_config.model to its directory.")
+        raise ValueError(
+            f"Missing {WEIGHT} in {root}. Add the pinned Mini draft or set "
+            "speculative_config.model to its directory."
+        )
     required = {"config.json", WEIGHT}
     if names != required:
         # The publisher layout is specific to the original draft. Keep
@@ -269,7 +279,9 @@ def snapshot_loaders(target, draft, spec, draft_path):
 
 def check_loaders(target, draft):
     for model, name in ((target, TARGET_WEIGHT), (draft, WEIGHT)):
-        if getattr(model, "allow_patterns_overrides", None) != [name] or getattr(model, "secondary_weights", ()):
+        if getattr(model, "allow_patterns_overrides", None) != [name] or getattr(
+            model, "secondary_weights", ()
+        ):
             raise ValueError(f"Expected a single Mini weight file {name}")
 
 

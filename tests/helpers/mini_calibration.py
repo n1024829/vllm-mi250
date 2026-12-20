@@ -1,5 +1,3 @@
-
-
 import math
 
 import torch
@@ -14,11 +12,16 @@ from vllm_cdna2.models.inkling2_mini.dflash_cpu import CPUProjection
 
 def scalar_projection(tensors, name, expert, column, activation, outer, fmt):
     """Decode one complete output row, independently of the vectorised lookup tables."""
-    weights = reference.decode(tensors[name][expert,column].tolist(), tensors[name+"_scale"][expert,column].tolist(),
-                               n=1, k=len(activation), fmt=fmt)[0]
+    weights = reference.decode(
+        tensors[name][expert, column].tolist(),
+        tensors[name + "_scale"][expert, column].tolist(),
+        n=1,
+        k=len(activation),
+        fmt=fmt,
+    )[0]
     if fmt == "nvfp4":
-        outer *= float(tensors[name+"_amax"][expert])/float(tensors[name+"_outer_scale_denominator"])
-    return math.fsum(a*b for a,b in zip(activation, weights, strict=True))*outer
+        outer *= float(tensors[name + "_amax"][expert]) / float(tensors[name + "_outer_scale_denominator"])
+    return math.fsum(a * b for a, b in zip(activation, weights, strict=True)) * outer
 
 
 class Audit(CPUProjection):
@@ -41,28 +44,36 @@ class Audit(CPUProjection):
         weights = scores[ids]
         weights = weights / weights.sum() * 8
         chosen = (scores + module.e_score_correction_bias.double()).topk(8).indices
-        self.samples.append(dict(visit=index, layer=layer, loop=loop,
-                                 routes_match=set(chosen.tolist()) == set(ids.tolist()),
-                                 weight_gap=float((result[1][-1].double()-weights).abs().max())))
+        self.samples.append(
+            dict(
+                visit=index,
+                layer=layer,
+                loop=loop,
+                routes_match=set(chosen.tolist()) == set(ids.tolist()),
+                weight_gap=float((result[1][-1].double() - weights).abs().max()),
+            )
+        )
         self.row = -len(ids)
         self.routing = result[1][-1].double().tolist()
-        self.activations = [x.tolist()]*len(ids)
+        self.activations = [x.tolist()] * len(ids)
         self.ids = ids.tolist()
 
     def __call__(self, tensors, name, ids, values, maximum, repetitions):
         result = super().__call__(tensors, name, ids, values, maximum, repetitions)
         if self.samples is None:
             return result
-        if ids[self.row:].tolist() != self.ids:
+        if ids[self.row :].tolist() != self.ids:
             raise ValueError("Routed projection order changed")
         samples = []
         for j, expected in enumerate(self.activations):
             row = self.row + j
-            samples.append(self.sample(tensors, name, ids, values, maximum, repetitions, result, row, expected))
+            samples.append(
+                self.sample(tensors, name, ids, values, maximum, repetitions, result, row, expected)
+            )
             if name == "w13_weight":
                 # Reconstruct the individual routed down-projection inputs.
                 gate, up = result[row].double().reshape(-1, 2).T
-                routed = 4*(gate/4).tanh()*gate.sigmoid()*25*(up/25).tanh()*self.routing[j]
+                routed = 4 * (gate / 4).tanh() * gate.sigmoid() * 25 * (up / 25).tanh() * self.routing[j]
                 self.activations[j] = routed.tolist()
         self.samples[-1][name] = samples
         return result
@@ -74,23 +85,41 @@ class Audit(CPUProjection):
         observed = values[row].float().tolist()
         if fmt == "nvfp4":
             # W13 repeats each token maximum for all routes. W2 has one per routed row.
-            require(float(maximum[row//repetitions]) == max(abs(numerics.bf16(v)) for v in expected),
-                    "Wrong activation maximum")
+            require(
+                float(maximum[row // repetitions]) == max(abs(numerics.bf16(v)) for v in expected),
+                "Wrong activation maximum",
+            )
         expert = int(ids[row])
-        columns = [0, 1, result.shape[1]//2, result.shape[1]-1]
+        columns = [0, 1, result.shape[1] // 2, result.shape[1] - 1]
         exact = [scalar_projection(tensors, name, expert, j, observed, outer, fmt) for j in columns]
         output = result[row, columns].float().tolist()
-        require(all(math.isfinite(v) for v in exact+output), "Nonfinite projection")
-        return dict(fmt=fmt, inputs=len(quant), outputs=result.shape[1],
-            activation_mismatches=sum(a != b for a,b in zip(quant, observed, strict=True)),
-            scalar_dots=len(columns), bf16_mismatches=sum(numerics.bf16(a) != b for a,b in zip(exact,output)),
-            max_abs_before_rounding=max(abs(a-b) for a,b in zip(exact,output)),
-            max_abs_after_rounding=max(abs(numerics.bf16(a)-b) for a,b in zip(exact,output)))
+        require(all(math.isfinite(v) for v in exact + output), "Nonfinite projection")
+        return dict(
+            fmt=fmt,
+            inputs=len(quant),
+            outputs=result.shape[1],
+            activation_mismatches=sum(a != b for a, b in zip(quant, observed, strict=True)),
+            scalar_dots=len(columns),
+            bf16_mismatches=sum(numerics.bf16(a) != b for a, b in zip(exact, output)),
+            max_abs_before_rounding=max(abs(a - b) for a, b in zip(exact, output)),
+            max_abs_after_rounding=max(abs(numerics.bf16(a) - b) for a, b in zip(exact, output)),
+        )
 
 
 def append_row(handle, case, position, prefix, logits):
     require(logits.shape == (oracle.vocab_size(),) and logits.isfinite().all(), "Wrong logits")
-    handle.write(canonical(dict(id=case, position=position, prefix=prefix, logits=logits.tolist(),
-                                independent=False, diagnostic=True))+"\n")
+    handle.write(
+        canonical(
+            dict(
+                id=case,
+                position=position,
+                prefix=prefix,
+                logits=logits.tolist(),
+                independent=False,
+                diagnostic=True,
+            )
+        )
+        + "\n"
+    )
     best = logits.topk(2).values
-    return float(best[0]-best[1])
+    return float(best[0] - best[1])

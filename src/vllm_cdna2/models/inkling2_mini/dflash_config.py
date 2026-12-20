@@ -1,4 +1,5 @@
 """Lazy config for vLLM 0.35's custom speculative method registry."""
+
 from vllm.v1.worker.gpu.spec_decode.dflash2.config import DFlash2SpeculatorConfig
 from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import get_eagle3_aux_layers_from_config
 
@@ -11,10 +12,13 @@ class MiniDFlashConfig(DFlash2SpeculatorConfig):
     @classmethod
     def configure(cls, spec):
         target = spec.target_model_config
-        if (target.hf_config.model_type != "inkling2_loop"
-                or spec.target_parallel_config.tensor_parallel_size != 1
-                or spec.target_parallel_config.pipeline_parallel_size != 1
-                or spec.num_speculative_tokens != TOKENS or spec.prefill_context_kv_only):
+        if (
+            target.hf_config.model_type != "inkling2_loop"
+            or spec.target_parallel_config.tensor_parallel_size != 1
+            or spec.target_parallel_config.pipeline_parallel_size != 1
+            or spec.num_speculative_tokens != TOKENS
+            or spec.prefill_context_kv_only
+        ):
             raise ValueError("Expected Mini TP1 with seven DFlash2 proposals")
         verify_draft(spec.model)
         super().configure(spec)

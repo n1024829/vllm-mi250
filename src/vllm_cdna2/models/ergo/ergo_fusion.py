@@ -19,13 +19,23 @@ def _wave128(values, ROWS: tl.constexpr):
 @triton.jit
 def _e2m1(bits):
     code = bits & 7
-    value = tl.where(code < 4, code * .5, tl.where(code == 7, 6., code - 2.))
+    value = tl.where(code < 4, code * 0.5, tl.where(code == 7, 6.0, code - 2.0))
     return tl.where(bits & 8 != 0, -value, value)
 
 
 @triton.jit
-def routed(X, Packed, Scale, Routes, Y, K: tl.constexpr, N: tl.constexpr,
-           ROWS: tl.constexpr, DOWN: tl.constexpr, RELU2: tl.constexpr):
+def routed(
+    X,
+    Packed,
+    Scale,
+    Routes,
+    Y,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    ROWS: tl.constexpr,
+    DOWN: tl.constexpr,
+    RELU2: tl.constexpr,
+):
     """One byte for two MXFP4 values. Reuse each activation tile over ROWS output rows."""
     tl.static_assert(K % 128 == 0 and N % ROWS == 0)
     tl.static_assert(not (DOWN and RELU2))
@@ -36,7 +46,7 @@ def routed(X, Packed, Scale, Routes, Y, K: tl.constexpr, N: tl.constexpr,
     # The release bank occupies 4 GiB, so widen before taking the expert stride.
     offset = expert * N + rows
     source = route if DOWN else token
-    acc = tl.full((ROWS, 128), 0., tl.float32)
+    acc = tl.full((ROWS, 128), 0.0, tl.float32)
     for start in range(K // 128):
         byte = start * 64 + tl.arange(0, 64)
         raw = tl.load(Packed + offset[:, None] * (K // 2) + byte[None, :]).to(tl.int32)
@@ -49,7 +59,7 @@ def routed(X, Packed, Scale, Routes, Y, K: tl.constexpr, N: tl.constexpr,
     y = _wave128(acc, ROWS)
     if RELU2:
         # Preserve the intermediate BF16 cast of the unfused path.
-        y = tl.maximum(y.to(tl.bfloat16).to(tl.float32), 0.)
+        y = tl.maximum(y.to(tl.bfloat16).to(tl.float32), 0.0)
         y = y * y
     tl.store(Y + route * N + rows, y.to(tl.bfloat16))
 
@@ -60,7 +70,7 @@ def shared(X, W, Y, WIDTH: tl.constexpr, TILE: tl.constexpr, RELU2: tl.constexpr
     tl.static_assert(WIDTH % TILE == 0 and WIDTH % 4 == 0)
     row = tl.program_id(1)
     col = tl.program_id(0) * TILE + tl.arange(0, TILE)
-    acc = tl.full((TILE,), 0., tl.float32)
+    acc = tl.full((TILE,), 0.0, tl.float32)
     for j in range(WIDTH // 4):
         x = X + row * WIDTH + j * 4
         w = W + j * 4 * WIDTH + col
@@ -70,7 +80,7 @@ def shared(X, W, Y, WIDTH: tl.constexpr, TILE: tl.constexpr, RELU2: tl.constexpr
         s = tl.load(x + 3).to(tl.float32) * tl.load(w + 3 * WIDTH).to(tl.float32)
         acc += (p + q) + (r + s)
     if RELU2:
-        acc = tl.maximum(acc.to(tl.bfloat16).to(tl.float32), 0.)
+        acc = tl.maximum(acc.to(tl.bfloat16).to(tl.float32), 0.0)
         acc = acc * acc
     tl.store(Y + row * WIDTH + col, acc.to(tl.bfloat16))
 
@@ -93,7 +103,7 @@ def merge(Down, Shared, Scale, SharedScale, Routes, Gamma, Y, WIDTH: tl.constexp
     tl.static_assert(WIDTH % 128 == 0)
     row = tl.program_id(0)
     col = tl.arange(0, WIDTH)
-    total = tl.full((WIDTH,), 0., tl.float32)
+    total = tl.full((WIDTH,), 0.0, tl.float32)
     for slot in tl.range(8, loop_unroll_factor=1):
         route = row * 8 + slot
         expert = tl.load(Routes + route)

@@ -31,7 +31,7 @@ def test_every_eligible_mini_mxfp8_pair_and_signed_zeros():
 @pytest.mark.parametrize("code", [1, 9, 10, 246, 247, 254])
 def test_only_complete_eligible_matrices_take_the_shortcut(code):
     scale = torch.ones(257, 2)
-    scale[-1, -1] = 2.**(code-127)
+    scale[-1, -1] = 2.0 ** (code - 127)
     w = torch.ones(257, 64, dtype=cpu.BF)
     w[-1, -32:] = scale[-1, -1]
     bank = fast.MXLinear.pack(w, scale)
@@ -47,7 +47,7 @@ def test_preparation_drops_sidecars_and_never_requantizes_weights(monkeypatch):
     rng = torch.Generator().manual_seed(3)
     w = torch.randn(512, 128, generator=rng).bfloat16()
     x = torch.randn(4, 128, generator=rng).bfloat16()
-    t = {"w.weight": w, "w.qscale_weight": torch.full((512, 4), 2.**-6), "v.weight": w}
+    t = {"w.weight": w, "w.qscale_weight": torch.full((512, 4), 2.0**-6), "v.weight": w}
     expected = [cpu.linear(x, t, k) for k in ("w", "v")]
     ready = fast.prepare(t)
     assert list(ready) == ["w.weight", "v.weight"]
@@ -63,9 +63,9 @@ def test_preparation_drops_sidecars_and_never_requantizes_weights(monkeypatch):
 def test_mini_table_uses_mistral_clamp_and_rounding(routed):
     t = fast.activation_table(routed=routed)
     x = torch.arange(65536).short().view(cpu.BF)
-    y = 16 * torch.tanh(x.float()/16)
+    y = 16 * torch.tanh(x.float() / 16)
     expected = (y.bfloat16() if routed else y).relu().square().bfloat16()
-    torch.testing.assert_close(t, expected, equal_nan=True, atol=0., rtol=0.)
+    torch.testing.assert_close(t, expected, equal_nan=True, atol=0.0, rtol=0.0)
 
 
 def test_direct_experts_and_repeated_routes_skip_padding_and_keep_slot_order():
@@ -75,24 +75,25 @@ def test_direct_experts_and_repeated_routes_skip_padding_and_keep_slot_order():
     for e in experts:
         for p, n, k in ((1, 128, 64), (2, 64, 128)):
             key = f"experts.{e}.w{p}."
-            t[key+"weight"] = torch.randint(256, (n, k//2), dtype=torch.uint8, generator=rng)
-            t[key+"weight_scale"] = torch.randint(116, 124, (n, k//32), dtype=torch.uint8, generator=rng)
-            t[key+"weight_scale"][0, 0] = 0
+            t[key + "weight"] = torch.randint(256, (n, k // 2), dtype=torch.uint8, generator=rng)
+            t[key + "weight_scale"] = torch.randint(116, 124, (n, k // 32), dtype=torch.uint8, generator=rng)
+            t[key + "weight_scale"][0, 0] = 0
     banks = [cpu.bank(t, experts, p) for p in (1, 2)]
     ids = torch.tensor([[511, 17], [17, 511], [-1, 10], [-1, -1]])
     x = torch.randn(4, 64, generator=rng).bfloat16()
     for width in fast.WIDTHS:
-        control = cpu.expert_slots(x[:width], ids[:width], experts, *banks, 16.)
-        assert torch.equal(fast.routed_slots(x[:width], ids[:width], t, 16.), control)
+        control = cpu.expert_slots(x[:width], ids[:width], experts, *banks, 16.0)
+        assert torch.equal(fast.routed_slots(x[:width], ids[:width], t, 16.0), control)
     with pytest.raises(ValueError, match="Missing"):
-        fast.routed_slots(x[:1], torch.tensor([[0]]), t, 16.)
+        fast.routed_slots(x[:1], torch.tensor([[0]]), t, 16.0)
     t["experts.17.w2.weight_scale"][1, 1] = 255
     with pytest.raises(ValueError, match="MXFP4"):
-        fast.routed_slots(x, ids, t, 16.)
+        fast.routed_slots(x, ids, t, 16.0)
 
 
 def test_overlap_join_and_worker_errors(monkeypatch):
     import threading
+
     entered = threading.Event()
     done = threading.Event()
 
@@ -132,12 +133,34 @@ def test_tiled_sparse_index_retains_causal_ties_and_padding(heads):
 
 
 def test_verifier_reuses_storage_and_restores_only_live_prefixes():
-    cfg = dict(norm_eps=1e-5, gdp=dict(n_qk_heads=2, n_v_heads=2, qk_head_dim=8, v_head_dim=4,
-                                       num_householder=3, conv_kernel_size=4, decay=dict(lower_bound=-20)))
+    cfg = dict(
+        norm_eps=1e-5,
+        gdp=dict(
+            n_qk_heads=2,
+            n_v_heads=2,
+            qk_head_dim=8,
+            v_head_dim=4,
+            num_householder=3,
+            conv_kernel_size=4,
+            decay=dict(lower_bound=-20),
+        ),
+    )
     rng = torch.Generator().manual_seed(6)
-    t = {key+".weight": torch.randn(n, d, generator=rng).bfloat16() for key, n, d in (
-        ("wq", 16, 8), ("wk", 48, 8), ("wv", 24, 8), ("w_decay", 2, 8), ("w_beta", 6, 8),
-        ("wo_gate", 8, 8), ("wo", 8, 8), ("q_conv1d", 16, 4), ("k_conv1d", 48, 4), ("v_conv1d", 24, 4))}
+    t = {
+        key + ".weight": torch.randn(n, d, generator=rng).bfloat16()
+        for key, n, d in (
+            ("wq", 16, 8),
+            ("wk", 48, 8),
+            ("wv", 24, 8),
+            ("w_decay", 2, 8),
+            ("w_beta", 6, 8),
+            ("wo_gate", 8, 8),
+            ("wo", 8, 8),
+            ("q_conv1d", 16, 4),
+            ("k_conv1d", 48, 4),
+            ("v_conv1d", 24, 4),
+        )
+    }
     t.update({"decay.A_log": torch.zeros(2), "decay.dt_bias": torch.zeros(2), "o_norm.weight": torch.ones(8)})
     x = torch.randn(5, 8, generator=rng).bfloat16()
     y, states = cpu.gdp(x, t, cfg)
@@ -149,8 +172,8 @@ def test_verifier_reuses_storage_and_restores_only_live_prefixes():
         assert torch.equal(snap.conv, states[accepted].conv)
         assert torch.equal(snap.memory, states[accepted].memory)
     for width in (2, 4, 1):
-        assert torch.equal(ws.verify(x[1:width+1], t, snap), y[1:width+1])
-        assert torch.equal(ws.accept(width-1).memory, states[width].memory)
+        assert torch.equal(ws.verify(x[1 : width + 1], t, snap), y[1 : width + 1])
+        assert torch.equal(ws.accept(width - 1).memory, states[width].memory)
         assert torch.equal(snap.conv, states[0].conv)
         with pytest.raises(ValueError):
             ws.accept(width)

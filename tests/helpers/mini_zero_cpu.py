@@ -1,7 +1,3 @@
-
-
-
-
 import torch
 
 from tests.helpers.dspark_pair import require
@@ -41,16 +37,30 @@ def generate(model, prompt, cap, arm):
 
 
 def measure(tokenizer, key, body, prompt, arm, ids, interventions, expected):
-    require(0 < len(ids) <= body["max_tokens"] and (ids[-1] == EOS or len(ids) == body["max_tokens"]),
-            "Unexpected stop")
+    require(
+        0 < len(ids) <= body["max_tokens"] and (ids[-1] == EOS or len(ids) == body["max_tokens"]),
+        "Unexpected stop",
+    )
     choice = dict(token_ids=ids, finish_reason="stop" if ids[-1] == EOS else "length")
     text, frame = answer(tokenizer, choice)
     complete = bool(text) and frame["reasoning_count"] == 0
-    return dict(case=key, arm=arm, request_sha256=digest(body), prompt_sha256=digest(prompt),
-                max_tokens=body["max_tokens"], generated=len(ids), generated_sha256=digest(ids),
-                finish=choice["finish_reason"], mask_changes=interventions,
-                empty_loop=ids == ([MODEL, THINK, END] * ((len(ids)+2)//3))[:len(ids)],
-                thinking_blocks=frame["thinking_blocks"], reasoning_tokens=frame["reasoning_count"],
-                first_text=frame["first_text"], finished_text_chars=len(text), raw_calls=frame["raw_calls"],
-                malformed=frame["malformed"], complete=complete,
-                content_match=correct(text, expected) if complete else None)
+    return dict(
+        case=key,
+        arm=arm,
+        request_sha256=digest(body),
+        prompt_sha256=digest(prompt),
+        max_tokens=body["max_tokens"],
+        generated=len(ids),
+        generated_sha256=digest(ids),
+        finish=choice["finish_reason"],
+        mask_changes=interventions,
+        empty_loop=ids == ([MODEL, THINK, END] * ((len(ids) + 2) // 3))[: len(ids)],
+        thinking_blocks=frame["thinking_blocks"],
+        reasoning_tokens=frame["reasoning_count"],
+        first_text=frame["first_text"],
+        finished_text_chars=len(text),
+        raw_calls=frame["raw_calls"],
+        malformed=frame["malformed"],
+        complete=complete,
+        content_match=correct(text, expected) if complete else None,
+    )

@@ -1,4 +1,5 @@
 """Local-only future MI210 component and serial jobs. No implicit execution."""
+
 import argparse
 import math
 import re
@@ -25,6 +26,7 @@ def require(ok, label):
 
 def digest(t):
     import torch
+
     return sha256(t.contiguous().view(torch.uint8).cpu().numpy()).hexdigest()
 
 
@@ -32,8 +34,13 @@ def equal(torch, a, b, stage):
     require(a.keys() == b.keys(), "missing stage")
     for name in a:
         x, y = a[name], b[name]
-        require(x.shape == y.shape and x.dtype == y.dtype and torch.isfinite(x).all()
-                and torch.equal(x.view(torch.uint8), y.view(torch.uint8)), stage + " " + name)
+        require(
+            x.shape == y.shape
+            and x.dtype == y.dtype
+            and torch.isfinite(x).all()
+            and torch.equal(x.view(torch.uint8), y.view(torch.uint8)),
+            stage + " " + name,
+        )
 
 
 def compare(torch, call, mutate, fingerprint, solo):
@@ -63,15 +70,22 @@ def compare(torch, call, mutate, fingerprint, solo):
     require(any(digest(t) != stages[k] for k, t in before.items()), "unchanged output")
     times = {arm: [] for arm in graphs}
     for sample in range(SAMPLES):
-        for arm in tuple(graphs)[::1 if sample % 2 == 0 else -1]:
+        for arm in tuple(graphs)[:: 1 if sample % 2 == 0 else -1]:
             a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
             a.record()
             graphs[arm].replay()
             b.record()
             b.synchronize()
             times[arm].append(a.elapsed_time(b))
-    return dict(initial=original, changed=changed, stages=stages, exact=True, isolated=True,
-                changed_replay=True, samples_ms=times)
+    return dict(
+        initial=original,
+        changed=changed,
+        stages=stages,
+        exact=True,
+        isolated=True,
+        changed_replay=True,
+        samples_ms=times,
+    )
 
 
 def experts(torch, bank, layer, tokens):
@@ -81,8 +95,10 @@ def experts(torch, bank, layer, tokens):
 
     def tensors(name):
         key = f"model.llm.layers.{layer}.mlp.experts.{name}_weight"
-        return tuple(bank.get_tensor(key + suffix).cuda() if layer == 0 or i < 2 else None
-                     for i, suffix in enumerate(("", "_scale", "_amax", "_outer_scale_denominator")))
+        return tuple(
+            bank.get_tensor(key + suffix).cuda() if layer == 0 or i < 2 else None
+            for i, suffix in enumerate(("", "_scale", "_amax", "_outer_scale_denominator"))
+        )
 
     w13, w2 = tensors("w13"), tensors("w2")
     mapping = torch.arange(128, device="cuda", dtype=torch.int32)
@@ -91,14 +107,16 @@ def experts(torch, bank, layer, tokens):
     gamma = torch.randn(tokens, 8, device="cuda").softmax(1) * 8
 
     def run(pair, n=tokens):
-        route = moe_align_block_size(ids[:n], 16, 128, mapping, pad_sorted_ids=True,
-                                     ignore_invalid_experts=True)
+        route = moe_align_block_size(
+            ids[:n], 16, 128, mapping, pad_sorted_ids=True, ignore_invalid_experts=True
+        )
         width = ops.plan_pairs(route, n * 8) if pair else None
         pairs = ops.project(x[:n], *w13, route, n * 8, 8, widths=width)
         g, u = pairs[:, ::2].float(), pairs[:, 1::2].float()
         sig = g.sigmoid()
-        activation = ((((4 * (g / 4).tanh()) * sig) * (25 * (u / 25).tanh()))
-                      * gamma[:n].reshape(-1, 1)).bfloat16()
+        activation = (
+            (((4 * (g / 4).tanh()) * sig) * (25 * (u / 25).tanh())) * gamma[:n].reshape(-1, 1)
+        ).bfloat16()
         down = ops.project(activation, *w2, route, n * 8, 1, widths=width)
         out = down.view(n, 8, 2304).sum(1, dtype=torch.float32).bfloat16()
         return dict(w13=pairs, activation=activation, w2=down, result=out)
@@ -112,7 +130,7 @@ def experts(torch, bank, layer, tokens):
 
     def solo(result):
         one = run(False, 1)
-        equal(torch, one, {k: result[k][:len(t)] for k, t in one.items()}, "solo")
+        equal(torch, one, {k: result[k][: len(t)] for k, t in one.items()}, "solo")
 
     evidence = compare(torch, run, mutate, lambda: list(map(digest, (x, ids, gamma))), solo)
     return dict(layer=layer, tokens=tokens, **evidence)
@@ -121,6 +139,7 @@ def experts(torch, bank, layer, tokens):
 def linear(torch, n, k):
     """Separate projection experiment, no changes to the expert or model arm."""
     from vllm_cdna2.models.inkling2.backend.ops.linear import _k_group_kernel, linear_k_groups
+
     m = 512
     x = torch.randn(m, k, device="cuda", dtype=torch.bfloat16)
     w = torch.randn(n, k, device="cuda", dtype=torch.bfloat16)
@@ -129,12 +148,15 @@ def linear(torch, n, k):
         if not unsplit:
             return dict(result=linear_k_groups(x, w, x.dtype))
         out = x.new_empty((m, n))
-        _k_group_kernel[((n+63)//64, m//32, 1)](x, w, out, m, n, k, 32, 64, False,
-                                                num_warps=4, num_stages=1, enable_fp_fusion=False)
+        _k_group_kernel[((n + 63) // 64, m // 32, 1)](
+            x, w, out, m, n, k, 32, 64, False, num_warps=4, num_stages=1, enable_fp_fusion=False
+        )
         return dict(result=out)
 
     def solo(result):
-        equal(torch, dict(result=linear_k_groups(x[:1], w, x.dtype)), dict(result=result["result"][:1]), "solo")
+        equal(
+            torch, dict(result=linear_k_groups(x[:1], w, x.dtype)), dict(result=result["result"][:1]), "solo"
+        )
 
     return dict(n=n, k=k, **compare(torch, run, x.neg_, lambda: [digest(x)], solo))
 
@@ -143,6 +165,7 @@ def components(dest, job):
     from safetensors import safe_open
 
     from vllm_cdna2.models.inkling2_mini.components import gpu
+
     torch, devices = gpu()
     require(len(devices) == 1 and "MI210" in devices[0]["name"], "expected one MI210")
     torch.manual_seed(20261213)
@@ -154,22 +177,28 @@ def components(dest, job):
             for n, k in ((8600, 2304), (6552, 2304), (2304, 3072)):
                 results.append(linear(torch, n, k))
         else:
-            name, = [f["name"] for f in models()[MINI]["files"] if f["name"].startswith("model-")
-                     and f["name"].endswith(".safetensors")]
+            (name,) = [
+                f["name"]
+                for f in models()[MINI]["files"]
+                if f["name"].startswith("model-") and f["name"].endswith(".safetensors")
+            ]
             with safe_open("/model/" + name, framework="pt", device="cpu") as bank:
-                for n in ((512,) if job == "screen" else (512, 511, 256)):
+                for n in (512,) if job == "screen" else (512, 511, 256):
                     for layer in (0, 20):
                         results.append(experts(torch, bank, layer, n))
                         save(dest / "partial.json", results)
-    save(dest / "receipt.json", dict(site=bench.build_identity()["build_sha256"], job=job,
-                                     device=devices[0], results=results))
+    save(
+        dest / "receipt.json",
+        dict(site=bench.build_identity()["build_sha256"], job=job, device=devices[0], results=results),
+    )
 
 
 def counters(text):
     values = profile.phase_counters(text)
     for src in SOURCES:
-        matches = re.findall(r'^vllm:prompt_tokens_by_source_total\{[^}]*\bsource="' + src
-                             + r'"[^}]*\}\s+(\S+)', text, re.M)
+        matches = re.findall(
+            r'^vllm:prompt_tokens_by_source_total\{[^}]*\bsource="' + src + r'"[^}]*\}\s+(\S+)', text, re.M
+        )
         require(len(matches) == 1, "missing or ambiguous prompt token counters")
         values[src] = float(matches[0])
     return values
@@ -185,17 +214,26 @@ def validate(row, prompt, length):
     a, b = row["after"], row["before"]
     require([a[key] - b[key] for key in SOURCES] == [n, 0, 0], "cached or wrong fresh input")
     prefill = a["request_prefill_time_sum"] - b["request_prefill_time_sum"]
-    require(a["request_prefill_time_count"] - b["request_prefill_time_count"] == 1
-            and 0 < prefill < math.inf, "invalid server prefill")
-    require(row["prompt_token_ids"] == prompt and row["input_tokens"] == n
-            and row["output_tokens"] == len(row["output_token_ids"]) == length
-            and all(type(i) is int and i >= 0 for i in prompt + row["output_token_ids"])
-            and row["status"] == "pass" and row["error"] is None and row["done"] is True
-            and row["finish_reason"] == "length" and row["first_event_tokens"] == 1
-            and 2 <= row["token_events"] <= length
-            and row["start"] < row["first"] < row["last"] <= row["end"] < math.inf
-            and math.isclose(row["ttft_s"], row["first"] - row["start"])
-            and math.isclose(row["tpot_s"] * (length-1), row["last"] - row["first"]), "incomplete stream")
+    require(
+        a["request_prefill_time_count"] - b["request_prefill_time_count"] == 1 and 0 < prefill < math.inf,
+        "invalid server prefill",
+    )
+    require(
+        row["prompt_token_ids"] == prompt
+        and row["input_tokens"] == n
+        and row["output_tokens"] == len(row["output_token_ids"]) == length
+        and all(type(i) is int and i >= 0 for i in prompt + row["output_token_ids"])
+        and row["status"] == "pass"
+        and row["error"] is None
+        and row["done"] is True
+        and row["finish_reason"] == "length"
+        and row["first_event_tokens"] == 1
+        and 2 <= row["token_events"] <= length
+        and row["start"] < row["first"] < row["last"] <= row["end"] < math.inf
+        and math.isclose(row["ttft_s"], row["first"] - row["start"])
+        and math.isclose(row["tpot_s"] * (length - 1), row["last"] - row["first"]),
+        "incomplete stream",
+    )
     return prefill
 
 
@@ -216,8 +254,17 @@ def measure(out, engine, seed):
 
 
 def timing(dest, engine):
-    trial = dict(runtime="plugin", tp=1, mode="decode-graph", prefix_cache=False, chunk_budget=512,
-                 checkpoint="/model", model=MINI, shape=model_shape(models()[MINI]), **bench.build_identity())
+    trial = dict(
+        runtime="plugin",
+        tp=1,
+        mode="decode-graph",
+        prefix_cache=False,
+        chunk_budget=512,
+        checkpoint="/model",
+        model=MINI,
+        shape=model_shape(models()[MINI]),
+        **bench.build_identity(),
+    )
     save(dest / "config.json", trial)
     first = None
     if engine:
@@ -237,8 +284,13 @@ def timing(dest, engine):
             time.sleep(1)
         else:
             raise ValueError("Missing FULL replay counts")
-        dispatch.update(full_graph_counts=counts, graph_replay_verified=True, start_id=uuid.uuid4().hex,
-                        log_offset=offset, build_sha256=trial["build_sha256"])
+        dispatch.update(
+            full_graph_counts=counts,
+            graph_replay_verified=True,
+            start_id=uuid.uuid4().hex,
+            log_offset=offset,
+            build_sha256=trial["build_sha256"],
+        )
         save(dest / "dispatch.json", dispatch)
 
 

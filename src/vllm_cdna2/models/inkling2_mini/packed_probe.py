@@ -1,4 +1,5 @@
 """Full-width sparse projection checks. CPU by default, no timing or serving."""
+
 import argparse
 from pathlib import Path
 
@@ -19,8 +20,9 @@ def compare(expected, actual):
     result = dict(values=expected.numel(), different=len(changed))
     if len(changed):
         r, n = changed[0].tolist()
-        result["first"] = dict(slot=r, column=n, expected=str(expected[r, n].item()),
-                               actual=str(actual[r, n].item()))
+        result["first"] = dict(
+            slot=r, column=n, expected=str(expected[r, n].item()), actual=str(actual[r, n].item())
+        )
     return result
 
 
@@ -37,8 +39,10 @@ def case(torch, model, fmt, down, device):
     ids = list(range(top)) + list(reversed(range(top)))
     rows = inputs(len(ids) // repeat, k)
     # Independent analytic solution for a single signed nonzero per weight row.
-    expected = torch.tensor([sparse_project(rows[i // repeat], n, bank[e], fmt, ergo)
-                             for i, e in enumerate(ids)], dtype=torch.bfloat16)
+    expected = torch.tensor(
+        [sparse_project(rows[i // repeat], n, bank[e], fmt, ergo) for i, e in enumerate(ids)],
+        dtype=torch.bfloat16,
+    )
     x = torch.tensor(rows, dtype=torch.bfloat16, device=device)
     w, s = expert_gpu._weights(torch, bank, n, k, fmt, device=device)
     routing = tuple(torch.tensor(v, dtype=torch.int32, device=device) for v in packed.align(ids, 0, top))
@@ -57,8 +61,11 @@ def case(torch, model, fmt, down, device):
         checks["torch"] = compare(expected, run("lookup"))
     else:
         local = torch.tensor(ids, dtype=torch.int32, device=device).reshape(2, top)
-        control = (expert_gpu._ergo(torch, fmt, local, top) if ergo
-                   else expert_gpu._small(torch, fmt, bank, local, top))
+        control = (
+            expert_gpu._ergo(torch, fmt, local, top)
+            if ergo
+            else expert_gpu._small(torch, fmt, bank, local, top)
+        )
         checks["control"] = compare(expected, control(x, (w, s), down=down))
         for variant in ("direct", "lookup", "packed") if fmt == "nvfp4" else ("direct", "lookup"):
             checks[variant] = compare(expected, run(variant))
@@ -82,14 +89,22 @@ def main():
     cases = []
     with torch.inference_mode():
         for model in (MINI, SMALL, ERGO):
-            for fmt in (("mxfp4",) if model == ERGO else ("nvfp4", "mxfp8")):
+            for fmt in ("mxfp4",) if model == ERGO else ("nvfp4", "mxfp8"):
                 for down in (False, True):
                     result = case(torch, model, fmt, down, "cuda:0" if gpu else "cpu")
                     cases.append(result)
                     print(model, fmt, "down" if down else "up", result["checks"], flush=True)
     exact = all(check["different"] == 0 for row in cases for check in row["checks"].values())
-    save(args.output, dict(torch=torch.__version__, device_execution=gpu, device=devices[0] if gpu else None,
-                           cases=cases, exact=exact))
+    save(
+        args.output,
+        dict(
+            torch=torch.__version__,
+            device_execution=gpu,
+            device=devices[0] if gpu else None,
+            cases=cases,
+            exact=exact,
+        ),
+    )
     if not exact:
         raise ValueError(f"Inspect first differing coordinates in {args.output}")
 

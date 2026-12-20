@@ -1,4 +1,5 @@
 """Opt-in DFlash2 adapter for the pinned Mini checkpoint on gfx90a."""
+
 import os
 from pathlib import Path
 
@@ -15,13 +16,18 @@ class MiniDFlashSpeculator(DraftExecution, DFlash2Speculator):
         bind_draft(target_model, draft)
         directory = os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
         if directory:
-            save(Path(directory) / "draft.json", {
-                "speculator": type(self).__name__, "model": type(draft).__name__,
-                "capture": list(target_model.model.aux_hidden_state_layers),
-                "vocab": VOCAB, "post_softcap": CAP,
-                "embedding_norm": type(draft.model.embed_tokens[1]).__name__,
-                "steps": self.num_speculative_steps,
-            })
+            save(
+                Path(directory) / "draft.json",
+                {
+                    "speculator": type(self).__name__,
+                    "model": type(draft).__name__,
+                    "capture": list(target_model.model.aux_hidden_state_layers),
+                    "vocab": VOCAB,
+                    "post_softcap": CAP,
+                    "embedding_norm": type(draft.model.embed_tokens[1]).__name__,
+                    "steps": self.num_speculative_steps,
+                },
+            )
         return draft
 
     def _score_candidates(self, candidate_ids, unary_logits, hidden_states):

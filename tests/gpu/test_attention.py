@@ -15,17 +15,12 @@ from vllm.platforms import current_platform
 _cap = current_platform.get_device_capability() if current_platform.is_cuda() else None
 _sm100 = _cap is not None and _cap.major in (10, 11)
 _is_rocm = current_platform.is_rocm()
-requires_sm100 = pytest.mark.skipif(
-    not _sm100, reason="tml_fa4 sheared relative bias requires SM100/SM110"
-)
+requires_sm100 = pytest.mark.skipif(not _sm100, reason="tml_fa4 sheared relative bias requires SM100/SM110")
 _rocm_triton = _is_rocm and (
-    current_platform.is_device_capability(90)
-    or current_platform.is_device_capability(95)
+    current_platform.is_device_capability(90) or current_platform.is_device_capability(95)
 )
 _gfx950 = _is_rocm and current_platform.is_device_capability(95)
-requires_rocm = pytest.mark.skipif(
-    not _rocm_triton, reason="ROCm Triton attention requires gfx90a or gfx950"
-)
+requires_rocm = pytest.mark.skipif(not _rocm_triton, reason="ROCm Triton attention requires gfx90a or gfx950")
 requires_rel_attention = pytest.mark.skipif(
     not (_sm100 or _rocm_triton),
     reason="relative attention requires SM100/SM110, gfx90a or gfx950",
@@ -64,17 +59,13 @@ def shear_rel_logits(rel_logits, seqs, tile, is_local):
         valid = (dist >= 0) & (dist < extent)
         rel = rel_logits[start : start + q_len]
         vals = rel.gather(2, dist.clamp(0, extent - 1)[:, None].expand(-1, heads, -1))
-        pad = torch.where((dist < 0) | is_local, float("-inf"), 0.0).to(
-            rel_logits.dtype
-        )
+        pad = torch.where((dist < 0) | is_local, float("-inf"), 0.0).to(rel_logits.dtype)
         out[start : start + q_len] = torch.where(valid[:, None], vals, pad[:, None])
         start += q_len
     return out
 
 
-def _ref_attention(
-    q, key_cache, value_cache, rel_logits, seqs, block_table, scale, window_left
-):
+def _ref_attention(q, key_cache, value_cache, rel_logits, seqs, block_table, scale, window_left):
     num_heads = q.shape[1]
     num_kv_heads = key_cache.shape[2]
     out = torch.empty(q.shape, dtype=torch.float32, device=q.device)
@@ -83,10 +74,7 @@ def _ref_attention(
     for i, (q_len, kv_len) in enumerate(seqs):
         blocks = block_table[i].long()
         k, v = (
-            cache[blocks]
-            .flatten(0, 1)[:kv_len]
-            .float()
-            .repeat_interleave(num_heads // num_kv_heads, dim=1)
+            cache[blocks].flatten(0, 1)[:kv_len].float().repeat_interleave(num_heads // num_kv_heads, dim=1)
             for cache in (key_cache, value_cache)
         )
         qpos = torch.arange(kv_len - q_len, kv_len, device=q.device)
@@ -113,9 +101,7 @@ def _ref_attention(
         (12, 2, 16, None, "prefill"),
         (48, 8, 16, None, "prefill"),
         pytest.param(3, 1, 16, None, "prefill", marks=requires_rocm),
-        pytest.param(
-            3, 1, 128, REL_EXTENT - 1, "chunked_prefill", marks=requires_rocm
-        ),
+        pytest.param(3, 1, 128, REL_EXTENT - 1, "chunked_prefill", marks=requires_rocm),
         pytest.param(3, 1, 16, None, "decode", marks=requires_rocm),
         (12, 2, 128, REL_EXTENT - 1, "prefill"),
         (12, 2, 128, None, "chunked_prefill"),
@@ -163,15 +149,11 @@ def test_inkling2_rel_attention(
     )
     q = torch.randn(num_tokens, num_heads, HEAD_DIM, device=device)
     q = (torch.nn.functional.normalize(q, dim=-1) * 3).bfloat16()
-    rel_logits = torch.randn(
-        num_tokens, num_heads, REL_EXTENT, device=device, dtype=torch.bfloat16
-    )
+    rel_logits = torch.randn(num_tokens, num_heads, REL_EXTENT, device=device, dtype=torch.bfloat16)
     cu_seqlens_q = torch.tensor(
         [0, *torch.tensor(q_lens).cumsum(0).tolist()], dtype=torch.int32, device=device
     )
-    seqused_k = torch.tensor(
-        [kv_len for _, kv_len in seqs], dtype=torch.int32, device=device
-    )
+    seqused_k = torch.tensor([kv_len for _, kv_len in seqs], dtype=torch.int32, device=device)
     scale = HEAD_DIM**-0.5
     rel_in = shear_rel_logits(rel_logits, seqs, 128, window_left is not None)
     out = torch.empty(q.shape, device=device)
@@ -246,9 +228,7 @@ def test_inkling2_rel_attention(
         ([8, 8, 3], [8, 1500, 2100]),
     ],
 )
-@pytest.mark.parametrize(
-    "block_size,num_splits", [(128, 1), (128, 9), (128, 64), (16, 9), (64, 9)]
-)
+@pytest.mark.parametrize("block_size,num_splits", [(128, 1), (128, 9), (128, 64), (16, 9), (64, 9)])
 @torch.inference_mode()
 def test_inkling2_rel_decode_attention(
     num_heads, num_kv_heads, window_left, query_lens, kv_lens, block_size, num_splits
@@ -267,16 +247,10 @@ def test_inkling2_rel_decode_attention(
     kv = torch.randn(num_blocks, block_size, num_kv_heads, 2 * HEAD_DIM, device=device)
     kv[..., :HEAD_DIM] = torch.nn.functional.normalize(kv[..., :HEAD_DIM], dim=-1) * 2
     key_cache, value_cache = kv.bfloat16().split(HEAD_DIM, dim=-1)
-    block_table = (
-        (torch.randperm(num_blocks - 1, device=device) + 1)
-        .view(len(seqs), max_blocks)
-        .int()
-    )
+    block_table = (torch.randperm(num_blocks - 1, device=device) + 1).view(len(seqs), max_blocks).int()
     q = torch.randn(num_tokens, num_heads, HEAD_DIM, device=device)
     q = (torch.nn.functional.normalize(q, dim=-1) * 3).bfloat16()
-    rel_logits = torch.randn(
-        num_tokens, num_heads, REL_EXTENT, device=device, dtype=torch.bfloat16
-    )
+    rel_logits = torch.randn(num_tokens, num_heads, REL_EXTENT, device=device, dtype=torch.bfloat16)
     width = num_heads * HEAD_DIM
     proj = torch.randn(num_tokens + 1, width + num_heads + 4, device=device).bfloat16()
     gate, sinks = proj[:, :width], proj[:, width : width + num_heads]
@@ -338,9 +312,7 @@ def test_inkling2_decode_attention_after_prologue(is_local, num_splits):
     q_lens, kv_lens = [8, 1], [3000, 300]
     num_reqs, num_tokens = len(q_lens), sum(q_lens)
     max_blocks = -(-max(kv_lens) // page)
-    req = torch.arange(num_reqs, device=device).repeat_interleave(
-        torch.tensor(q_lens, device=device)
-    )
+    req = torch.arange(num_reqs, device=device).repeat_interleave(torch.tensor(q_lens, device=device))
     cu_seqlens_q = torch.tensor([0, *q_lens], device=device).cumsum(0).int()
     seq_lens = torch.tensor(kv_lens, dtype=torch.int32, device=device)
     pos = seq_lens[req] - cu_seqlens_q[1:][req] + torch.arange(num_tokens).to(device)
@@ -553,6 +525,7 @@ def test_live_split_boundary(local, page, tail, monkeypatch):
     from vllm_cdna2.kernels.common.attention import attention as op
 
     heads, kv_heads = 24, 8
+
     def plan(rows, length=1):
         return op.plan_decode_attention(local, rows, length, heads, kv_heads, REL_EXTENT)
 
@@ -563,33 +536,41 @@ def test_live_split_boundary(local, page, tail, monkeypatch):
     torch.manual_seed(811)
     target = 1024 + tail
     n = (target + page - 1) // page
-    kv = torch.randn(rows*n, page, kv_heads, 2*HEAD_DIM, device="cuda").bfloat16()
+    kv = torch.randn(rows * n, page, kv_heads, 2 * HEAD_DIM, device="cuda").bfloat16()
     k, v = kv.split(HEAD_DIM, dim=-1)
-    table = torch.randperm(rows*n, device="cuda").int().view(rows, n)
-    q = torch.randn(rows+prefill, heads, HEAD_DIM, device="cuda").bfloat16()
+    table = torch.randperm(rows * n, device="cuda").int().view(rows, n)
+    q = torch.randn(rows + prefill, heads, HEAD_DIM, device="cuda").bfloat16()
     rel = torch.randn(len(q), heads, REL_EXTENT, device="cuda").bfloat16()
-    gate = torch.randn(len(q), heads*HEAD_DIM, device="cuda").bfloat16()
+    gate = torch.randn(len(q), heads * HEAD_DIM, device="cuda").bfloat16()
     sink = torch.randn(len(q), heads, device="cuda").bfloat16()
-    scale = HEAD_DIM**-.5
-    window = REL_EXTENT-1 if local else None
+    scale = HEAD_DIM**-0.5
+    window = REL_EXTENT - 1 if local else None
     partials = []
     original = op._combine
 
     def collect(o, lse, *args):
         splits = args[-2]
-        partials.append((o.view(splits, -1, heads, HEAD_DIM)[:, 0].clone(),
-                         lse.reshape(heads, splits, -1)[:, :, 0].clone()))
+        partials.append(
+            (
+                o.view(splits, -1, heads, HEAD_DIM)[:, 0].clone(),
+                lse.reshape(heads, splits, -1)[:, :, 0].clone(),
+            )
+        )
         return original(o, lse, *args)
 
     monkeypatch.setattr(op, "_combine", collect)
 
     def run(count, size, splits):
-        seqs = [(1, target)] + [(size, page+size)] * (count-1)
+        seqs = [(1, target)] + [(size, page + size)] * (count - 1)
         nt = sum(s[0] for s in seqs)
         starts = torch.tensor([0, *[s[0] for s in seqs]], device="cuda").cumsum(0).int()
-        opts = dict(block_table=table[:count], cu_seqlens_q=starts, num_actual_tokens=nt,
-                    cache_seqlens=torch.tensor([s[1] for s in seqs], device="cuda", dtype=torch.int32),
-                    softmax_scale=scale)
+        opts = dict(
+            block_table=table[:count],
+            cu_seqlens_q=starts,
+            num_actual_tokens=nt,
+            cache_seqlens=torch.tensor([s[1] for s in seqs], device="cuda", dtype=torch.int32),
+            softmax_scale=scale,
+        )
         result = torch.empty_like(gate[:nt])
         args = (q[:nt], k, v, shear_rel_logits(rel[:nt], seqs, 128, local), gate[:nt], sink[:nt], result)
         if splits:
@@ -598,8 +579,8 @@ def test_live_split_boundary(local, page, tail, monkeypatch):
             op.gated_rel_attention(*args, **opts, max_seqlen_q=size, window=window or -1)
         ref, lse = _ref_attention(q[:1], k, v, rel[:1], seqs[:1], table[:1], scale, window)
         expected = ref.flatten(1) * gate[:1].float().sigmoid()
-        expected *= (lse-sink[:1].float()).sigmoid().repeat_interleave(HEAD_DIM, 1)
-        torch.testing.assert_close(result[:1].float(), expected, atol=.01, rtol=.01)
+        expected *= (lse - sink[:1].float()).sigmoid().repeat_interleave(HEAD_DIM, 1)
+        torch.testing.assert_close(result[:1].float(), expected, atol=0.01, rtol=0.01)
         return result[0].view(torch.int16)
 
     solo = run(1, 1, first)
@@ -607,9 +588,16 @@ def test_live_split_boundary(local, page, tail, monkeypatch):
     mixed = run(rows, 1, second)
     control = run(1, 1, second)
     teacher = run(rows, prefill, 0)
-    print(dict(cus=op.num_compute_units(), rows=rows, rel_decode_attention=[first, second],
-               gated_rel_attention=prefill, changed=int((solo != mixed).sum()),
-               prefill_changed=int((solo != teacher).sum())))
+    print(
+        dict(
+            cus=op.num_compute_units(),
+            rows=rows,
+            rel_decode_attention=[first, second],
+            gated_rel_attention=prefill,
+            changed=int((solo != mixed).sum()),
+            prefill_changed=int((solo != teacher).sum()),
+        )
+    )
     for a, b in ((0, 1), (2, 3)):
         for old, new in zip(partials[a], partials[b]):
             changed = (old.view(torch.int32) != new.view(torch.int32)).nonzero()
@@ -625,11 +613,16 @@ def test_live_split_boundary(local, page, tail, monkeypatch):
 
 @requires_rocm
 @pytest.mark.parametrize("page", [16, 64])
-@pytest.mark.parametrize("length,queries,indices,local", [
-    (144, 144, (0, 127, 128, 131, 132, 143), False),
-    (832, 1, (0,), True), (833, 1, (0,), True),
-    (2049, 17, (0, 1, 15, 16), True), (2049, 17, (0, 1, 15, 16), False),
-])
+@pytest.mark.parametrize(
+    "length,queries,indices,local",
+    [
+        (144, 144, (0, 127, 128, 131, 132, 143), False),
+        (832, 1, (0,), True),
+        (833, 1, (0,), True),
+        (2049, 17, (0, 1, 15, 16), True),
+        (2049, 17, (0, 1, 15, 16), False),
+    ],
+)
 @torch.inference_mode()
 def test_mini_attention_rows(page, length, queries, indices, local):
     """Teacher, incremental, and eight-token DSpark verification with identical inputs."""
@@ -638,11 +631,11 @@ def test_mini_attention_rows(page, length, queries, indices, local):
     torch.manual_seed(71)
     heads, kv_heads = 24, 8
     pages = (length + page - 1) // page
-    scale = HEAD_DIM**-.5
+    scale = HEAD_DIM**-0.5
     window = REL_EXTENT - 1 if local else -1
 
     def rand(*shape):
-        return (torch.randn(*shape, device="cuda") * .4).bfloat16()
+        return (torch.randn(*shape, device="cuda") * 0.4).bfloat16()
 
     def idx(data):
         return torch.tensor(data, device="cuda", dtype=torch.int32)
@@ -655,35 +648,37 @@ def test_mini_attention_rows(page, length, queries, indices, local):
     if length in (832, 833):
         for x in (q, k, v, gate, sink, rel):
             x.zero_()
-        v[table[0, -1].long(), (length-1) % page].fill_(1)
-        rel[:, :, 0] = -.171875
+        v[table[0, -1].long(), (length - 1) % page].fill_(1)
+        rel[:, :, 0] = -0.171875
 
     def run(first, end, splits):
-        n = end-first
-        stop = length-queries+end
+        n = end - first
+        stop = length - queries + end
         seqs = [(n, stop)]
         bias = shear_rel_logits(rel[first:end], seqs, 128, local)
-        args = dict(block_table=table, cache_seqlens=idx([stop]), cu_seqlens_q=idx([0, n]),
-                    softmax_scale=scale)
+        args = dict(
+            block_table=table, cache_seqlens=idx([stop]), cu_seqlens_q=idx([0, n]), softmax_scale=scale
+        )
         inputs = (q[first:end], k, v)
         y = torch.empty_like(gate[first:end])
         full = (*inputs, bias, gate[first:end], sink[first:end], y)
         if splits:
-            op.rel_decode_attention(*full, **args, max_query_len=n, num_actual_tokens=n,
-                                    is_local=local, num_splits=splits)
+            op.rel_decode_attention(
+                *full, **args, max_query_len=n, num_actual_tokens=n, is_local=local, num_splits=splits
+            )
         else:
             op.gated_rel_attention(*full, **args, max_seqlen_q=n, num_actual_tokens=n, window=window)
         raw = torch.empty_like(q[first:end], dtype=torch.float32)
         lse = torch.empty((heads, n), device="cuda")
-        op.rel_attention(*inputs, **args, sheared_bias=bias, window=window, max_seqlen_q=n,
-                         out=raw, lse=lse)
-        expected, log_mass = _ref_attention(*inputs, rel[first:end], seqs, table, scale,
-                                            window if local else None)
-        torch.testing.assert_close(raw, expected, atol=.005, rtol=.005)
-        torch.testing.assert_close(lse.T, log_mass, atol=.001, rtol=.001)
+        op.rel_attention(*inputs, **args, sheared_bias=bias, window=window, max_seqlen_q=n, out=raw, lse=lse)
+        expected, log_mass = _ref_attention(
+            *inputs, rel[first:end], seqs, table, scale, window if local else None
+        )
+        torch.testing.assert_close(raw, expected, atol=0.005, rtol=0.005)
+        torch.testing.assert_close(lse.T, log_mass, atol=0.001, rtol=0.001)
         expected = expected.flatten(1) * gate[first:end].float().sigmoid()
         expected *= (log_mass - sink[first:end].float()).sigmoid().repeat_interleave(HEAD_DIM, 1)
-        torch.testing.assert_close(y.float(), expected, atol=.005, rtol=.005)
+        torch.testing.assert_close(y.float(), expected, atol=0.005, rtol=0.005)
         return raw.view(torch.int32), lse.T.view(torch.int32), y.view(torch.int16)
 
     teacher = run(0, queries, 0)
@@ -695,6 +690,7 @@ def test_mini_attention_rows(page, length, queries, indices, local):
                     for a, b in zip(teacher, actual, strict=True):
                         assert torch.equal(a[i], b[-1]), (page, length, i, s, size)
                     if length == 833:
-                        assert torch.all(actual[-1].view(torch.bfloat16) == .0005035400390625)
+                        assert torch.all(actual[-1].view(torch.bfloat16) == 0.0005035400390625)
 
-pytestmark=pytest.mark.architecture
+
+pytestmark = pytest.mark.architecture

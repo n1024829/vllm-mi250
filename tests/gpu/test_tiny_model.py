@@ -13,15 +13,10 @@ if not (
     current_platform.is_device_capability_family(100)
     or (
         current_platform.is_rocm()
-        and (
-            current_platform.is_device_capability(90)
-            or current_platform.is_device_capability(95)
-        )
+        and (current_platform.is_device_capability(90) or current_platform.is_device_capability(95))
     )
 ):
-    pytest.skip(
-        "Inkling2 requires Blackwell, gfx90a or gfx950", allow_module_level=True
-    )
+    pytest.skip("Inkling2 requires Blackwell, gfx90a or gfx950", allow_module_level=True)
 
 _gfx90a = current_platform.is_rocm() and current_platform.is_device_capability(90)
 
@@ -65,6 +60,8 @@ TINY_CONFIG = {
         "target_layer_ids": [1, 2],
     },
 }
+
+
 def _mxfp8_quant_config(num_layers: int) -> dict:
     return {
         "quant_method": "inkling2",
@@ -156,19 +153,32 @@ def _tiny_loop_llm(tmp_path, config: dict | None = None, **kwargs) -> LLM:
 
 def test_nonloop_mixed_prefill_graph_matches_eager(tmp_path):
     prompts = [[7, 8, 9], [5, 5, 5], list(range(2, 702))]
-    params = SamplingParams(max_tokens=24, temperature=0, ignore_eos=True,
-                            detokenize=False, prompt_logprobs=0)
+    params = SamplingParams(
+        max_tokens=24, temperature=0, ignore_eos=True, detokenize=False, prompt_logprobs=0
+    )
 
     def run(eager):
-        llm = _tiny_loop_llm(tmp_path, TINY_CONFIG, enforce_eager=eager, max_num_seqs=16,
-                             seed=7, compilation_config={"cudagraph_capture_sizes": [8, 16, 256]})
+        llm = _tiny_loop_llm(
+            tmp_path,
+            TINY_CONFIG,
+            enforce_eager=eager,
+            max_num_seqs=16,
+            seed=7,
+            compilation_config={"cudagraph_capture_sizes": [8, 16, 256]},
+        )
         responses = llm.generate([{"prompt_token_ids": p} for p in prompts], params, use_tqdm=False)
         scores = []
         for prompt, response in zip(prompts, responses, strict=True):
             tokens = response.outputs[0].token_ids
             assert len(tokens) == 24 and all(0 <= token < 1000 for token in tokens)
-            scores.append(torch.tensor([row[token].logprob for row, token in
-                                        zip(response.prompt_logprobs[1:], prompt[1:], strict=True)]))
+            scores.append(
+                torch.tensor(
+                    [
+                        row[token].logprob
+                        for row, token in zip(response.prompt_logprobs[1:], prompt[1:], strict=True)
+                    ]
+                )
+            )
         return scores
 
     graph = run(False)
@@ -207,9 +217,7 @@ def _guard_local_attention_tau(model) -> None:
 
 
 @pytest.mark.skipif(not _gfx90a, reason="Inkling 2 Mini requires gfx90a")
-def test_tiny_looped_local_layers_ignore_log_scaling(
-    tmp_path, _in_process_engine_core
-):
+def test_tiny_looped_local_layers_ignore_log_scaling(tmp_path, _in_process_engine_core):
     """Local q/k/v streams must not receive full-attention log scaling."""
     config = {
         **TINY_LOOP_CONFIG,
@@ -236,15 +244,11 @@ def test_tiny_looped_model_decode_matches_prefill(tmp_path):
     prompt = list(range(2, 202))
     decoded = llm.generate(
         [{"prompt_token_ids": prompt}],
-        SamplingParams(
-            max_tokens=16, temperature=0, logprobs=0, ignore_eos=True, detokenize=False
-        ),
+        SamplingParams(max_tokens=16, temperature=0, logprobs=0, ignore_eos=True, detokenize=False),
     )[0].outputs[0]
     full = llm.generate(
         [{"prompt_token_ids": prompt + list(decoded.token_ids)}],
-        SamplingParams(
-            max_tokens=1, prompt_logprobs=0, ignore_eos=True, detokenize=False
-        ),
+        SamplingParams(max_tokens=1, prompt_logprobs=0, ignore_eos=True, detokenize=False),
     )[0]
     assert full.prompt_logprobs is not None and decoded.logprobs is not None
     for step, token in enumerate(decoded.token_ids):
@@ -271,15 +275,11 @@ def test_tiny_looped_model_batch_isolation(tmp_path):
         assert ref_probs is not None and res_probs is not None
         token = ref.outputs[0].token_ids[0]
         assert token in res_probs[0]
-        assert res_probs[0][token].logprob == pytest.approx(
-            ref_probs[0][token].logprob, abs=0.10
-        )
+        assert res_probs[0][token].logprob == pytest.approx(ref_probs[0][token].logprob, abs=0.10)
 
 
 @pytest.mark.skipif(not _gfx90a, reason="Inkling 2 Mini requires gfx90a")
-def test_tiny_looped_model_owns_every_pass_cache(
-    tmp_path, _in_process_engine_core
-):
+def test_tiny_looped_model_owns_every_pass_cache(tmp_path, _in_process_engine_core):
     """The 4-layer/3-pass fixture has 8 KV and 8 conv-state caches."""
     llm = _tiny_loop_llm(tmp_path)
 
@@ -315,4 +315,5 @@ def test_tiny_looped_model_selected_tp_generates(tmp_path, pytestconfig):
     assert len(out.outputs[0].token_ids) == 8
     assert all(0 <= token < 1000 for token in out.outputs[0].token_ids)
 
-pytestmark=pytest.mark.architecture
+
+pytestmark = pytest.mark.architecture

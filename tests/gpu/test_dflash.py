@@ -1,4 +1,5 @@
 """Distinguish FP32 selector accumulation from an extra BF16 rounding."""
+
 from vllm_cdna2.models.inkling2_mini.dflash import cap_edges
 
 
@@ -8,7 +9,7 @@ def test_dflash2_close_candidates(gfx90a):
     torch, _ = gfx90a
     pred = torch.ones(16, 256, dtype=torch.bfloat16)
     succ = torch.zeros_like(pred)
-    succ[0, :2] = torch.tensor([1., 1 / 256])
+    succ[0, :2] = torch.tensor([1.0, 1 / 256])
     ids = torch.arange(16).repeat(1, 7, 1)
     unary = torch.zeros(1, 7, 16)
     unary[..., 1] = 1 + 1 / 512

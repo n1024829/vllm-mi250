@@ -38,6 +38,7 @@ class Kernel:
     def __getitem__(self, grid):
         def launch(*args, **kwargs):
             Graph.submit(lambda: self.fn(grid, *args, **kwargs))
+
         return launch
 
 
@@ -45,6 +46,7 @@ def host(fn):
     def invoke(*args, device, **kwargs):
         assert device == "cuda"
         return fn(*args, device="cpu", **kwargs)
+
     return invoke
 
 

@@ -5,6 +5,7 @@ merges, online path, Inkling encoder, HF kwarg filter and scheduler stop check.
 Only the text-only, unconstrained chat subset is supported. See substitutions
 in load() and Frontend. Sampling is captured at the from_optional boundary.
 """
+
 import ast
 import contextlib
 import dataclasses
@@ -46,24 +47,47 @@ def load(root):
     env = dict(vars(typing))
     env.update(runpy.run_path(str(src / enc)))
     env.update(
-        __name__=__name__, OpenAIBaseModel=OpenAIBaseModel, time=time, inspect=inspect,
-        lru_cache=functools.lru_cache, jinja2=jinja2, contextlib=contextlib,
-        field=dataclasses.field, logger=logging.getLogger(__name__),
-        Field=pydantic.Field, PrivateAttr=pydantic.PrivateAttr,
-        model_serializer=pydantic.model_serializer, model_validator=pydantic.model_validator,
-        ChatCompletionMessageParam=dict, TopLogprobsParam=int, StopParam=list[str] | str,
-        StopTokenIdsParam=list[int], BadWordsParam=list[str], ThinkingTokenBudget=int | None,
-        AnyResponseFormat=dict, StructuredOutputsParams=dict, MMPayload=str, StreamOptions=dict,
-        RepetitionDetectionParams=dict, _INT64_MIN=-(2**63), _INT64_MAX=2**63-1,
-        PRIORITY_MIN=-(2**31), PRIORITY_MAX=2**31-1, random_uuid=lambda: "offline", validate_cache_salt=lambda _: None,
+        __name__=__name__,
+        OpenAIBaseModel=OpenAIBaseModel,
+        time=time,
+        inspect=inspect,
+        lru_cache=functools.lru_cache,
+        jinja2=jinja2,
+        contextlib=contextlib,
+        field=dataclasses.field,
+        logger=logging.getLogger(__name__),
+        Field=pydantic.Field,
+        PrivateAttr=pydantic.PrivateAttr,
+        model_serializer=pydantic.model_serializer,
+        model_validator=pydantic.model_validator,
+        ChatCompletionMessageParam=dict,
+        TopLogprobsParam=int,
+        StopParam=list[str] | str,
+        StopTokenIdsParam=list[int],
+        BadWordsParam=list[str],
+        ThinkingTokenBudget=int | None,
+        AnyResponseFormat=dict,
+        StructuredOutputsParams=dict,
+        MMPayload=str,
+        StreamOptions=dict,
+        RepetitionDetectionParams=dict,
+        _INT64_MIN=-(2**63),
+        _INT64_MAX=2**63 - 1,
+        PRIORITY_MIN=-(2**31),
+        PRIORITY_MAX=2**31 - 1,
+        random_uuid=lambda: "offline",
+        validate_cache_salt=lambda _: None,
         resolve_return_mm_kwargs_alias=lambda data: data,
         structured_outputs_from_response_format=unconstrained,
         VLLMValidationError=lambda message, **kw: ValueError(message),
-        ResponsesRequest=type("Responses", (), {}), TokenizeChatRequest=type("Tokenize", (), {}),
+        ResponsesRequest=type("Responses", (), {}),
+        TokenizeChatRequest=type("Tokenize", (), {}),
         RequestOutputKind=NS(FINAL_ONLY="final", DELTA="delta"),
         SamplingParams=NS(from_optional=lambda **kw: kw),
-        _reused_prompt_token_ids=lambda *args: None, is_mistral_tokenizer=lambda t: False,
-        is_mistral_tool_parser=lambda t: False, validate_request_mm_kwargs=lambda **kw: None,
+        _reused_prompt_token_ids=lambda *args: None,
+        is_mistral_tokenizer=lambda t: False,
+        is_mistral_tool_parser=lambda t: False,
+        validate_request_mm_kwargs=lambda **kw: None,
         observe_request_render_duration=lambda *a: None,
         extract_prompt_components=lambda config, ids: NS(token_ids=ids),
         current_platform=NS(get_max_output_tokens=lambda size: None),
@@ -76,7 +100,7 @@ def load(root):
         hashes[rel] = sha(path)
         tree = ast.parse(path.read_bytes())
         if owner:
-            tree, = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == owner]
+            (tree,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == owner]
         mod = ast.parse("from __future__ import annotations")
         for n in tree.body:
             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
@@ -89,28 +113,59 @@ def load(root):
         exec(compile(mod, str(path), "exec"), env)
 
     take("multimodal/media/connector.py", "merge_media_io_kwargs")
-    take("renderers/params.py", "ReasoningEffort", "map_reasoning_effort", "merge_kwargs",
-         "recursively_merge_kwargs", "ChatParams")
+    take(
+        "renderers/params.py",
+        "ReasoningEffort",
+        "map_reasoning_effort",
+        "merge_kwargs",
+        "recursively_merge_kwargs",
+        "ChatParams",
+    )
     take("entrypoints/generate/base/protocol.py", "FunctionDefinition")
-    take("entrypoints/openai/chat_completion/protocol.py", "_coerce_tool_calls_to_list",
-         "ChatCompletionToolsParam", "ChatCompletionNamedFunction",
-         "ChatCompletionNamedToolChoiceParam", "ChatCompletionRequest")
-    for name in ("FunctionDefinition", "ChatCompletionToolsParam", "ChatCompletionNamedFunction",
-                 "ChatCompletionNamedToolChoiceParam", "ChatCompletionRequest"):
+    take(
+        "entrypoints/openai/chat_completion/protocol.py",
+        "_coerce_tool_calls_to_list",
+        "ChatCompletionToolsParam",
+        "ChatCompletionNamedFunction",
+        "ChatCompletionNamedToolChoiceParam",
+        "ChatCompletionRequest",
+    )
+    for name in (
+        "FunctionDefinition",
+        "ChatCompletionToolsParam",
+        "ChatCompletionNamedFunction",
+        "ChatCompletionNamedToolChoiceParam",
+        "ChatCompletionRequest",
+    ):
         env[name].model_rebuild(_types_namespace=env)
-    take("renderers/inkling.py", "_NAMED_REASONING_EFFORT", "_resolve_reasoning_effort",
-         "_resolve_inkling2_reasoning_effort", "_HfBackedTmlTokenizer")
+    take(
+        "renderers/inkling.py",
+        "_NAMED_REASONING_EFFORT",
+        "_resolve_reasoning_effort",
+        "_resolve_inkling2_reasoning_effort",
+        "_HfBackedTmlTokenizer",
+    )
     take("renderers/inkling.py", "_render", owner="InklingRenderer")
     take("renderers/online_renderer.py", "render_chat", "preprocess_chat", owner="OnlineRenderer")
     take("utils/func_utils.py", "_supports_kw", "supports_kw")
-    take("renderers/hf.py", "AssistantTracker", "_resolve_chat_template_kwargs",
-         "_cached_resolve_chat_template_kwargs", "_get_hf_base_chat_template_params",
-         "resolve_chat_template_kwargs")
+    take(
+        "renderers/hf.py",
+        "AssistantTracker",
+        "_resolve_chat_template_kwargs",
+        "_cached_resolve_chat_template_kwargs",
+        "_get_hf_base_chat_template_params",
+        "resolve_chat_template_kwargs",
+    )
     take("entrypoints/serve/utils/api_utils.py", "get_max_tokens")
     take("parser/engine/parser_engine.py", "adjust_request", owner="ParserEngine")
     take("parser/inkling.py", "INKLING_SPECIAL_TOKENS")
-    take("parser/inkling.py", "_inkling2_is_reasoning_end", "count_reasoning_tokens",
-         "adjust_initial_state_from_prompt", owner="InklingParser")
+    take(
+        "parser/inkling.py",
+        "_inkling2_is_reasoning_end",
+        "count_reasoning_tokens",
+        "adjust_initial_state_from_prompt",
+        owner="InklingParser",
+    )
     take("v1/core/sched/utils.py", "check_stop")
     take("sampling_params.py", "update_from_generation_config", owner="SamplingParams")
     take("v1/engine/detokenizer.py", "update", owner="BaseIncrementalDetokenizer")
@@ -131,7 +186,10 @@ class Frontend:
         v = self.v
         self.tokenizer = t = AutoTokenizer.from_pretrained(mini, local_files_only=True)
         self._is_inkling2 = read(mini / "config.json")["model_type"] in ("inkling2", "inkling2_loop")
-        assert self._is_inkling2 and t.eos_token_id == read(mini / "generation_config.json")["eos_token_id"] == EOS
+        assert (
+            self._is_inkling2
+            and t.eos_token_id == read(mini / "generation_config.json")["eos_token_id"] == EOS
+        )
         assert t.chat_template == (mini / "chat_template.jinja").read_text(encoding="utf8")
         self._inkling_tokenizer = v._HfBackedTmlTokenizer(t, split_special_tokens=True)
         self.vocab = t.get_vocab()
@@ -168,8 +226,11 @@ class Frontend:
         sp = req.to_sampling_params(cap, {})
         stops = NS(**sp, _all_stop_token_ids=set(), _eos_token_id=None)
         v.update_from_generation_config(stops, self.generation, self.tokenizer.eos_token_id)
-        sp.update(eos_token_id=stops._eos_token_id, all_stop_ids=sorted(stops._all_stop_token_ids),
-                  stop_token_ids=stops.stop_token_ids)
+        sp.update(
+            eos_token_id=stops._eos_token_id,
+            all_stop_ids=sorted(stops._all_stop_token_ids),
+            stop_token_ids=stops.stop_token_ids,
+        )
         assert sp["skip_special_tokens"] is False and sp["all_stop_ids"] == [EOS]
         assert sp["eos_token_id"] == EOS
         self._engine = Mock()

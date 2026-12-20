@@ -120,9 +120,7 @@ def _select_experts(
     rows = tokens[:, None]
     offs = tl.arange(0, E_POW2)[None, :]
     if SORT:
-        logits, keys, top = _top_keys(
-            Partials, bias, tokens, T, E, E_POW2, GROUPS, TOPK
-        )
+        logits, keys, top = _top_keys(Partials, bias, tokens, T, E, E_POW2, GROUPS, TOPK)
         ids = E - (top & 0xFFFF).to(tl.int32)
         selected = _key_values(logits, keys, top)
     else:
@@ -204,13 +202,9 @@ def _place_experts(
     tl.debug_barrier()
     expert = tl.load(Tiles + ctas, ctas < num_tiles, cache_modifier=".cg")
     expert = tl.associative_scan(expert, 0, _maximum)
-    end = tl.load(
-        Starts + 2 * LOCAL_POW2 + expert, ctas < num_tiles, cache_modifier=".cg"
-    )
+    end = tl.load(Starts + 2 * LOCAL_POW2 + expert, ctas < num_tiles, cache_modifier=".cg")
     tl.store(Tiles + ctas, expert, ctas < num_tiles)
-    tl.store(
-        Tiles + MAX_CTAS + ctas, tl.minimum((ctas + 1) * TILE, end), ctas < num_tiles
-    )
+    tl.store(Tiles + MAX_CTAS + ctas, tl.minimum((ctas + 1) * TILE, end), ctas < num_tiles)
 
 
 @triton.jit
@@ -360,16 +354,12 @@ def _store_x(
         rows = dst.to(tl.int64)
         _store_rows(QValues, QScales, rows, 0, head_values, head_scales, H, HEAD, TILE)
         if TAIL > 0:
-            _store_rows(
-                QValues, QScales, rows, HEAD, tail_values, tail_scales, H, TAIL, TILE
-            )
+            _store_rows(QValues, QScales, rows, HEAD, tail_values, tail_scales, H, TAIL, TILE)
     else:
         for slot in range(dst.shape[0]):
             row = _pick(dst, slot).to(tl.int64)
             if row >= 0:
-                _store_mxfp8_block(
-                    QValues, QScales, row, 0, head_values, head_scales, H, HEAD, TILE
-                )
+                _store_mxfp8_block(QValues, QScales, row, 0, head_values, head_scales, H, HEAD, TILE)
                 if TAIL > 0:
                     _store_mxfp8_block(
                         QValues,
@@ -456,9 +446,7 @@ def _fused_route_kernel(
             padding = tl.load(Padding + tokens)
         quantized = _quantize_x(X, token.to(tl.int64), H, HEAD, TAIL)
         _spin_until(Counters + _ROUTERS_DONE, ROUTERS)
-        logits, keys, top = _top_keys(
-            Partials, bias, tokens, T, E, E_POW2, GROUPS, TOPK
-        )
+        logits, keys, top = _top_keys(Partials, bias, tokens, T, E, E_POW2, GROUPS, TOPK)
         ids = E - (top & 0xFFFF).to(tl.int32)
         local = tl.reshape(_local_experts(ids, lo, hi, padding), (TOPK,))
         experts = tl.arange(0, LOCAL_POW2)
@@ -467,14 +455,10 @@ def _fused_route_kernel(
             tl.debug_barrier()
             tl.atomic_add(Counters + _TOKENS_DONE, 1, sem="release")
         # The routing weights, while the other tokens are marked.
-        weights = _routing_weights(
-            _log_sigmoid(_key_values(logits, keys, top)), route_scale, TOPK
-        )
+        weights = _routing_weights(_log_sigmoid(_key_values(logits, keys, top)), route_scale, TOPK)
         if T > 1:
             _spin_until(Counters + _TOKENS_DONE, T)
-            masks = tl.load(
-                Masks + experts, experts < NUM_LOCAL, other=0, cache_modifier=".cg"
-            )
+            masks = tl.load(Masks + experts, experts < NUM_LOCAL, other=0, cache_modifier=".cg")
             mine = tl.load(Masks + local, local >= 0, other=0, cache_modifier=".cg")
         else:
             masks = tl.max((experts[:, None] == local[None, :]).to(tl.int32), 1)
@@ -544,9 +528,7 @@ def _route_tokens_kernel(
     padding = None
     if Padding is not None:
         padding = tl.load(Padding + token)
-    ids, weights = _select_experts(
-        Partials, bias, token, T, route_scale, E, E_POW2, GROUPS, TOPK, SORT
-    )
+    ids, weights = _select_experts(Partials, bias, token, T, route_scale, E, E_POW2, GROUPS, TOPK, SORT)
     local = _local_experts(ids, lo, hi, padding)
     slots = token[:, None] * TOPK + tl.arange(0, TOPK)[None, :]
     rank = tl.atomic_add(Counts + local, 1, mask=local >= 0, sem="relaxed")
@@ -581,9 +563,7 @@ def _scatter_kernel(
 ):
     token = tl.program_id(0).to(tl.int64)
     quantized = _quantize_x(X, token, H, HEAD, TAIL)
-    dst = _place_rows(
-        Starts, Ids, Ranks, Weights, Src2Dst, Gammas, Rows, token, TOPK, LOCAL_POW2
-    )
+    dst = _place_rows(Starts, Ids, Ranks, Weights, Src2Dst, Gammas, Rows, token, TOPK, LOCAL_POW2)
     _store_x(QValues, QScales, quantized, dst, H, HEAD, TAIL, TILE, BROADCAST)
 
 
@@ -615,9 +595,7 @@ def route(
     rank: their `src2dst` is -1, so they combine to 0.
     """
     tokens, hidden = x.shape
-    assert is_padding is None or (
-        is_padding.shape == (tokens,) and is_padding.dtype == torch.bool
-    )
+    assert is_padding is None or (is_padding.shape == (tokens,) and is_padding.dtype == torch.bool)
     experts = gate_weight.shape[0]
     assert x.is_contiguous() and gate_weight.is_contiguous()
     num_local = counts.numel()
@@ -644,9 +622,7 @@ def route(
         assert plan.tile >= tokens
         groups = triton.cdiv(hidden, 1024)
         block_n = 32
-        partials = torch.empty(
-            (groups, tokens, experts), dtype=torch.float32, device=device
-        )
+        partials = torch.empty((groups, tokens, experts), dtype=torch.float32, device=device)
         routers = triton.cdiv(experts, block_n) * groups
         # Token programs wait for the router programs: launch all co-resident.
         _fused_route_kernel[(routers + tokens,)](
@@ -734,9 +710,7 @@ def route(
 
 
 @triton.jit
-def _combine_kernel(
-    Down, Src2Dst, Out, H: tl.constexpr, TOPK: tl.constexpr, BLOCK: tl.constexpr
-):
+def _combine_kernel(Down, Src2Dst, Out, H: tl.constexpr, TOPK: tl.constexpr, BLOCK: tl.constexpr):
     token = tl.program_id(0).to(tl.int64)
     cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     acc = tl.zeros((BLOCK,), tl.float32)
@@ -758,7 +732,5 @@ def combine(
     block = 512
     assert hidden % block == 0
     out = torch.empty((tokens, hidden), dtype=out_dtype, device=down.device)
-    _combine_kernel[(tokens, hidden // block)](
-        down, src2dst, out, hidden, topk, block, num_warps=2
-    )
+    _combine_kernel[(tokens, hidden // block)](down, src2dst, out, hidden, topk, block, num_warps=2)
     return out

@@ -1,7 +1,3 @@
-
-
-
-
 import torch
 
 from tests.helpers.dspark_candidates import backbone
@@ -25,6 +21,8 @@ def propose(engine, cache, taps, offsets, anchors):
         ids.append(prev)
         probs.append(logits.softmax(-1).amax(-1))
     confidence = torch.stack(probs, 1)
-    require(len(ids) == width and confidence.isfinite().all() and hidden.isfinite().all(),
-            "Invalid proposal chain")
+    require(
+        len(ids) == width and confidence.isfinite().all() and hidden.isfinite().all(),
+        "Invalid proposal chain",
+    )
     return torch.stack(ids, 1).tolist(), confidence.tolist()

@@ -53,11 +53,15 @@ def attention(q, k, v, window, *, use_cropped=False):
     def evaluate(x, key, value):
         scores = (x @ key.transpose(1, 2)) * d**-0.5
         result = scores.masked_fill(~mask, -torch.inf).softmax(-1) @ value
-        cropped = torch.cat([
-            F.scaled_dot_product_attention(x[:, i:i+1], key[:, max(end-window, 0):end],
-                                           value[:, max(end-window, 0):end])
-            for i, end in enumerate(range(length-n+1, length+1))
-        ], dim=1)
+        cropped = torch.cat(
+            [
+                F.scaled_dot_product_attention(
+                    x[:, i : i + 1], key[:, max(end - window, 0) : end], value[:, max(end - window, 0) : end]
+                )
+                for i, end in enumerate(range(length - n + 1, length + 1))
+            ],
+            dim=1,
+        )
         return result, cropped
 
     # Isolate masking and layout from FP32 dot-product and softmax sensitivity.
@@ -66,13 +70,16 @@ def attention(q, k, v, window, *, use_cropped=False):
     torch.testing.assert_close(ref, cropped64, atol=1e-10, rtol=1e-10)
     actual, cropped = evaluate(x, key, value)
     outside = (~torch.isclose(actual, cropped, atol=5e-5, rtol=5e-5)).nonzero()
-    stats = dict(elements=actual.numel(), fp64_max_abs=(ref-cropped64).abs().max().item(),
-                 fp32_max_abs=(actual-cropped).abs().max().item(),
-                 fp32_outside_tolerance=len(outside),
-                 first_outside_head_query_channel=outside[0].tolist() if len(outside) else None,
-                 explicit_vs_fp64=(actual-ref).abs().max().item(),
-                 cropped_vs_fp64=(cropped-ref).abs().max().item(),
-                 bf16_differences=int((actual.to(BF) != cropped.to(BF)).sum()))
+    stats = dict(
+        elements=actual.numel(),
+        fp64_max_abs=(ref - cropped64).abs().max().item(),
+        fp32_max_abs=(actual - cropped).abs().max().item(),
+        fp32_outside_tolerance=len(outside),
+        first_outside_head_query_channel=outside[0].tolist() if len(outside) else None,
+        explicit_vs_fp64=(actual - ref).abs().max().item(),
+        cropped_vs_fp64=(cropped - ref).abs().max().item(),
+        bf16_differences=int((actual.to(BF) != cropped.to(BF)).sum()),
+    )
     chosen = cropped if use_cropped else actual
     return chosen.transpose(0, 1).reshape(n, -1).to(BF), stats
 
@@ -80,16 +87,22 @@ def attention(q, k, v, window, *, use_cropped=False):
 def backbone(c, get, taps, embeddings, *, use_cropped=False, attend=attention, observe=None):
     """Five tapped target outputs are concatenated, projected and shared as context."""
     n, h, d = c["block_size"], c["hidden_size"], c["head_dim"]
-    if (taps.shape[1:] != (len(c["dflash_config"]["target_layer_ids"]), h)
-            or embeddings.shape != (n, h) or len(taps) < 1):
+    if (
+        taps.shape[1:] != (len(c["dflash_config"]["target_layer_ids"]), h)
+        or embeddings.shape != (n, h)
+        or len(taps) < 1
+    ):
         raise ValueError("Unexpected target features or query embeddings")
     positions = torch.arange(len(taps) + n)
     theta = c["rope_theta"]
 
     def norm(x, key):
         z = x.float()
-        return (z * torch.rsqrt(z.square().mean(-1, keepdim=True) + c["rms_norm_eps"])
-                * get(key + ".weight").float()).to(BF)
+        return (
+            z
+            * torch.rsqrt(z.square().mean(-1, keepdim=True) + c["rms_norm_eps"])
+            * get(key + ".weight").float()
+        ).to(BF)
 
     ctx = norm(_linear(taps.flatten(1), get("fc.weight")), "hidden_norm")
     x, checks = embeddings, []
@@ -115,8 +128,19 @@ def backbone(c, get, taps, embeddings, *, use_cropped=False, attend=attention, o
         mlp = project(activated, "mlp.down_proj")
         x = x + mlp
         if observe is not None:
-            observe(i, context=ctx, query=query, values=v, attention=y, projected=out, normed=z,
-                    gate=gate, activated=activated, mlp=mlp, residual=x)
+            observe(
+                i,
+                context=ctx,
+                query=query,
+                values=v,
+                attention=y,
+                projected=out,
+                normed=z,
+                gate=gate,
+                activated=activated,
+                mlp=mlp,
+                residual=x,
+            )
         if not x.isfinite().all():
             raise ValueError(f"Nonfinite layer {i} output")
         checks.append(dict(layer=i, attention=accuracy, residual_max_abs=x.float().abs().max().item()))
@@ -126,12 +150,22 @@ def backbone(c, get, taps, embeddings, *, use_cropped=False, attend=attention, o
 def sample(hidden, base, previous, w1, w2, confidence, bias):
     """Full-vocabulary greedy chain. Confidence uses the embedding before sampling."""
     batch, steps, width = hidden.shape
-    if (steps != 8 or not batch or base.shape != (batch, steps, len(w2)) or previous.shape != (batch,)
-            or w1.ndim != 2 or w1.shape != w2.shape or previous.dtype not in (torch.int32, torch.int64)
-            or (previous < 0).any() or (previous >= len(w1)).any()
-            or confidence.shape != (1, width + w1.size(1)) or bias.shape != (1,)
-            or any(a.dtype != BF for a in (hidden, base, w1, w2, confidence, bias))
-            or not base.isfinite().all() or not hidden.isfinite().all()):
+    if (
+        steps != 8
+        or not batch
+        or base.shape != (batch, steps, len(w2))
+        or previous.shape != (batch,)
+        or w1.ndim != 2
+        or w1.shape != w2.shape
+        or previous.dtype not in (torch.int32, torch.int64)
+        or (previous < 0).any()
+        or (previous >= len(w1)).any()
+        or confidence.shape != (1, width + w1.size(1))
+        or bias.shape != (1,)
+        or any(a.dtype != BF for a in (hidden, base, w1, w2, confidence, bias))
+        or not base.isfinite().all()
+        or not hidden.isfinite().all()
+    ):
         raise ValueError("Invalid full-vocabulary Ergo block")
     out, probs = [], []
     a, b = confidence.float().flatten().split((width, w1.size(1)))
@@ -191,8 +225,15 @@ def run(directory, source):
 
         hidden, layers = backbone(c, get, taps, embeddings)
         alt_hidden, alt_layers = backbone(c, get, taps, embeddings, use_cropped=True)
-        heads = [get(name) for name in ("markov_head.markov_w1.weight", "markov_head.markov_w2.weight",
-                                       "confidence_head.proj.weight", "confidence_head.proj.bias")]
+        heads = [
+            get(name)
+            for name in (
+                "markov_head.markov_w1.weight",
+                "markov_head.markov_w2.weight",
+                "confidence_head.proj.weight",
+                "confidence_head.proj.bias",
+            )
+        ]
         if consumed != set(file.keys()):
             raise ValueError("Unconsumed draft tensors")
         # Two chains with the same backbone rows isolate the previous-token dependency.
@@ -205,24 +246,44 @@ def run(directory, source):
             observed_ids, observed_confidence = stock_sample(*args)
             torch.testing.assert_close(observed_ids, ids, rtol=0, atol=0)
             torch.testing.assert_close(observed_confidence, confidence, rtol=0, atol=2e-6)
-            return dict(proposals=ids.tolist(), base_greedy=base.argmax(-1).tolist(),
-                        confidence=confidence.tolist(), pinned_chain_matches=ids.numel(),
-                        confidence_max_abs=(confidence-observed_confidence).abs().max().item())
+            return dict(
+                proposals=ids.tolist(),
+                base_greedy=base.argmax(-1).tolist(),
+                confidence=confidence.tolist(),
+                pinned_chain_matches=ids.numel(),
+                confidence_max_abs=(confidence - observed_confidence).abs().max().item(),
+            )
 
         primary, alternative = compare(hidden), compare(alt_hidden)
         changed = torch.tensor(primary["proposals"]) != torch.tensor(alternative["proposals"])
         conf_gap = (torch.tensor(primary["confidence"]) - torch.tensor(alternative["confidence"])).abs()
-    return dict(**policy, device="cpu", torch=torch.__version__, threads=torch.get_num_threads(),
-                files=LOCK["files"], consumed=len(consumed), layout_sha256=digest(shapes(c)), contract=contract,
-                synthetic_target=True, acceptance_measured=False, qualified=False,
-                seed=seed, target_context_tokens=length, fp32_attention_atol=5e-5, fp32_attention_rtol=5e-5,
-                query_ids=query_ids, sample_positions=list(range(length+1, length+1+c["block_size"])),
-                previous_tokens=previous.tolist(), fp32_attention_close=all(
-                    not x["attention"]["fp32_outside_tolerance"] for x in layers + alt_layers),
-                explicit=dict(layers=layers, **primary), cropped=dict(layers=alt_layers, **alternative),
-                changed_proposals=int(changed.sum()), confidence_max_abs_between_paths=conf_gap.max().item(),
-                changed_hidden=int((hidden != alt_hidden).sum()),
-                hidden_max_abs=(hidden-alt_hidden).float().abs().max().item())
+    return dict(
+        **policy,
+        device="cpu",
+        torch=torch.__version__,
+        threads=torch.get_num_threads(),
+        files=LOCK["files"],
+        consumed=len(consumed),
+        layout_sha256=digest(shapes(c)),
+        contract=contract,
+        synthetic_target=True,
+        acceptance_measured=False,
+        qualified=False,
+        seed=seed,
+        target_context_tokens=length,
+        fp32_attention_atol=5e-5,
+        fp32_attention_rtol=5e-5,
+        query_ids=query_ids,
+        sample_positions=list(range(length + 1, length + 1 + c["block_size"])),
+        previous_tokens=previous.tolist(),
+        fp32_attention_close=all(not x["attention"]["fp32_outside_tolerance"] for x in layers + alt_layers),
+        explicit=dict(layers=layers, **primary),
+        cropped=dict(layers=alt_layers, **alternative),
+        changed_proposals=int(changed.sum()),
+        confidence_max_abs_between_paths=conf_gap.max().item(),
+        changed_hidden=int((hidden != alt_hidden).sum()),
+        hidden_max_abs=(hidden - alt_hidden).float().abs().max().item(),
+    )
 
 
 if __name__ == "__main__":

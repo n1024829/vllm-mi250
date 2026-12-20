@@ -14,15 +14,28 @@ def fixture():
     norm = nn.RMSNorm(4, eps=1e-6)
     with torch.no_grad():
         norm.weight.copy_(torch.tensor([0.1, 0.5, 1.0, 2.0]))
-    target = NS(model=NS(embed_tokens=table, embed_norm=norm, aux_hidden_state_layers=dflash.CAPTURE),
-                lm_head=nn.Linear(4, 6), text_config=NS(num_layer_visits=48,
-                vocab_size=dflash.VOCAB, padded_vocab_size=dflash.PADDED))
-    conf = dict(block_size=8, mask_token_id=200056, target_layer_ids=[5, 23, 41, 48], conv_group_size=16,
-                selector_top_k=16, selector_rank=256, conv_kernel_size=2,
-                selector_softcap_mode="after_correction", final_logit_softcapping=30.0)
-    draft = NS(model=NS(embed_tokens=table, has_separate_mask_embedding=False),
-               config=NS(vocab_size=dflash.PADDED, dflash_config=conf), lm_head=target.lm_head,
-               candidate_logits_processor=NS(org_vocab_size=dflash.PADDED, soft_cap=30.0))
+    target = NS(
+        model=NS(embed_tokens=table, embed_norm=norm, aux_hidden_state_layers=dflash.CAPTURE),
+        lm_head=nn.Linear(4, 6),
+        text_config=NS(num_layer_visits=48, vocab_size=dflash.VOCAB, padded_vocab_size=dflash.PADDED),
+    )
+    conf = dict(
+        block_size=8,
+        mask_token_id=200056,
+        target_layer_ids=[5, 23, 41, 48],
+        conv_group_size=16,
+        selector_top_k=16,
+        selector_rank=256,
+        conv_kernel_size=2,
+        selector_softcap_mode="after_correction",
+        final_logit_softcapping=30.0,
+    )
+    draft = NS(
+        model=NS(embed_tokens=table, has_separate_mask_embedding=False),
+        config=NS(vocab_size=dflash.PADDED, dflash_config=conf),
+        lm_head=target.lm_head,
+        candidate_logits_processor=NS(org_vocab_size=dflash.PADDED, soft_cap=30.0),
+    )
     return target, draft
 
 
@@ -63,38 +76,50 @@ def test_cpu_routes_match_explicit_decoding(nv):
     values = torch.randn(4, 32, generator=rng).bfloat16()
     maximum = torch.tensor([[3.0], [5.0]]) if nv else None
     raw = torch.randint(0, 256 if nv else 127, (3, 4, 16 if nv else 32), generator=rng, dtype=torch.uint8)
-    scales = torch.randint(30 if nv else 124, 64 if nv else 130, (3, 4, 2 if nv else 1),
-                           generator=rng, dtype=torch.uint8)
-    tensors = dict(w=raw, w_scale=scales, w_amax=torch.tensor([1., 2., 3.]), w_outer_scale_denominator=torch.tensor(2.))
+    scales = torch.randint(
+        30 if nv else 124, 64 if nv else 130, (3, 4, 2 if nv else 1), generator=rng, dtype=torch.uint8
+    )
+    tensors = dict(
+        w=raw,
+        w_scale=scales,
+        w_amax=torch.tensor([1.0, 2.0, 3.0]),
+        w_outer_scale_denominator=torch.tensor(2.0),
+    )
     actual = cpu.CPUProjection()(tensors, "w", ids, values, maximum, 2)
     if nv:
         code = torch.tensor([reference.e2m1(i) for i in range(16)])
         packed = torch.stack([raw & 15, raw >> 4], -1).flatten(-2)
-        weights = (code[packed.long()] * scales.view(torch.float8_e4m3fn).float().repeat_interleave(16, -1)).half()
+        weights = (
+            code[packed.long()] * scales.view(torch.float8_e4m3fn).float().repeat_interleave(16, -1)
+        ).half()
     else:
         weights = torch.ldexp(raw.view(torch.float8_e4m3fn).float(), scales.int() - 127).bfloat16()
     expected = torch.bmm(weights[ids].float(), values.float().unsqueeze(2)).squeeze(2)
     if nv:
-        expected *= maximum.repeat_interleave(2, 0) * tensors["w_amax"][ids, None] / (1536 * 2.)
+        expected *= maximum.repeat_interleave(2, 0) * tensors["w_amax"][ids, None] / (1536 * 2.0)
     assert torch.equal(actual, expected.bfloat16())
 
 
 def test_selector_walk_uses_previous_choice():
-    weights = {"candidate_selector.hidden_projection.weight": torch.ones(1, 1),
-               "candidate_selector.predecessor_codebook": torch.tensor([[1.], [-1.], [1.]]),
-               "candidate_selector.successor_codebook": torch.tensor([[-1.], [1.], [0.]])}
+    weights = {
+        "candidate_selector.hidden_projection.weight": torch.ones(1, 1),
+        "candidate_selector.predecessor_codebook": torch.tensor([[1.0], [-1.0], [1.0]]),
+        "candidate_selector.successor_codebook": torch.tensor([[-1.0], [1.0], [0.0]]),
+    }
     assert cpu.walk(weights, torch.ones(3, 1), 2, torch.tensor([[0, 1]] * 3), torch.zeros(3, 2)) == [1, 0, 1]
-    scores = torch.tensor([60., 0., -60.])
-    assert torch.allclose(dflash.cap_edges(scores), torch.tensor([28.920826, 0., -28.920826]))
+    scores = torch.tensor([60.0, 0.0, -60.0])
+    assert torch.allclose(dflash.cap_edges(scores), torch.tensor([28.920826, 0.0, -28.920826]))
 
 
 def test_selector_keeps_dot_precision_until_unary_add():
     pred = torch.ones(16, 256, dtype=torch.bfloat16)
     succ = torch.zeros_like(pred)
-    succ[0, :2] = torch.tensor([1., 1 / 256])
-    weights = {"candidate_selector.hidden_projection.weight": torch.ones(256, 1, dtype=torch.bfloat16),
-               "candidate_selector.predecessor_codebook": pred,
-               "candidate_selector.successor_codebook": succ}
+    succ[0, :2] = torch.tensor([1.0, 1 / 256])
+    weights = {
+        "candidate_selector.hidden_projection.weight": torch.ones(256, 1, dtype=torch.bfloat16),
+        "candidate_selector.predecessor_codebook": pred,
+        "candidate_selector.successor_codebook": succ,
+    }
     unary = torch.zeros(7, 16)
     unary[:, 1] = 1 + 1 / 512
     hidden = torch.ones(7, 1, dtype=torch.bfloat16)

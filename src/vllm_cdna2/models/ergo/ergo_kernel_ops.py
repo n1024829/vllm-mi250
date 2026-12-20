@@ -1,4 +1,5 @@
 """Offline-only Ergo layer-1 specialisations. Caller must check both scale banks."""
+
 import triton
 import triton.language as tl
 
@@ -41,15 +42,26 @@ def sweep(W, S, Out, MODE: tl.constexpr):
 def _output(value, RELU2: tl.constexpr):
     rounded = value.to(tl.bfloat16)
     if RELU2:
-        positive = tl.maximum(rounded.to(tl.float32), 0.)
+        positive = tl.maximum(rounded.to(tl.float32), 0.0)
         return (positive * positive).to(tl.bfloat16)
     else:
         return rounded
 
 
 @triton.jit
-def routed(X, Packed, Scale, Routes, Y, K: tl.constexpr, N: tl.constexpr,
-           ROWS: tl.constexpr, DOWN: tl.constexpr, RELU2: tl.constexpr, MODE: tl.constexpr):
+def routed(
+    X,
+    Packed,
+    Scale,
+    Routes,
+    Y,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    ROWS: tl.constexpr,
+    DOWN: tl.constexpr,
+    RELU2: tl.constexpr,
+    MODE: tl.constexpr,
+):
     """Direct slot indexing for decode. Keep the original fixed FP32 tree."""
     tl.static_assert(K % 128 == 0 and N % ROWS == 0)
     tl.static_assert(not (DOWN and RELU2))
@@ -59,7 +71,7 @@ def routed(X, Packed, Scale, Routes, Y, K: tl.constexpr, N: tl.constexpr,
     expert = tl.load(Routes + route).to(tl.int64)
     offset = expert * N + rows
     src = route if DOWN else token
-    acc = tl.full((ROWS, 128), 0., tl.float32)
+    acc = tl.full((ROWS, 128), 0.0, tl.float32)
     for start in range(K // 128):
         byte = start * 64 + tl.arange(0, 64)
         raw = tl.load(Packed + offset[:, None] * (K // 2) + byte[None, :])
@@ -71,9 +83,22 @@ def routed(X, Packed, Scale, Routes, Y, K: tl.constexpr, N: tl.constexpr,
 
 
 @triton.jit
-def grouped(X, Packed, Scale, Slots, Owners, End, Y, R,
-            K: tl.constexpr, N: tl.constexpr, DOWN: tl.constexpr, RELU2: tl.constexpr,
-            MODE: tl.constexpr, BK: tl.constexpr):
+def grouped(
+    X,
+    Packed,
+    Scale,
+    Slots,
+    Owners,
+    End,
+    Y,
+    R,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    DOWN: tl.constexpr,
+    RELU2: tl.constexpr,
+    MODE: tl.constexpr,
+    BK: tl.constexpr,
+):
     """16 x 32 grouped BF16 dot, optionally fusing the up activation before scatter."""
     tl.static_assert(K % BK == 0 and BK % 32 == 0 and N % 32 == 0)
     tl.static_assert(not (DOWN and RELU2))
@@ -88,7 +113,7 @@ def grouped(X, Packed, Scale, Slots, Owners, End, Y, R,
     src = slot if DOWN else slot // 8
     n = tl.program_id(1) * 32 + tl.arange(0, 32)
     row = expert * N + n[:, None]
-    acc = tl.full((16, 32), 0., tl.float32)
+    acc = tl.full((16, 32), 0.0, tl.float32)
     for start in range(0, K, BK):
         col = start + tl.arange(0, BK)
         byte = start // 2 + tl.arange(0, BK // 2)
@@ -117,13 +142,12 @@ def inverse(Down, Shared, Inv, WIDTH: tl.constexpr):
 
 
 @triton.jit
-def apply(Down, Shared, Scale, SharedScale, Routes, Gamma, Inv, Y,
-          WIDTH: tl.constexpr, TILE: tl.constexpr):
+def apply(Down, Shared, Scale, SharedScale, Routes, Gamma, Inv, Y, WIDTH: tl.constexpr, TILE: tl.constexpr):
     """Parallelise the merge over columns while preserving route and rounding order."""
     tl.static_assert(WIDTH % TILE == 0)
     row = tl.program_id(0)
     col = tl.program_id(1) * TILE + tl.arange(0, TILE)
-    total = tl.full((TILE,), 0., tl.float32)
+    total = tl.full((TILE,), 0.0, tl.float32)
     for slot in tl.range(8, loop_unroll_factor=1):
         route = row * 8 + slot
         expert = tl.load(Routes + route)

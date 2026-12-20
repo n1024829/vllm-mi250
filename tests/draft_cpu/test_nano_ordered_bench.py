@@ -1,4 +1,5 @@
 """Exercise the benchmark's request and timing rules without loading a model."""
+
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -27,8 +28,14 @@ class Engine:
         self.tokens.append(2 if self.tokens else 7 + int(self.drift and self.calls > 1))
         self.live = len(self.tokens) == 1
         out = NS(token_ids=self.tokens, finish_reason=None if self.live else "stop")
-        return [NS(request_id=self.request_id, prompt_token_ids=self.prompt,
-                   outputs=[out], finished=not self.live)]
+        return [
+            NS(
+                request_id=self.request_id,
+                prompt_token_ids=self.prompt,
+                outputs=[out],
+                finished=not self.live,
+            )
+        ]
 
 
 @pytest.mark.parametrize("drift", [False, True])

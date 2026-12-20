@@ -1,4 +1,5 @@
 """Short-history CPU execution of Mistral 5's sequential draft head."""
+
 import torch
 import torch.nn.functional as F
 
@@ -17,7 +18,7 @@ def prepare(token, hidden, cache, weights, cfg, *, submit=None):
     sub = {k.removeprefix("mtp_layers.0."): w for k, w in weights.items() if k.startswith("mtp_layers.0.")}
     if not 0 <= token < len(weights["tok_embeddings.weight"]):
         raise ValueError("Unstaged draft token")
-    e = cpu.rms(weights["tok_embeddings.weight"][token:token+1], weights["mtp_norm_e.weight"], eps)
+    e = cpu.rms(weights["tok_embeddings.weight"][token : token + 1], weights["mtp_norm_e.weight"], eps)
     h = cpu.rms(hidden, weights["mtp_norm_h.weight"], eps)
     x = cpu.linear(torch.cat((e, h), -1), weights, "mtp_linear")
 
@@ -33,9 +34,10 @@ def prepare(token, hidden, cache, weights, cfg, *, submit=None):
         gains, ids = route(shortcut)
     a = cpu.rms(x, sub["attention_norm.weight"], eps)
     q = cpu.linear(a, sub, "attention.wq").view(cfg["n_heads"], cfg["head_dim"])
-    kv = torch.cat([cpu.linear(a, sub, "attention."+k) for k in ("wk", "wv")], -1)
+    kv = torch.cat([cpu.linear(a, sub, "attention." + k) for k in ("wk", "wv")], -1)
     if cache is not None and not isinstance(cache, torch.Tensor):
         from vllm_cdna2.models.mistral5.mistral5_context import SparseHistory
+
         if not isinstance(cache, SparseHistory) or cache.dsa != cfg["mtp"]["dsa"]:
             raise ValueError("Expected the draft sparse cache")
         attn = {k.removeprefix("attention."): w for k, w in sub.items() if k.startswith("attention.")}
@@ -47,7 +49,7 @@ def prepare(token, hidden, cache, weights, cfg, *, submit=None):
         if len(kv) > cfg["mtp"]["dsa"]["topk"] or cfg["mtp"]["dsa"]["fp8_kv_cache"]:
             raise ValueError("Draft reference requires short BF16 history")
         k, v = kv.float().chunk(2, -1)
-        y = ((q.float() @ k.T * cfg["head_dim"]**-.5).softmax(-1) @ v).to(cpu.BF)
+        y = ((q.float() @ k.T * cfg["head_dim"] ** -0.5).softmax(-1) @ v).to(cpu.BF)
     update = cpu.linear(y.view(1, -1), sub, "attention.wo")
     residual = (x.float() + update.float()).to(cpu.BF)
     shared = cpu.rms(residual, sub["ffn_norm.weight"], eps)
@@ -78,6 +80,7 @@ def finish(step, weights, cfg, *, worker=None, head=None):
         return head(hidden, weights["output.weight"]), hidden, kv
     if len(weights["output.weight"]) > 1024:
         from vllm_cdna2.models.mistral5.mistral5_vocab import greedy
+
         return greedy(hidden, weights["output.weight"]), hidden, kv
     logits = F.linear(hidden.float(), weights["output.weight"].float())
     if not torch.isfinite(logits).all():
@@ -88,11 +91,12 @@ def finish(step, weights, cfg, *, worker=None, head=None):
 def optimized_step(state, weights, cfg, pool, *, head=None):
     """Reuse a single worker across draft steps, joining before the residual."""
     from vllm_cdna2.models.mistral5.mistral5_fast import routed
+
     pending = []
 
     def submit(*args):
         pending.append(pool.submit(routed, *args))
 
     step = prepare(*state, weights, cfg, submit=submit)
-    worker, = pending
+    (worker,) = pending
     return step, finish(step, weights, cfg, worker=worker, head=head)

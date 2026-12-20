@@ -12,9 +12,10 @@ from vllm_cdna2.models.inkling2 import dspark_emulate as em
 from vllm_cdna2.models.inkling2_mini import dflash_cpu
 
 
-@pytest.mark.parametrize("produced,verified,accepted", [
-    (d, v, a) for d, v in [(7, 7), (7, 4), (4, 4), (8, 8)] for a in range(v + 1)
-])
+@pytest.mark.parametrize(
+    "produced,verified,accepted",
+    [(d, v, a) for d, v in [(7, 7), (7, 4), (4, 4), (8, 8)] for a in range(v + 1)],
+)
 def test_all_rejection_lengths(produced, verified, accepted):
     def target(ids):
         return torch.tensor(ids)[:, None], list(range(1, len(ids) + 1))

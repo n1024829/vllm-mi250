@@ -1,14 +1,28 @@
 """Validate the publisher's expert formats before any model weight is loaded."""
+
 import re
 
 EXPERT = re.compile(r"model\.llm\.layers\.(\d+)\.mlp\.experts\.(w13|w2)_weight")
 FORMATS = {
-    "nvfp4": ("uint8", [1, 16], {"amax_denominator"},
-              {"format": "nvfp4_e2m1", "block_size": 16, "rounding": "nearest",
-               "scale_dtype": "float8_e4m3fn", "amax_type": "per_token",
-               "scale_selection_rule": "fouroversix_mae"}),
-    "mxfp8": ("float8_e4m3fn", [32, 32], {None, "ue8m0"},
-              {"format": "mxfp8_e4m3", "block_size": 32, "rounding": "nearest", "scale_dtype": "ue8m0"}),
+    "nvfp4": (
+        "uint8",
+        [1, 16],
+        {"amax_denominator"},
+        {
+            "format": "nvfp4_e2m1",
+            "block_size": 16,
+            "rounding": "nearest",
+            "scale_dtype": "float8_e4m3fn",
+            "amax_type": "per_token",
+            "scale_selection_rule": "fouroversix_mae",
+        },
+    ),
+    "mxfp8": (
+        "float8_e4m3fn",
+        [32, 32],
+        {None, "ue8m0"},
+        {"format": "mxfp8_e4m3", "block_size": 32, "rounding": "nearest", "scale_dtype": "ue8m0"},
+    ),
 }
 
 
@@ -29,9 +43,13 @@ def expert_formats(sidecar, layers):
             output, block, scales, activation, transform = fmt, [], {None}, None, "cast"
         else:
             raise ValueError(f"Unsupported compute dtype {fmt}")
-        if (group.get("output_dtype") != output or group.get("weight_block_shape") != block
-                or group.get("weight_scale_format") not in scales or group.get("weight_transform") != transform
-                or group.get("required_activation_quantization") != activation):
+        if (
+            group.get("output_dtype") != output
+            or group.get("weight_block_shape") != block
+            or group.get("weight_scale_format") not in scales
+            or group.get("weight_transform") != transform
+            or group.get("required_activation_quantization") != activation
+        ):
             raise ValueError(f"Unsupported {fmt} weight or activation recipe")
         if not isinstance(group["tensors"], list) or not group["tensors"]:
             raise ValueError("Empty tensor group")
@@ -68,12 +86,18 @@ def constructed_formats(layers, expected):
             amax = getattr(experts, name + "_weight_amax", None)
             denominator = getattr(experts, name + "_weight_outer_scale_denominator", None)
             actual = "nvfp4" if amax is not None else "mxfp8"
-            packed, block, wtype, stype = ((2, 16, "uint8", "float8_e4m3fn") if actual == "nvfp4"
-                                           else (1, 32, "float8_e4m3fn", "uint8"))
-            if (actual != fmt or (denominator is None) != (amax is None)
-                    or str(weight.dtype) != "torch." + wtype or str(scales.dtype) != "torch." + stype
-                    or weight.shape[:-1] != scales.shape[:-1]
-                    or weight.shape[-1] * packed != width or scales.shape[-1] * block != width):
+            packed, block, wtype, stype = (
+                (2, 16, "uint8", "float8_e4m3fn") if actual == "nvfp4" else (1, 32, "float8_e4m3fn", "uint8")
+            )
+            if (
+                actual != fmt
+                or (denominator is None) != (amax is None)
+                or str(weight.dtype) != "torch." + wtype
+                or str(scales.dtype) != "torch." + stype
+                or weight.shape[:-1] != scales.shape[:-1]
+                or weight.shape[-1] * packed != width
+                or scales.shape[-1] * block != width
+            ):
                 raise ValueError(f"Unexpected constructed expert layout at layer {index} {name}")
         observed.append(actual)
     return tuple(observed)

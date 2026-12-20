@@ -19,12 +19,22 @@ from vllm_cdna2.models.inkling2_mini.mini_frames import END, EOS, THINK
 
 def _eligible(params):
     # Restrict both policies to unmasked, greedy native frames.
-    return not (params.max_tokens is None
-            or params.ignore_eos or params.skip_special_tokens or params.eos_token_id != EOS
-            or params.temperature != 0 or params.min_tokens or params.stop or params.stop_token_ids
-            or params.structured_outputs is not None or params.allowed_token_ids is not None
-            or params.logit_bias or params.bad_words or params.trace_decode_token_ids is not None
-            or params.prompt_logprobs is not None)
+    return not (
+        params.max_tokens is None
+        or params.ignore_eos
+        or params.skip_special_tokens
+        or params.eos_token_id != EOS
+        or params.temperature != 0
+        or params.min_tokens
+        or params.stop
+        or params.stop_token_ids
+        or params.structured_outputs is not None
+        or params.allowed_token_ids is not None
+        or params.logit_bias
+        or params.bad_words
+        or params.trace_decode_token_ids is not None
+        or params.prompt_logprobs is not None
+    )
 
 
 def _allowance(params):
@@ -41,11 +51,14 @@ class MiniResponsePolicy(LogitsProcessor):
         from vllm.v1.worker.gpu.sample.thinking_budget import ThinkingBudgetState
 
         cfg = vllm_config.reasoning_config
-        if (vllm_config.model_config.hf_config.model_type != "inkling2_loop"
-                or cfg is None or cfg.reasoning_parser != "inkling"
-                or cfg.reasoning_start_token_ids != [THINK]
-                or cfg.reasoning_end_token_ids != [END]
-                or cfg.natural_reasoning_end_token_ids != [END]):
+        if (
+            vllm_config.model_config.hf_config.model_type != "inkling2_loop"
+            or cfg is None
+            or cfg.reasoning_parser != "inkling"
+            or cfg.reasoning_start_token_ids != [THINK]
+            or cfg.reasoning_end_token_ids != [END]
+            or cfg.natural_reasoning_end_token_ids != [END]
+        ):
             raise ValueError("Mini response policy requires native Inkling2 Loop reasoning markers")
         self.state = ThinkingBudgetState(req_states, cfg)
 

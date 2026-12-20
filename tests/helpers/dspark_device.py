@@ -1,5 +1,3 @@
-
-
 import json
 import time
 
@@ -40,12 +38,32 @@ def parse(response, start, *, report_cache=False, record_events=False):
         hits = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
         require(type(hits) is int and 0 <= hits < len(prompt), "Missing prefix-cache accounting")
         extra["cached_tokens"] = hits
-    return dict(**extra, prompt_token_ids=prompt, output_token_ids=ids, start=start, first=events[0][0],
-                last=events[-1][0], end=time.perf_counter(), events=len(events), first_event_tokens=events[0][1],
-                done=True, finish=finish, prompt_tokens=usage["prompt_tokens"],
-                completion_tokens=usage["completion_tokens"])
+    return dict(
+        **extra,
+        prompt_token_ids=prompt,
+        output_token_ids=ids,
+        start=start,
+        first=events[0][0],
+        last=events[-1][0],
+        end=time.perf_counter(),
+        events=len(events),
+        first_event_tokens=events[0][1],
+        done=True,
+        finish=finish,
+        prompt_tokens=usage["prompt_tokens"],
+        completion_tokens=usage["completion_tokens"],
+    )
 
 
 def request(tokens, cap):
-    return dict(model=serve.MODEL, prompt=tokens, max_tokens=cap, temperature=0, seed=7, ignore_eos=False,
-                skip_special_tokens=False, add_special_tokens=False, return_token_ids=True)
+    return dict(
+        model=serve.MODEL,
+        prompt=tokens,
+        max_tokens=cap,
+        temperature=0,
+        seed=7,
+        ignore_eos=False,
+        skip_special_tokens=False,
+        add_special_tokens=False,
+        return_token_ids=True,
+    )

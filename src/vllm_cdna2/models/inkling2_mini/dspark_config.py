@@ -30,6 +30,7 @@ class MiniDSparkConfig(Inkling2DSparkSpeculatorConfig):
         import os
 
         from vllm_cdna2.models.inkling2_mini.mini_width import ENV, configure
+
         capture = get_eagle3_aux_layers_from_config(spec)
         direct = joint.direct(spec)
         if direct or (joint.ARM is None and ENV not in os.environ):

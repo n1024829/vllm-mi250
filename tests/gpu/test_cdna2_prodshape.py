@@ -52,10 +52,7 @@ from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
 pytestmark = [
     pytest.mark.accuracy,
     pytest.mark.skipif(
-        not (
-            current_platform.is_rocm()
-            and current_platform.is_device_capability(90)
-        ),
+        not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
         reason="production-shape NV quantisation requires gfx90a",
     ),
 ]
@@ -70,9 +67,7 @@ _ORACLE_PATH = Path(__file__).with_name("test_cdna2.py")
 def _oracle():
     if not _ORACLE_PATH.is_file():
         pytest.fail(f"in-tree oracle module missing: {_ORACLE_PATH}")
-    spec = importlib.util.spec_from_file_location(
-        "inkling2_cdna2_oracle", _ORACLE_PATH
-    )
+    spec = importlib.util.spec_from_file_location("inkling2_cdna2_oracle", _ORACLE_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -83,7 +78,12 @@ def _run_kernel(x):
     act = torch.empty_like(x, dtype=torch.float16)
     row_max = x.new_empty(x.shape[0], dtype=torch.float32)
     _quantize_rows[(x.shape[0],)](
-        x, act, row_max, k, triton.next_power_of_2(k), True,
+        x,
+        act,
+        row_max,
+        k,
+        triton.next_power_of_2(k),
+        True,
         enable_fp_fusion=False,
     )
     return act, row_max
@@ -107,14 +107,10 @@ def test_input_quantization_matches_source_chain_bit_exact(rows):
     x = torch.randn(rows, HIDDEN, generator=gen).bfloat16().to("cuda")
     x[rows // 2].zero_()
     stored, row_max = _run_kernel(x)
-    source, alt, ambiguous, ref_max = helpers.nv_quantization_envelope(
-        x.float().cpu()
-    )
+    source, alt, ambiguous, ref_max = helpers.nv_quantization_envelope(x.float().cpu())
     stored_cpu = stored.float().cpu()
     assert torch.equal(row_max.cpu(), ref_max), "RowMax left the exact maximum"
-    assert torch.equal(stored_cpu, source), _mismatch_report(
-        stored_cpu, source, f"rows={rows}"
-    )
+    assert torch.equal(stored_cpu, source), _mismatch_report(stored_cpu, source, f"rows={rows}")
 
 
 @pytest.mark.parametrize("rows", K_TOKENS)
@@ -127,18 +123,14 @@ def test_input_quantization_two_chain_envelope(rows):
     x = torch.randn(rows, HIDDEN, generator=gen).bfloat16().to("cuda")
     x[rows // 2].zero_()
     stored, row_max = _run_kernel(x)
-    source, alt, ambiguous, ref_max = helpers.nv_quantization_envelope(
-        x.float().cpu()
-    )
+    source, alt, ambiguous, ref_max = helpers.nv_quantization_envelope(x.float().cpu())
     stored_cpu = stored.float().cpu()
     outside = (stored_cpu != source) & ~ambiguous
     assert not outside.any(), (
-        f"rows={rows}: kernel NV quantisation left the two-chain "
-        f"envelope at {int(outside.sum())} elements"
+        f"rows={rows}: kernel NV quantisation left the two-chain envelope at {int(outside.sum())} elements"
     )
     assert ((stored_cpu == source) | (stored_cpu == alt)).all(), (
-        f"rows={rows}: kernel value matches neither exact chain at a "
-        f"boundary element"
+        f"rows={rows}: kernel value matches neither exact chain at a boundary element"
     )
 
 
@@ -154,9 +146,7 @@ def test_downstream_activated_quantization_gates(tokens):
     spread = torch.linspace(0.05, 40.0, rows).bfloat16().to("cuda")
     x = (torch.randn(rows, INTER, generator=gen).bfloat16().to("cuda").abs() * spread[:, None]).bfloat16()
     stored, row_max = _run_kernel(x)
-    source, alt, ambiguous, ref_max = helpers.nv_quantization_envelope(
-        x.float().cpu()
-    )
+    source, alt, ambiguous, ref_max = helpers.nv_quantization_envelope(x.float().cpu())
     stored_cpu = stored.float().cpu()
     assert torch.equal(row_max.cpu(), ref_max), "RowMax left the exact maximum"
     outside = (stored_cpu != source) & ~ambiguous
@@ -168,4 +158,5 @@ def test_downstream_activated_quantization_gates(tokens):
         stored_cpu, source, f"tokens={tokens} downstream"
     )
 
-pytestmark=pytest.mark.architecture
+
+pytestmark = pytest.mark.architecture

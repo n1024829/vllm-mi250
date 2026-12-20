@@ -68,27 +68,21 @@ def _compiler(tokenizer):
 def _accepts(tokenizer, matcher, output: str) -> bool:
     token_ids = tokenizer.encode(output, add_special_tokens=False)
     token_ids = list(token_ids) + [tokenizer.eos_token_id]
-    return all(matcher.accept_token(token_id) for token_id in token_ids) and (
-        matcher.is_terminated()
-    )
+    return all(matcher.accept_token(token_id) for token_id in token_ids) and (matcher.is_terminated())
 
 
 def prepare(checkpoint: str, request_path: str, output_path: str) -> None:
     reject_optimized_mode()
     tokenizer = _tokenizer(checkpoint)
     parser = _parser(tokenizer)
-    request = ChatCompletionRequest.model_validate(
-        json.loads(Path(request_path).read_text())
-    )
+    request = ChatCompletionRequest.model_validate(json.loads(Path(request_path).read_text()))
     adjusted = parser.adjust_request(copy.deepcopy(request))
     require(adjusted.skip_special_tokens is False, adjusted)
     require(adjusted.response_format is None, adjusted)
     require(adjusted._grammar_from_parser is True, adjusted)
     structural_tag = adjusted.structured_outputs.structural_tag
     require(structural_tag, adjusted)
-    validate_xgrammar_grammar(
-        SamplingParams(structured_outputs=adjusted.structured_outputs)
-    )
+    validate_xgrammar_grammar(SamplingParams(structured_outputs=adjusted.structured_outputs))
     compiler = _compiler(tokenizer)
     compiled = compiler.compile_structural_tag(structural_tag)
 
@@ -98,28 +92,16 @@ def prepare(checkpoint: str, request_path: str, output_path: str) -> None:
         require(isinstance(marker_ids[marker], int), marker_ids)
         require(marker_ids[marker] < len(tokenizer), marker_ids)
         require(
-            list(tokenizer.encode(marker, add_special_tokens=False))
-            == [marker_ids[marker]],
+            list(tokenizer.encode(marker, add_special_tokens=False)) == [marker_ids[marker]],
             marker,
         )
 
-    thinking = (
-        "<|message_model|><|content_thinking|>plan<|end_message|>"
-    )
-    framed = (
-        thinking
-        + '<|message_model|><|content_text|>{"symbol":"He"}<|end_message|>'
-    )
-    zero_thinking = (
-        '<|message_model|><|content_text|>{"symbol":"He"}<|end_message|>'
-    )
+    thinking = "<|message_model|><|content_thinking|>plan<|end_message|>"
+    framed = thinking + '<|message_model|><|content_text|>{"symbol":"He"}<|end_message|>'
+    zero_thinking = '<|message_model|><|content_text|>{"symbol":"He"}<|end_message|>'
     controls = {
-        "thinking_and_frame": _accepts(
-            tokenizer, xgr.GrammarMatcher(compiled), framed
-        ),
-        "zero_thinking_frame": _accepts(
-            tokenizer, xgr.GrammarMatcher(compiled), zero_thinking
-        ),
+        "thinking_and_frame": _accepts(tokenizer, xgr.GrammarMatcher(compiled), framed),
+        "zero_thinking_frame": _accepts(tokenizer, xgr.GrammarMatcher(compiled), zero_thinking),
         "bare_json_after_thinking": _accepts(
             tokenizer,
             xgr.GrammarMatcher(compiled),
@@ -128,8 +110,7 @@ def prepare(checkpoint: str, request_path: str, output_path: str) -> None:
         "missing_model_role": _accepts(
             tokenizer,
             xgr.GrammarMatcher(compiled),
-            thinking
-            + '<|content_text|>{"symbol":"He"}<|end_message|>',
+            thinking + '<|content_text|>{"symbol":"He"}<|end_message|>',
         ),
         "missing_end_frame": _accepts(
             tokenizer,
@@ -154,22 +135,16 @@ def prepare(checkpoint: str, request_path: str, output_path: str) -> None:
     Path(output_path).write_text(json.dumps(report, indent=2) + "\n")
 
 
-def validate_live_json(
-    checkpoint: str, response_path: str, preflight_path: str
-) -> None:
+def validate_live_json(checkpoint: str, response_path: str, preflight_path: str) -> None:
     reject_optimized_mode()
     tokenizer = _tokenizer(checkpoint)
     preflight = json.loads(Path(preflight_path).read_text())
-    compiled = _compiler(tokenizer).compile_structural_tag(
-        preflight["structural_tag"]
-    )
+    compiled = _compiler(tokenizer).compile_structural_tag(preflight["structural_tag"])
     payload = json.loads(Path(response_path).read_text())
     token_ids = payload["choices"][0].get("token_ids")
     require(token_ids, payload)
     matcher = xgr.GrammarMatcher(compiled)
-    require(
-        all(matcher.accept_token(token_id) for token_id in token_ids), payload
-    )
+    require(all(matcher.accept_token(token_id) for token_id in token_ids), payload)
     require(matcher.is_terminated(), payload)
     validate_json(response_path)
 

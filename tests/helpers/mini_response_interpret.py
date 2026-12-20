@@ -55,16 +55,27 @@ def load(root):
     spec.loader.exec_module(v2)
 
     storage = SimpleNamespace(
-        int32=np.int32, int64=np.int64, Tensor=Tensor,
+        int32=np.int32,
+        int64=np.int64,
+        Tensor=Tensor,
         tensor=lambda data, dtype, device: Tensor(np.array(data, dtype=dtype)),
         zeros=lambda shape, dtype, device: Tensor(np.zeros(shape, dtype=dtype)),
         full=lambda shape, value, dtype, device: Tensor(np.full(shape, value, dtype=dtype)),
     )
     tree = ast.parse(source.read_text())
     tree.body = [x for x in tree.body if isinstance(x, (ast.ClassDef, ast.FunctionDef, ast.Assign))]
-    env = dict(__name__="thinking_only", triton=triton, tl=tl, torch=storage, np=np,
-               UvaBackedTensor=Uva, RequestState=object, SamplingParams=object, LogitsContext=v2.LogitsContext,
-               async_tensor_h2d=lambda data, dtype, device: np.array(data, dtype))
+    env = dict(
+        __name__="thinking_only",
+        triton=triton,
+        tl=tl,
+        torch=storage,
+        np=np,
+        UvaBackedTensor=Uva,
+        RequestState=object,
+        SamplingParams=object,
+        LogitsContext=v2.LogitsContext,
+        async_tensor_h2d=lambda data, dtype, device: np.array(data, dtype),
+    )
     exec(compile(tree, str(source), "exec"), env)
     sys.modules[prefix + "thinking_budget"] = SimpleNamespace(ThinkingBudgetState=env["ThinkingBudgetState"])
     return v2
@@ -77,21 +88,43 @@ def replay(root):
     cfg = SimpleNamespace(
         model_config=SimpleNamespace(hf_config=SimpleNamespace(model_type="inkling2_loop")),
         reasoning_config=SimpleNamespace(
-            reasoning_parser="inkling", reasoning_start_token_ids=[THINK],
-            reasoning_end_token_ids=[END], natural_reasoning_end_token_ids=[END],
+            reasoning_parser="inkling",
+            reasoning_start_token_ids=[THINK],
+            reasoning_end_token_ids=[END],
+            natural_reasoning_end_token_ids=[END],
         ),
     )
     ids = np.zeros((3, 4096), np.int32)
     lengths = np.zeros(3, np.int32)
-    req = v2.LogitsProcRequestState("cpu", len(lengths), 201000, SimpleNamespace(gpu=Tensor(ids)),
-                                    None, None, SimpleNamespace(gpu=Tensor(lengths)))
+    req = v2.LogitsProcRequestState(
+        "cpu",
+        len(lengths),
+        201000,
+        SimpleNamespace(gpu=Tensor(ids)),
+        None,
+        None,
+        SimpleNamespace(gpu=Tensor(lengths)),
+    )
     policy = MiniResponsePolicy(cfg, req)
 
     def admit(slot, limit, **kwargs):
-        sp = dict(max_tokens=limit, temperature=0, skip_special_tokens=False, ignore_eos=False,
-                  eos_token_id=EOS, min_tokens=0, stop=[], stop_token_ids=[],
-                  structured_outputs=None, allowed_token_ids=None, logit_bias=None, bad_words=None,
-                  thinking_token_budget=None, trace_decode_token_ids=None, prompt_logprobs=None)
+        sp = dict(
+            max_tokens=limit,
+            temperature=0,
+            skip_special_tokens=False,
+            ignore_eos=False,
+            eos_token_id=EOS,
+            min_tokens=0,
+            stop=[],
+            stop_token_ids=[],
+            structured_outputs=None,
+            allowed_token_ids=None,
+            logit_bias=None,
+            bad_words=None,
+            thinking_token_budget=None,
+            trace_decode_token_ids=None,
+            prompt_logprobs=None,
+        )
         sp.update(kwargs)
         params = SimpleNamespace(**sp)
         active = policy.add_request(slot, params)
@@ -107,14 +140,15 @@ def replay(root):
         for slot, history, drafts in inputs:
             owners.append(slot)
             # Draft suffixes may be rejected. Committed prefixes must stay intact.
-            assert ids[slot, :lengths[slot]].tolist() == history[:lengths[slot]]
-            ids[slot, :len(history)] = history
+            assert ids[slot, : lengths[slot]].tolist() == history[: lengths[slot]]
+            ids[slot, : len(history)] = history
             lengths[slot] = len(history)
             expanded.extend([slot] * (1 + len(drafts)))
             local.extend(range(1 + len(drafts)))
             fed.extend([history[-1]] + drafts)
-        ctx = v2.LogitsContext(buf(expanded), buf(owners), np.array(owners, np.int32),
-                               buf(local), buf(fed), None, None)
+        ctx = v2.LogitsContext(
+            buf(expanded), buf(owners), np.array(owners, np.int32), buf(local), buf(fed), None, None
+        )
         logits = Tensor(np.zeros((len(expanded), req.vocab_size), np.float32))
         assert policy.apply(logits, ctx) is logits
         changed = np.argwhere(logits.a != 0).tolist()
@@ -129,10 +163,16 @@ def replay(root):
     assert not admit(2, 128, ignore_eos=True)
     policy.apply_staged_writes()
     run("unmodified prefixes", [(0, think(191), []), (1, think(63), []), (2, think(126), [])], [])
-    run("boundaries 194 and 66, reordered", [(1, think(64), []), (2, think(126), []), (0, think(192), [])],
-        [0, 2])
-    run("natural response after reasoning", [(1, think(64) + [END, MODEL, TEXT, 41], []),
-                                              (0, think(192) + [END], [])], [])
+    run(
+        "boundaries 194 and 66, reordered",
+        [(1, think(64), []), (2, think(126), []), (0, think(192), [])],
+        [0, 2],
+    )
+    run(
+        "natural response after reasoning",
+        [(1, think(64) + [END, MODEL, TEXT, 41], []), (0, think(192) + [END], [])],
+        [],
+    )
     assert admit(1, 128)
     policy.apply_staged_writes()
     run("reopen under allowance", [(1, think(64) + [END] + think(1), [])], [])
@@ -140,7 +180,9 @@ def replay(root):
     assert admit(1, 128)
     assert not admit(0, 256, thinking_token_budget=224)
     policy.apply_staged_writes()
-    run("width 8 and slot reuse", [(0, think(227), []), (1, think(62), [8, 8, END, MODEL, TEXT, 5, END])], [3])
+    run(
+        "width 8 and slot reuse", [(0, think(227), []), (1, think(62), [8, 8, END, MODEL, TEXT, 5, END])], [3]
+    )
     run("rejected draft suffix", [(1, think(63), [END, MODEL, TEXT, 5, END, EOS, 10])], [])
     assert admit(0, 64)
     policy.apply_staged_writes()

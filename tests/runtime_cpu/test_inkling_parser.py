@@ -271,9 +271,7 @@ LONG_ARG_LINE = 'if a < b: print("x\\y", {"k": [1, "}"]})  # <|end_message \u00e
 
 
 def _long_tool_block(lines: int) -> str:
-    args = json.dumps(
-        {"path": "/repo/app.py", "mode": 644, "content": LONG_ARG_LINE * lines}
-    )
+    args = json.dumps({"path": "/repo/app.py", "mode": 644, "content": LONG_ARG_LINE * lines})
     return _tool_block("write_file", args)
 
 
@@ -281,21 +279,15 @@ class TestArgValueExtender:
     """The open `args` object streams without re-running the converter."""
 
     @pytest.mark.parametrize("chunk_size", [1, 7, 64])
-    def test_long_call_streams_non_streaming_arguments(
-        self, mock_tokenizer, mock_request, chunk_size
-    ):
+    def test_long_call_streams_non_streaming_arguments(self, mock_tokenizer, mock_request, chunk_size):
         text = _long_tool_block(lines=200)
 
         results = _stream(InklingParser(mock_tokenizer), mock_request, text, chunk_size)
         result = InklingParser(mock_tokenizer).extract_tool_calls(text, mock_request)
 
-        assert (
-            collect_tool_arguments(results) == result.tool_calls[0].function.arguments
-        )
+        assert collect_tool_arguments(results) == result.tool_calls[0].function.arguments
 
-    def test_conversions_do_not_grow_with_argument_length(
-        self, mock_tokenizer, mock_request
-    ):
+    def test_conversions_do_not_grow_with_argument_length(self, mock_tokenizer, mock_request):
         base = inkling_config()
 
         def streaming_conversions(lines: int) -> int:
@@ -308,9 +300,7 @@ class TestArgValueExtender:
 
             parser = InklingParser(
                 mock_tokenizer,
-                parser_engine_config=dataclasses.replace(
-                    base, arg_converter=counting_converter
-                ),
+                parser_engine_config=dataclasses.replace(base, arg_converter=counting_converter),
             )
             _stream(parser, mock_request, _long_tool_block(lines), 4)
             return calls
@@ -361,9 +351,7 @@ class TestNonStreaming:
         assert tools is None
 
     def test_plain_text(self, parser, mock_request):
-        reasoning, content, tools = parser.parse(
-            f"{TEXT_START}hello world{END_MESSAGE}", mock_request
-        )
+        reasoning, content, tools = parser.parse(f"{TEXT_START}hello world{END_MESSAGE}", mock_request)
         assert reasoning is None
         assert content == "hello world"
         assert tools is None
@@ -399,9 +387,7 @@ class TestNonStreaming:
         assert json.loads(tools[0].arguments) == json.loads(args)
 
     def test_invoke_tool_text_is_visible_text(self, parser, mock_request):
-        reasoning, content, tools = parser.parse(
-            f"{TOOL_TEXT}do something{END_MESSAGE}", mock_request
-        )
+        reasoning, content, tools = parser.parse(f"{TOOL_TEXT}do something{END_MESSAGE}", mock_request)
         assert content == "do something"
         assert tools is None
 
@@ -437,17 +423,13 @@ class TestNonStreaming:
     def test_incomplete_tool_call_at_eos(self, parser, mock_request):
         # Engine convention: best-effort with what arrived. (The Rust
         # parser instead errors with "incomplete Inkling tool call".)
-        _, _, tools = parser.parse(
-            f'{TOOL_JSON}{{"name":"d","args":{{"k":"v"', mock_request
-        )
+        _, _, tools = parser.parse(f'{TOOL_JSON}{{"name":"d","args":{{"k":"v"', mock_request)
         assert [t.name for t in tools] == ["d"]
 
     def test_prose_marker_without_token_ids_is_structural(self, parser, mock_request):
         # Inkling opts into text-lexer terminal recognition so held-back
         # structural marker text from the detokenizer is still parsed.
-        _, content, _ = parser.parse(
-            f"{TEXT_START}see {TEXT_START} token{END_MESSAGE}", mock_request
-        )
+        _, content, _ = parser.parse(f"{TEXT_START}see {TEXT_START} token{END_MESSAGE}", mock_request)
         assert content == "see  token"
 
 
@@ -464,9 +446,7 @@ class TestStreaming:
         assert json.loads(collect_tool_arguments(results)) == {"city": "San Francisco"}
 
     @pytest.mark.parametrize("chunk_size", [1, 3, 7, 64])
-    def test_chunk_invariance_tool_call_text_only(
-        self, mock_tokenizer, mock_request, chunk_size
-    ):
+    def test_chunk_invariance_tool_call_text_only(self, mock_tokenizer, mock_request, chunk_size):
         # Same case through the text-lexing fallback (no token ids),
         # with markers split at arbitrary character boundaries.
         parser = InklingParser(mock_tokenizer)
@@ -481,10 +461,7 @@ class TestStreaming:
     @pytest.mark.parametrize("chunk_size", [1, 5, 11])
     def test_chunk_invariance_reasoning(self, mock_tokenizer, mock_request, chunk_size):
         parser = InklingParser(mock_tokenizer)
-        text = (
-            f"{THINK_START}thinking...{END_MESSAGE}"
-            f"{MSG_MODEL}{TEXT_START}answer{END_MESSAGE}"
-        )
+        text = f"{THINK_START}thinking...{END_MESSAGE}{MSG_MODEL}{TEXT_START}answer{END_MESSAGE}"
         results = _stream(parser, mock_request, text, chunk_size)
         assert _collect_reasoning(results) == "thinking..."
         assert collect_content(results) == "answer"
@@ -502,9 +479,7 @@ class TestStreaming:
         results = _stream(parser, mock_request, prefix, 4096)
         assert collect_function_name(results) == "get_weather"
 
-    def test_combined_parser_reasoning_to_tool_handoff_uses_text_markers(
-        self, mock_tokenizer, mock_request
-    ):
+    def test_combined_parser_reasoning_to_tool_handoff_uses_text_markers(self, mock_tokenizer, mock_request):
         parser_cls = ParserManager.get_parser(
             tool_parser_name="inkling",
             reasoning_parser_name="inkling",
@@ -534,11 +509,7 @@ class TestStreaming:
         # Mirrors the DelegatingParser handoff after reasoning closes: the
         # tool pass receives reconstructed text that starts at the Inkling
         # tool marker, while the token-id slice has already moved past it.
-        body = (
-            "get_weather"
-            f'{TOOL_JSON}{{"name":"get_weather","args":{{"city":"Seattle"}}}}'
-            f"{END_MESSAGE}"
-        )
+        body = f'get_weather{TOOL_JSON}{{"name":"get_weather","args":{{"city":"Seattle"}}}}{END_MESSAGE}'
         third = parser.parse_delta(
             body,
             [_TML_VOCAB[END_MESSAGE], _TML_VOCAB[END_SAMPLING]],
@@ -593,9 +564,7 @@ class TestPromptSeededState:
         assert parser._engine.state == ParserState.CONTENT
 
     def test_generation_prompt_tail_starts_message_header(self, parser):
-        parser.adjust_initial_state_from_prompt(
-            [_TML_VOCAB[END_MESSAGE], _TML_VOCAB[MSG_MODEL]]
-        )
+        parser.adjust_initial_state_from_prompt([_TML_VOCAB[END_MESSAGE], _TML_VOCAB[MSG_MODEL]])
         assert parser._engine.state == ParserState.MESSAGE_HEADER
 
     def test_generation_prompt_header_hides_tool_name(self, parser, mock_request):
@@ -611,9 +580,7 @@ class TestPromptSeededState:
         assert delta.content is None
         assert delta.tool_calls[0].function.name == "get_weather"
 
-    def test_generation_prompt_header_flushes_bare_text_at_finish(
-        self, parser, mock_request
-    ):
+    def test_generation_prompt_header_flushes_bare_text_at_finish(self, parser, mock_request):
         prompt_token_ids = [_TML_VOCAB[END_MESSAGE], _TML_VOCAB[MSG_MODEL]]
         first = parser.parse_delta(
             "plain ",
@@ -684,9 +651,7 @@ class TestToolCallFiltering:
 
     def test_tool_choice_none_streaming(self, mock_tokenizer, none_request):
         parser = InklingParser(mock_tokenizer)
-        text = f"{TEXT_START}visible{END_MESSAGE}{MSG_MODEL}" + _tool_block(
-            "f", '{"a":1}'
-        )
+        text = f"{TEXT_START}visible{END_MESSAGE}{MSG_MODEL}" + _tool_block("f", '{"a":1}')
         results = _stream(parser, none_request, text, 3)
         assert collect_content(results) == "visible"
         assert all(not (d and d.tool_calls) for d, _ in results)
@@ -762,8 +727,7 @@ class TestDelegatingTwoPass:
         tools = [_function_tool()]
         mock_request.tools = tools
         reasoning, content, _ = _delegating(mock_tokenizer, tools).parse(
-            f"{THINK_START}plan{END_MESSAGE}"
-            f"{MSG_MODEL}{TEXT_START}Let me look.{END_MESSAGE}",
+            f"{THINK_START}plan{END_MESSAGE}{MSG_MODEL}{TEXT_START}Let me look.{END_MESSAGE}",
             mock_request,
             enable_auto_tools=True,
         )
@@ -863,14 +827,11 @@ class TestDelegatingTwoPass:
         assert END_MESSAGE not in content
 
     @pytest.mark.parametrize("chunk_size", [1, 3, 64])
-    def test_reasoning_then_tool_streaming(
-        self, mock_tokenizer, mock_request, chunk_size
-    ):
+    def test_reasoning_then_tool_streaming(self, mock_tokenizer, mock_request, chunk_size):
         content, _, tools, _ = _stream_delegating(
             _delegating(mock_tokenizer),
             mock_request,
-            f"{THINK_START}plan{END_MESSAGE}{MSG_MODEL}"
-            + _tool_block("get_weather", '{"city":"SF"}'),
+            f"{THINK_START}plan{END_MESSAGE}{MSG_MODEL}" + _tool_block("get_weather", '{"city":"SF"}'),
             chunk_size,
             self.GEN_PROMPT,
         )
@@ -878,16 +839,11 @@ class TestDelegatingTwoPass:
         assert TOOL_JSON not in content
         assert END_MESSAGE not in content
 
-    def test_function_name_not_in_content_after_reasoning(
-        self, mock_tokenizer, mock_request
-    ):
+    def test_function_name_not_in_content_after_reasoning(self, mock_tokenizer, mock_request):
         name = "search_documents_by_keyword"
         tools = [_function_tool(name)]
         mock_request.tools = tools
-        text = (
-            f"{THINK_START} context.{END_MESSAGE}{MSG_MODEL}"
-            f"{name}{_tool_block(name, '{}')}"
-        )
+        text = f"{THINK_START} context.{END_MESSAGE}{MSG_MODEL}{name}{_tool_block(name, '{}')}"
 
         content, reasoning, names, args = _stream_delegating(
             _TwoPassInklingParser(mock_tokenizer, tools),
@@ -904,9 +860,7 @@ class TestDelegatingTwoPass:
 
     @pytest.mark.parametrize("opener", [TEXT_START, TOOL_TEXT, TOOL_ERROR])
     @pytest.mark.parametrize("chunk_size", [1, 3, 64])
-    def test_visible_text_then_tool_streaming(
-        self, mock_tokenizer, mock_request, chunk_size, opener
-    ):
+    def test_visible_text_then_tool_streaming(self, mock_tokenizer, mock_request, chunk_size, opener):
         """Visible content before a tool call, with no thinking block.
 
         The reasoning pass leaves its reasoning phase only on an explicit
@@ -921,8 +875,7 @@ class TestDelegatingTwoPass:
         content, _, names, args = _stream_delegating(
             _delegating(mock_tokenizer, tools),
             mock_request,
-            f"{opener}let me check{END_MESSAGE}{MSG_MODEL}"
-            + _tool_block("get_weather", '{"city":"SF"}'),
+            f"{opener}let me check{END_MESSAGE}{MSG_MODEL}" + _tool_block("get_weather", '{"city":"SF"}'),
             chunk_size,
             self.GEN_PROMPT,
         )
@@ -933,9 +886,7 @@ class TestDelegatingTwoPass:
         assert END_MESSAGE not in content
 
     @pytest.mark.parametrize("chunk_size", [1, 3, 7, 64])
-    def test_tool_start_from_message_header_streaming(
-        self, mock_tokenizer, mock_request, chunk_size
-    ):
+    def test_tool_start_from_message_header_streaming(self, mock_tokenizer, mock_request, chunk_size):
         """A tool call with no block of any kind ahead of it.
 
         The generation prompt ends in `<|message_model|>`, so this fires
@@ -958,9 +909,7 @@ class TestDelegatingTwoPass:
         assert TOOL_JSON not in content
         assert END_MESSAGE not in content
 
-    def test_function_name_header_before_tool_start_streaming(
-        self, mock_tokenizer, mock_request
-    ):
+    def test_function_name_header_before_tool_start_streaming(self, mock_tokenizer, mock_request):
         """The optional function name between `<|message_model|>` and the
         content-kind marker is metadata: the buffered header must be
         discarded on the way out, not flushed into content."""
@@ -986,8 +935,7 @@ class TestDelegatingTwoPass:
         content, _, names, args = _stream_delegating(
             _delegating(mock_tokenizer, tools),
             mock_request,
-            f"{TEXT_START}intro{END_MESSAGE}"
-            + _tool_block("get_weather", '{"city":"Seattle"}'),
+            f"{TEXT_START}intro{END_MESSAGE}" + _tool_block("get_weather", '{"city":"Seattle"}'),
             1,
             self.GEN_PROMPT,
         )
@@ -1023,9 +971,7 @@ def test_skip_reasoning_parsing_inert_for_shared_markers():
     engine = StreamingParserEngine(inkling_config(), tokenizer=None)
     engine.skip_reasoning_parsing = True
     engine.reset(initial_state=ParserState.CONTENT)
-    events = engine.parse_complete(
-        f'{TOOL_JSON}{{"name":"f","args":{{}}}}{END_MESSAGE}after'
-    )
+    events = engine.parse_complete(f'{TOOL_JSON}{{"name":"f","args":{{}}}}{END_MESSAGE}after')
     types = [e.type for e in events]
     end_idx = types.index(EventType.TOOL_CALL_END)
     text_after = [e.value for e in events[end_idx:] if e.type == EventType.TEXT_CHUNK]
@@ -1104,8 +1050,7 @@ class TestToolParserWithoutReasoningParser:
         tools = [_function_tool()]
         mock_request.tools = tools
         _, content, calls = self._tool_only(mock_tokenizer, tools).parse(
-            f"{THINK_START}plan{END_MESSAGE}"
-            f"{MSG_MODEL}{TEXT_START}Let me look.{END_MESSAGE}",
+            f"{THINK_START}plan{END_MESSAGE}{MSG_MODEL}{TEXT_START}Let me look.{END_MESSAGE}",
             mock_request,
             enable_auto_tools=True,
         )
@@ -1116,8 +1061,7 @@ class TestToolParserWithoutReasoningParser:
 
     def test_thinking_then_tool_still_promotes(self, mock_tokenizer, mock_request):
         _, content, calls = self._tool_only(mock_tokenizer).parse(
-            f"{THINK_START}think{END_MESSAGE}{MSG_MODEL}"
-            + _tool_block("get_weather", '{"x":1}'),
+            f"{THINK_START}think{END_MESSAGE}{MSG_MODEL}" + _tool_block("get_weather", '{"x":1}'),
             mock_request,
             enable_auto_tools=True,
         )
@@ -1161,9 +1105,7 @@ class TestInkling2:
 
     def test_prompt_does_not_end_reasoning(self, parser):
         assert not parser.is_reasoning_end(self.PROMPT)
-        assert not parser.is_reasoning_end(
-            self.PROMPT + [_TML_VOCAB[MSG_MODEL], _TML_VOCAB[THINK_START]]
-        )
+        assert not parser.is_reasoning_end(self.PROMPT + [_TML_VOCAB[MSG_MODEL], _TML_VOCAB[THINK_START]])
         assert parser.is_reasoning_end(
             self.PROMPT + [_TML_VOCAB[MSG_MODEL], _TML_VOCAB[TEXT_START], ord("x")]
         )
@@ -1202,8 +1144,7 @@ class TestInkling2:
         content, reasoning, names, _ = _stream_delegating(
             _delegating(mock_tokenizer),
             mock_request,
-            f"{MSG_MODEL}{THINK_START}hm{END_MESSAGE}"
-            f"{MSG_MODEL}{TEXT_START}4{END_SAMPLING}",
+            f"{MSG_MODEL}{THINK_START}hm{END_MESSAGE}{MSG_MODEL}{TEXT_START}4{END_SAMPLING}",
             chunk_size,
             self.PROMPT,
         )
@@ -1236,28 +1177,20 @@ class TestInkling2:
         request = parser.adjust_request(cls._json_request(**request_kwargs))
         assert request.response_format is None
         assert request.resolve_reasoning_ended(None, cls.PROMPT) is True
-        validate_xgrammar_grammar(
-            SamplingParams(structured_outputs=request.structured_outputs)
-        )
+        validate_xgrammar_grammar(SamplingParams(structured_outputs=request.structured_outputs))
 
         vocab = [chr(i) if i < 128 else f"<unused_{i}>" for i in range(200058)]
         for marker, token_id in _INKLING2_VOCAB.items():
             vocab[token_id] = marker
         end_sampling = _TML_VOCAB[END_SAMPLING]
-        compiler = xgrammar.GrammarCompiler(
-            xgrammar.TokenizerInfo(vocab, stop_token_ids=[end_sampling])
-        )
-        compiled = compiler.compile_structural_tag(
-            request.structured_outputs.structural_tag
-        )
+        compiler = xgrammar.GrammarCompiler(xgrammar.TokenizerInfo(vocab, stop_token_ids=[end_sampling]))
+        compiled = compiler.compile_structural_tag(request.structured_outputs.structural_tag)
         return xgrammar.GrammarMatcher(compiled)
 
     @staticmethod
     def _accepts(matcher, output: str) -> bool:
         token_ids = [tid for tid, _ in _tokenize(output + END_SAMPLING)]
-        return all(matcher.accept_token(tid) for tid in token_ids) and (
-            matcher.is_terminated()
-        )
+        return all(matcher.accept_token(tid) for tid in token_ids) and (matcher.is_terminated())
 
     def test_json_response_format_frames_final_text(self, parser):
         matcher = self._json_grammar_matcher(parser)

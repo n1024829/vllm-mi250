@@ -23,8 +23,10 @@ class PrefixTests(unittest.TestCase):
         self.assertEqual(len(gold), 6)
         self.assertEqual(sum(r["rows"] for r in gold.values()), 174)
         sources = read(DATA / "headers.lock.json")["sources"]
-        self.assertCountEqual([(s["model"], s["format"], s["file"]) for s in sources],
-                              [(j["model"], j["format"], j["file"]) for j in sample_plan()["jobs"]])
+        self.assertCountEqual(
+            [(s["model"], s["format"], s["file"]) for s in sources],
+            [(j["model"], j["format"], j["file"]) for j in sample_plan()["jobs"]],
+        )
         for source in sources:
             metas = {t["tensor"]: t for t in source["tensors"]}
             for name, t in metas.items():
@@ -32,8 +34,10 @@ class PrefixTests(unittest.TestCase):
                     continue
                 scale = metas[name + "_scale"]
                 probe = gold[source["model"] + "/" + name]
-                self.assertEqual(probe["rows"], min(t["prefix_bytes"] // t["shape"][-1],
-                                                    scale["prefix_bytes"] // scale["shape"][-1]))
+                self.assertEqual(
+                    probe["rows"],
+                    min(t["prefix_bytes"] // t["shape"][-1], scale["prefix_bytes"] // scale["shape"][-1]),
+                )
                 info = probe["support"]
                 self.assertEqual(len(set(info["zero_input_topk"])), 8)
                 if "Ergo" in source["model"]:
@@ -58,18 +62,23 @@ class PrefixTests(unittest.TestCase):
                     list(sample_checks.prefixes("unused", 1))
 
     def test_bfloat16_support_and_nonfinite_rejection(self):
-        self.assertEqual(sample_checks._values({"dtype": "BF16"}, bytes.fromhex("803f00c0")), [1., -2.])
-        for dtype, data in (("BF16", bytes.fromhex("807f")), ("F32", struct.pack("<f", float("nan"))),
-                            ("U8", b"x")):
+        self.assertEqual(sample_checks._values({"dtype": "BF16"}, bytes.fromhex("803f00c0")), [1.0, -2.0])
+        for dtype, data in (
+            ("BF16", bytes.fromhex("807f")),
+            ("F32", struct.pack("<f", float("nan"))),
+            ("U8", b"x"),
+        ):
             with self.assertRaises(ValueError):
                 sample_checks._values({"dtype": dtype}, data)
 
 
 class ExpertTests(unittest.TestCase):
     def test_both_projections_with_real_router_width_and_branch_precision(self):
-        expected = {(SMALL, "nvfp4"): "2c090edb6f0a8f9aa59b81ff6d0292304f3df854cb3ebe8f703cf301d53fc5d1",
-                    (SMALL, "mxfp8"): "57484376bae901f209c73f5f8a86ac407b97130c45b30b0ddadd7fe67b43e756",
-                    (ERGO, "mxfp4"): "d16d8cc699f7b897aeec5a35c8a9267cdbed57163388d60b9e9b1e1248420008"}
+        expected = {
+            (SMALL, "nvfp4"): "2c090edb6f0a8f9aa59b81ff6d0292304f3df854cb3ebe8f703cf301d53fc5d1",
+            (SMALL, "mxfp8"): "57484376bae901f209c73f5f8a86ac407b97130c45b30b0ddadd7fe67b43e756",
+            (ERGO, "mxfp4"): "d16d8cc699f7b897aeec5a35c8a9267cdbed57163388d60b9e9b1e1248420008",
+        }
         for model, fmt in expected:
             data = fixture.reference(model, fmt)
             self.assertEqual(len(data["combine"]), 128)
@@ -84,8 +93,9 @@ class ExpertTests(unittest.TestCase):
         for fmt, ergo in (("nvfp4", False), ("mxfp8", False), ("mxfp4", True)):
             for idx in (0, 127, 192, 383):
                 w = decode(*fixture.layout(fmt, 128, 96, idx), n=128, k=96, fmt=fmt)
-                self.assertEqual(fixture._project(x, w, fmt, ergo),
-                                 fixture.sparse_project(x, 128, idx, fmt, ergo))
+                self.assertEqual(
+                    fixture._project(x, w, fmt, ergo), fixture.sparse_project(x, 128, idx, fmt, ergo)
+                )
 
     def test_local_expert_remap_reuse_skew_and_cross_shard(self):
         for name in (SMALL, ERGO):
@@ -104,7 +114,6 @@ class ExpertTests(unittest.TestCase):
             list(fixture.schedules(shape, 1, "bogus"))
 
 
-
 class PlanTests(unittest.TestCase):
     def test_ranges_are_aligned_bounded_and_match_at_the_shard_boundary(self):
         record = plan.range_plan()
@@ -116,14 +125,18 @@ class PlanTests(unittest.TestCase):
             self.assertLessEqual(item["offset"] + item["length"], item["total"])
         for model, src, _ in plan._profiles():
             width = model_shape(model)["experts"]
-            ranges = [r for r in record["ranges"] if r["model"] == model["id"] and r["format"] == src["format"]]
+            ranges = [
+                r for r in record["ranges"] if r["model"] == model["id"] and r["format"] == src["format"]
+            ]
             for t in src["tensors"]:
                 entries = [r for r in ranges if r["tensor"] == t["tensor"]]
                 self.assertTrue(entries)
                 if len(t["shape"]) == 3:
                     self.assertEqual({r["expert"] for r in entries}, {width // 2 - 1, width // 2})
                     for row in entries:
-                        self.assertEqual(row["offset"], t["offset"] + row["expert"] * (t["tensor_bytes"] // width))
+                        self.assertEqual(
+                            row["offset"], t["offset"] + row["expert"] * (t["tensor_bytes"] // width)
+                        )
                         self.assertEqual(row["length"], 64 * t["shape"][-1])
 
     def test_request_refused_before_transfer_and_partial_failure_has_no_receipt(self):
@@ -145,6 +158,7 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(url.startswith("https://huggingface.co/"))
             budget.reserve(end - start + 1)
             return bytes([start % 251]) * (end - start + 1)
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "test-pack"
             summary = plan.acquire(root, plan.MAX_PACK, reader=reader)
@@ -157,17 +171,25 @@ class PlanTests(unittest.TestCase):
 
     def test_memory_and_transfer_assumptions_remain_separate(self):
         one = plan.residency(host_gib=512)["models"]
-        two = plan.residency(gpus=2, hit_rate=.5, bandwidth_gbs=48)["models"]
+        two = plan.residency(gpus=2, hit_rate=0.5, bandwidth_gbs=48)["models"]
         self.assertEqual(one[SMALL]["formats"]["nvfp4"]["layers"], 40)
         self.assertEqual(one[SMALL]["formats"]["mxfp8"]["layers"], 8)
         self.assertEqual(one[ERGO]["formats"]["mxfp4"]["layers"], 63)
-        self.assertEqual(one[ERGO]["active_bytes_per_token"], (2 * 8192 * 4096 * (1/2 + 1/32) + 8192*4)*8*63)
+        self.assertEqual(
+            one[ERGO]["active_bytes_per_token"], (2 * 8192 * 4096 * (1 / 2 + 1 / 32) + 8192 * 4) * 8 * 63
+        )
         self.assertEqual(one[SMALL]["active_bytes_per_token"], 7835224576)
         for key in one:
             self.assertFalse(two[key]["full_fits_balanced"])
             self.assertLess(two[key]["min_offloaded_bytes"], one[key]["min_offloaded_bytes"])
             self.assertAlmostEqual(two[key]["transfer_ms_per_token"], one[key]["transfer_ms_per_token"] / 4)
-        for bad in ({"bandwidth_gbs": 0}, {"host_gib": -1}, {"hit_rate": math.nan}, {"gpus": 0},
-                    {"reserve_gib": 64}, {"hit_rate": 1.1}):
+        for bad in (
+            {"bandwidth_gbs": 0},
+            {"host_gib": -1},
+            {"hit_rate": math.nan},
+            {"gpus": 0},
+            {"reserve_gib": 64},
+            {"hit_rate": 1.1},
+        ):
             with self.assertRaises(ValueError):
                 plan.residency(**bad)

@@ -15,7 +15,7 @@ def _four(x, ROWS: tl.constexpr):
 
 
 @triton.jit
-def _eight(x, ROWS: tl.constexpr, carry=0.):
+def _eight(x, ROWS: tl.constexpr, carry=0.0):
     even, odd = tl.split(tl.reshape(x, (ROWS, 2, 2, 2)))
     ae, cg = tl.split(even)
     bf, dh = tl.split(odd)
@@ -56,7 +56,7 @@ def routed(X, Packed, Scale, Routes, Y, ROWS: tl.constexpr, DOWN: tl.constexpr, 
     acc = _eight(fourth, ROWS * 4, acc)
     total = _four(acc, ROWS)
     if RELU2:
-        value = tl.maximum(total.to(tl.bfloat16).to(tl.float32), 0.)
+        value = tl.maximum(total.to(tl.bfloat16).to(tl.float32), 0.0)
         total = value * value
     tl.store(Y + route * 128 + rows, total.to(tl.bfloat16))
 
@@ -77,7 +77,7 @@ def shared(X, Weight, Y, ROWS: tl.constexpr, RELU2: tl.constexpr):
         products = a + b
     total = _eight(products, ROWS)
     if RELU2:
-        value = tl.maximum(total.to(tl.bfloat16).to(tl.float32), 0.)
+        value = tl.maximum(total.to(tl.bfloat16).to(tl.float32), 0.0)
         total = value * value
     tl.store(Y + token * 128 + out, total.to(tl.bfloat16))
 
@@ -88,7 +88,7 @@ def _reciprocal_sqrt(x):
     # operations through canonicalisation and inspect the emitted code.
     root64 = tl.sqrt(x.to(tl.float64))
     root = tl.where(root64 != root64, float("nan"), root64).to(tl.float32)
-    inv64 = 1. / root.to(tl.float64)
+    inv64 = 1.0 / root.to(tl.float64)
     return tl.where(inv64 != inv64, float("nan"), inv64).to(tl.float32)
 
 
@@ -113,7 +113,7 @@ def merge(Down, Shared, Scale, SharedScale, Routes, Gamma, Norm, Routed, Other, 
     """Store the intermediate BF16 values for a strict per-stage comparison."""
     token = tl.program_id(0)
     col = tl.arange(0, 128)
-    acc = tl.full((128,), 0., tl.float32)
+    acc = tl.full((128,), 0.0, tl.float32)
     for slot in tl.range(8, loop_unroll_factor=1):
         route = token * 8 + slot
         expert = tl.load(Routes + route)

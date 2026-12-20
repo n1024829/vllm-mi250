@@ -1,4 +1,5 @@
 """Deterministic routed layers with independent scalar packing and accumulation."""
+
 import math
 
 from vllm_cdna2.catalog import model_shape, models
@@ -34,18 +35,23 @@ def routing(model, count, pattern):
     factor = cfg["moe_routed_scaling_factor" if ergo else "route_scale"]
     logits, ids, weights = [], [], []
     for wanted in schedules(shape, count, pattern):
-        scores = [-12.] * shape["experts"]
+        scores = [-12.0] * shape["experts"]
         for slot, idx in enumerate(wanted):
-            scores[idx] = 2. - slot / 2
-        picked, gamma = route(scores, [0.] * len(scores), shape["topk"], factor, ergo=ergo)
+            scores[idx] = 2.0 - slot / 2
+        picked, gamma = route(scores, [0.0] * len(scores), shape["topk"], factor, ergo=ergo)
         if picked != wanted:
             raise ValueError("Unexpected fixture routing")
         logits.append(scores)
         ids.append(picked)
         weights.append(list(map(bf16 if ergo else f32, gamma)))
     bank = sorted({i for row in ids for i in row})
-    return {"bank": bank, "ids": ids, "local": [[bank.index(i) for i in row] for row in ids],
-            "weights": weights, "logits": logits}
+    return {
+        "bank": bank,
+        "ids": ids,
+        "local": [[bank.index(i) for i in row] for row in ids],
+        "weights": weights,
+        "logits": logits,
+    }
 
 
 def inputs(count, width):
@@ -71,19 +77,19 @@ def layout(fmt, n, k, expert):
 
 
 def _project(x, matrix, fmt, ergo):
-    a, mul = (x, 1.) if ergo else activation(x, fmt)
+    a, mul = (x, 1.0) if ergo else activation(x, fmt)
     return [bf16(f32(v * mul)) for v in matmul([a], matrix)[0]]
 
 
 def sparse_project(x, n, idx, fmt, ergo):
     """Full-width analytic equivalent of the one-nonzero-per-row packed fixture."""
-    a, mul = (x, 1.) if ergo else activation(x, fmt)
+    a, mul = (x, 1.0) if ergo else activation(x, fmt)
     group = 16 if fmt == "nvfp4" else 32
     out = []
     for r in range(n):
         col = (7 * r + 3 * idx) % len(x)
         sign = -1 if (r + idx) % 3 == 0 else 1
-        scale = 2. ** ((r + col // group + idx) % 3 - 1)
+        scale = 2.0 ** ((r + col // group + idx) % 3 - 1)
         out.append(bf16(f32(a[col] * sign * scale * mul)))
     return out
 
@@ -96,13 +102,17 @@ def _norm(x, scale, eps):
 def _inkling(pairs, gamma, cfg):
     def cap(x, c):
         return c * math.tanh(x / c) if c else x
-    return [bf16(cap(g, cfg["mlp_gate_softcap"]) * (1 / (1 + math.exp(-g)))
-                 * cap(u, cfg["mlp_up_softcap"]) * gamma)
-            for g, u in zip(pairs[::2], pairs[1::2], strict=True)]
+
+    return [
+        bf16(
+            cap(g, cfg["mlp_gate_softcap"]) * (1 / (1 + math.exp(-g))) * cap(u, cfg["mlp_up_softcap"]) * gamma
+        )
+        for g, u in zip(pairs[::2], pairs[1::2], strict=True)
+    ]
 
 
 def _relu2(values):
-    return [bf16(max(0., x) ** 2) for x in values]
+    return [bf16(max(0.0, x) ** 2) for x in values]
 
 
 def reference(model, fmt, *, count=2, pattern="spread", width=64, detailed=False):
@@ -133,8 +143,11 @@ def reference(model, fmt, *, count=2, pattern="spread", width=64, detailed=False
             else:
                 pairs = _project(x, matrices[idx][0], fmt, ergo)
             act = _relu2(pairs) if ergo else _inkling(pairs, weight, cfg)
-            result = (sparse_project(act, hidden, idx, fmt, ergo) if width is None
-                      else _project(act, matrices[idx][1], fmt, ergo))
+            result = (
+                sparse_project(act, hidden, idx, fmt, ergo)
+                if width is None
+                else _project(act, matrices[idx][1], fmt, ergo)
+            )
             stages["up"].extend(pairs)
             stages["activation"].extend(act)
             stages["down"].extend(result)
@@ -149,7 +162,7 @@ def reference(model, fmt, *, count=2, pattern="spread", width=64, detailed=False
         if ergo:
             stages["routed"].extend(merged)
             # Identity and negative identity BF16 matrices exercise a distinct shared branch.
-            shared = _norm([-v for v in _relu2(x)], .75, cfg["rms_norm_eps"])
+            shared = _norm([-v for v in _relu2(x)], 0.75, cfg["rms_norm_eps"])
             stages["shared"].extend(shared)
             merged = [bf16(x + y) for x, y in zip(merged, shared, strict=True)]
         stages["combine"].extend(merged)

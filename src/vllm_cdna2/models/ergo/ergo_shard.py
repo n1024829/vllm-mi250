@@ -1,4 +1,5 @@
 """Assemble and authenticate exactly one pinned Amazon Ergo shard. Offline by default."""
+
 import argparse
 import hashlib
 import json
@@ -21,7 +22,7 @@ URL = f"https://huggingface.co/{ERGO}/resolve/{REVISION}/{FILE}"
 
 
 def tensors():
-    source, = (s for s in read(DATA / "headers.lock.json")["sources"] if s["model"] == ERGO)
+    (source,) = (s for s in read(DATA / "headers.lock.json")["sources"] if s["model"] == ERGO)
     ergo(models()[ERGO]["config"], source)
     if source["revision"] != REVISION or source["file"] != FILE:
         raise ValueError("Unexpected Ergo shard revision")
@@ -32,7 +33,7 @@ def verify(path):
     if path.is_symlink() or not path.is_file() or path.stat().st_size != SIZE or sha(path) != SHA256:
         raise ValueError("Missing or changed Ergo shard, check file size and LFS SHA-256")
     with path.open("rb") as stream:
-        length, = struct.unpack("<Q", stream.read(8))
+        (length,) = struct.unpack("<Q", stream.read(8))
         if not 0 < length <= MAX_HEADER:
             raise ValueError("Invalid header size")
         header = json.loads(stream.read(length), object_pairs_hook=unique)
@@ -41,8 +42,9 @@ def verify(path):
         raise ValueError("Unexpected Ergo feed-forward tensor set")
     for t in entries:
         start = t["offset"] - 8 - length
-        if header[t["tensor"]] != dict(shape=t["shape"], dtype=t["dtype"],
-                                      data_offsets=[start, start + t["tensor_bytes"]]):
+        if header[t["tensor"]] != dict(
+            shape=t["shape"], dtype=t["dtype"], data_offsets=[start, start + t["tensor_bytes"]]
+        ):
             raise ValueError(f"Changed extent for {t['tensor']}")
     return entries
 

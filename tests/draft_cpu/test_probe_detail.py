@@ -1,4 +1,5 @@
 """Exercise comparison hooks with CPU tensors and deterministic substitutes for device launches."""
+
 import sys
 from types import SimpleNamespace
 
@@ -12,54 +13,62 @@ from vllm_cdna2.models.inkling2_mini.probe_detail import install
 def test_hook_rows_across_page_boundary(monkeypatch, tmp_path, page):
     record = {}
     state = {"layer": 0}
+
     def observe(name, value, *, detail):
         assert detail and value.ndim == 2
         record[name] = value.clone()
 
     def launch(q, k, v, rel, out, lse):
         if out is None:
-            return torch.tensor([1., 3.]).view(2,1,1), torch.tensor([[0., 1.]])
+            return torch.tensor([1.0, 3.0]).view(2, 1, 1), torch.tensor([[0.0, 1.0]])
         return out, lse
 
     ops = SimpleNamespace(_launch=launch)
+
     def kernel(q, k, v, rel, gate, sinks, output, **kw):
-        ops._launch(q,k,v,rel,None,None)
-        output.fill_(4.)
+        ops._launch(q, k, v, rel, None, None)
+        output.fill_(4.0)
 
     attn = SimpleNamespace(rel_decode_attention=kernel, gated_rel_attention=kernel)
     conv = SimpleNamespace(short_conv=lambda x, *args: x)
-    monkeypatch.setitem(sys.modules,"vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attn, sconv=conv))
-    monkeypatch.setitem(sys.modules,"vllm_cdna2.kernels.common.attention", SimpleNamespace(attention=ops))
+    monkeypatch.setitem(
+        sys.modules, "vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attn, sconv=conv)
+    )
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.kernels.common.attention", SimpleNamespace(attention=ops))
     install(state, observe, tmp_path)
     # Absolute position 128 is the first token of a new page in both configurations.
-    table = torch.arange(256//page).flip(0).view(1,-1)
+    table = torch.arange(256 // page).flip(0).view(1, -1)
     positions = torch.tensor([128])
     state["positions"] = positions
-    cache = torch.arange(256).reshape(-1,page,1,1).bfloat16()
-    q = torch.zeros(1,1,1)
+    cache = torch.arange(256).reshape(-1, page, 1, 1).bfloat16()
+    q = torch.zeros(1, 1, 1)
     x = q.flatten(1)
-    attn.rel_decode_attention(q,cache,cache,torch.arange(1280).reshape(1,1,-1),
-                              x,x,x.clone(),block_table=table)
-    assert record["relative_bias"][0,128] == 1152
-    assert record["key"][0,128] == cache[table[0,128//page],0,0,0]
-    assert not record["key"][0,129:].any()
-    assert record["reconstructed_attention"].item() == pytest.approx(7/3)
-    assert record["gated_output"].item() == 4.
+    attn.rel_decode_attention(
+        q, cache, cache, torch.arange(1280).reshape(1, 1, -1), x, x, x.clone(), block_table=table
+    )
+    assert record["relative_bias"][0, 128] == 1152
+    assert record["key"][0, 128] == cache[table[0, 128 // page], 0, 0, 0]
+    assert not record["key"][0, 129:].any()
+    assert record["reconstructed_attention"].item() == pytest.approx(7 / 3)
+    assert record["gated_output"].item() == 4.0
     state.update(layer=5)
-    taps = torch.tensor([[.25, .5, 1.]])
+    taps = torch.tensor([[0.25, 0.5, 1.0]])
     seq = torch.tensor([0])
     slots = torch.tensor([1])
-    data = torch.tensor([[3.]],dtype=torch.bfloat16)
-    conv.short_conv(data,taps,cache.transpose(1,2),positions,table,seq,slots,seq,0,1,None,None,None)
-    a,b = cache[table[0,127//page],-2:].flatten().float()
+    data = torch.tensor([[3.0]], dtype=torch.bfloat16)
+    conv.short_conv(
+        data, taps, cache.transpose(1, 2), positions, table, seq, slots, seq, 0, 1, None, None, None
+    )
+    a, b = cache[table[0, 127 // page], -2:].flatten().float()
     assert record["history_2"].item() == a and record["history_1"].item() == b
     assert record["history_0"].item() == 3
-    assert record["reconstructed_fp32"].item() == (.25*a + .5*b + 6.)/2
+    assert record["reconstructed_fp32"].item() == (0.25 * a + 0.5 * b + 6.0) / 2
     assert record["rounded"].dtype == torch.bfloat16
 
 
 def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path):
     from vllm_cdna2.io import read
+
     state = {}
 
     def launch(q, *args):
@@ -74,7 +83,9 @@ def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path):
     ops = SimpleNamespace(_launch=launch, MINI_PARITY=True)
     attention = SimpleNamespace(rel_decode_attention=None, gated_rel_attention=None)
     conv = SimpleNamespace(short_conv=None)
-    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attention, sconv=conv))
+    monkeypatch.setitem(
+        sys.modules, "vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attention, sconv=conv)
+    )
     monkeypatch.setitem(sys.modules, "vllm_cdna2.kernels.common.attention", SimpleNamespace(attention=ops))
     install(state, lambda *args, **kwargs: None, tmp_path)
     (tmp_path / "compare.ready").touch()
@@ -104,10 +115,18 @@ def test_replay_uses_only_visible_history():
         if options.get("num_splits") == 13:
             result[0, 0] += 1
 
-    shapes = dict(q=3072, key=144*8*128, value=144*8*128, relative_bias=24*144,
-                  gate=3072, sinks=24, gated_output=3072)
-    inputs = {k: dict(decode=torch.ones(1, n, dtype=torch.bfloat16).expand(15, -1))
-              for k, n in shapes.items()}
+    shapes = dict(
+        q=3072,
+        key=144 * 8 * 128,
+        value=144 * 8 * 128,
+        relative_bias=24 * 144,
+        gate=3072,
+        sinks=24,
+        gated_output=3072,
+    )
+    inputs = {
+        k: dict(decode=torch.ones(1, n, dtype=torch.bfloat16).expand(15, -1)) for k, n in shapes.items()
+    }
     op = SimpleNamespace(gated_rel_attention=capture, rel_decode_attention=capture)
     differences = replay(op, torch, inputs, 5, "decode", "cpu")
     assert differences == dict(teacher_1=0, teacher_144=0, decode_1=0, decode_13=1, decode_17=0)
@@ -121,7 +140,7 @@ def test_layer5_history_at_fixed_positions(tmp_path, broken):
         torch.save(data, tmp_path / f"5-0-{name}.pt")
 
     x = torch.zeros(15, 8, dtype=torch.bfloat16)
-    x[3, 5] = .5
+    x[3, 5] = 0.5
     values = {"decode": x, "teacher": torch.zeros_like(x)}
     save("conv_x", values)
     save("taps", {k: torch.ones(15, 32) for k in values})
@@ -133,7 +152,7 @@ def test_layer5_history_at_fixed_positions(tmp_path, broken):
         if broken and lag == 1:
             history["decode"][4, 5] = 0
         save(f"history_{lag}", history)
-    save("rounded", {k: (v * (5**-.5)).bfloat16() for k, v in y.items()})
+    save("rounded", {k: (v * (5**-0.5)).bfloat16() for k, v in y.items()})
     report = convolution_history(torch, tmp_path)
     assert report["cache_misses"]["decode"] == [0, int(broken), 0, 0]
     a, b, c = report["positions"].values()

@@ -73,4 +73,5 @@ def test_rejects_invalid_draft_feature_ids(ids):
     with pytest.raises(ValueError):
         _target().set_aux_hidden_state_layers(ids)
 
-pytestmark=pytest.mark.architecture
+
+pytestmark = pytest.mark.architecture

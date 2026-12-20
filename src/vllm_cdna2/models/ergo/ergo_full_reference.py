@@ -1,4 +1,5 @@
 """Keep stock eager Ergo dispatch and use a bounded, read-only expert store."""
+
 from functools import lru_cache
 
 import numpy as np
@@ -32,8 +33,13 @@ class Bank:
     """Indexable in the same [expert, input, output] order as eager Ergo."""
 
     def __init__(self, raw, scales):
-        if (raw.ndim != 3 or raw.dtype != np.uint8 or scales.dtype != np.uint8
-                or raw.shape[-1] % 16 or scales.shape != (*raw.shape[:2], raw.shape[-1] // 16)):
+        if (
+            raw.ndim != 3
+            or raw.dtype != np.uint8
+            or scales.dtype != np.uint8
+            or raw.shape[-1] % 16
+            or scales.shape != (*raw.shape[:2], raw.shape[-1] // 16)
+        ):
             raise ValueError("Invalid bank geometry")
         self.raw, self.scales = raw, scales
         self.visits = []
@@ -61,17 +67,23 @@ def build(weights):
         raise ValueError("Recheck the eager Ergo interface before changing Transformers")
     width, count = weights["gate_kernel"].shape
     cfg = transformers.ErgoConfig(
-        hidden_size=width, moe_intermediate_size=weights["up_proj"].shape[1],
+        hidden_size=width,
+        moe_intermediate_size=weights["up_proj"].shape[1],
         shared_intermediate_size=weights["shared_up_proj"].shape[1],
-        num_experts=count, num_experts_per_tok=8, moe_routed_scaling_factor=8**.5,
-        rms_norm_eps=1e-12, experts_implementation="eager",
+        num_experts=count,
+        num_experts_per_tok=8,
+        moe_routed_scaling_factor=8**0.5,
+        rms_norm_eps=1e-12,
+        experts_implementation="eager",
     )
     with torch.device("meta"):
         model = ErgoMoE(cfg)
-    state = {"gate.linear.weight": weights["gate_kernel"].T.float(),
-             "gate.e_score_correction_bias": weights["router_bias"],
-             "experts.post_expert_norm.weight": weights["expert_output_norm.scale"],
-             "shared_experts.norm.weight": weights["shared_expert_output_norm.scale"]}
+    state = {
+        "gate.linear.weight": weights["gate_kernel"].T.float(),
+        "gate.e_score_correction_bias": weights["router_bias"],
+        "experts.post_expert_norm.weight": weights["expert_output_norm.scale"],
+        "shared_experts.norm.weight": weights["shared_expert_output_norm.scale"],
+    }
     for name in ("up_proj", "down_proj"):
         delattr(model.experts, name)
         setattr(model.experts, name, Bank(weights[name].numpy(), weights[name + "_scale"].numpy()))
@@ -102,15 +114,20 @@ def observe(model, x):
             out[name] = result
             if name == "norm":
                 out["down"] = args[0]
+
         return hook
 
     try:
         hooks.append(model.gate.register_forward_hook(router))
         hooks.append(model.experts.act_fn.register_forward_hook(activation))
-        for module, key in ((model.experts.post_expert_norm, "norm"), (model.experts, "routed"),
-                            (model.shared_experts.up_proj, "shared_up"),
-                            (model.shared_experts.act_fn, "shared_activation"),
-                            (model.shared_experts.down_proj, "shared_down"), (model.shared_experts, "shared")):
+        for module, key in (
+            (model.experts.post_expert_norm, "norm"),
+            (model.experts, "routed"),
+            (model.shared_experts.up_proj, "shared_up"),
+            (model.shared_experts.act_fn, "shared_activation"),
+            (model.shared_experts.down_proj, "shared_down"),
+            (model.shared_experts, "shared"),
+        ):
             hooks.append(module.register_forward_hook(capture(key)))
         out["mlp"] = model(x)
     finally:

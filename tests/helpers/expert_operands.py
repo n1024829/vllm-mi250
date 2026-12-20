@@ -1,5 +1,3 @@
-
-
 from functools import lru_cache
 from hashlib import sha256
 
@@ -27,7 +25,7 @@ def lookup(fmt):
     rounded = values.astype("<f4")
     np.testing.assert_array_equal(rounded.astype(np.float64), values)
     bits = rounded.view("<u4")
-    if np.any(bits & 0xffff):
+    if np.any(bits & 0xFFFF):
         raise ValueError("Inexact BF16 product")
     return (bits >> 16).astype("<u2")
 

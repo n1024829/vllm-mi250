@@ -69,13 +69,11 @@ def _linear_k_groups():
 
     return linear_k_groups
 
+
 pytestmark = [
     pytest.mark.accuracy,
     pytest.mark.skipif(
-        not (
-            current_platform.is_rocm()
-            and current_platform.is_device_capability(90)
-        ),
+        not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
         reason="M-independence gates require gfx90a",
     ),
 ]
@@ -137,9 +135,7 @@ def test_linear_k_groups_matches_f64_chain():
 def _attn_res_inputs(tokens: int, seed: int):
     gen = torch.Generator().manual_seed(seed)
     last = torch.randn(tokens, D, generator=gen).bfloat16().to("cuda")
-    stack = (
-        torch.randn(5, tokens, D, generator=gen).bfloat16().to("cuda")
-    )
+    stack = torch.randn(5, tokens, D, generator=gen).bfloat16().to("cuda")
     addend = torch.randn_like(last)
     queries = torch.randn(NUM_Q, D, generator=gen).to("cuda")
     norm_w = torch.randn(NUM_Q, D, generator=gen).to("cuda")
@@ -166,21 +162,15 @@ def test_attn_res_rows_m_independent(tok_a, tok_b, with_addend):
         1e-6,
         True,
     )
-    extra = torch.randn(
-        5, tok_b - tok_a, D, generator=torch.Generator().manual_seed(5113)
-    ).bfloat16().to("cuda")
-    last_b = torch.cat(
-        [last, torch.randn(tok_b - tok_a, D).bfloat16().to("cuda")]
+    extra = (
+        torch.randn(5, tok_b - tok_a, D, generator=torch.Generator().manual_seed(5113)).bfloat16().to("cuda")
     )
+    last_b = torch.cat([last, torch.randn(tok_b - tok_a, D).bfloat16().to("cuda")])
     stack_b = torch.cat([stack, extra], dim=1)
     addend_b = (
-        torch.cat([addend, torch.randn(tok_b - tok_a, D).bfloat16().to("cuda")])
-        if with_addend
-        else None
+        torch.cat([addend, torch.randn(tok_b - tok_a, D).bfloat16().to("cuda")]) if with_addend else None
     )
-    y_b = attn_res(
-        stack_b, last_b, addend_b, queries, norm_w, 1e-6, True
-    )
+    y_b = attn_res(stack_b, last_b, addend_b, queries, norm_w, 1e-6, True)
     assert torch.equal(_bits(y_b[:, :tok_a]), _bits(y_a)), (
         f"attn_res rows 0..{tok_a - 1} differ between T={tok_a} and "
         f"T={tok_b}: the dispatch still switches kernels by batch size"
@@ -191,6 +181,7 @@ def _applied_source(relative: str) -> str:
     """The source of a file in the APPLIED tree (never a repo copy):
     the tripwires must read what the image actually serves."""
     from vllm_cdna2.models.inkling2 import backend
+
     path = Path(backend.__file__).parent / relative
     if not path.is_file():
         pytest.fail(f"applied-tree file missing: {path}")
@@ -207,8 +198,7 @@ def test_attention_projections_route_k_group():
         "its GEMM tiling is M-dependent (the R10 poison class)"
     )
     assert src.count("linear_k_groups(") >= 5, (
-        "expected the merged qkvr, q-side, k, v and wo_ud projections "
-        "to route through linear_k_groups"
+        "expected the merged qkvr, q-side, k, v and wo_ud projections to route through linear_k_groups"
     )
 
 
@@ -216,9 +206,7 @@ def test_attn_res_dispatch_has_no_size_switch():
     """Tripwire against a silent revert: the dispatch must not choose
     kernels from num_tokens*num_q."""
     src = _applied_source("ops/attn_res.py")
-    assert "num_tokens * num_q <= 256" not in src, (
-        "attn_res still switches kernels on batch composition"
-    )
+    assert "num_tokens * num_q <= 256" not in src, "attn_res still switches kernels on batch composition"
     assert "_attn_res_row_kernel[grid]" in src
 
 
@@ -253,7 +241,9 @@ def test_stock_mini_fp32_head_rows_m_independent(rows):
     assert solo.dtype == batch.dtype == torch.float32
     assert torch.isfinite(solo).all() and torch.isfinite(batch).all()
     mismatch = (solo.view(torch.int32) != batch[:65].view(torch.int32)).sum().item()
-    assert mismatch == 0, f"M=65 vs {rows}: {mismatch} logits differ, max delta {(solo - batch[:65]).abs().max().item()}"
+    assert mismatch == 0, (
+        f"M=65 vs {rows}: {mismatch} logits differ, max delta {(solo - batch[:65]).abs().max().item()}"
+    )
 
 
 @pytest.mark.parametrize("nv", [True, False])
@@ -290,25 +280,32 @@ def test_live_cdna2_router(dist_init, monkeypatch, nv, ties, sharded):
     target = torch.randn(cfg.hidden_size, device="cuda").bfloat16()
     baseline = None
     for count in (1, 15, 16, 17, 65):
-        for slot in sorted({0, count-1}):
+        for slot in sorted({0, count - 1}):
             observed.clear()
             x = torch.randn(count, cfg.hidden_size, device="cuda").bfloat16()
             x[::3] = 0
             x[slot] = target
             # Read the real local gamma after it was consumed, before the frame disappears.
             import sys
+
             previous = sys.getprofile()
+
             def capture_gamma(frame, event, arg):
                 if event == "return" and frame.f_code is backend.Cdna2MoE.forward.__code__:
                     observed["gamma"] = frame.f_locals["gamma"].clone()
+
             try:
                 sys.setprofile(capture_gamma)
                 value = model(x)[slot]
             finally:
                 sys.setprofile(previous)
             logits, ids = observed["logits"][slot], observed["ids"][slot]
-            assert torch.equal(ids, torch.argsort(logits.sigmoid()+model.gate.bias,
-                               descending=True, stable=True)[:model.gate.topk])
+            assert torch.equal(
+                ids,
+                torch.argsort(logits.sigmoid() + model.gate.bias, descending=True, stable=True)[
+                    : model.gate.topk
+                ],
+            )
             weights = torch.nn.functional.logsigmoid(logits[ids]).softmax(-1) * model.gate.route_scale
             assert torch.equal(observed["gamma"][slot], weights)
             current = (logits, ids, observed["gamma"][slot], value)
@@ -317,4 +314,5 @@ def test_live_cdna2_router(dist_init, monkeypatch, nv, ties, sharded):
             for old, new in zip(baseline, current):
                 assert torch.equal(old.view(torch.uint8), new.view(torch.uint8)), (count, slot)
 
-pytestmark=pytest.mark.architecture
+
+pytestmark = pytest.mark.architecture

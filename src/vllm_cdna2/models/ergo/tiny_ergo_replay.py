@@ -13,8 +13,12 @@ from vllm_cdna2.models.ergo.tiny_ergo import BF, LOCK, load, unpack
 def reference(directory):
     metadata = read(directory / "manifest.json")
     path = directory / "reference.safetensors"
-    if (metadata["checkpoint"] != LOCK or metadata["verdict"] != "passed"
-            or metadata["device"] != "cpu" or sha(path) != metadata["reference_sha256"]):
+    if (
+        metadata["checkpoint"] != LOCK
+        or metadata["verdict"] != "passed"
+        or metadata["device"] != "cpu"
+        or sha(path) != metadata["reference_sha256"]
+    ):
         raise ValueError("Changed or unverified Tiny Ergo reference")
     return load_file(str(path), device="cpu")
 
@@ -26,7 +30,7 @@ def replay(weights, expected, device):
     scores = (x.float() @ weights["gate_kernel"].float()).sigmoid()
     ids = (scores + weights["router_bias"]).topk(8, sorted=False).indices.sort(1).values
     gamma = scores.gather(1, ids)
-    gamma = (gamma / (gamma.sum(1, keepdim=True) + 1e-20) * (8 ** .5)).to(BF).float()
+    gamma = (gamma / (gamma.sum(1, keepdim=True) + 1e-20) * (8**0.5)).to(BF).float()
 
     # Reproduce CPU reduction order without assuming that GPU topk returns the same slots.
     order = expected["reduction_order"].to(device)
@@ -49,8 +53,20 @@ def replay(weights, expected, device):
         act = project(x, pair("up_proj"), fused=True)
         down = project(act, pair("down_proj"), down=True)
         result = torch.empty_like(x)
-        ergo_merge[(length,)](down, shared, scales, other, local, gains, result, 128, 8, 1e-12,
-                              num_warps=4, enable_fp_fusion=False)
+        ergo_merge[(length,)](
+            down,
+            shared,
+            scales,
+            other,
+            local,
+            gains,
+            result,
+            128,
+            8,
+            1e-12,
+            num_warps=4,
+            enable_fp_fusion=False,
+        )
     else:
         # CPU rehearsal consumes the same saved inputs and route permutation.
         up = (unpack(*pair("up_proj"))[local] @ x[:, None, :, None]).squeeze(-1)
@@ -64,8 +80,15 @@ def replay(weights, expected, device):
         index = order.argsort(1)[..., None].expand(-1, -1, 128)
         return rows.reshape(length, 8, 128).gather(1, index)
 
-    actual = dict(ids=ids, gamma=gamma, up=canonical(up), activation=canonical(act),
-                  down=canonical(down), shared_down=shared, mlp=result)
+    actual = dict(
+        ids=ids,
+        gamma=gamma,
+        up=canonical(up),
+        activation=canonical(act),
+        down=canonical(down),
+        shared_down=shared,
+        mlp=result,
+    )
     errors = {}
     for name, value in actual.items():
         ref = expected[name]
@@ -81,17 +104,18 @@ def run(checkpoint, directory, output, device):
     report = dict(device=device, torch=torch.__version__, cases={}, serving=False)
     if device == "gfx90a":
         from vllm_cdna2.models.inkling2_mini.components import gpu
+
         _, report["devices"] = gpu()
         device = "cuda"
     raw = load(checkpoint)
     refs = reference(directory)
     report["reference_sha256"] = sha(directory / "reference.safetensors")
     for case in ("short", "window", "control"):
-        for i in ([1] if case == "control" else [1, 2, 3]):
+        for i in [1] if case == "control" else [1, 2, 3]:
             name = "control" if case == "control" else f"{case}.layer{i}"
             prefix = f"layers.{i}.feed_forward."
-            w = {k[len(prefix):]: v.to(device) for k, v in raw.items() if k.startswith(prefix)}
-            expected = {k[len(name) + 1:]: v for k, v in refs.items() if k.startswith(name + ".")}
+            w = {k[len(prefix) :]: v.to(device) for k, v in raw.items() if k.startswith(prefix)}
+            expected = {k[len(name) + 1 :]: v for k, v in refs.items() if k.startswith(name + ".")}
             if case == "control":
                 for key in ("router_bias", "expert_output_norm.scale", "shared_expert_output_norm.scale"):
                     w[key] = expected[key].to(device)

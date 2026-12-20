@@ -20,10 +20,15 @@ def model_shape(item):
     config = item["config"].get("text_config", item["config"])
     if item.get("id") in MISTRAL5.values():
         moe = config["moe"]
-        return dict(hidden=config["dim"], latent=moe["expert_latent_dim"],
-                    intermediate=moe["expert_hidden_dim"], experts=moe["num_experts"],
-                    topk=moe["num_experts_per_tok"], loop_passes=1,
-                    shared_intermediate=moe["num_shared_experts"] * moe["expert_hidden_dim"])
+        return dict(
+            hidden=config["dim"],
+            latent=moe["expert_latent_dim"],
+            intermediate=moe["expert_hidden_dim"],
+            experts=moe["num_experts"],
+            topk=moe["num_experts_per_tok"],
+            loop_passes=1,
+            shared_intermediate=moe["num_shared_experts"] * moe["expert_hidden_dim"],
+        )
     return {
         "hidden": config["hidden_size"],
         "intermediate": config.get("moe_intermediate_size", config["intermediate_size"]),

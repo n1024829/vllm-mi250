@@ -1,4 +1,5 @@
 """Inco Mini DFlash2 contracts. Importable without torch, ROCm or vLLM."""
+
 from pathlib import Path
 
 from vllm_cdna2.catalog import DATA, MINI, models
@@ -18,13 +19,17 @@ def validate_config(config):
     # Validate *before* the stock Eagle3 offset. In particular -1 would
     # otherwise become a valid capture at visit zero.
     ids = config.get("target_layer_ids")
-    if (not isinstance(ids, (list, tuple)) or any(type(i) is not int for i in ids)
-            or tuple(ids) != VISITS):
+    if not isinstance(ids, (list, tuple)) or any(type(i) is not int for i in ids) or tuple(ids) != VISITS:
         raise ValueError("Unexpected Mini DFlash2 target_layer_ids")
     for key, expected in {
-        "block_size": TOKENS + 1, "selector_top_k": 16, "selector_rank": 256,
-        "conv_kernel_size": 2, "conv_group_size": 16, "mask_token_id": MASK,
-        "selector_softcap_mode": "after_correction", "final_logit_softcapping": CAP,
+        "block_size": TOKENS + 1,
+        "selector_top_k": 16,
+        "selector_rank": 256,
+        "conv_kernel_size": 2,
+        "conv_group_size": 16,
+        "mask_token_id": MASK,
+        "selector_softcap_mode": "after_correction",
+        "final_logit_softcapping": CAP,
     }.items():
         if config.get(key) != expected:
             raise ValueError(f"Unexpected Mini DFlash2 {key}")
@@ -47,10 +52,16 @@ def verify_draft(directory):
 
 
 def spec_args(trial):
-    if (trial["runtime"] != "plugin" or trial.get("tp", 1) != 1 or trial.get("prefix_cache")
-            or trial.get("mode", "eager") not in ("eager", "decode-graph")
-            or not Path(trial["draft"]).is_absolute()):
-        raise ValueError("Mini DFlash2 requires TP1 plugin, eager or decode-graph, caching off and a local draft")
+    if (
+        trial["runtime"] != "plugin"
+        or trial.get("tp", 1) != 1
+        or trial.get("prefix_cache")
+        or trial.get("mode", "eager") not in ("eager", "decode-graph")
+        or not Path(trial["draft"]).is_absolute()
+    ):
+        raise ValueError(
+            "Mini DFlash2 requires TP1 plugin, eager or decode-graph, caching off and a local draft"
+        )
     return dict(method=METHOD, model=str(trial["draft"]), num_speculative_tokens=TOKENS)
 
 
@@ -61,10 +72,16 @@ def bind_draft(target, draft):
     inner = target.model
     model = draft.model
     validate_config(draft.config.dflash_config)
-    if (tuple(inner.aux_hidden_state_layers) != CAPTURE or target.text_config.num_layer_visits != 48
-            or target.text_config.vocab_size != VOCAB or target.text_config.padded_vocab_size != PADDED
-            or draft.config.vocab_size != PADDED or model.has_separate_mask_embedding
-            or model.embed_tokens is not inner.embed_tokens or draft.lm_head is not target.lm_head):
+    if (
+        tuple(inner.aux_hidden_state_layers) != CAPTURE
+        or target.text_config.num_layer_visits != 48
+        or target.text_config.vocab_size != VOCAB
+        or target.text_config.padded_vocab_size != PADDED
+        or draft.config.vocab_size != PADDED
+        or model.has_separate_mask_embedding
+        or model.embed_tokens is not inner.embed_tokens
+        or draft.lm_head is not target.lm_head
+    ):
         raise ValueError("Mini draft capture, vocabulary or shared weights do not match the target")
     # Stock scales after lookup. Include the live learned norm in the
     # draft lookup itself, leaving the target and its parameter names alone.

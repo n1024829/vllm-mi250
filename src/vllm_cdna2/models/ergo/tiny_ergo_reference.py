@@ -28,7 +28,9 @@ def residual(x, branch, gate):
     # Keep the two FP32 factors separate. Reducing to sqrt(1 - mix**2)
     # can move a later BF16 activation across a rounding boundary.
     mix = gate.sigmoid()
-    return branch * mix + x * ((1 + mix).sqrt() * (-.5 * torch.logaddexp(gate, torch.zeros_like(gate))).exp())
+    return branch * mix + x * (
+        (1 + mix).sqrt() * (-0.5 * torch.logaddexp(gate, torch.zeros_like(gate))).exp()
+    )
 
 
 def attention(x, weights, local):
@@ -42,7 +44,7 @@ def attention(x, weights, local):
     delta = pos[:, None] - pos[None, :]
     mask = delta < 0
     if local:
-        inv = 1 / (1_000_000. ** (torch.arange(32).float() / 32))
+        inv = 1 / (1_000_000.0 ** (torch.arange(32).float() / 32))
         angles = pos[:, None] * inv.double()
         cos, sin = angles.cos().float(), angles.sin().float()
 
@@ -65,7 +67,7 @@ def route(logits, bias):
     # Export in increasing expert ID order, independent of backend topk slot order.
     ids = selected.sort().values
     values = scores.gather(1, ids)
-    gamma = (values / (values.sum(1, keepdim=True) + 1e-20) * (8 ** .5)).to(BF).float()
+    gamma = (values / (values.sum(1, keepdim=True) + 1e-20) * (8**0.5)).to(BF).float()
     return ids, gamma
 
 
@@ -98,15 +100,27 @@ def moe(x, w):
     shared_up = x @ w["shared_up_proj"].T.contiguous().T
     shared_down = shared_up.clamp_min(0).square() @ w["shared_down_proj"].T.contiguous().T
     shared = rms(shared_down, w["shared_expert_output_norm.scale"])
-    return dict(input=x, router=logits, ids=ids, gamma=gamma, reduction_order=ranks,
-                up=up, activation=activation,
-                down=down, norm=norm, routed=routed, shared_up=shared_up, shared_down=shared_down,
-                shared=shared, mlp=routed + shared)
+    return dict(
+        input=x,
+        router=logits,
+        ids=ids,
+        gamma=gamma,
+        reduction_order=ranks,
+        up=up,
+        activation=activation,
+        down=down,
+        norm=norm,
+        routed=routed,
+        shared_up=shared_up,
+        shared_down=shared_down,
+        shared=shared,
+        mlp=routed + shared,
+    )
 
 
 def layer_weights(raw, decoded, i):
     prefix = f"layers.{i}."
-    return {k[len(prefix):]: v for k, v in (raw | decoded).items() if k.startswith(prefix)}
+    return {k[len(prefix) :]: v for k, v in (raw | decoded).items() if k.startswith(prefix)}
 
 
 def feed_forward(weights):
@@ -120,7 +134,9 @@ def forward(tokens, raw, decoded, keep=1):
     for i in range(4):
         w = layer_weights(raw, decoded, i)
         attn = attention(rms(x, w["attention_norm.weight"]).to(BF), w, local=i < 3)
-        x = residual(x, rms(attn.float(), w["post_attention_norm.weight"]), w["post_attention_residual.scale"])
+        x = residual(
+            x, rms(attn.float(), w["post_attention_norm.weight"]), w["post_attention_residual.scale"]
+        )
         y = rms(x, w["ffn_norm.weight"]).to(BF)
         ff = feed_forward(w)
         if i:

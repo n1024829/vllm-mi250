@@ -1,4 +1,5 @@
 """Offline CPU replay of the first trained Ergo MoE using eight selected experts."""
+
 import argparse
 from pathlib import Path
 
@@ -38,8 +39,12 @@ def fixtures():
 
 
 def route(x, weights, experts):
-    if (x.shape != (1, weights["gate_kernel"].shape[0]) or x.dtype != torch.bfloat16
-            or x.device.type != "cpu" or not x.isfinite().all()):
+    if (
+        x.shape != (1, weights["gate_kernel"].shape[0])
+        or x.dtype != torch.bfloat16
+        or x.device.type != "cpu"
+        or not x.isfinite().all()
+    ):
         raise ValueError("Expected one finite CPU BF16 input")
     logits = x.float() @ weights["gate_kernel"].float()
     scores = logits.sigmoid()
@@ -48,7 +53,7 @@ def route(x, weights, experts):
     if ids.sort().values[0].tolist() != experts:
         raise ValueError("Input requires a different expert bank")
     gain = scores.gather(1, ids)
-    gamma = (gain / (gain.sum(1, keepdim=True) + 1e-20) * 8**.5).bfloat16().float()
+    gamma = (gain / (gain.sum(1, keepdim=True) + 1e-20) * 8**0.5).bfloat16().float()
     return dict(router=logits, ids=ids, gamma=gamma, local=torch.searchsorted(torch.tensor(experts), ids))
 
 
@@ -85,12 +90,19 @@ def compare(expected, actual):
     checks = {}
     for key, ref in expected.items():
         value = actual[key]
-        if (value.shape != ref.shape or value.dtype != ref.dtype or not value.isfinite().all()
-                or not ref.isfinite().all()):
+        if (
+            value.shape != ref.shape
+            or value.dtype != ref.dtype
+            or not value.isfinite().all()
+            or not ref.isfinite().all()
+        ):
             raise ValueError(f"Invalid tensor at {key}")
         changed = (value != ref).nonzero()
-        item = dict(count=ref.numel(), different=len(changed),
-                    max_abs=(value.float() - ref.float()).abs().max().item())
+        item = dict(
+            count=ref.numel(),
+            different=len(changed),
+            max_abs=(value.float() - ref.float()).abs().max().item(),
+        )
         if len(changed):
             i = tuple(changed[0].tolist())
             item["first"] = dict(index=i, expected=ref[i].item(), actual=value[i].item())
@@ -101,8 +113,10 @@ def compare(expected, actual):
 def controls(stages):
     """Check that the witness actually detects permutations and missing shared contributions."""
     wrong = (stages["norm"].float() * stages["gamma"].flip(1).T).sum(0, keepdim=True).bfloat16()
-    counts = dict(reversed_gains=int(((wrong + stages["shared"]) != stages["mlp"]).sum()),
-                  missing_shared=int((stages["routed"] != stages["mlp"]).sum()))
+    counts = dict(
+        reversed_gains=int(((wrong + stages["shared"]) != stages["mlp"]).sum()),
+        missing_shared=int((stages["routed"] != stages["mlp"]).sum()),
+    )
     if not all(counts.values()):
         raise ValueError("Ineffective Ergo negative control")
     return counts
@@ -124,8 +138,13 @@ def run(root, output):
         scores = expected["router"].sigmoid() + weights["router_bias"]
         top = scores.topk(9).values[0]
         fp64 = eager.projections_fp64(reference, x, expected)
-        cases[name] = dict(ids=expected["ids"][0].tolist(), margin=(top[7] - top[8]).item(), checks=checks,
-                           controls=controls(expected), fp64_fixed_inputs=compare({k: expected[k] for k in fp64}, fp64))
+        cases[name] = dict(
+            ids=expected["ids"][0].tolist(),
+            margin=(top[7] - top[8]).item(),
+            checks=checks,
+            controls=controls(expected),
+            fp64_fixed_inputs=compare({k: expected[k] for k in fp64}, fp64),
+        )
         tensors = dict(expected, input=x, **{"fp64_" + k: v for k, v in fp64.items()})
         for k, v in tensors.items():
             archive[name + "." + k] = (v.view(torch.uint16) if v.dtype == torch.bfloat16 else v).numpy()
@@ -135,13 +154,27 @@ def run(root, output):
     np.savez(output / "reference.npz", **archive)
     exact = all(c["different"] == 0 for case in cases.values() for c in case["checks"].values())
     report = dict(
-        device="cpu", serving=False, qualified=False, synthetic_inputs=True,
-        model=ERGO, revision=ergo_slice.plan()["revision"], layer=1, experts=experts, bytes=ergo_slice.TOTAL,
-        lock_sha256=sha(ergo_slice.LOCK), script_sha256=sha(__file__), eager_sha256=sha(eager.__file__),
-        reference_sha256=sha(output / "reference.npz"), torch=torch.__version__, numpy=np.__version__,
-        packed_cpu_sha256=sha(packed_cpu.__file__), threads=torch.get_num_threads(),
-        transformers=eager.transformers.__version__, decoded=sum(weights[k].numel() * 2 for k in ("up_proj", "down_proj")),
-        cases=cases, exact=exact,
+        device="cpu",
+        serving=False,
+        qualified=False,
+        synthetic_inputs=True,
+        model=ERGO,
+        revision=ergo_slice.plan()["revision"],
+        layer=1,
+        experts=experts,
+        bytes=ergo_slice.TOTAL,
+        lock_sha256=sha(ergo_slice.LOCK),
+        script_sha256=sha(__file__),
+        eager_sha256=sha(eager.__file__),
+        reference_sha256=sha(output / "reference.npz"),
+        torch=torch.__version__,
+        numpy=np.__version__,
+        packed_cpu_sha256=sha(packed_cpu.__file__),
+        threads=torch.get_num_threads(),
+        transformers=eager.transformers.__version__,
+        decoded=sum(weights[k].numel() * 2 for k in ("up_proj", "down_proj")),
+        cases=cases,
+        exact=exact,
     )
     save(output / "report.json", report)
     if not exact:

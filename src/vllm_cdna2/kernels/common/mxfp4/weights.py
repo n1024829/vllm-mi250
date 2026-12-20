@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from Mini's expert_candidates, fusion_ops and packed grouped projections.
 """Packed projection weight readers with MXFP8 and BF16 alternatives."""
+
 import triton
 import triton.language as tl
 
@@ -12,7 +13,7 @@ def _trunc_signed(raw, s, BN: tl.constexpr, BK: tl.constexpr):
     # scripts/expert_candidates.mx_body("trunc_signed"). The caller must
     # prevalidate every byte and scale before selecting this specialization.
     u = raw.to(tl.int8).to(tl.int16).to(tl.uint16, bitcast=True)
-    h = (u << 7) & 0xbfff
+    h = (u << 7) & 0xBFFF
     x = h.to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
     scale = ((s.to(tl.int32) + 8) << 23).to(tl.float32, bitcast=True)
     y = tl.reshape(tl.reshape(x, (BN, BK // 32, 32)) * scale[:, :, None], (BN, BK))
@@ -36,5 +37,3 @@ def _weights(W, S, row, start, K: tl.constexpr, BN: tl.constexpr, BK: tl.constex
         else:
             tl.static_assert(MODE == "lookup")
             return _decode(raw, s, "mxfp8", "lookup", BN, BK)
-
-

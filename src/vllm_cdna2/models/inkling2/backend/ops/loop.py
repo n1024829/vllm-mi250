@@ -87,9 +87,7 @@ def _blend_rms_norm_kernel(
     dest = tl.load(Dest + s * stride_dest_s + t * D + cols, mask, other=0)
     message = tl.load(Message + row * D + cols, mask, other=0)
     gain = tldevice.tanh(tl.load(GainForget + row * (2 * D) + cols, mask, other=0))
-    forget = tldevice.tanh(
-        tl.load(GainForget + row * (2 * D) + D + cols, mask, other=0)
-    )
+    forget = tldevice.tanh(tl.load(GainForget + row * (2 * D) + D + cols, mask, other=0))
     x = (1.0 - forget) * dest + gain * message
     rstd = tl.rsqrt(tl.div_rn(tl.sum(x * x), D) + norm_eps)
     y = x * rstd

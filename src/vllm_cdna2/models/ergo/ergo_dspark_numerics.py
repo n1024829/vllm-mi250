@@ -25,7 +25,7 @@ def _pair(c):
 def _two_sum(a, b):
     s = a + b
     t = s - a
-    return s, (a - (s-t)) + (b-t)
+    return s, (a - (s - t)) + (b - t)
 
 
 def _add(x, y):
@@ -37,7 +37,7 @@ def _split(x):
     # Dekker split for a 24-bit binary significand. The fixture is far from overflow.
     t = 4097 * x
     a = t - (t - x)
-    return a, x-a
+    return a, x - a
 
 
 def _multiply(x, y):
@@ -45,8 +45,8 @@ def _multiply(x, y):
     p = a * b
     ah, al = _split(a)
     bh, bl = _split(b)
-    e = (((ah*bh - p) + ah*bl) + al*bh) + al*bl
-    return _two_sum(p, e + (a*y[1] + b*x[1]))
+    e = (((ah * bh - p) + ah * bl) + al * bh) + al * bl
+    return _two_sum(p, e + (a * y[1] + b * x[1]))
 
 
 def _sum(hi, lo):
@@ -63,14 +63,14 @@ def _exp(x):
     # Arguments below -87 have negligible mass for the observed value scales.
     hi, lo = x
     active = hi >= -87
-    hi = torch.where(active, hi, 0.)
+    hi = torch.where(active, hi, 0.0)
     n = (hi / math.log(2)).round()
-    reduced = _add((hi, lo), _multiply((-n, 0.), _pair(math.log(2))))
+    reduced = _add((hi, lo), _multiply((-n, 0.0), _pair(math.log(2))))
     # On [-ln(2)/2, ln(2)/2], the degree-12 Taylor remainder is below 3e-16.
     p = _pair(1 / math.factorial(12))
     for k in reversed(range(12)):
         p = _add(_pair(1 / math.factorial(k)), _multiply(p, reduced))
-    scale = torch.where(active, torch.ldexp(torch.ones_like(n), n.int()), 0.)
+    scale = torch.where(active, torch.ldexp(torch.ones_like(n), n.int()), 0.0)
     return p[0] * scale, p[1] * scale
 
 
@@ -80,9 +80,14 @@ def compensated(q, k, v, window):
     Inputs are BF16 and each unscaled query-key product is exact in FP32 at
     the exponents seen here. Evaluate one query at a time to bound scratch.
     """
-    if (any(t.dtype != torch.bfloat16 or t.device.type != "cpu" for t in (q, k, v))
-            or k.shape != v.shape or len(q) > len(k) or q.size(1) % k.size(1)
-            or q.size(2) != k.size(2) or window <= 0):
+    if (
+        any(t.dtype != torch.bfloat16 or t.device.type != "cpu" for t in (q, k, v))
+        or k.shape != v.shape
+        or len(q) > len(k)
+        or q.size(1) % k.size(1)
+        or q.size(2) != k.size(2)
+        or window <= 0
+    ):
         raise ValueError("Require compatible CPU BF16 attention operands")
     heads, width = q.shape[1:]
     group = torch.arange(heads) // (heads // k.size(1))
@@ -109,9 +114,9 @@ def compensated(q, k, v, window):
             shift = _multiply(_add((hi, lo), peak), scale)
             weights = _exp((shift[0].masked_fill(~visible, -torch.inf), shift[1]))
             den = _sum(*weights)
-            num = _sum(*_multiply(weights, (values, 0.)))
+            num = _sum(*_multiply(weights, (values, 0.0)))
             estimate = num[0] / den[0]
-            rem = _add(num, _multiply((-estimate, 0.), den))
+            rem = _add(num, _multiply((-estimate, 0.0), den))
             chunks.append((estimate + (rem[0] + rem[1]) / den[0]).squeeze(-1))
         outputs.append(torch.cat(chunks))
     return torch.stack(outputs)
@@ -121,10 +126,13 @@ def discrepancy(actual, expected):
     a, b = actual.double(), expected.double()
     if a.shape != b.shape or not (a.isfinite().all() and b.isfinite().all()):
         raise ValueError("Invalid comparison")
-    gap = (a-b).abs()
-    return dict(max_abs=gap.max().item(), outside=int((gap > (5e-5 + 5e-5*b.abs())).sum()),
-                fp32_changes=int((actual.float() != expected.float()).sum()),
-                bf16_changes=int((actual.bfloat16() != expected.bfloat16()).sum()))
+    gap = (a - b).abs()
+    return dict(
+        max_abs=gap.max().item(),
+        outside=int((gap > (5e-5 + 5e-5 * b.abs())).sum()),
+        fp32_changes=int((actual.float() != expected.float()).sum()),
+        bf16_changes=int((actual.bfloat16() != expected.bfloat16()).sum()),
+    )
 
 
 def screen(q, k, v, window, *, use_cropped):
@@ -133,12 +141,18 @@ def screen(q, k, v, window, *, use_cropped):
     length, repeat = len(k), heads // k.size(1)
     x = q.float().transpose(0, 1)
     key, value = [t.float().transpose(0, 1).repeat_interleave(repeat, 0) for t in (k, v)]
-    bounds = range(length-n+1, length+1)
-    ref = torch.cat([
-        F.scaled_dot_product_attention(x[:, i:i+1].double(), key[:, max(0, j-window):j].double(),
-                                       value[:, max(0, j-window):j].double())
-        for i, j in enumerate(bounds)
-    ], 1)
+    bounds = range(length - n + 1, length + 1)
+    ref = torch.cat(
+        [
+            F.scaled_dot_product_attention(
+                x[:, i : i + 1].double(),
+                key[:, max(0, j - window) : j].double(),
+                value[:, max(0, j - window) : j].double(),
+            )
+            for i, j in enumerate(bounds)
+        ],
+        1,
+    )
     positions = torch.arange(length)
     delta = positions[-n:, None] - positions[None, :]
     exclude = (delta < 0) | (delta >= window)
@@ -149,12 +163,15 @@ def screen(q, k, v, window, *, use_cropped):
     candidate = compensated(q, k, v, window).transpose(0, 1)
     # Hold the operands fixed. Restore only the indicated stage to FP32.
     weights = exact.softmax(-1)
-    stats = dict(elements=ref.numel(), fp64_max_abs=(masked64-ref).abs().max().item(),
-                 compensated=discrepancy(candidate, ref),
-                 uncorrected=discrepancy(scores.softmax(-1) @ value, ref),
-                 qk_only=discrepancy(scores.double().softmax(-1) @ value.double(), ref),
-                 softmax_only=discrepancy(exact.float().softmax(-1).double() @ value.double(), ref),
-                 weighted_sum_only=discrepancy(weights.float() @ value, ref))
+    stats = dict(
+        elements=ref.numel(),
+        fp64_max_abs=(masked64 - ref).abs().max().item(),
+        compensated=discrepancy(candidate, ref),
+        uncorrected=discrepancy(scores.softmax(-1) @ value, ref),
+        qk_only=discrepancy(scores.double().softmax(-1) @ value.double(), ref),
+        softmax_only=discrepancy(exact.float().softmax(-1).double() @ value.double(), ref),
+        weighted_sum_only=discrepancy(weights.float() @ value, ref),
+    )
     # Both paths retain the original FP32 attention output and BF16 store boundary.
     y = ref.float() if use_cropped else candidate
     return y.transpose(0, 1).reshape(n, -1).bfloat16(), stats
@@ -173,11 +190,15 @@ def _magnitude(x):
 
 def _case(c, get, heads, stock_sample, seed, anchor, length):
     taps, query_ids, embeddings, readout = draft.target_fixture(c, anchor, seed, length)
-    previous = torch.tensor([anchor, c["vocab_size"]-1])
+    previous = torch.tensor([anchor, c["vocab_size"] - 1])
     histories = {}
     results = {}
-    for name, fn, cropped in (("explicit", audit_baseline, False), ("cropped", audit_baseline, True),
-                              ("compensated", screen, False), ("reference", screen, True)):
+    for name, fn, cropped in (
+        ("explicit", audit_baseline, False),
+        ("cropped", audit_baseline, True),
+        ("compensated", screen, False),
+        ("reference", screen, True),
+    ):
         magnitudes = []
 
         def observe(i, **states):
@@ -186,13 +207,26 @@ def _case(c, get, heads, stock_sample, seed, anchor, length):
             token, col = divmod(int(mlp.abs().argmax()), mlp.size(1))
             weight = get(f"layers.{i}.mlp.down_proj.weight")[col]
             dot = states["activated"][token].double() @ weight.double()
-            witness = dict(token=token, channel=col, fp64=dot.item(), actual=mlp[token, col].item(),
-                           rounded_match=bool(dot.bfloat16() == mlp[token, col]))
-            magnitudes.append(dict(layer=i, peak_mlp_witness=witness,
-                                   **{key: _magnitude(x) for key, x in states.items()}))
+            witness = dict(
+                token=token,
+                channel=col,
+                fp64=dot.item(),
+                actual=mlp[token, col].item(),
+                rounded_match=bool(dot.bfloat16() == mlp[token, col]),
+            )
+            magnitudes.append(
+                dict(layer=i, peak_mlp_witness=witness, **{key: _magnitude(x) for key, x in states.items()})
+            )
 
-        hidden, layers = draft.backbone(c, get, taps, embeddings, attend=fn, use_cropped=cropped,
-                                        observe=observe if name == "compensated" else None)
+        hidden, layers = draft.backbone(
+            c,
+            get,
+            taps,
+            embeddings,
+            attend=fn,
+            use_cropped=cropped,
+            observe=observe if name == "compensated" else None,
+        )
         base = readout(hidden)
         args = (hidden.repeat(2, 1, 1), base.repeat(2, 1, 1), previous, *heads)
         ids, confidence = draft.sample(*args)
@@ -200,8 +234,13 @@ def _case(c, get, heads, stock_sample, seed, anchor, length):
         torch.testing.assert_close(ids, stock_ids, rtol=0, atol=0)
         torch.testing.assert_close(confidence, stock_probs, rtol=0, atol=2e-6)
         histories[name] = (hidden, ids, confidence)
-        data = dict(layers=layers, proposals=ids.tolist(), confidence=confidence.tolist(),
-                    stock_chain_matches=ids.numel(), stock_confidence_gap=(confidence-stock_probs).abs().max().item())
+        data = dict(
+            layers=layers,
+            proposals=ids.tolist(),
+            confidence=confidence.tolist(),
+            stock_chain_matches=ids.numel(),
+            stock_confidence_gap=(confidence - stock_probs).abs().max().item(),
+        )
         if magnitudes:
             data.update(magnitudes=magnitudes, final_norm=_magnitude(hidden))
         if fn is audit_baseline:
@@ -217,16 +256,28 @@ def _case(c, get, heads, stock_sample, seed, anchor, length):
     def compare(a, b):
         x, ids, p = histories[a]
         y, target, prob = histories[b]
-        return dict(changed_hidden=int((x != y).sum()), hidden_max_abs=(x-y).float().abs().max().item(),
-                    changed_ids=int((ids != target).sum()), confidence_max_abs=(p-prob).abs().max().item())
+        return dict(
+            changed_hidden=int((x != y).sum()),
+            hidden_max_abs=(x - y).float().abs().max().item(),
+            changed_ids=int((ids != target).sum()),
+            confidence_max_abs=(p - prob).abs().max().item(),
+        )
 
     baseline = compare("explicit", "cropped")
     corrected = compare("compensated", "reference")
-    return dict(seed=seed, query_ids=query_ids, previous=previous.tolist(), length=length, paths=results,
-                baseline=baseline, corrected=corrected, explicit_vs_reference=compare("explicit", "reference"),
-                cropped_vs_reference=compare("cropped", "reference"),
-                matched=not any(corrected.values()) and not any(p["compensated_outside"] for p in results.values()),
-                exact_fp32=not any(p["compensated_fp32_changes"] for p in results.values()))
+    return dict(
+        seed=seed,
+        query_ids=query_ids,
+        previous=previous.tolist(),
+        length=length,
+        paths=results,
+        baseline=baseline,
+        corrected=corrected,
+        explicit_vs_reference=compare("explicit", "reference"),
+        cropped_vs_reference=compare("cropped", "reference"),
+        matched=not any(corrected.values()) and not any(p["compensated_outside"] for p in results.values()),
+        exact_fp32=not any(p["compensated_fp32_changes"] for p in results.values()),
+    )
 
 
 @torch.inference_mode()
@@ -245,23 +296,50 @@ def run(directory, source):
             used.add(name)
             return file.get_tensor(name)
 
-        heads = [get(key) for key in ("markov_head.markov_w1.weight", "markov_head.markov_w2.weight",
-                                      "confidence_head.proj.weight", "confidence_head.proj.bias")]
+        heads = [
+            get(key)
+            for key in (
+                "markov_head.markov_w1.weight",
+                "markov_head.markov_w2.weight",
+                "confidence_head.proj.weight",
+                "confidence_head.proj.bias",
+            )
+        ]
         # Inspect fixed slices separately from the tensor consumption check.
-        scale = {key: _magnitude(file.get_tensor(key)[:64]) for key in file.keys() if key.startswith("layers.")}
+        scale = {
+            key: _magnitude(file.get_tensor(key)[:64]) for key in file.keys() if key.startswith("layers.")
+        }
         cases = []
         for seed, anchor, length in [(1406, 37, 5), (24039, 170061, 11)]:
             case = _case(c, get, heads, compare, seed, anchor, length)
             cases.append(case)
-            print(seed, {name: row["outside"] for name, row in case["paths"].items()},
-                  case["baseline"], case["corrected"], flush=True)
+            print(
+                seed,
+                {name: row["outside"] for name, row in case["paths"].items()},
+                case["baseline"],
+                case["corrected"],
+                flush=True,
+            )
         if used != set(file.keys()):
             raise ValueError("Unused draft tensor")
-    return dict(**policy, files=files["files"], contract=contract, device="cpu", torch=torch.__version__,
-                threads=torch.get_num_threads(), synthetic_target=True, qualified=False, acceptance_measured=False,
-                consumed=len(used), fp32_atol=5e-5, fp32_rtol=5e-5, weight_first_64_rows=scale,
-                cases=cases, corrected_matches=all(case["matched"] for case in cases),
-                corrected_exact_fp32=all(case["exact_fp32"] for case in cases))
+    return dict(
+        **policy,
+        files=files["files"],
+        contract=contract,
+        device="cpu",
+        torch=torch.__version__,
+        threads=torch.get_num_threads(),
+        synthetic_target=True,
+        qualified=False,
+        acceptance_measured=False,
+        consumed=len(used),
+        fp32_atol=5e-5,
+        fp32_rtol=5e-5,
+        weight_first_64_rows=scale,
+        cases=cases,
+        corrected_matches=all(case["matched"] for case in cases),
+        corrected_exact_fp32=all(case["exact_fp32"] for case in cases),
+    )
 
 
 if __name__ == "__main__":

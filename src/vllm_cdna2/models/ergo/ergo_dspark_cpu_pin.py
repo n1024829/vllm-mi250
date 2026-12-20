@@ -35,13 +35,13 @@ def pinned(source, config):
     capture = _read_function(spec / "eagle/eagle3_utils.py", "get_eagle3_aux_layers_from_config")(policy)
     anchor = _read_function(spec / "dspark/config.py", "sample_from_anchor")(NS(spec_config=policy))
     block = _read_function(spec / "dflash/config.py", "num_query_tokens")(
-        NS(sample_from_anchor=anchor, num_speculative_tokens=hf.block_size))
+        NS(sample_from_anchor=anchor, num_speculative_tokens=hf.block_size)
+    )
     sliding = dict(_SLIDING_ATTENTION="sliding_attention")
     causal = _read_function(backbone, "_dflash_layer_causal", **sliding)
     resolve = _read_function(backbone, "_resolve_layer_attention", _dflash_layer_causal=causal, **sliding)
     windows = [resolve(hf, layer) for layer in range(hf.num_hidden_layers)]
-    if (capture != (2, 17, 32, 47, 62) or not anchor or block != 8
-            or windows != [(32768, True)] * 5):
+    if capture != (2, 17, 32, 47, 62) or not anchor or block != 8 or windows != [(32768, True)] * 5:
         raise ValueError("Review the Ergo draft against vLLM capture, anchor and attention semantics")
 
     greedy = _read_function(worker / "sample/greedy_argmax.py", "greedy_argmax")
@@ -68,19 +68,37 @@ def pinned(source, config):
         draft.markov_bias = lambda m: project(markov, m, lambda w, x: F.linear(x, w))
         draft.compute_confidence = lambda x, m: probability(draft, x, m)
         draft.map_draft_to_target = lambda ids: remap(draft, ids)
-        state = NS(model=draft, num_speculative_steps=n, _fuse_markov_bias=False,
-                   use_confidence_head=True, draft_logits=None, _step_cols=torch.arange(n),
-                   _maybe_predict_acceptance=lambda *args: None)
+        state = NS(
+            model=draft,
+            num_speculative_steps=n,
+            _fuse_markov_bias=False,
+            use_confidence_head=True,
+            draft_logits=None,
+            _step_cols=torch.arange(n),
+            _maybe_predict_acceptance=lambda *args: None,
+        )
         state._markov_step = lambda *args: advance(state, *args)
         state._sample_logits = lambda *args: sample(state, *args)
         state._confidence = lambda *args: confidence(state, *args)
         inputs = previous.new_full((b, n), hf.dflash_config["mask_token_id"])
         inputs[:, 0] = previous
         ids = torch.empty_like(inputs)
-        probs = run(state, base, hidden.flatten(0, 1), inputs.flatten(),
-                    torch.arange(b)[:, None].expand(b, n), torch.arange(1, n+1).expand(b, n), ids,
-                    prev_indices=torch.arange(0, b*n, n))
+        probs = run(
+            state,
+            base,
+            hidden.flatten(0, 1),
+            inputs.flatten(),
+            torch.arange(b)[:, None].expand(b, n),
+            torch.arange(1, n + 1).expand(b, n),
+            ids,
+            prev_indices=torch.arange(0, b * n, n),
+        )
         return ids, probs
 
-    return dict(vllm_commit=runtime()["vllm_commit"], capture=capture, anchor_first=anchor,
-                queries=block, window_causal=windows), replay
+    return dict(
+        vllm_commit=runtime()["vllm_commit"],
+        capture=capture,
+        anchor_first=anchor,
+        queries=block,
+        window_causal=windows,
+    ), replay

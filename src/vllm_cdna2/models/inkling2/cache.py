@@ -17,9 +17,12 @@ def get_kv_cache_config(self, vllm_config):
 
     if vllm_config.cache_config.cache_dtype not in ("auto", "bfloat16"):
         raise ValueError("CDNA 2 Inkling requires BF16 KV")
-    spec = AttentionSpec(block_size=vllm_config.cache_config.block_size,
-                         num_kv_heads=self.num_kv_heads, head_size=self.head_dim,
-                         dtype=vllm_config.model_config.dtype)
+    spec = AttentionSpec(
+        block_size=vllm_config.cache_config.block_size,
+        num_kv_heads=self.num_kv_heads,
+        head_size=self.head_dim,
+        dtype=vllm_config.model_config.dtype,
+    )
     # Extra pass caches already carry None for full attention. The first
     # pass carries the model window even for global layers.
     window = self.sliding_window if getattr(self, "is_local", True) else None

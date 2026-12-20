@@ -1,4 +1,5 @@
 """Bounded PyTorch reference for prepared CDNA2 expert operands."""
+
 import torch
 
 
@@ -7,7 +8,7 @@ def decode(p, raw, scale):
     if p.fmt == "mxfp8":
         q = raw.view(torch.float8_e4m3fn).float()
     else:
-        positive = torch.tensor([0., .5, 1., 1.5, 2., 3., 4., 6.], dtype=torch.float32)
+        positive = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], dtype=torch.float32)
         codes = torch.stack((raw & 15, raw >> 4), dim=-1).flatten(-2)
         q = torch.cat((positive, -positive))[codes.long()]
     q = q.reshape(len(raw), -1, p.group)
@@ -27,12 +28,12 @@ def reference(p, x, weight, scales, routing, row_max, weight_max, denominator):
         raise ValueError("Invalid padded length")
     rows = len(x) * p.repeat
     active, seen = {}, set()
-    for i, e in enumerate(owners[:end // 16].tolist()):
+    for i, e in enumerate(owners[: end // 16].tolist()):
         if e == -1:
             continue
         if not 0 <= e < p.experts:
             raise ValueError("Invalid expert index")
-        for r in slots[i * 16:i * 16 + 16].tolist():
+        for r in slots[i * 16 : i * 16 + 16].tolist():
             if r == rows:
                 continue
             if not 0 <= r < rows or r in seen:

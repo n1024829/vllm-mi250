@@ -133,11 +133,7 @@ def _rel_attention_kernel(
         page = tl.load(table + keys // PAGE, key_valid, other=0).to(tl.int64)
         slot = keys % PAGE
         k = tl.load(
-            K
-            + page[:, None] * stride_kb
-            + slot[:, None] * stride_kp
-            + kv_head * stride_kh
-            + d[None, :],
+            K + page[:, None] * stride_kb + slot[:, None] * stride_kp + kv_head * stride_kh + d[None, :],
             key_valid[:, None],
             other=0.0,
         )
@@ -166,11 +162,7 @@ def _rel_attention_kernel(
         p = tl.math.exp2(s - m_ref[:, None])
         l_i = l_i * alpha + tl.sum(p, 1)
         v = tl.load(
-            V
-            + page[:, None] * stride_vb
-            + slot[:, None] * stride_vp
-            + kv_head * stride_vh
-            + d[None, :],
+            V + page[:, None] * stride_vb + slot[:, None] * stride_vp + kv_head * stride_vh + d[None, :],
             key_valid[:, None],
             other=0.0,
         )
@@ -186,8 +178,9 @@ def _rel_attention_kernel(
             keep = row_valid & (index >= base) & (index <= pos // BLOCK_N) & (l_i > 0.0)
             dst = token + (index - base).to(tl.int64) * num_tokens
             part = acc / tl.where(keep, l_i, 1.0)[:, None]
-            tl.store(Out + dst[:, None] * stride_ot + head[:, None] * stride_oh + d[None, :],
-                     part, keep[:, None])
+            tl.store(
+                Out + dst[:, None] * stride_ot + head[:, None] * stride_oh + d[None, :], part, keep[:, None]
+            )
             tl.store(Lse + head * stride_lh + dst, m_i + tl.math.log2(tl.where(keep, l_i, 1.0)), keep)
 
     if SPLIT and not DRAFT:
@@ -268,9 +261,19 @@ def rel_attention(
         k = slice(start, stop)
         width = (stop - start) * group
         parts, masses = _launch(
-            q[:, h], key_cache[:, :, k], value_cache[:, :, k], sheared_bias[:, h],
-            None, None, block_table, cache_seqlens, cu_seqlens_q, max_seqlen_q,
-            softmax_scale, window, draft=False,
+            q[:, h],
+            key_cache[:, :, k],
+            value_cache[:, :, k],
+            sheared_bias[:, h],
+            None,
+            None,
+            block_table,
+            cache_seqlens,
+            cu_seqlens_q,
+            max_seqlen_q,
+            softmax_scale,
+            window,
+            draft=False,
             # Distribute existing logical tiles across more programs on
             # long contexts. Do not change their order in the reduction.
             num_splits=_MAX_SPLITS if tiles >= 1024 else 1,
@@ -278,17 +281,44 @@ def rel_attention(
         # RAW uses the unused sink stride for the full-width output row.
         # Write through views so padding stays untouched without a copy.
         _split_combine_kernel[(nt, width)](
-            parts, masses, lse[h], lse, out[:, h], cu_seqlens_q, cu_seqlens_q.shape[0] - 1,
-            tiles, nt, masses.stride(0), lse.stride(0), out.stride(0),
-            H=width, D=dim, GATED=False, RAW=True, BLOCK_S=64,
-            num_warps=1, enable_fp_fusion=False,
+            parts,
+            masses,
+            lse[h],
+            lse,
+            out[:, h],
+            cu_seqlens_q,
+            cu_seqlens_q.shape[0] - 1,
+            tiles,
+            nt,
+            masses.stride(0),
+            lse.stride(0),
+            out.stride(0),
+            H=width,
+            D=dim,
+            GATED=False,
+            RAW=True,
+            BLOCK_S=64,
+            num_warps=1,
+            enable_fp_fusion=False,
         )
         del parts, masses  # Release before allocating the next group's scratch.
 
 
 def _bounded_prefill(
-    q, key_cache, value_cache, bias, gate, sinks, result, block_table,
-    cache_seqlens, cu_seqlens_q, max_seqlen_q, softmax_scale, window, tiles,
+    q,
+    key_cache,
+    value_cache,
+    bias,
+    gate,
+    sinks,
+    result,
+    block_table,
+    cache_seqlens,
+    cu_seqlens_q,
+    max_seqlen_q,
+    softmax_scale,
+    window,
+    tiles,
 ):
     """Run large full-attention prefills within the existing partials limit."""
     nt, heads, dim = q.shape
@@ -320,10 +350,18 @@ def _bounded_prefill(
         raw = q.new_zeros((end - start, heads, dim), dtype=torch.float32)
         masses = q.new_full((heads, end - start), -float("inf"), dtype=torch.float32)
         rel_attention(
-            q[rows], key_cache, value_cache, block_table=block_table,
-            cache_seqlens=lengths, cu_seqlens_q=cu,
-            max_seqlen_q=min(max_seqlen_q, end - start), softmax_scale=softmax_scale,
-            window=window, sheared_bias=bias[rows], out=raw, lse=masses,
+            q[rows],
+            key_cache,
+            value_cache,
+            block_table=block_table,
+            cache_seqlens=lengths,
+            cu_seqlens_q=cu,
+            max_seqlen_q=min(max_seqlen_q, end - start),
+            softmax_scale=softmax_scale,
+            window=window,
+            sheared_bias=bias[rows],
+            out=raw,
+            lse=masses,
         )
         gate_sink(raw, gate[rows], masses.t(), sinks[rows], result[rows])
 
@@ -358,14 +396,37 @@ def gated_rel_attention(
     tiles = _target_tiles(block_table.shape[1], key_cache.shape[1], window)
     if _partial_bytes(tiles, nt, q.shape[1], q.shape[2]) > _PARTIAL_LIMIT:
         _bounded_prefill(
-            q[:nt], key_cache, value_cache, sheared_bias, gate[:nt], sinks[:nt], result[:nt],
-            block_table, cache_seqlens, cu_seqlens_q, max_seqlen_q, softmax_scale, window, tiles,
+            q[:nt],
+            key_cache,
+            value_cache,
+            sheared_bias,
+            gate[:nt],
+            sinks[:nt],
+            result[:nt],
+            block_table,
+            cache_seqlens,
+            cu_seqlens_q,
+            max_seqlen_q,
+            softmax_scale,
+            window,
+            tiles,
         )
         return
     parts, masses = _launch(
-        q[:nt], key_cache, value_cache, sheared_bias, None, None,
-        block_table, cache_seqlens, cu_seqlens_q, max_seqlen_q,
-        softmax_scale, window, draft=False, num_splits=1,
+        q[:nt],
+        key_cache,
+        value_cache,
+        sheared_bias,
+        None,
+        None,
+        block_table,
+        cache_seqlens,
+        cu_seqlens_q,
+        max_seqlen_q,
+        softmax_scale,
+        window,
+        draft=False,
+        num_splits=1,
     )
     _combine(parts, masses, gate[:nt], sinks[:nt], result[:nt], cu_seqlens_q, parts.shape[0] // nt, True)
 
@@ -437,8 +498,20 @@ def rel_decode_attention(
         # Warm-up can submit many two-token requests through the decode
         # entry point. Reuse the same bounded head groups as prefill.
         _bounded_prefill(
-            q, key_cache, value_cache, rel_logits, gate, sinks, out,
-            block_table, cache_seqlens, cu_seqlens_q, max_query_len, softmax_scale, window, tiles,
+            q,
+            key_cache,
+            value_cache,
+            rel_logits,
+            gate,
+            sinks,
+            out,
+            block_table,
+            cache_seqlens,
+            cu_seqlens_q,
+            max_query_len,
+            softmax_scale,
+            window,
+            tiles,
         )
         # The live count can change between graph replays.
         rows = torch.arange(num_tokens, device=q.device)
@@ -649,9 +722,7 @@ def _split_combine_kernel(
     for first in range(0, num_splits, BLOCK_S):
         splits = first + tl.arange(0, BLOCK_S)
         part = splits * num_tokens + row
-        lse = tl.load(
-            LsePart + head * stride_lh + part, splits < num_splits, other=float("-inf")
-        )
+        lse = tl.load(LsePart + head * stride_lh + part, splits < num_splits, other=float("-inf"))
         m_new = tl.maximum(m_i, tl.max(lse, 0))
         # Splits without keys have LSE -inf and weight 0: no -inf - -inf.
         m_ref = tl.where(m_new == float("-inf"), 0.0, m_new)
@@ -675,9 +746,7 @@ def _split_combine_kernel(
     if GATED:
         gate = tl.load(Gate + row * stride_gate + head * D + offs_d).to(tl.float32)
         sink = tl.load(Sink + row * stride_sink + head).to(tl.float32)
-        lse_e = tl.where(
-            has_keys, (m_i + tl.math.log2(l_i)) * 0.6931471805599453, float("-inf")
-        )
+        lse_e = tl.where(has_keys, (m_i + tl.math.log2(l_i)) * 0.6931471805599453, float("-inf"))
         y = y * _sigmoid(gate)
         y = y * _sigmoid(lse_e - sink)
     tl.store(y_ptrs, y.to(Y.dtype.element_ty))
@@ -808,9 +877,7 @@ def _log_scaling_tau_kernel(
     tl.store(Out + i, tau, i < n)
 
 
-def compute_log_scaling_tau(
-    positions: torch.Tensor, n_floor: int, alpha: float
-) -> torch.Tensor:
+def compute_log_scaling_tau(positions: torch.Tensor, n_floor: int, alpha: float) -> torch.Tensor:
     """Return fp32 `1 + alpha * log(max((positions + 1) / n_floor, 1))`."""
     output = torch.empty(positions.shape, device=positions.device, dtype=torch.float32)
     n = positions.numel()

@@ -1,4 +1,5 @@
 """Test explicit Tiny Ergo reductions against unmodified CPU eager observations and the saved replay."""
+
 import argparse
 from pathlib import Path
 
@@ -13,8 +14,21 @@ from vllm_cdna2.models.ergo.tiny_ergo_replay import reference
 
 SEED = 934771
 HOLDOUTS = (1, 17, 257, 513)
-KEYS = ("input", "router", "ids", "gamma", "up", "activation", "down", "norm",
-        "routed", "shared_up", "shared_down", "shared", "mlp")
+KEYS = (
+    "input",
+    "router",
+    "ids",
+    "gamma",
+    "up",
+    "activation",
+    "down",
+    "norm",
+    "routed",
+    "shared_up",
+    "shared_down",
+    "shared",
+    "mlp",
+)
 
 
 def serial(x, axis):
@@ -72,7 +86,7 @@ def expert_forward(x, w):
     scores = router.sigmoid()
     selected = (scores + w["router_bias"]).topk(8, sorted=False).indices
     gain = scores.gather(1, selected)
-    gain = (gain / (gain.sum(1, keepdim=True) + 1e-20) * 8**.5).bfloat16().float()
+    gain = (gain / (gain.sum(1, keepdim=True) + 1e-20) * 8**0.5).bfloat16().float()
     ids, sort = selected.sort(1)
     order, gamma = sort.argsort(1), gain.gather(1, sort)
     up = routed(x[:, None], w["up"], ids)
@@ -83,9 +97,22 @@ def expert_forward(x, w):
     shared_up = dense(x, w["shared_up_proj"])
     shared_down = dense(shared_up.relu().square(), w["shared_down_proj"])
     shared = normalize(shared_down, w["shared_expert_output_norm.scale"])
-    return dict(input=x, router=router, ids=ids, gamma=gamma, reduction_order=order, up=up,
-                activation=activation, down=down, norm=norm, routed=total, shared_up=shared_up,
-                shared_down=shared_down, shared=shared, mlp=total + shared)
+    return dict(
+        input=x,
+        router=router,
+        ids=ids,
+        gamma=gamma,
+        reduction_order=order,
+        up=up,
+        activation=activation,
+        down=down,
+        norm=norm,
+        routed=total,
+        shared_up=shared_up,
+        shared_down=shared_down,
+        shared=shared,
+        mlp=total + shared,
+    )
 
 
 class ReplayMLP(torch.nn.Module):
@@ -100,7 +127,7 @@ class ReplayMLP(torch.nn.Module):
 
 
 def submap(mapping, prefix):
-    return {k[len(prefix):]: v for k, v in mapping.items() if k.startswith(prefix)}
+    return {k[len(prefix) :]: v for k, v in mapping.items() if k.startswith(prefix)}
 
 
 def layer_weights(raw, layer):
@@ -129,9 +156,17 @@ def export_rows(archive, case, e, w, rows):
     order = slots[..., None].expand(-1, -1, 128)
     ids = e["ids"][selected].gather(1, slots)
     experts, local = ids.unique(sorted=True, return_inverse=True)
-    arrays = dict(x=e["input"][selected], routes=local.int(), gamma=e["gamma"][selected].gather(1, slots),
-                  scale=w["expert_output_norm.scale"][experts], other=w["shared_expert_output_norm.scale"],
-                  u=w["shared_up_proj"], v=w["shared_down_proj"], expert_ids=experts, tokens=selected)
+    arrays = dict(
+        x=e["input"][selected],
+        routes=local.int(),
+        gamma=e["gamma"][selected].gather(1, slots),
+        scale=w["expert_output_norm.scale"][experts],
+        other=w["shared_expert_output_norm.scale"],
+        u=w["shared_up_proj"],
+        v=w["shared_down_proj"],
+        expert_ids=experts,
+        tokens=selected,
+    )
     for name in ("up", "down"):
         for key in (name + "_proj", name + "_proj_scale"):
             arrays[key] = w[key][experts]
@@ -149,23 +184,30 @@ def compare_case(case, phase, expected, actual, w, archive):
     for key in KEYS:
         # The independent eager reference allows 2e-6 for FP32. Require exact replay here.
         compare(case + "." + key, expected[key], actual[key])
-        corrected[key] = dict(differing=0, max_abs=0., count=expected[key].numel())
+        corrected[key] = dict(differing=0, max_abs=0.0, count=expected[key].numel())
     if "reduction_order" in expected:
         compare(case + ".reduction_order", expected["reduction_order"], actual["reduction_order"])
     e = dict(expected, reduction_order=actual["reduction_order"])
     old = predict(e, w, w, wave_sum, pairs=True)
     rows = {0}
     for key, value in old.items():
-        target = e["shared_down" if key == "fixed_shared_down" else key] if key in (
-            "fixed_shared_down", "up", "down", "shared_up", "shared_down") else e["mlp"]
+        target = (
+            e["shared_down" if key == "fixed_shared_down" else key]
+            if key in ("fixed_shared_down", "up", "down", "shared_up", "shared_down")
+            else e["mlp"]
+        )
         idx = (value != target).nonzero()
         rows.update(idx[:, 0].tolist())
-        previous[key] = dict(differing=len(idx), count=value.numel(),
-                             max_abs=(value.float() - target.float()).abs().max().item())
+        previous[key] = dict(
+            differing=len(idx),
+            count=value.numel(),
+            max_abs=(value.float() - target.float()).abs().max().item(),
+        )
     selected = sorted(rows)
     export_rows(archive, case, e, w, selected)
-    return dict(phase=phase, tokens=len(e["input"]), exported_rows=selected,
-                corrected=corrected, previous=previous)
+    return dict(
+        phase=phase, tokens=len(e["input"]), exported_rows=selected, corrected=corrected, previous=previous
+    )
 
 
 def sequences(refs):
@@ -192,16 +234,23 @@ def run(snapshot, directory, output):
     changed = layers[1].copy()
     for key in ("router_bias", "expert_output_norm.scale", "shared_expert_output_norm.scale"):
         changed[key] = control[key]
-    cases["control"] = compare_case("control", "historical", control,
-                                    expert_forward(control["input"], changed), changed, archive)
+    cases["control"] = compare_case(
+        "control", "historical", control, expert_forward(control["input"], changed), changed, archive
+    )
     for name, phase, tokens, keep in sequences(refs):
         eager = observe(model, tokens, keep)
         observed, stages = corrected_forward(model, layers, tokens, keep)
         err = compare(name + ".logits", eager["logits"], observed, 2e-6)
         if phase == "historical":
             compare(name + ".logits", refs[name + ".logits"], observed, 2e-6)
-        logits[name] = dict(phase=phase, tokens=len(tokens), input_sha256=digest(tokens.tolist()),
-                            count=observed.numel(), max_abs=err, greedy=observed.argmax(-1).tolist())
+        logits[name] = dict(
+            phase=phase,
+            tokens=len(tokens),
+            input_sha256=digest(tokens.tolist()),
+            count=observed.numel(),
+            max_abs=err,
+            greedy=observed.argmax(-1).tolist(),
+        )
         for layer, result in stages.items():
             case = f"{name}.layer{layer}"
             expected = submap(eager, f"layer{layer}.")
@@ -218,17 +267,31 @@ def run(snapshot, directory, output):
     summary = {}
     for phase in ("historical", "held_out"):
         rows = [v for v in cases.values() if v["phase"] == phase]
-        summary[phase] = dict(cases=len(rows), tokens=sum(c["tokens"] for c in rows),
-                              exported_rows=sum(len(c["exported_rows"]) for c in rows),
-                              original_model_mlp_differences=sum(c["previous"]["mlp"]["differing"] for c in rows),
-                              exact_values=sum(m["count"] for c in rows for m in c["corrected"].values()),
-                              exact_stages=sum(len(c["corrected"]) for c in rows))
-    report = dict(cases=cases, device="cpu", qualified=False, serving=False, torch=torch.__version__,
-                  threads=torch.get_num_threads(), capability=torch.backends.cpu.get_cpu_capability(),
-                  source_sha256=sha(__file__), reference_sha256=sha(directory / "reference.safetensors"),
-                  rows_sha256=sha(output / "rows.npz"), seed=SEED, holdout_lengths=HOLDOUTS,
-                  exported_rows=sum(v["exported_rows"] for v in summary.values()),
-                  logits=logits, summary=summary)
+        summary[phase] = dict(
+            cases=len(rows),
+            tokens=sum(c["tokens"] for c in rows),
+            exported_rows=sum(len(c["exported_rows"]) for c in rows),
+            original_model_mlp_differences=sum(c["previous"]["mlp"]["differing"] for c in rows),
+            exact_values=sum(m["count"] for c in rows for m in c["corrected"].values()),
+            exact_stages=sum(len(c["corrected"]) for c in rows),
+        )
+    report = dict(
+        cases=cases,
+        device="cpu",
+        qualified=False,
+        serving=False,
+        torch=torch.__version__,
+        threads=torch.get_num_threads(),
+        capability=torch.backends.cpu.get_cpu_capability(),
+        source_sha256=sha(__file__),
+        reference_sha256=sha(directory / "reference.safetensors"),
+        rows_sha256=sha(output / "rows.npz"),
+        seed=SEED,
+        holdout_lengths=HOLDOUTS,
+        exported_rows=sum(v["exported_rows"] for v in summary.values()),
+        logits=logits,
+        summary=summary,
+    )
     save(output / "report.json", report)
     print(summary, flush=True)
 

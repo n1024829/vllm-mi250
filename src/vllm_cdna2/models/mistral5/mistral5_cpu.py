@@ -1,4 +1,5 @@
 """CPU building blocks for the two pinned NemoChonk previews. No vLLM imports."""
+
 from dataclasses import dataclass
 
 import torch
@@ -13,13 +14,18 @@ FP8 = torch.float8_e4m3fn
 def route(logits, bias, moe, padding=None):
     """Bias ranks experts only. Normalize the original sigmoid scores over the winners."""
     space = moe["router_bias_space"]
-    if (space not in ("score", "logit") or logits.ndim != 2 or bias.shape != logits.shape[1:]
-            or logits.size(1) != moe["num_experts"] or not torch.isfinite(logits).all()
-            or not torch.isfinite(bias).all()):
+    if (
+        space not in ("score", "logit")
+        or logits.ndim != 2
+        or bias.shape != logits.shape[1:]
+        or logits.size(1) != moe["num_experts"]
+        or not torch.isfinite(logits).all()
+        or not torch.isfinite(bias).all()
+    ):
         raise ValueError("Invalid router input")
     scores = logits.float().sigmoid()
     keys = (scores if space == "score" else logits.float()) + bias.float()
-    ids = keys.argsort(dim=-1, descending=True, stable=True)[:, :moe["num_experts_per_tok"]]
+    ids = keys.argsort(dim=-1, descending=True, stable=True)[:, : moe["num_experts_per_tok"]]
     weights = scores.gather(1, ids)
     weights = weights / weights.sum(-1, keepdim=True) * moe["routed_scale"]
     if padding is not None:
@@ -46,8 +52,8 @@ def fp8_groups(x, group=32, floor=0.0):
     peak = blocks.abs().amax(-1).clamp_min(floor)
     # Round amax / 448 upward to a power of two, retaining zero for empty groups.
     bits = (peak / 448).view(torch.int32)
-    scales = ((bits + 0x7fffff) & 0x7f800000).view(torch.float32)
-    safe = torch.where(scales > 0, scales.reciprocal(), 0.)
+    scales = ((bits + 0x7FFFFF) & 0x7F800000).view(torch.float32)
+    safe = torch.where(scales > 0, scales.reciprocal(), 0.0)
     q = (blocks * safe[..., None]).clamp(-448, 448).to(FP8)
     return q.flatten(-2), scales
 
@@ -60,22 +66,28 @@ def mx_input(x):
 def mx_weight(w, scale):
     """Nano stores these matrices as BF16 with explicit FP32 power-of-two scales."""
     n, k = w.shape
-    if (k % 32 or scale.shape != (n, k//32) or scale.dtype != torch.float32
-            or not torch.isfinite(scale).all() or not (scale >= torch.finfo(torch.float32).tiny).all()
-            or (scale.contiguous().view(torch.int32) & 0x7fffff).any()):
+    if (
+        k % 32
+        or scale.shape != (n, k // 32)
+        or scale.dtype != torch.float32
+        or not torch.isfinite(scale).all()
+        or not (scale >= torch.finfo(torch.float32).tiny).all()
+        or (scale.contiguous().view(torch.int32) & 0x7FFFFF).any()
+    ):
         raise ValueError("Expected positive normal E8M0 weight scales")
     q = (w.reshape(n, -1, 32).float() / scale[..., None]).clamp(-448, 448).to(FP8)
     return q.reshape_as(w), (scale.view(torch.int32) >> 23).byte()
 
 
 def linear(x, tensors, key):
-    w = tensors[key+".weight"]
+    w = tensors[key + ".weight"]
     if not isinstance(w, torch.Tensor):
         from vllm_cdna2.models.mistral5.mistral5_fast import BFLinear, MXLinear
+
         if not isinstance(w, (BFLinear, MXLinear)):
             raise TypeError("Expected a tensor or a prepared projection")
         return w(x)
-    scale = tensors.get(key+".qscale_weight")
+    scale = tensors.get(key + ".qscale_weight")
     if scale is None:
         # Keep the same FP32 reduction order across prefill and restored suffixes.
         matrix = w.float()
@@ -96,16 +108,21 @@ def wide_read(streams, logits, weight, eps):
 
 
 def wide_write(streams, update, tensors, key, max_forget):
-    write = 2 * tensors[key+".writer.write_logit"].float().sigmoid()
-    retain = 1 - max_forget * (-tensors[key+".writer.discount.retention_logit"].float()).sigmoid()
+    write = 2 * tensors[key + ".writer.write_logit"].float().sigmoid()
+    retain = 1 - max_forget * (-tensors[key + ".writer.discount.retention_logit"].float()).sigmoid()
     return (streams.float() * retain[:, None] + update.float().unsqueeze(-2) * write[:, None]).to(BF)
 
 
 def bank(tensors, experts, part):
     names = [f"experts.{i}.w{part}" for i in experts]
-    w, s = (torch.stack([tensors[key+suffix] for key in names]) for suffix in (".weight", ".weight_scale"))
-    if (w.dtype != torch.uint8 or s.dtype != torch.uint8 or s.shape != (*w.shape[:2], w.size(-1)//16)
-            or w.size(-1) % 16 or (s == 255).any()):
+    w, s = (torch.stack([tensors[key + suffix] for key in names]) for suffix in (".weight", ".weight_scale"))
+    if (
+        w.dtype != torch.uint8
+        or s.dtype != torch.uint8
+        or s.shape != (*w.shape[:2], w.size(-1) // 16)
+        or w.size(-1) % 16
+        or (s == 255).any()
+    ):
         raise ValueError("Invalid MXFP4 bank")
     return w, s
 
@@ -134,7 +151,7 @@ def fp8_rows(x):
     """Pack the FP8 values followed by little-endian FP32 scales, one per 128 values."""
     if x.ndim != 2 or x.shape[1] not in (128, 512):
         raise ValueError("Expected index keys or concatenated K/V")
-    q, scale = fp8_groups(x, 128, 1e-10 if x.size(1) == 128 else 0.)
+    q, scale = fp8_groups(x, 128, 1e-10 if x.size(1) == 128 else 0.0)
     return torch.cat((q.view(torch.uint8), scale.contiguous().view(torch.uint8)), dim=1)
 
 
@@ -153,20 +170,25 @@ def sparse_indices(query, weights, index_rows, topk, end):
         raise ValueError("Invalid attention prefix")
     q, scale = fp8_groups(query, 128, 1e-10)
     logits = (q.float() @ unpack_rows(index_rows[:end]).T).relu()
-    scores = (weights.float() * scale.flatten()) @ logits / query.numel()**.5
+    scores = (weights.float() * scale.flatten()) @ logits / query.numel() ** 0.5
     ids = scores.argsort(descending=True, stable=True)[:topk]
-    return F.pad(ids, (0, topk-len(ids)), value=-1)
+    return F.pad(ids, (0, topk - len(ids)), value=-1)
 
 
 def sparse_mqa(query, cache, ids, end):
-    if (not 0 < end <= len(cache) or ids.ndim != 1 or ids.dtype not in (torch.int32, torch.int64)
-            or (ids < -1).any() or (ids >= end).any()):
+    if (
+        not 0 < end <= len(cache)
+        or ids.ndim != 1
+        or ids.dtype not in (torch.int32, torch.int64)
+        or (ids < -1).any()
+        or (ids >= end).any()
+    ):
         raise ValueError("Invalid or non-causal sparse position")
     live = ids[ids >= 0]
     if not len(live) or live.unique().numel() != len(live):
         raise ValueError("Expected unique live positions")
     k, v = unpack_rows(cache[live]).chunk(2, dim=-1)
-    score = query.float() @ k.T / query.shape[-1]**.5
+    score = query.float() @ k.T / query.shape[-1] ** 0.5
     return (score.softmax(-1) @ v).to(BF)
 
 
@@ -185,7 +207,7 @@ def gdp_step(state, q, k, v, beta, log_decay):
         key = k[:, j]
         error = v[:, j].float() - torch.bmm(state, key.unsqueeze(-1)).squeeze(-1)
         state = state + (beta[:, j, None] * error).unsqueeze(-1) * key[:, None, :]
-    y = torch.bmm(state, q.unsqueeze(-1)).squeeze(-1) / q.shape[-1]**.5
+    y = torch.bmm(state, q.unsqueeze(-1)).squeeze(-1) / q.shape[-1] ** 0.5
     return y.to(BF), state
 
 
@@ -201,14 +223,14 @@ def gdp(x, tensors, config, initial=None):
     width = g["conv_kernel_size"]
     if x.ndim != 2 or not len(x) or h != g["n_qk_heads"]:
         raise ValueError("Expected nonempty sequence with matching GDP head counts")
-    dims = (h*d, h*r*d, h*r*v)
+    dims = (h * d, h * r * d, h * r * v)
     if initial is None:
-        initial = GDPState(torch.zeros(width-1, sum(dims), dtype=BF), torch.zeros(h, v, d))
-    if initial.conv.shape != (width-1, sum(dims)) or initial.memory.shape != (h, v, d):
+        initial = GDPState(torch.zeros(width - 1, sum(dims), dtype=BF), torch.zeros(h, v, d))
+    if initial.conv.shape != (width - 1, sum(dims)) or initial.memory.shape != (h, v, d):
         raise ValueError("Unexpected GDP state")
     conv, memory = initial.conv, initial.memory
-    weights = torch.cat([tensors[p+"_conv1d.weight"] for p in "qkv"]).float()
-    raw = torch.cat([linear(x, tensors, "w"+p) for p in "qkv"], dim=-1)
+    weights = torch.cat([tensors[p + "_conv1d.weight"] for p in "qkv"]).float()
+    raw = torch.cat([linear(x, tensors, "w" + p) for p in "qkv"], dim=-1)
     decay = linear(x, tensors, "w_decay")
     beta = linear(x, tensors, "w_beta").view(-1, h, r).float()
     gate = linear(x, tensors, "wo_gate").float().view(-1, h, v)
@@ -216,12 +238,17 @@ def gdp(x, tensors, config, initial=None):
     for i, token in enumerate(raw):
         window = torch.cat((conv, token[None]))
         q, k, val = F.silu((window.T.float() * weights).sum(-1)).to(BF).split(dims)
-        log_decay = decay_logits(tensors["decay.A_log"], decay[i], tensors["decay.dt_bias"],
-                                  g["decay"]["lower_bound"])
-        y, memory = gdp_step(memory, q.view(h, d), k.view(h, r, d), val.view(h, r, v),
-                             beta[i].sigmoid(), log_decay)
+        log_decay = decay_logits(
+            tensors["decay.A_log"], decay[i], tensors["decay.dt_bias"], g["decay"]["lower_bound"]
+        )
+        y, memory = gdp_step(
+            memory, q.view(h, d), k.view(h, r, d), val.view(h, r, v), beta[i].sigmoid(), log_decay
+        )
         conv = window[1:].clone()
         snapshots.append(GDPState(conv, memory))
-        outputs.append(rms(y.float() * F.silu(gate[i]), tensors["o_norm.weight"].view(h, v),
-                           config["norm_eps"]).flatten())
+        outputs.append(
+            rms(
+                y.float() * F.silu(gate[i]), tensors["o_norm.weight"].view(h, v), config["norm_eps"]
+            ).flatten()
+        )
     return linear(torch.stack(outputs), tensors, "wo"), snapshots

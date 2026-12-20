@@ -1,4 +1,5 @@
 """Sample device state from the host while a Mini job runs."""
+
 import sys
 import time
 from pathlib import Path

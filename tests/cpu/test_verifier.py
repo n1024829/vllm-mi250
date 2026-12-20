@@ -1,4 +1,5 @@
 """Verifier component contracts. No device stack is imported by these checks."""
+
 import ast
 from collections import Counter
 from types import SimpleNamespace
@@ -57,8 +58,17 @@ def test_bad_layout(error):
         verifier.audit(ids, slots, owners, end)
 
 
-@pytest.mark.parametrize("ids", [[], [[0]*8], [list(range(8))]*17, [[0, 1, 2, 3, 4, 5, 6, 128]],
-                                 [[0, 1, 2, 3, 4, 5, 6, -1]], [[True, 1, 2, 3, 4, 5, 6, 7]]])
+@pytest.mark.parametrize(
+    "ids",
+    [
+        [],
+        [[0] * 8],
+        [list(range(8))] * 17,
+        [[0, 1, 2, 3, 4, 5, 6, 128]],
+        [[0, 1, 2, 3, 4, 5, 6, -1]],
+        [[True, 1, 2, 3, 4, 5, 6, 7]],
+    ],
+)
 def test_bad_route(ids):
     with pytest.raises(ValueError):
         verifier.histogram(ids)
@@ -89,12 +99,13 @@ def test_capture_replay(width):
     hooks = [SimpleNamespace(layer_id=i, capture_fn=None) for i in range(48)]
     layers = []
     for i in range(24):
-        ids = [i] if i < 6 else [i, i+12, i+24] if i < 18 else [i+24]
+        ids = [i] if i < 6 else [i, i + 12, i + 24] if i < 18 else [i + 24]
         experts = SimpleNamespace(ep_size=1)
         if i < 20:
             experts.w13_weight_amax = object()
-        layers.append(SimpleNamespace(mlp=SimpleNamespace(
-            routing_captures=[hooks[j] for j in ids], experts=experts)))
+        layers.append(
+            SimpleNamespace(mlp=SimpleNamespace(routing_captures=[hooks[j] for j in ids], experts=experts))
+        )
     buffer = Buffer(Slot() for _ in hooks)
     live = [i % 2 == 0 for i in range(width)]
     hooks[-1].capture_fn = print
@@ -106,7 +117,7 @@ def test_capture_replay(width):
     with verifier.capture_routes(layers, buffer) as collect:
         for i, hook in enumerate(hooks):
             rows = verifier.routes(width, "spread" if i == 18 else "reuse")
-            rows[1] = [-1]*8
+            rows[1] = [-1] * 8
             hook.capture_fn(SimpleNamespace(shape=(width, 8), rows=rows))
             hook.capture_fn(SimpleNamespace(shape=(512, 8), rows=None))
         records = collect(live)
@@ -115,10 +126,10 @@ def test_capture_replay(width):
         assert [records[j]["loop_pass"] for j in (6, 18, 30)] == [0, 1, 2]
         assert records[18]["active"] == width * 4 and records[30]["active"] == 8
         assert records[18]["format"] == "nvfp4" and records[44]["format"] == "mxfp8"
-        for invalid in (live[:-1], [False]*width, [1]*width, [True]*width):
+        for invalid in (live[:-1], [False] * width, [1] * width, [True] * width):
             with pytest.raises(ValueError):
                 collect(invalid)
-        buffer[3].rows = [[-1]*8]*width
+        buffer[3].rows = [[-1] * 8] * width
         with pytest.raises(ValueError):
             collect(live)
     assert all(hook.capture_fn is None for hook in hooks)
@@ -126,10 +137,17 @@ def test_capture_replay(width):
 
 def test_verifier_variants_preserve_the_dot_epilogue():
     from vllm_cdna2.catalog import DATA
-    sources = [DATA.parent / "models/inkling2/backend/ops/cdna2.py",
-               DATA.parent / "models/inkling2_mini/verifier_projections.py"]
-    functions = {f.name: ast.unparse(f) for path in sources for f in ast.parse(path.read_text(encoding="utf8")).body
-                 if isinstance(f, ast.FunctionDef)}
+
+    sources = [
+        DATA.parent / "models/inkling2/backend/ops/cdna2.py",
+        DATA.parent / "models/inkling2_mini/verifier_projections.py",
+    ]
+    functions = {
+        f.name: ast.unparse(f)
+        for path in sources
+        for f in ast.parse(path.read_text(encoding="utf8")).body
+        if isinstance(f, ast.FunctionDef)
+    }
     for name in ("_grouped_mm", "_packed_mm", "_thin_mm"):
         body = functions[name]
         assert body.count("tl.dot(") == 1
@@ -141,8 +159,7 @@ def test_verifier_variants_preserve_the_dot_epilogue():
 def test_linear_inventory():
     shapes = list(linear_timing.shapes())
     assert len(set(shapes)) == 11
-    assert {(s, n, k) for s, n, k, fp32 in shapes if fp32} == {
-        (0, 128, 2304), (1, 4608, 64), (3, 4608, 64)}
+    assert {(s, n, k) for s, n, k, fp32 in shapes if fp32} == {(0, 128, 2304), (1, 4608, 64), (3, 4608, 64)}
     for streams, n, k, _ in shapes:
         launches = list(linear_timing.launches(streams, n))
         assert len(launches) == len(set(launches)) == (9 if streams else 18)

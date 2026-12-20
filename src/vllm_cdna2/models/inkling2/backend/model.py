@@ -74,9 +74,7 @@ class Inkling2RMSNorm(nn.Module):
         num_inputs: int = 1,
     ) -> None:
         super().__init__()
-        self.weight = nn.Parameter(
-            torch.ones(num_inputs, hidden_size), requires_grad=False
-        )
+        self.weight = nn.Parameter(torch.ones(num_inputs, hidden_size), requires_grad=False)
         self.weight.weight_loader = self._load
         self.eps = eps
         self.out_dtype = out_dtype
@@ -111,9 +109,7 @@ class Inkling2AttnRes(nn.Module):
             nn.Parameter(torch.zeros(1, hidden, dtype=torch.float32), False)
             for _ in range(config.num_hidden_layers)
         )
-        self.output_query = nn.Parameter(
-            torch.zeros(1, hidden, dtype=torch.float32), requires_grad=False
-        )
+        self.output_query = nn.Parameter(torch.zeros(1, hidden, dtype=torch.float32), requires_grad=False)
         for param in self.parameters():
             param.weight_loader = self._load_query
         self.scale = hidden**-0.5
@@ -134,11 +130,7 @@ class Inkling2DecoderLayer(nn.Module):
         """`num_passes > 1` gives each loop pass its own KV and conv state."""
         super().__init__()
         self.is_local = layer_id in config.local_layer_ids
-        num_kv_heads = (
-            config.swa_num_key_value_heads
-            if self.is_local
-            else config.num_key_value_heads
-        )
+        num_kv_heads = config.swa_num_key_value_heads if self.is_local else config.num_key_value_heads
         self.conv_states = tuple(
             Inkling2ConvState(
                 num_kv_heads=num_kv_heads,
@@ -160,9 +152,7 @@ class Inkling2DecoderLayer(nn.Module):
         eps = config.rms_norm_eps
         # Local layers: attn_norm; full layers: q/k/v_input_norm, stacked.
         self.num_attn_inputs = 1 if self.is_local else 3
-        self.attn_norm = Inkling2RMSNorm(
-            config.hidden_size, eps, num_inputs=self.num_attn_inputs
-        )
+        self.attn_norm = Inkling2RMSNorm(config.hidden_size, eps, num_inputs=self.num_attn_inputs)
         self.mlp_norm = Inkling2RMSNorm(config.hidden_size, eps)
         if quant_config is None:
             raise ValueError("Inkling2 needs expert formats from hf_quant_config.json")
@@ -179,9 +169,7 @@ class Inkling2DecoderLayer(nn.Module):
         else:
             raise ValueError("Inkling2 on gfx950 requires an all-MXFP8 checkpoint")
         self.attn_sconv, self.mlp_sconv = (
-            Inkling2ShortConv(
-                config.hidden_size, config.sconv_kernel_size, self.conv_state, stream
-            )
+            Inkling2ShortConv(config.hidden_size, config.sconv_kernel_size, self.conv_state, stream)
             for stream in (ATTN_STREAM, MLP_STREAM)
         )
 
@@ -216,12 +204,8 @@ class Inkling2Model(nn.Module):
         self.config = config
         self.block_size = config.n_layers_per_attn_res_block
         self.normalize_values = config.attn_res_normalize_values
-        self.embed_tokens = VocabParallelEmbedding(
-            config.padded_vocab_size, config.hidden_size
-        )
-        self.embed_norm = Inkling2RMSNorm(
-            config.hidden_size, config.rms_norm_eps, out_dtype=None
-        )
+        self.embed_tokens = VocabParallelEmbedding(config.padded_vocab_size, config.hidden_size)
+        self.embed_norm = Inkling2RMSNorm(config.hidden_size, config.rms_norm_eps, out_dtype=None)
         self.layers = nn.ModuleList(
             self._make_layer(config, i, quant_config, f"{prefix}.layers.{i}")
             for i in range(config.num_hidden_layers)
@@ -252,9 +236,7 @@ class Inkling2Model(nn.Module):
         norm: Inkling2RMSNorm,
         addend: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        return attn_res(
-            stack, last, addend, query, norm.weight, norm.eps, self.normalize_values
-        )
+        return attn_res(stack, last, addend, query, norm.weight, norm.eps, self.normalize_values)
 
     def forward(
         self, positions: torch.Tensor, inputs_embeds: torch.Tensor
@@ -280,28 +262,20 @@ class Inkling2Model(nn.Module):
             if i in self.aux_hidden_state_layers:
                 aux_hidden_states.append(partial.clone())
             if num_blocks == 0:
-                inputs = [
-                    layer.attn_norm(partial, j) for j in range(layer.num_attn_inputs)
-                ]
+                inputs = [layer.attn_norm(partial, j) for j in range(layer.num_attn_inputs)]
             else:
                 query = self.attn_res.attn_queries[i - 1]
                 inputs = self._mix(stack[:num_blocks], partial, query, layer.attn_norm)
             attn_partial = layer.attention(positions, inputs, tau)
-            attn_out = layer.attn_sconv(
-                tensor_model_parallel_all_reduce(attn_partial), positions
-            )
+            attn_out = layer.attn_sconv(tensor_model_parallel_all_reduce(attn_partial), positions)
 
             mlp_query = self.attn_res.mlp_queries[i]
             # The MLP input mixes the blocks with (partial +) attn_out.
             first = i % self.block_size == 0
             if first:
-                mlp_in = self._mix(
-                    stack[: num_blocks + 1], attn_out, mlp_query, layer.mlp_norm
-                )
+                mlp_in = self._mix(stack[: num_blocks + 1], attn_out, mlp_query, layer.mlp_norm)
             else:
-                mlp_in = self._mix(
-                    stack[:num_blocks], partial, mlp_query, layer.mlp_norm, attn_out
-                )
+                mlp_in = self._mix(stack[:num_blocks], partial, mlp_query, layer.mlp_norm, attn_out)
             # The MLP short conv also applies the residual update.
             residual = None if first else partial
             if residual is None:
@@ -388,9 +362,7 @@ class Inkling2ForConditionalGeneration(
 
             model_cls = Inkling2LoopModel
         self.model = model_cls(text_config, quant_config, f"{prefix}model")
-        self.lm_head = ParallelLMHead(
-            text_config.padded_vocab_size, text_config.hidden_size
-        )
+        self.lm_head = ParallelLMHead(text_config.padded_vocab_size, text_config.hidden_size)
         self.logits_processor = LogitsProcessor(
             text_config.padded_vocab_size,
             org_vocab_size=text_config.vocab_size,
@@ -411,19 +383,11 @@ class Inkling2ForConditionalGeneration(
         # error: reject rather than capture wrong features.
         num_visits = self.text_config.num_layer_visits
         ids = list(layers)
-        if (
-            not ids
-            or not all(isinstance(i, int) for i in ids)
-            or ids != sorted(set(ids))
-        ):
-            raise ValueError(
-                f"Draft feature layer ids must be strictly increasing ints, "
-                f"got {layers!r}"
-            )
+        if not ids or not all(isinstance(i, int) for i in ids) or ids != sorted(set(ids)):
+            raise ValueError(f"Draft feature layer ids must be strictly increasing ints, got {layers!r}")
         if any(i < 0 or i >= num_visits for i in ids[:-1]):
             raise ValueError(
-                f"Draft feature layer ids {layers!r}: ids must be target "
-                f"layer visits in [0, {num_visits})"
+                f"Draft feature layer ids {layers!r}: ids must be target layer visits in [0, {num_visits})"
             )
         if ids[-1] > num_visits + 1:
             raise ValueError(
@@ -465,26 +429,20 @@ class Inkling2ForConditionalGeneration(
             out_hidden_size=self.text_config.hidden_size,
         )
 
-    def get_encoder_cudagraph_budget_range(
-        self, vllm_config: VllmConfig
-    ) -> tuple[int, int]:
+    def get_encoder_cudagraph_budget_range(self, vllm_config: VllmConfig) -> tuple[int, int]:
         # 64 tokens: a 320x320 image.
         return 64, min(
             vllm_config.scheduler_config.max_num_batched_tokens,
             vllm_config.model_config.max_model_len,
         )
 
-    def get_encoder_cudagraph_item_specs(
-        self, mm_kwargs: dict[str, Any]
-    ) -> list[EncoderItemSpec]:
+    def get_encoder_cudagraph_item_specs(self, mm_kwargs: dict[str, Any]) -> list[EncoderItemSpec]:
         return [
             EncoderItemSpec(input_size=h * w, output_tokens=h * w)
             for _, h, w in mm_kwargs["vision_grid_thw"].tolist()
         ]
 
-    def select_encoder_cudagraph_items(
-        self, mm_kwargs: dict[str, Any], indices: list[int]
-    ) -> dict[str, Any]:
+    def select_encoder_cudagraph_items(self, mm_kwargs: dict[str, Any], indices: list[int]) -> dict[str, Any]:
         grid_thw = mm_kwargs["vision_grid_thw"]
         pixels = mm_kwargs["vision_pixels"]
         patches = pixels.split(grid_thw.prod(-1).tolist())
@@ -494,9 +452,7 @@ class Inkling2ForConditionalGeneration(
             "vision_grid_thw": grid_thw[indices],
         }
 
-    def _graph_values(
-        self, patches: torch.Tensor, grid: list[list[int]]
-    ) -> dict[str, torch.Tensor]:
+    def _graph_values(self, patches: torch.Tensor, grid: list[list[int]]) -> dict[str, torch.Tensor]:
         assert self.visual is not None
         metadata = self.visual.metadata(grid, patches.device)
         return {
@@ -553,9 +509,7 @@ class Inkling2ForConditionalGeneration(
         )
         return self.visual.encode(values["vision_pixels"], metadata)
 
-    def encoder_eager_forward(
-        self, mm_kwargs: dict[str, Any], path: str = "default"
-    ) -> torch.Tensor:
+    def encoder_eager_forward(self, mm_kwargs: dict[str, Any], path: str = "default") -> torch.Tensor:
         assert self.visual is not None
         return self.visual(mm_kwargs["vision_pixels"], mm_kwargs["vision_grid_thw"])
 
@@ -618,20 +572,14 @@ class Inkling2ForConditionalGeneration(
                     shard_id = shard
                     break
             if name not in params:
-                m = re.search(
-                    r"\.(layers|attn_queries|mlp_queries)\.(\d+)(?:\.|$)", name
-                )
+                m = re.search(r"\.(layers|attn_queries|mlp_queries)\.(\d+)(?:\.|$)", name)
                 if m is not None and int(m.group(2)) >= layer_limits[m.group(1)]:
                     continue
                 raise ValueError(f"Unexpected checkpoint tensor: {name}")
             param = params[name]
             if param.dtype != weight.dtype:
-                raise ValueError(
-                    f"{name}: checkpoint dtype {weight.dtype} != {param.dtype}"
-                )
-            loader: Callable[..., None] = getattr(
-                param, "weight_loader", default_weight_loader
-            )
+                raise ValueError(f"{name}: checkpoint dtype {weight.dtype} != {param.dtype}")
+            loader: Callable[..., None] = getattr(param, "weight_loader", default_weight_loader)
             if shard_id is None:
                 loader(param, weight)
                 loaded.add(name)

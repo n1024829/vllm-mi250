@@ -3,6 +3,7 @@
 No plugin changes. Only the input RMS arithmetic varies. The gate and output
 norm keep their usual implementation. All captured tensors are private.
 """
+
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ from vllm_cdna2.models.mistral5_nano.nano_full import layer_observer, require
 from vllm_cdna2.models.mistral5_nano.parity import pools, prepared
 
 PREFIX = "layers.0."
-ATTN = PREFIX+"attention."
+ATTN = PREFIX + "attention."
 
 
 def reciprocal_rms(denominator, mode):
@@ -33,14 +34,20 @@ def reciprocal_rms(denominator, mode):
 
 def read_stages(streams, logits, weight, eps, mode):
     gains = logits.float().sigmoid().to(cpu.BF)
-    mixed = (streams.float()*gains.float()[:, None]).sum(-2).to(cpu.BF)
+    mixed = (streams.float() * gains.float()[:, None]).sum(-2).to(cpu.BF)
     x = mixed.float()
     mean = x.square().mean(-1, keepdim=True)
     denominator = mean + eps
     factor = reciprocal_rms(denominator, mode)
     before = x * factor * weight.float()
-    return dict(mixed=mixed, mean=mean, denominator=denominator, factor=factor,
-                before_cast=before, x=before.to(cpu.BF))
+    return dict(
+        mixed=mixed,
+        mean=mean,
+        denominator=denominator,
+        factor=factor,
+        before_cast=before,
+        x=before.to(cpu.BF),
+    )
 
 
 def changes(left, right):
@@ -58,8 +65,10 @@ def compare_rows(control, rows):
 
 
 def trace_matches(trace, archived):
-    return {k: [a == b for a, b in zip(flatten(trace, k), flatten(archived, k), strict=True)]
-            for k in ("conv", "memory", "residual")}
+    return {
+        k: [a == b for a, b in zip(flatten(trace, k), flatten(archived, k), strict=True)]
+        for k in ("conv", "memory", "residual")
+    }
 
 
 def flatten(trace, key):
@@ -79,7 +88,8 @@ def fixed_updates(row, device):
 
 def fixed_stages(row, raw):
     """Restart each operation from the CPU operand, avoiding accumulated drift."""
-    weight = raw[PREFIX+"attention_norm.weight"]
+    weight = raw[PREFIX + "attention_norm.weight"]
+
     def operand(key):
         return row[key].to(weight.device)
 
@@ -88,18 +98,24 @@ def fixed_stages(row, raw):
     factor = torch.rsqrt(operand("denominator"))
     before = x * operand("factor") * weight.float()
     history = torch.cat((operand("history_in"), operand("history")[-1:]))
-    kernel = torch.cat([raw[ATTN+k+"_conv1d.weight"] for k in "qkv"])
-    conv = (history.unfold(0, 4, 1).float()*kernel.float()).sum(-1)[0]
-    decay = cpu.decay_logits(raw[ATTN+"decay.A_log"], operand("w_decay"),
-                             raw[ATTN+"decay.dt_bias"], None)
-    gated = operand("readout").float()*operand("gate_silu")
-    norm = cpu.rms(gated[None], raw[ATTN+"o_norm.weight"].view(24, 64))
-    actual = dict(mean=mean, denominator=operand("mean")+1.e-5, factor=factor,
-                  before_cast=before, x=operand("before_cast").to(cpu.BF),
-                  conv_sum=conv, conv_silu=model.F.silu(operand("conv_sum")),
-                  beta=operand("w_beta").view(24, 3).float().sigmoid(), log_decay=decay,
-                  gate_silu=model.F.silu(operand("wo_gate").float().view(24, 64)),
-                  wo_input=norm.flatten())
+    kernel = torch.cat([raw[ATTN + k + "_conv1d.weight"] for k in "qkv"])
+    conv = (history.unfold(0, 4, 1).float() * kernel.float()).sum(-1)[0]
+    decay = cpu.decay_logits(raw[ATTN + "decay.A_log"], operand("w_decay"), raw[ATTN + "decay.dt_bias"], None)
+    gated = operand("readout").float() * operand("gate_silu")
+    norm = cpu.rms(gated[None], raw[ATTN + "o_norm.weight"].view(24, 64))
+    actual = dict(
+        mean=mean,
+        denominator=operand("mean") + 1.0e-5,
+        factor=factor,
+        before_cast=before,
+        x=operand("before_cast").to(cpu.BF),
+        conv_sum=conv,
+        conv_silu=model.F.silu(operand("conv_sum")),
+        beta=operand("w_beta").view(24, 3).float().sigmoid(),
+        log_decay=decay,
+        gate_silu=model.F.silu(operand("wo_gate").float().view(24, 64)),
+        wo_input=norm.flatten(),
+    )
     return changes({k: row[k] for k in actual}, actual)
 
 
@@ -119,17 +135,22 @@ def capture(raw, embeddings, prompt_size, projection, mode="native", fixed=None)
     def read(streams, logits, weight, eps):
         fields = read_stages(streams, logits, weight, eps, mode)
         if mode == "native":
-            require(torch.equal(fields["x"], wide_read(streams, logits, weight, eps)),
-                    "Instrumented RMS differs from block")
+            require(
+                torch.equal(fields["x"], wide_read(streams, logits, weight, eps)),
+                "Instrumented RMS differs from block",
+            )
         if fixed is not None:
-            fields["x"] = torch.stack([r["x"] for r in fixed[len(rows):len(rows)+len(streams)]]).to(device)
+            fields["x"] = torch.stack([r["x"] for r in fixed[len(rows) : len(rows) + len(streams)]]).to(
+                device
+            )
         rows.extend({k: t[i] for k, t in fields.items()} for i in range(len(streams)))
         return fields["x"]
 
     def project(x, name):
         if x.is_cuda and projection == "ordered":
             from vllm_cdna2.models.mistral5_nano.ordered_mv import project as ordered
-            y = ordered(x, raw[name+".weight"])
+
+            y = ordered(x, raw[name + ".weight"])
         else:
             y = linear(x, name)
         key = name.split(".")[-1]
@@ -175,11 +196,12 @@ def capture(raw, embeddings, prompt_size, projection, mode="native", fixed=None)
         stack.enter_context(patch.object(model.F, "silu", activation))
         if embeddings.is_cuda:
             from vllm_cdna2.models.mistral5 import mistral5_launch
+
             launch = mistral5_launch.recurrent
             stack.enter_context(patch.object(mistral5_launch, "recurrent", gpu_step))
         else:
             stack.enter_context(patch.object(cpu, "gdp_step", cpu_step))
-        for end in range(prompt_size, len(embeddings)+1):
+        for end in range(prompt_size, len(embeddings) + 1):
             start = index
             cache, meta = pools("M", start, end, cache)
             if embeddings.is_cuda and start == 0:
@@ -194,12 +216,20 @@ def capture(raw, embeddings, prompt_size, projection, mode="native", fixed=None)
             row[k] = t.detach().cpu().contiguous().clone()
             require(torch.isfinite(row[k]).all(), f"Non-finite {k} at row {i}")
         if i:
-            require(torch.equal(row["initial"], rows[i-1]["memory"]) and
-                    torch.equal(row["history_in"], rows[i-1]["history"]), "Discontinuous history")
+            require(
+                torch.equal(row["initial"], rows[i - 1]["memory"])
+                and torch.equal(row["history_in"], rows[i - 1]["history"]),
+                "Discontinuous history",
+            )
         else:
             require(not row["initial"].any() and not row["history_in"].any(), "Dirty initial state")
-        if i >= prompt_size-1:
-            snapshot = trace[i+1-prompt_size]
-            require(all(fingerprint(row[k]) == snapshot[field] for k, field in
-                        (("memory", "memory"), ("history", "conv"))), "Bad snapshot copy")
+        if i >= prompt_size - 1:
+            snapshot = trace[i + 1 - prompt_size]
+            require(
+                all(
+                    fingerprint(row[k]) == snapshot[field]
+                    for k, field in (("memory", "memory"), ("history", "conv"))
+                ),
+                "Bad snapshot copy",
+            )
     return rows, trace

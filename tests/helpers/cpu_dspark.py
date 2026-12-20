@@ -1,7 +1,3 @@
-
-
-
-
 from dataclasses import dataclass
 from types import SimpleNamespace as NS
 
@@ -72,15 +68,22 @@ def counters(requests):
     """Independent synthetic snapshot from the scripted target outcomes. Unit times are placeholders."""
     accepts = [a for r in requests for a in r.accepts]
     n = len(requests)
-    return dict(steps=len(accepts), proposed=7*len(accepts), verified=7*len(accepts), accepted=sum(accepts),
-                prefill_count=n, decode_count=n, prefill_sum=n, decode_sum=n,
-                **{f"pos{i}": sum(a > i for a in accepts) for i in range(7)})
+    return dict(
+        steps=len(accepts),
+        proposed=7 * len(accepts),
+        verified=7 * len(accepts),
+        accepted=sum(accepts),
+        prefill_count=n,
+        decode_count=n,
+        prefill_sum=n,
+        decode_sum=n,
+        **{f"pos{i}": sum(a > i for a in accepts) for i in range(7)},
+    )
 
 
 def graph_eligible(prefill, slots):
     # A one-token extension over existing context may run as decode in the pinned runner.
-    return all(not p or (s["computed"] > 0 and s["width"] == 1)
-               for p, s in zip(prefill, slots, strict=True))
+    return all(not p or (s["computed"] > 0 and s["width"] == 1) for p, s in zip(prefill, slots, strict=True))
 
 
 def schedule(group, phase, requests, predicate):
@@ -101,13 +104,23 @@ def schedule(group, phase, requests, predicate):
             width = min(budget, r.prompt - state.computed) if prefill else 8
             require(width <= budget, "Partial verification in synthetic schedule")
             budget -= width
-            req = NS(num_tokens=r.prompt + state.output, num_output_tokens=state.output,
-                     num_output_placeholders=0, max_tokens=r.cap)
+            req = NS(
+                num_tokens=r.prompt + state.output,
+                num_output_tokens=state.output,
+                num_output_placeholders=0,
+                max_tokens=r.cap,
+            )
             drop = predicate(req, state.computed, width)
             accepted = None if prefill else r.accepts[state.step]
             emitted = int(state.computed + width == r.prompt) if prefill else 1 + accepted
-            slot = dict(owner=owner, computed=state.computed, width=width, unused=drop,
-                        accepted=accepted, emitted=emitted)
+            slot = dict(
+                owner=owner,
+                computed=state.computed,
+                width=width,
+                unused=drop,
+                accepted=accepted,
+                emitted=emitted,
+            )
             state.computed += width if prefill else emitted
             state.output += emitted
             state.step += int(not prefill)

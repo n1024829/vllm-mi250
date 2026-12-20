@@ -65,12 +65,16 @@ def reference(c, w, embed, head, taps, anchor):
     stages = {"embedding": x.clone()}
 
     def norm(x, name):
-        return F.rms_norm(x.float(), (x.shape[-1],), w[name + ".weight"].float(), c["rms_norm_eps"]).bfloat16()
+        return F.rms_norm(
+            x.float(), (x.shape[-1],), w[name + ".weight"].float(), c["rms_norm_eps"]
+        ).bfloat16()
 
     def rotate(x, start):
         a, b = x.float().chunk(2, -1)
         phase = angles[start : start + len(x), None]
-        return torch.cat([a * phase.cos() - b * phase.sin(), a * phase.sin() + b * phase.cos()], -1).bfloat16()
+        return torch.cat(
+            [a * phase.cos() - b * phase.sin(), a * phase.sin() + b * phase.cos()], -1
+        ).bfloat16()
 
     for i in range(c["num_hidden_layers"]):
         p = f"layers.{i}."
@@ -163,8 +167,9 @@ def decode(target_fn, propose, prompt, steps, eos=None, *, draft_width=7, verify
                 accepted=n,
                 bonus=n == len(draft) and not terminal,
                 next_anchor=None if terminal else expected[n],
-                rejection=None if terminal or n == len(draft) else
-                    dict(position=n, expected=expected[n], observed=draft[n]),
+                rejection=None
+                if terminal or n == len(draft)
+                else dict(position=n, expected=expected[n], observed=draft[n]),
                 comparison=comparison,
             )
         )
@@ -228,13 +233,18 @@ def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None
     tokenizer = Tokenizer.from_file(str(checkpoint / "tokenizer.json"))
     if manifest:
         from vllm_cdna2.models.inkling2_mini.dspark_workloads import inputs
+
         cases = inputs(tokenizer, PROMPTS, checkpoint, manifest, upstream, case)
     else:
-        cases = {k: dict(input_ids=tokenizer.encode(PROMPTS[k], add_special_tokens=False).ids)
-                 for k in ([case] if case else PROMPTS)}
+        cases = {
+            k: dict(input_ids=tokenizer.encode(PROMPTS[k], add_special_tokens=False).ids)
+            for k in ([case] if case else PROMPTS)
+        }
     (name,) = [p["name"] for p in models()[MINI]["files"] if p["name"].startswith("model-")]
     with safe_open(str(checkpoint / name), framework="pt", device="cpu") as weights:
-        target, _, source = hf_reference.load(torch, checkpoint, weights, "cpu", cpu_projection=CPUProjection())
+        target, _, source = hf_reference.load(
+            torch, checkpoint, weights, "cpu", cpu_projection=CPUProjection()
+        )
         head = weights.get_tensor("model.llm.unembed.weight")
     c = dspark.profile()
     embed = target.model.language_model.embed_tokens
@@ -255,8 +265,14 @@ def run(checkpoint, mtp, site, output, steps, case, manifest=None, upstream=None
             save(output / f"{key}.json", dict(**info, status="too_long", diagnostic=True))
             continue
         try:
-            result = decode(lambda ids: features(target, ids), propose, ids, steps, info.get("eos"),
-                            draft_width=c["block_size"] - 1)
+            result = decode(
+                lambda ids: features(target, ids),
+                propose,
+                ids,
+                steps,
+                info.get("eos"),
+                draft_width=c["block_size"] - 1,
+            )
         except Exception as exc:
             if not manifest:
                 raise

@@ -1,4 +1,5 @@
 """Exercise the Mini zero-budget processor with live CPU tensors, without vLLM."""
+
 import sys
 from types import SimpleNamespace
 
@@ -41,9 +42,14 @@ def test_mask_is_per_slot_including_draft_rows_and_reuse(monkeypatch):
     assert not processor.apply(logits, ctx).any()
 
 
-@pytest.mark.parametrize("arm,blocks,changes", [
-    ("baseline", 3, []), ("direct", 0, [1]), ("no-reopen", 1, [4]),
-])
+@pytest.mark.parametrize(
+    "arm,blocks,changes",
+    [
+        ("baseline", 3, []),
+        ("direct", 0, [1]),
+        ("no-reopen", 1, [4]),
+    ],
+)
 def test_empty_loop_and_two_interventions(arm, blocks, changes):
     def language_model(input_ids, cache, use_cache):
         assert use_cache and input_ids.device.type == "cpu"
@@ -58,8 +64,9 @@ def test_empty_loop_and_two_interventions(arm, blocks, changes):
                 scores[..., EOS] = 2
         return SimpleNamespace(last_hidden_state=scores, cache=token)
 
-    model = SimpleNamespace(model=SimpleNamespace(language_model=language_model),
-                            lm_head=lambda x: x, logit_softcap=lambda x: x)
+    model = SimpleNamespace(
+        model=SimpleNamespace(language_model=language_model), lm_head=lambda x: x, logit_softcap=lambda x: x
+    )
     ids, actual = study.generate(model, [7], 9, arm)
     tail = [] if arm == "baseline" else [MODEL, TEXT, 8, END, EOS]
     assert ids == [MODEL, THINK, END] * blocks + tail
@@ -71,8 +78,9 @@ def test_cpu_report_separates_content_and_stop_without_exporting_text():
     ids = [MODEL, TEXT, 7, END, EOS]
 
     def score(output, expected):
-        return study.measure(tokenizer, "tool/none", {"max_tokens": len(output)}, [7],
-                             "direct", output, [1], expected)
+        return study.measure(
+            tokenizer, "tool/none", {"max_tokens": len(output)}, [7], "direct", output, [1], expected
+        )
 
     assert score(ids, "He")["content_match"]
     miss = score(ids, "Ne")

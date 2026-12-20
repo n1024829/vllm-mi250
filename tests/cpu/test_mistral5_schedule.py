@@ -20,18 +20,23 @@ def test_decode_and_paired_prefill_shapes(name, split):
 
 @pytest.mark.parametrize("bm", [16, 32])
 def test_paired_slots_no_padding_or_expert_leakage(bm):
-    ids = [0, 2, 511, -1, 400]*33 + [0]*17 + [1]
+    ids = [0, 2, 511, -1, 400] * 33 + [0] * 17 + [1]
     slots, owners, end = m5.route_tiles(ids, 401, bm)
-    assert end == [len(slots)] == [len(owners)*bm]
+    assert end == [len(slots)] == [len(owners) * bm]
     valid = [r for r in slots if r != len(ids)]
     assert sorted(valid) == [r for r, e in enumerate(ids) if 0 <= e < 401]
-    assert all(owners[i//bm] == ids[r] for i, r in enumerate(slots) if r != len(ids))
+    assert all(owners[i // bm] == ids[r] for i, r in enumerate(slots) if r != len(ids))
     assert m5.route_tiles([-1, -1], 512, bm) == ([], [], [0])
 
 
 def test_fail_closed_for_unsupported_schedules():
-    for args in [(32, 96, "packed", 1), (33, 64, "packed", 16), (32, 64, "unknown", 4),
-                 (32, 64, "lookup", 0), (4, 64, "packed", 4)]:
+    for args in [
+        (32, 96, "packed", 1),
+        (33, 64, "packed", 16),
+        (32, 64, "unknown", 4),
+        (32, 64, "lookup", 0),
+        (4, 64, "packed", 4),
+    ]:
         with pytest.raises(ValueError):
             m5.schedule(*args)
     with pytest.raises(ValueError):

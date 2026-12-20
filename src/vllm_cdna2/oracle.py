@@ -1,4 +1,5 @@
 """Build independent Mini scores from publisher-side logits. Never imports the candidate."""
+
 import argparse
 import heapq
 import json
@@ -13,9 +14,12 @@ from vllm_cdna2.io import digest, read, save, sha
 
 def recipe():
     item = models()[MINI]
-    return {"revision": item["revision"], "loop_passes": 3,
-            "tokenizer_sha256": next(x["sha256"] for x in item["files"] if x["name"] == "tokenizer.json"),
-            "activation": "nvfp4-fouroversix-mae+mxfp8-nearest"}
+    return {
+        "revision": item["revision"],
+        "loop_passes": 3,
+        "tokenizer_sha256": next(x["sha256"] for x in item["files"] if x["name"] == "tokenizer.json"),
+        "activation": "nvfp4-fouroversix-mae+mxfp8-nearest",
+    }
 
 
 def validate_origin(data, *, allow_diagnostic=False):
@@ -23,10 +27,14 @@ def validate_origin(data, *, allow_diagnostic=False):
         raise ValueError("Reference revision, tokenizer, passes or activation recipe mismatch")
     name = data.get("implementation")
     diagnostic = allow_diagnostic and data.get("diagnostic") is True
-    if (not isinstance(name, str) or not name.strip() or (not diagnostic and data.get("independent") is not True)
-            or re.search(r"vllm|cdna2|candidate|simulation|mock|synthetic", name, re.I)
-            or not isinstance(data.get("source_sha256"), str)
-            or not re.fullmatch("[0-9a-f]{64}", data["source_sha256"])):
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or (not diagnostic and data.get("independent") is not True)
+        or re.search(r"vllm|cdna2|candidate|simulation|mock|synthetic", name, re.I)
+        or not isinstance(data.get("source_sha256"), str)
+        or not re.fullmatch("[0-9a-f]{64}", data["source_sha256"])
+    ):
         raise ValueError("Identify the independent source and its SHA-256")
 
 
@@ -37,20 +45,28 @@ def vocab_size():
 
 def check_ids(ids):
     vocab = vocab_size()
-    if (not isinstance(ids, list) or not 2 <= len(ids) <= 4095
-            or any(type(x) is not int or not 0 <= x < vocab for x in ids)):
+    if (
+        not isinstance(ids, list)
+        or not 2 <= len(ids) <= 4095
+        or any(type(x) is not int or not 0 <= x < vocab for x in ids)
+    ):
         raise ValueError("Expected unpadded Mini token IDs within the serving context")
 
 
 def score_logits(values, target):
-    if (not 0 <= target < len(values) or len(values) < 2
-            or not all(type(x) in (float, int) and math.isfinite(x) for x in values)):
+    if (
+        not 0 <= target < len(values)
+        or len(values) < 2
+        or not all(type(x) in (float, int) and math.isfinite(x) for x in values)
+    ):
         raise ValueError("Invalid reference logits")
     top = heapq.nlargest(8, range(len(values)), key=values.__getitem__)
     peak = values[top[0]]
     normalizer = math.log(math.fsum(math.exp(v - peak) for v in values))
+
     def score(i):
         return values[i] - peak - normalizer
+
     return score(target), [[i, score(i)] for i in top]
 
 
@@ -79,13 +95,18 @@ def validate(data, *, allow_diagnostic=False):
             raise ValueError("Reference must cover every target position")
         for token, score, top in zip(ids[1:], refs, tops, strict=True):
             check_ids([i for i, _ in top])
-            if (not 2 <= len(top) <= 8 or len(dict(top)) != len(top)
-                    or any(type(v) not in (float, int) or not math.isfinite(v) or v > 0
-                           for v in [score, *(p for _, p in top)])
-                    or any(a[1] < b[1] for a, b in zip(top, top[1:]))
-                    or abs(dict(top).get(token, score) - score) > 1e-6
-                    or (token not in dict(top) and score > top[-1][1])
-                    or math.fsum(math.exp(p) for _, p in top) > 1.00001):
+            if (
+                not 2 <= len(top) <= 8
+                or len(dict(top)) != len(top)
+                or any(
+                    type(v) not in (float, int) or not math.isfinite(v) or v > 0
+                    for v in [score, *(p for _, p in top)]
+                )
+                or any(a[1] < b[1] for a, b in zip(top, top[1:]))
+                or abs(dict(top).get(token, score) - score) > 1e-6
+                or (token not in dict(top) and score > top[-1][1])
+                or math.fsum(math.exp(p) for _, p in top) > 1.00001
+            ):
                 raise ValueError("Invalid target or top-candidate distribution")
     return data
 
@@ -102,16 +123,28 @@ def build(origin, logits):
             scores, tops = [], []
             for position, token in enumerate(ids[1:], 1):
                 row = json.loads(stream.readline())
-                if (row["id"] != item["id"] or row["position"] != position
-                        or type(row["position"]) is not int or row["prefix"] != ids[:position]
-                        or any(type(i) is not int for i in row["prefix"])
-                        or not isinstance(row["logits"], list) or len(row["logits"]) != vocab):
+                if (
+                    row["id"] != item["id"]
+                    or row["position"] != position
+                    or type(row["position"]) is not int
+                    or row["prefix"] != ids[:position]
+                    or any(type(i) is not int for i in row["prefix"])
+                    or not isinstance(row["logits"], list)
+                    or len(row["logits"]) != vocab
+                ):
                     raise ValueError("Wrong sequence, position or vocabulary in reference logits")
                 score, top = score_logits(row["logits"], token)
                 scores.append(score)
                 tops.append(top)
-            cases.append({"id": item["id"], "token_ids": ids, "target_logprobs": scores, "top": tops,
-                          **({"greedy_token_ids": item["greedy_token_ids"]} if "greedy_token_ids" in item else {})})
+            cases.append(
+                {
+                    "id": item["id"],
+                    "token_ids": ids,
+                    "target_logprobs": scores,
+                    "top": tops,
+                    **({"greedy_token_ids": item["greedy_token_ids"]} if "greedy_token_ids" in item else {}),
+                }
+            )
         if any(line.strip() for line in stream):
             raise ValueError("Unexpected extra reference logits")
     return validate(dict(origin, cases=cases, logits_sha256=sha(logits)))
@@ -125,14 +158,24 @@ def reviewed(data):
     """Structural gate. A reviewer must still authenticate the external source and fixtures."""
     validate(data)
     review = data.get("review", {})
-    if (not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
-                for v in (data.get("logits_sha256"), review.get("calibration_sha256"),
-                          review.get("producer_sha256"), review.get("greedy_sha256")))
-            or review["producer_sha256"] != data["source_sha256"]
-            or not isinstance(review.get("reviewer"), str) or not review["reviewer"].strip()
-            or review.get("head") != "fp32" or review.get("eos") != 200006
-            or review.get("vocab") != vocab_size()
-            or review.get("calibrated") is not True):
+    if (
+        not all(
+            isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
+            for v in (
+                data.get("logits_sha256"),
+                review.get("calibration_sha256"),
+                review.get("producer_sha256"),
+                review.get("greedy_sha256"),
+            )
+        )
+        or review["producer_sha256"] != data["source_sha256"]
+        or not isinstance(review.get("reviewer"), str)
+        or not review["reviewer"].strip()
+        or review.get("head") != "fp32"
+        or review.get("eos") != 200006
+        or review.get("vocab") != vocab_size()
+        or review.get("calibrated") is not True
+    ):
         raise ValueError("Missing independent calibration, head, EOS or origin review")
     sequences = set()
     for case in data["cases"]:

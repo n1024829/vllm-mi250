@@ -1,4 +1,5 @@
 """Exercise the installed vLLM parser, DSpark hooks and safetensors iterator without a device."""
+
 import json
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -31,10 +32,17 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile):
     root = Path(__file__).resolve().parents[2]
     long = profile != "4k"
     if long:
-        options = ["--config", str(root / ("configs/mini-256k.yaml" if profile=="chats" else "configs/mini-shared-256k.yaml"))]
+        options = [
+            "--config",
+            str(root / ("configs/mini-256k.yaml" if profile == "chats" else "configs/mini-shared-256k.yaml")),
+        ]
     else:
-        options = ["--config", str(root / "configs/mini-4k.yaml"),
-                   "--speculative-config", '{"method":"dspark","draft_sample_method":"probabilistic"}']
+        options = [
+            "--config",
+            str(root / "configs/mini-4k.yaml"),
+            "--speculative-config",
+            '{"method":"dspark","draft_sample_method":"probabilistic"}',
+        ]
     args = make_arg_parser(FlexibleArgumentParser()).parse_args([str(tmp_path), *options])
     validate_parsed_serve_args(args)
     assert args.model_tag == str(tmp_path) and args.enable_prefix_caching is long
@@ -44,38 +52,72 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile):
     assert args.speculative_config["draft_sample_method"] == "probabilistic"
     if profile == "chats":
         assert args.scheduler_cls is None and args.async_scheduling and args.enable_chunked_prefill
-        assert args.prefix_cache_retention_interval == 0 and args.gpu_memory_utilization == .92
+        assert args.prefix_cache_retention_interval == 0 and args.gpu_memory_utilization == 0.92
         assert args.enable_prompt_tokens_details and not args.enable_extensible_kv_cache
     if profile == "shared":
         from vllm.config import SchedulerConfig
 
         from vllm_cdna2.models.inkling2_mini.mini_shared import SharedPrefixScheduler
+
         assert args.async_scheduling and args.prefix_cache_retention_interval == 16384
         assert args.enable_prompt_tokens_details and args.scheduler_cls == joint.SHARED_SCHEDULER
         assert SchedulerConfig.get_scheduler_cls(args) is SharedPrefixScheduler
     hf = Inkling2LoopMMConfig(**models()[MINI]["config"])
-    target = NS(model=args.model_tag, hf_config=hf, hf_text_config=hf.text_config, hf_overrides={},
-                max_model_len=args.max_model_len, quantization=METHOD, logits_processors=None,
-                dtype=torch.bfloat16, seed=0, tokenizer=args.model_tag, tokenizer_mode="inkling",
-                trust_remote_code=False, allowed_local_media_path="", allowed_media_domains=None,
-                tokenizer_revision=None, enforce_eager=False, max_logprobs=20, config_format="auto")
-    parallel = NS(tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1,
-                  decode_context_parallel_size=1, enable_eplb=False, eplb_config=NS(draft_num_redundant_experts=None))
+    target = NS(
+        model=args.model_tag,
+        hf_config=hf,
+        hf_text_config=hf.text_config,
+        hf_overrides={},
+        max_model_len=args.max_model_len,
+        quantization=METHOD,
+        logits_processors=None,
+        dtype=torch.bfloat16,
+        seed=0,
+        tokenizer=args.model_tag,
+        tokenizer_mode="inkling",
+        trust_remote_code=False,
+        allowed_local_media_path="",
+        allowed_media_domains=None,
+        tokenizer_revision=None,
+        enforce_eager=False,
+        max_logprobs=20,
+        config_format="auto",
+    )
+    parallel = NS(
+        tensor_parallel_size=1,
+        pipeline_parallel_size=1,
+        data_parallel_size=1,
+        decode_context_parallel_size=1,
+        enable_eplb=False,
+        eplb_config=NS(draft_num_redundant_experts=None),
+    )
 
     # Only stand in for hardware-dependent ModelConfig and topology discovery.
     def draft(**kwargs):
         assert kwargs["quantization"] == METHOD
         cfg = kwargs["hf_overrides"](Inkling2LoopMMConfig(**models()[MINI]["config"]))
-        return NS(model=kwargs["model"], hf_config=cfg, hf_text_config=cfg, architectures=cfg.architectures,
-                  quantization=kwargs["quantization"], dtype=kwargs["dtype"], max_model_len=1048576,
-                  speculator_config_class="vllm_cdna2.models.inkling2_mini.dspark_config.MiniDSparkConfig",
-                  use_mla=False, verify_with_parallel_config=lambda p: None)
+        return NS(
+            model=kwargs["model"],
+            hf_config=cfg,
+            hf_text_config=cfg,
+            architectures=cfg.architectures,
+            quantization=kwargs["quantization"],
+            dtype=kwargs["dtype"],
+            max_model_len=1048576,
+            speculator_config_class="vllm_cdna2.models.inkling2_mini.dspark_config.MiniDSparkConfig",
+            use_mla=False,
+            verify_with_parallel_config=lambda p: None,
+        )
 
     monkeypatch.setattr(vllm.config, "ModelConfig", draft)
-    monkeypatch.setattr(SpeculativeConfig, "create_draft_parallel_config", staticmethod(lambda *a, **kw: parallel))
+    monkeypatch.setattr(
+        SpeculativeConfig, "create_draft_parallel_config", staticmethod(lambda *a, **kw: parallel)
+    )
     verified = []
     monkeypatch.setattr(dspark_config, "runtime_draft", verified.append)
-    spec = SpeculativeConfig(target_model_config=target, target_parallel_config=parallel, **args.speculative_config)
+    spec = SpeculativeConfig(
+        target_model_config=target, target_parallel_config=parallel, **args.speculative_config
+    )
     assert verified == [str(tmp_path)] and spec.model == str(tmp_path)
     assert spec.num_speculative_tokens == 7 and spec.attention_backend.name == "TRITON_ATTN"
     assert spec.draft_model_config.quantization is spec.quantization is None and target.quantization == METHOD
@@ -91,9 +133,13 @@ def test_snapshot_files_opened(tmp_path, monkeypatch):
     config = NS(model=str(tmp_path), revision=None)
     for name in (dspark.TARGET_WEIGHT, dspark.WEIGHT):
         save_file({name: torch.zeros(1)}, tmp_path / name)
-    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({
-        "weight_map": {"target": dspark.TARGET_WEIGHT},
-    }))
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {"target": dspark.TARGET_WEIGHT},
+            }
+        )
+    )
     opened = []
     safe_open = weight_utils.safe_open
 

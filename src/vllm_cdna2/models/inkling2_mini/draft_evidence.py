@@ -97,8 +97,12 @@ def verify_versioned(directory, start_id, mode, blocks, warmups, steps, width, *
         if marker.exists() and read(marker).get("version") != 1:
             raise ValueError("DSpark proof version mismatch")
         return verify_calls(directory, start_id, mode, blocks, warmups, steps, width)
-    if (type(version) is not int or version != 2 or not marker.is_file()
-            or canonical(read(marker)) != canonical(dict(version=2, start_id=start_id, smoke=warmups == 0))):
+    if (
+        type(version) is not int
+        or version != 2
+        or not marker.is_file()
+        or canonical(read(marker)) != canonical(dict(version=2, start_id=start_id, smoke=warmups == 0))
+    ):
         raise ValueError("Missing or mismatched DSpark v2 marker")
     from vllm_cdna2.models.inkling2_mini import dspark_proof
 

@@ -1,4 +1,5 @@
 """Offline Small checkpoint verification and optional bounded metadata staging."""
+
 import argparse
 import json
 import struct
@@ -19,8 +20,11 @@ def lock(kind="small"):
     entry = read(DATA / "small.lock.json")[kind]
     if kind == "small":
         model = models()[SMALL]
-        if (entry["id"] != SMALL or entry["revision"] != model["revision"]
-                or {n for n in entry["files"] if n.endswith(".safetensors")} != SHARDS):
+        if (
+            entry["id"] != SMALL
+            or entry["revision"] != model["revision"]
+            or {n for n in entry["files"] if n.endswith(".safetensors")} != SHARDS
+        ):
             raise ValueError("Small revision or shard set changed")
     return entry
 
@@ -42,24 +46,32 @@ def verify(root, kind="small"):
     files = pin["files"]
     # Fail quickly on incomplete local snapshots before hashing large shards.
     for name, meta in files.items():
-        if not (root/name).is_file() or (root/name).stat().st_size != meta["size"]:
+        if not (root / name).is_file() or (root / name).stat().st_size != meta["size"]:
             raise ValueError(f"Missing or wrong size: {name}")
     allowed = {name for name in files if name.endswith(".safetensors")} | {"mtp.safetensors"}
     if any(p.name not in allowed for p in root.glob("*.safetensors")):
         raise ValueError("Unexpected safetensors file")
     for name, meta in files.items():
-        verify_file(root/name, meta)
+        verify_file(root / name, meta)
     if kind == "small":
         result = small_snapshot(root)
     else:
-        cfg = read(root/"config.json")
-        formats = expert_formats(read(root/"hf_quant_config.json"), 12)
-        if (cfg["architectures"] != ["Inkling2ForConditionalGeneration"]
-                or formats != ("nvfp4",)*6 + ("mxfp8",)*6):
+        cfg = read(root / "config.json")
+        formats = expert_formats(read(root / "hf_quant_config.json"), 12)
+        if (
+            cfg["architectures"] != ["Inkling2ForConditionalGeneration"]
+            or formats != ("nvfp4",) * 6 + ("mxfp8",) * 6
+        ):
             raise ValueError("Expected the tiny non-looped mixed checkpoint")
         result = dict(shards=1, formats=formats)
-    return dict(result, model=pin["id"], revision=pin["revision"], files_verified=len(files),
-                payload_authenticated=True, draft_verified=False)
+    return dict(
+        result,
+        model=pin["id"],
+        revision=pin["revision"],
+        files_verified=len(files),
+        payload_authenticated=True,
+        draft_verified=False,
+    )
 
 
 def fetch_headers(root):
@@ -76,15 +88,15 @@ def fetch_headers(root):
                 data = response.read(size + 1)
             if len(data) != size:
                 raise ValueError("Unexpected metadata size")
-            (root/name).write_bytes(data)
-            verify_file(root/name, pin["files"][name])
+            (root / name).write_bytes(data)
+            verify_file(root / name, pin["files"][name])
         else:
             first = read_range(base + name, 0, 7, size, budget)
-            length, = struct.unpack("<Q", first)
+            (length,) = struct.unpack("<Q", first)
             if not 0 < length <= 131064:
                 raise ValueError("Oversized shard header")
-            header = read_range(base + name, 8, length+7, size, budget)
-            (root/(name + ".hdr")).write_bytes(first + header)
+            header = read_range(base + name, 8, length + 7, size, budget)
+            (root / (name + ".hdr")).write_bytes(first + header)
 
 
 def placement(name):
@@ -93,12 +105,26 @@ def placement(name):
         return "vision_skipped"
     if not name.startswith("model.llm."):
         raise ValueError(f"Unknown tensor {name}")
-    if (".attn_res." in name or ".mlp.gate." in name
-            or name.endswith(("_outer_scale_denominator", "_norm.weight", ".norm.weight",
-                              ".attn_sconv.weight", ".mlp_sconv.weight", ".rel_logits_proj.proj"))):
+    if (
+        ".attn_res." in name
+        or ".mlp.gate." in name
+        or name.endswith(
+            (
+                "_outer_scale_denominator",
+                "_norm.weight",
+                ".norm.weight",
+                ".attn_sconv.weight",
+                ".mlp_sconv.weight",
+                ".rel_logits_proj.proj",
+            )
+        )
+    ):
         return "replicated"
-    if ".mlp.experts." in name or ".attn." in name or name in (
-            "model.llm.embed.weight", "model.llm.unembed.weight"):
+    if (
+        ".mlp.experts." in name
+        or ".attn." in name
+        or name in ("model.llm.embed.weight", "model.llm.unembed.weight")
+    ):
         return "sharded"
     raise ValueError(f"Unknown TP8 placement: {name}")
 
@@ -106,24 +132,25 @@ def placement(name):
 def inspect_headers(root):
     pin = lock()
     for name in METADATA:
-        verify_file(root/name, pin["files"][name])
-    cfg = read(root/"config.json")
+        verify_file(root / name, pin["files"][name])
+    cfg = read(root / "config.json")
     if any(cfg.get(k) != v for k, v in models()[SMALL]["config"].items()):
         raise ValueError("Small config differs from model lock")
-    if expert_formats(read(root/"hf_quant_config.json"), 48) != ("nvfp4",)*40 + ("mxfp8",)*8:
+    if expert_formats(read(root / "hf_quant_config.json"), 48) != ("nvfp4",) * 40 + ("mxfp8",) * 8:
         raise ValueError("Small precision boundary changed")
-    index = json.loads((root/"model.safetensors.index.json").read_bytes(), object_pairs_hook=unique)
+    index = json.loads((root / "model.safetensors.index.json").read_bytes(), object_pairs_hook=unique)
     mapping = index["weight_map"]
     if set(mapping.values()) != SHARDS:
         raise ValueError("Missing or extra shards")
     sizes = dict(sharded=0, replicated=0, vision_skipped=0)
     for name in sorted(SHARDS):
         entry = pin["files"][name]
-        path = root/(name + ".hdr")
+        path = root / (name + ".hdr")
         if path.stat().st_size > 131072 or sha(path) != entry["header_sha256"]:
             raise ValueError(f"Untrusted header: {name}")
-        header = check_shard(path, {k for k,v in mapping.items() if v == name},
-                             header_only_size=entry["size"])
+        header = check_shard(
+            path, {k for k, v in mapping.items() if v == name}, header_only_size=entry["size"]
+        )
         for key, tensor in header.items():
             lo, hi = tensor["data_offsets"]
             role = placement(key)
@@ -134,11 +161,18 @@ def inspect_headers(root):
         raise ValueError("Tensor bytes disagree with the index")
     # QKVR packs 1,638 query and 256 KV rows and pads to a multiple of 8.
     padding = 48 * 2 * 4608 * 2
-    return dict(model=SMALL, revision=pin["revision"], shards=len(SHARDS),
-                checkpoint_bytes=sum(pin["files"][n]["size"] for n in SHARDS),
-                tensors=len(mapping), tensor_bytes=sizes, qkvr_padding_per_die=padding,
-                text_weight_bytes_per_die=sizes["sharded"]//8+sizes["replicated"]+padding,
-                payload_authenticated=False, measured=False)
+    return dict(
+        model=SMALL,
+        revision=pin["revision"],
+        shards=len(SHARDS),
+        checkpoint_bytes=sum(pin["files"][n]["size"] for n in SHARDS),
+        tensors=len(mapping),
+        tensor_bytes=sizes,
+        qkvr_padding_per_die=padding,
+        text_weight_bytes_per_die=sizes["sharded"] // 8 + sizes["replicated"] + padding,
+        payload_authenticated=False,
+        measured=False,
+    )
 
 
 if __name__ == "__main__":

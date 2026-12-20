@@ -1,4 +1,5 @@
 """Full, trained layer-1 Ergo MoE on desktop CPU. No GPU entry point."""
+
 import argparse
 from pathlib import Path
 
@@ -40,8 +41,8 @@ def coverage(gate):
     count = g.shape[1]
     groups = torch.randperm(count, generator=torch.Generator().manual_seed(1216)).reshape(-1, 8)
     # Minimum-norm solution to X @ G = target. Allow for the trained selection bias.
-    target = g.new_full((len(groups), count), -4.)
-    target.scatter_(1, groups, torch.linspace(2.25, 4., 8, dtype=g.dtype).expand_as(groups))
+    target = g.new_full((len(groups), count), -4.0)
+    target.scatter_(1, groups, torch.linspace(2.25, 4.0, 8, dtype=g.dtype).expand_as(groups))
     x = torch.linalg.solve(g.T @ g, target.T).T @ g.T
     return x.bfloat16(), groups
 
@@ -57,14 +58,20 @@ def cases(gate):
 
 
 def route(x, w):
-    if (x.ndim != 2 or not len(x) or x.shape[1] != w["gate_kernel"].shape[0]
-            or x.device.type != "cpu" or x.dtype != torch.bfloat16 or not x.isfinite().all()):
+    if (
+        x.ndim != 2
+        or not len(x)
+        or x.shape[1] != w["gate_kernel"].shape[0]
+        or x.device.type != "cpu"
+        or x.dtype != torch.bfloat16
+        or not x.isfinite().all()
+    ):
         raise ValueError("Expected a finite matrix of CPU BF16 inputs")
     logits = x.float() @ w["gate_kernel"].float()
     scores = logits.sigmoid()
     ids = (scores + w["router_bias"]).topk(8, sorted=False).indices
     gain = scores.gather(1, ids)
-    gain = gain / (gain.sum(1, keepdim=True) + 1e-20) * 8**.5
+    gain = gain / (gain.sum(1, keepdim=True) + 1e-20) * 8**0.5
     return dict(router=logits, ids=ids, gamma=gain.bfloat16().float())
 
 
@@ -98,20 +105,31 @@ def check_routes(out, bias, groups):
         if not (counts == 1).all() or not torch.equal(groups.sort(1).values, out["ids"].sort(1).values):
             raise ValueError("Coverage inputs did not reach every expert exactly once")
     top = (out["router"].sigmoid() + bias).topk(9).values
-    return dict(counts=counts.tolist(), active=int((counts > 0).sum()), max_rows=int(counts.max()),
-                margin=float((top[:, 7] - top[:, 8]).min()), slots=int(counts.sum()))
+    return dict(
+        counts=counts.tolist(),
+        active=int((counts > 0).sum()),
+        max_rows=int(counts.max()),
+        margin=float((top[:, 7] - top[:, 8]).min()),
+        slots=int(counts.sum()),
+    )
 
 
 def snapshot(x, stages):
-    return {k: (t.view(torch.uint16) if t.dtype == torch.bfloat16 else t).numpy()
-            for k, t in dict(stages, input=x).items()}
+    return {
+        k: (t.view(torch.uint16) if t.dtype == torch.bfloat16 else t).numpy()
+        for k, t in dict(stages, input=x).items()
+    }
 
 
 def check_previous(directory, name, arrays):
     report = read(directory / "report.json")
     path = directory / "reference.npz"
-    if (report["exact"] is not True or report["lock_sha256"] != sha(ergo_slice.LOCK)
-            or report["revision"] != ergo_shard.REVISION or report["reference_sha256"] != sha(path)):
+    if (
+        report["exact"] is not True
+        or report["lock_sha256"] != sha(ergo_slice.LOCK)
+        or report["revision"] != ergo_shard.REVISION
+        or report["reference_sha256"] != sha(path)
+    ):
         raise ValueError("Stale eight-expert reference")
     with np.load(path, allow_pickle=False) as archive:
         for k, value in arrays.items():
@@ -149,13 +167,28 @@ def run(directory, output, previous=None):
     counts = np.sum([case["counts"] for case in results.values()], axis=0)
     exact = all(c["different"] == 0 for case in results.values() for c in case["checks"].values())
     report = dict(
-        model=ergo_shard.ERGO, revision=ergo_shard.REVISION, file_sha256=ergo_shard.SHA256,
-        layer=1, layer_bytes=sum(v.nbytes for v in weights.values()), scale_codes=scales,
-        experts_executed=int(np.count_nonzero(counts)), visits=counts.tolist(), cases=results,
-        torch=torch.__version__, numpy=np.__version__, transformers=eager.transformers.__version__,
-        threads=torch.get_num_threads(), script=sha(__file__), eager=sha(eager.__file__),
-        packed=sha(packed.__file__), packed_cpu=sha(packed_cpu.__file__), exact=exact,
-        device="cpu", synthetic_inputs=True, serving=False, qualified=False,
+        model=ergo_shard.ERGO,
+        revision=ergo_shard.REVISION,
+        file_sha256=ergo_shard.SHA256,
+        layer=1,
+        layer_bytes=sum(v.nbytes for v in weights.values()),
+        scale_codes=scales,
+        experts_executed=int(np.count_nonzero(counts)),
+        visits=counts.tolist(),
+        cases=results,
+        torch=torch.__version__,
+        numpy=np.__version__,
+        transformers=eager.transformers.__version__,
+        threads=torch.get_num_threads(),
+        script=sha(__file__),
+        eager=sha(eager.__file__),
+        packed=sha(packed.__file__),
+        packed_cpu=sha(packed_cpu.__file__),
+        exact=exact,
+        device="cpu",
+        synthetic_inputs=True,
+        serving=False,
+        qualified=False,
     )
     save(output / "report.json", report)
     if not exact or report["experts_executed"] != 256:

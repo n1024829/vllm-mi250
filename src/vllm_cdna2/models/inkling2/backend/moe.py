@@ -42,15 +42,11 @@ class Inkling2Gate(nn.Module):
             torch.empty(num_experts, hidden, dtype=torch.bfloat16),
             requires_grad=False,
         )
-        self.bias = nn.Parameter(
-            torch.empty(num_experts, dtype=torch.float32), requires_grad=False
-        )
+        self.bias = nn.Parameter(torch.empty(num_experts, dtype=torch.float32), requires_grad=False)
         for param in (self.weight, self.bias):
             set_weight_attrs(param, {"weight_loader": default_weight_loader})
         # Completion counters of the routing kernels (reset by the kernels).
-        self.register_buffer(
-            "counters", torch.zeros(NUM_COUNTERS, dtype=torch.int32), persistent=False
-        )
+        self.register_buffer("counters", torch.zeros(NUM_COUNTERS, dtype=torch.int32), persistent=False)
 
 
 class Inkling2Experts(nn.Module):
@@ -68,17 +64,11 @@ class Inkling2Experts(nn.Module):
         for name, (n, k) in (("w13", (2 * inter, hidden)), ("w2", (hidden, inter))):
             if nvfp4:
                 self._register(f"{name}_weight", (n, k // 2), torch.uint8)
-                self._register(
-                    f"{name}_weight_scale", (n, k // 16), torch.float8_e4m3fn
-                )
+                self._register(f"{name}_weight_scale", (n, k // 16), torch.float8_e4m3fn)
                 self._register(f"{name}_weight_amax", (), torch.float32)
-                denominator = nn.Parameter(
-                    torch.empty(1, dtype=torch.float32), requires_grad=False
-                )
+                denominator = nn.Parameter(torch.empty(1, dtype=torch.float32), requires_grad=False)
                 set_weight_attrs(denominator, {"weight_loader": default_weight_loader})
-                self.register_parameter(
-                    f"{name}_weight_outer_scale_denominator", denominator
-                )
+                self.register_parameter(f"{name}_weight_outer_scale_denominator", denominator)
             else:
                 self._register(f"{name}_weight", (n, k), torch.float8_e4m3fn)
                 self._register(f"{name}_weight_scale", (n, k // 32), torch.uint8)
@@ -90,14 +80,10 @@ class Inkling2Experts(nn.Module):
             persistent=False,
         )
         # Rows per local expert of the routing kernels (reset by the kernels).
-        self.register_buffer(
-            "counts", torch.zeros(self.num_experts, dtype=torch.int32), persistent=False
-        )
+        self.register_buffer("counts", torch.zeros(self.num_experts, dtype=torch.int32), persistent=False)
 
     def _register(self, name: str, shape: tuple[int, ...], dtype: torch.dtype) -> None:
-        param = nn.Parameter(
-            torch.empty((self.num_experts, *shape), dtype=dtype), requires_grad=False
-        )
+        param = nn.Parameter(torch.empty((self.num_experts, *shape), dtype=dtype), requires_grad=False)
         set_weight_attrs(param, {"weight_loader": self._load_expert_shard})
         self.register_parameter(name, param)
 
@@ -123,9 +109,7 @@ class Inkling2Experts(nn.Module):
             plan,
         )
 
-    def forward(
-        self, x: torch.Tensor, routing, quantized, plan: triton_bmm.ExpertPlan
-    ) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, routing, quantized, plan: triton_bmm.ExpertPlan) -> torch.Tensor:
         """`routing` and `quantized` (`x` in the expert layout) are from
         `ops.moe.route`. The routing weight is applied inside the SwiGLU,
         before the down projection."""
@@ -156,16 +140,12 @@ class Inkling2RoutingCapture(nn.Module):
 
 
 class Inkling2MoE(nn.Module):
-    def __init__(
-        self, config, nvfp4: bool = False, visit_ids: Sequence[int] = (0,)
-    ) -> None:
+    def __init__(self, config, nvfp4: bool = False, visit_ids: Sequence[int] = (0,)) -> None:
         super().__init__()
         assert config.n_shared_experts == 0
         self.gate = Inkling2Gate(config)
         self.experts = Inkling2Experts(config, nvfp4)
-        self.routing_captures = nn.ModuleList(
-            Inkling2RoutingCapture(visit) for visit in visit_ids
-        )
+        self.routing_captures = nn.ModuleList(Inkling2RoutingCapture(visit) for visit in visit_ids)
 
     def forward(self, x: torch.Tensor, pass_idx: int = 0) -> torch.Tensor:
         """bf16 [T, H] -> bf16 [T, H], reduced over the expert-parallel group.
@@ -205,9 +185,7 @@ class Inkling2MoE(nn.Module):
 class Cdna2MoE(Inkling2MoE):
     """Group all active requests by local expert before reading packed weights."""
 
-    def __init__(
-        self, config, nvfp4: bool, visit_ids: Sequence[int] = (0,)
-    ) -> None:
+    def __init__(self, config, nvfp4: bool, visit_ids: Sequence[int] = (0,)) -> None:
         super().__init__(config, nvfp4, visit_ids)
         experts = self.experts
         ids = torch.arange(config.n_routed_experts, dtype=torch.int32)
@@ -223,9 +201,9 @@ class Cdna2MoE(Inkling2MoE):
         gate, exp = self.gate, self.experts
         logits = linear_k_groups(x, gate.weight)
         # Stable selection gives the lower expert id precedence on exact ties.
-        ids = torch.argsort(
-            logits.sigmoid() + gate.bias, dim=-1, descending=True, stable=True
-        )[:, : gate.topk].contiguous()
+        ids = torch.argsort(logits.sigmoid() + gate.bias, dim=-1, descending=True, stable=True)[
+            :, : gate.topk
+        ].contiguous()
         capture_fn = self.routing_captures[pass_idx].capture_fn
         if capture_fn is not None:
             capture_fn(ids)
@@ -253,12 +231,20 @@ class Cdna2MoE(Inkling2MoE):
             )
 
         pairs = project(x, "w13", gate.topk)
-        combine = (cdna2.MINI_FUSION == "B" and getattr(self,"_mini_fusion", False) and cdna2.fusion.supports(x,gate,exp,pairs,gamma))
-        fuse = (getattr(self, "_mini_fusion", False)
-                and cdna2.fusion.supports(x, gate, exp, pairs, gamma)
-                and getattr(self, "_mini_table", None) is not None
-                and self._mini_table.device == x.device and self._mini_table.dtype == torch.float32
-                and self._mini_table.shape == (2, 65536) and self._mini_table.is_contiguous())
+        combine = (
+            cdna2.MINI_FUSION == "B"
+            and getattr(self, "_mini_fusion", False)
+            and cdna2.fusion.supports(x, gate, exp, pairs, gamma)
+        )
+        fuse = (
+            getattr(self, "_mini_fusion", False)
+            and cdna2.fusion.supports(x, gate, exp, pairs, gamma)
+            and getattr(self, "_mini_table", None) is not None
+            and self._mini_table.device == x.device
+            and self._mini_table.dtype == torch.float32
+            and self._mini_table.shape == (2, 65536)
+            and self._mini_table.is_contiguous()
+        )
         if fuse and cdna2.MINI_FUSION == "activation":
             activated = cdna2.fusion.activate(pairs, gamma, self._mini_table)
             del pairs
@@ -268,10 +254,15 @@ class Cdna2MoE(Inkling2MoE):
             act, maxima = cdna2.prepare(pairs, gamma, self._mini_table, nv)
             del pairs
             down = cdna2.project(
-                act, exp.w2_weight, exp.w2_weight_scale,
+                act,
+                exp.w2_weight,
+                exp.w2_weight_scale,
                 getattr(exp, "w2_weight_amax", None),
                 getattr(exp, "w2_weight_outer_scale_denominator", None),
-                routing, ids.numel(), 1, prepared=maxima,
+                routing,
+                ids.numel(),
+                1,
+                prepared=maxima,
             )
         else:
             g, u = pairs[:, 0::2].float(), pairs[:, 1::2].float()
@@ -283,15 +274,16 @@ class Cdna2MoE(Inkling2MoE):
             activated = (((g * sigmoid) * u) * gamma.reshape(-1, 1)).bfloat16()
             del pairs, g, u, sigmoid
             down = project(activated, "w2", 1)
-        if (combine and down.is_contiguous() and down.dtype == torch.bfloat16
-                and down.shape == (ids.numel(), 2304) and down.device == x.device):
+        if (
+            combine
+            and down.is_contiguous()
+            and down.dtype == torch.bfloat16
+            and down.shape == (ids.numel(), 2304)
+            and down.device == x.device
+        ):
             out = cdna2.fusion.combine(down, x)
         else:
-            out = (
-                down.view(x.shape[0], gate.topk, x.shape[1])
-                .sum(1, dtype=torch.float32)
-                .to(x.dtype)
-            )
+            out = down.view(x.shape[0], gate.topk, x.shape[1]).sum(1, dtype=torch.float32).to(x.dtype)
         if envs.VLLM_MOE_SKIP_PADDING and is_forward_context_available():
             padding = get_forward_context().is_padding
             if padding is not None:

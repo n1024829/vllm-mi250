@@ -35,24 +35,28 @@ def test_api_contract_accepts_separated_reasoning_answer_tool_and_json(tmp_path)
     assert validate_chat(str(chat))["content"] == "He"
 
     tool = tmp_path / "tool.json"
-    tool.write_text(json.dumps(_response(
-        {
-            **reasoning,
-            "content": None,
-            "tool_calls": [{
-                "id": "call_1",
-                "type": "function",
-                "function": {"name": "get_helium_symbol", "arguments": "{}"},
-            }],
-        },
-        "tool_calls",
-    )))
+    tool.write_text(
+        json.dumps(
+            _response(
+                {
+                    **reasoning,
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "get_helium_symbol", "arguments": "{}"},
+                        }
+                    ],
+                },
+                "tool_calls",
+            )
+        )
+    )
     assert validate_tool(str(tool))["tool_calls"]
 
     structured = tmp_path / "json.json"
-    structured.write_text(json.dumps(_response(
-        {**reasoning, "content": '{"symbol":"He"}'}
-    )))
+    structured.write_text(json.dumps(_response({**reasoning, "content": '{"symbol":"He"}'})))
     assert validate_json(str(structured))["content"] == '{"symbol":"He"}'
 
 
@@ -84,21 +88,21 @@ def test_api_contract_accepts_separated_reasoning_answer_tool_and_json(tmp_path)
         ),
     ],
 )
-def test_api_contract_rejects_unparsed_or_incorrect_output(
-    tmp_path, message, finish, validator
-):
+def test_api_contract_rejects_unparsed_or_incorrect_output(tmp_path, message, finish, validator):
     path = tmp_path / "response.json"
     path.write_text(json.dumps(_response(message, finish)))
     with pytest.raises(AssertionError):
         validator(str(path))
 
 
-@pytest.mark.parametrize(
-    "module", ["inkling_api_contract", "inkling_api_preflight"]
-)
+@pytest.mark.parametrize("module", ["inkling_api_contract", "inkling_api_preflight"])
 def test_api_validators_reject_python_optimization(module):
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(Path(inkling_api_contract.__file__).resolve().parents[1]),
-                                                      os.environ.get("PYTHONPATH", "")]))
+    env = dict(
+        os.environ,
+        PYTHONPATH=os.pathsep.join(
+            [str(Path(inkling_api_contract.__file__).resolve().parents[1]), os.environ.get("PYTHONPATH", "")]
+        ),
+    )
     proc = subprocess.run(
         [sys.executable, "-O", "-c", f"import helpers.{module}"],
         env=env,
@@ -109,9 +113,7 @@ def test_api_validators_reject_python_optimization(module):
     assert "PYTHONOPTIMIZE" in proc.stdout + proc.stderr
 
 
-@pytest.mark.parametrize(
-    "module", ["inkling_api_contract", "inkling_api_preflight"]
-)
+@pytest.mark.parametrize("module", ["inkling_api_contract", "inkling_api_preflight"])
 def test_api_validators_have_no_optimizable_asserts(module):
     tree = ast.parse(Path(inkling_api_contract.__file__).with_name(f"{module}.py").read_text())
     asserts = [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
@@ -120,9 +122,7 @@ def test_api_validators_have_no_optimizable_asserts(module):
 
 def test_api_contract_accepts_exact_normalized_he(tmp_path):
     path = tmp_path / "chat.json"
-    path.write_text(
-        json.dumps(_response({"reasoning": "thinking", "content": "  Ｈｅ\n"}))
-    )
+    path.write_text(json.dumps(_response({"reasoning": "thinking", "content": "  Ｈｅ\n"})))
     assert normalize_answer("  Ｈｅ\n") == "he"
     assert validate_chat(str(path))["content"] == "Ｈｅ"
 
@@ -145,9 +145,7 @@ def test_api_contract_rejects_he_substring_answer(tmp_path):
 
 def test_api_contract_json_accepts_zero_thinking_blocks(tmp_path):
     path = tmp_path / "json.json"
-    path.write_text(
-        json.dumps(_response({"content": '{"symbol":"He"}'}))
-    )
+    path.write_text(json.dumps(_response({"content": '{"symbol":"He"}'})))
     assert validate_json(str(path))["reasoning"] == ""
 
 
@@ -213,24 +211,16 @@ class _RawTokenizer:
     def decode(self, token_ids, skip_special_tokens=True):
         tokens = [self.tokens[token_id] for token_id in token_ids]
         if skip_special_tokens:
-            tokens = [
-                token
-                for token in tokens
-                if not (token.startswith("<|") and token.endswith("|>"))
-            ]
+            tokens = [token for token in tokens if not (token.startswith("<|") and token.endswith("|>"))]
         return "".join(tokens)
 
 
 def test_api_contract_tool_raw_frame_rejects_malformed_frames():
     tokenizer = _RawTokenizer()
     valid = [1, 2, 3, 4, 1, 5, 6, 4, 0]
-    assert validate_tool_raw(valid, tokenizer, 0)["raw_tool_wrapper"]["name"] == (
-        "get_helium_symbol"
-    )
+    assert validate_tool_raw(valid, tokenizer, 0)["raw_tool_wrapper"]["name"] == ("get_helium_symbol")
     zero_thinking = [1, 5, 6, 4, 0]
-    assert validate_tool_raw(zero_thinking, tokenizer, 0)["raw_tool_wrapper"][
-        "name"
-    ] == "get_helium_symbol"
+    assert validate_tool_raw(zero_thinking, tokenizer, 0)["raw_tool_wrapper"]["name"] == "get_helium_symbol"
     # A narrated model message and a tool name may precede the JSON payload.
     narrated = [1, 7, 4, 1, 7, 5, 6, 4, 1, 7, 4, 0]
     assert validate_tool_raw(narrated, tokenizer, 0)["raw_tool_wrapper"]["args"] == {}
@@ -252,9 +242,11 @@ def test_api_contract_tool_raw_frame_rejects_malformed_frames():
 def test_choice_contract(mode):
     validate = inkling_api_contract.tool_choice
     tok = _RawTokenizer()
-    result = _response({"tool_calls": [_tool_call()], "content": "junk"}, "stop" if mode == "named" else "tool_calls")
+    result = _response(
+        {"tool_calls": [_tool_call()], "content": "junk"}, "stop" if mode == "named" else "tool_calls"
+    )
     choice = result["choices"][0]
-    choice["token_ids"] = [1,9,7,4,1,5,6,4,0]
+    choice["token_ids"] = [1, 9, 7, 4, 1, 5, 6, 4, 0]
     if mode == "none":
         with pytest.raises(AssertionError):
             validate(result, tok, mode)
@@ -262,11 +254,11 @@ def test_choice_contract(mode):
         assert not validate(result, tok, mode)["constrained_decoding_verified"]
         with pytest.raises(AssertionError):
             validate(result, tok, mode, strict=True)
-        choice["token_ids"] = [1,5,6,4,0]
+        choice["token_ids"] = [1, 5, 6, 4, 0]
         choice["message"].pop("content")
         assert validate(result, tok, mode, strict=True)["count"] == 1
-    plain = _response({"content":"He"})
-    plain["choices"][0]["token_ids"] = [1,9,10,4,0]
+    plain = _response({"content": "He"})
+    plain["choices"][0]["token_ids"] = [1, 9, 10, 4, 0]
     if mode in ("named", "required"):
         with pytest.raises(AssertionError):
             validate(plain, tok, mode)
@@ -277,10 +269,11 @@ def test_choice_contract(mode):
 @pytest.mark.parametrize("fault", ["wrong", "multiple", "malformed", "schema", "eos", "finish", "raw"])
 def test_choice_failures(fault):
     from jsonschema.exceptions import ValidationError
+
     call = _tool_call()
-    result = _response({"tool_calls":[call]}, "stop")
+    result = _response({"tool_calls": [call]}, "stop")
     choice = result["choices"][0]
-    choice["token_ids"] = [1,5,6,4,0]
+    choice["token_ids"] = [1, 5, 6, 4, 0]
     if fault == "wrong":
         call["function"]["name"] = "other"
     if fault == "multiple":
@@ -300,7 +293,9 @@ def test_choice_failures(fault):
 
 
 @pytest.mark.parametrize("mode", ["named", "required", "auto", "none"])
-@pytest.mark.parametrize("fault", ["valid", "length", "inverted", "missing-eos", "leak", "missing-end", "duplicate"])
+@pytest.mark.parametrize(
+    "fault", ["valid", "length", "inverted", "missing-eos", "leak", "missing-end", "duplicate"]
+)
 def test_native_completion(mode, fault):
     call = mode != "none"
     finish = "stop" if mode in ("named", "none") else "tool_calls"

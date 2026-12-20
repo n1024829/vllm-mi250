@@ -1,4 +1,5 @@
 """Portable tests for the explicit orders without requiring a particular BLAS dispatch."""
+
 from types import SimpleNamespace
 
 import pytest
@@ -26,9 +27,12 @@ def test_cancellation_vectors_distinguish_the_three_reduction_trees():
 def test_eager_comparison_and_compact_export():
     n = torch.arange(128)
     x = torch.stack([n % 3 - 1, n % 2, n % 7 - 3]).bfloat16()
-    w = {"gate_kernel": torch.zeros(128, 16, dtype=exact.BF), "router_bias": torch.arange(16).float(),
-         "expert_output_norm.scale": (1 + torch.arange(16)[:, None] + n[None, :] % 7).float() / 16,
-         "shared_expert_output_norm.scale": 1 + (n % 4).float() / 4}
+    w = {
+        "gate_kernel": torch.zeros(128, 16, dtype=exact.BF),
+        "router_bias": torch.arange(16).float(),
+        "expert_output_norm.scale": (1 + torch.arange(16)[:, None] + n[None, :] % 7).float() / 16,
+        "shared_expert_output_norm.scale": 1 + (n % 4).float() / 4,
+    }
     for key in ("up", "down"):
         w[key + "_proj"] = torch.full((16, 128, 64), 0x32, dtype=torch.uint8)
         w[key + "_proj_scale"] = torch.full((16, 128, 4), 122, dtype=torch.uint8)

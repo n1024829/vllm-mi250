@@ -114,12 +114,8 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
         super().__init__()
         self.prefix = prefix
         self.is_local = is_local
-        num_heads = (
-            config.swa_num_attention_heads if is_local else config.num_attention_heads
-        )
-        num_kv_heads = (
-            config.swa_num_key_value_heads if is_local else config.num_key_value_heads
-        )
+        num_heads = config.swa_num_attention_heads if is_local else config.num_attention_heads
+        num_kv_heads = config.swa_num_key_value_heads if is_local else config.num_key_value_heads
         self.head_dim = config.swa_head_dim if is_local else config.head_dim
         self.d_rel = config.d_rel
         tp_size = get_tensor_model_parallel_world_size()
@@ -168,23 +164,13 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
             reduce_results=False,
             prefix=f"{prefix}.wo_ud",
         )
-        self.rel_logits_proj = nn.Parameter(
-            torch.empty(self.d_rel, self.rel_extent), requires_grad=False
-        )
-        self.q_scale = nn.Parameter(
-            torch.empty(self.num_heads, self.head_dim), requires_grad=False
-        )
-        self.r_scale = nn.Parameter(
-            torch.empty(self.num_heads, self.d_rel), requires_grad=False
-        )
+        self.rel_logits_proj = nn.Parameter(torch.empty(self.d_rel, self.rel_extent), requires_grad=False)
+        self.q_scale = nn.Parameter(torch.empty(self.num_heads, self.head_dim), requires_grad=False)
+        self.r_scale = nn.Parameter(torch.empty(self.num_heads, self.d_rel), requires_grad=False)
         for param in (self.q_scale, self.r_scale):
             set_weight_attrs(
                 param,
-                {
-                    "weight_loader": lambda p, w: p.data.copy_(
-                        w.narrow(0, tp_rank * p.shape[0], p.shape[0])
-                    )
-                },
+                {"weight_loader": lambda p, w: p.data.copy_(w.narrow(0, tp_rank * p.shape[0], p.shape[0]))},
             )
 
         self.conv_state = conv_state
@@ -227,9 +213,7 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
 
     get_kv_cache_config = get_kv_cache_config
 
-    def _project(
-        self, x_q: torch.Tensor, x_k: torch.Tensor, x_v: torch.Tensor
-    ) -> list[torch.Tensor]:
+    def _project(self, x_q: torch.Tensor, x_k: torch.Tensor, x_v: torch.Tensor) -> list[torch.Tensor]:
         # The projections must be M-independent: torch's F.linear picks its
         # GEMM tiling from the batched M, so the same request's rows read
         # back ~1-ulp-different bf16 depending on its batch neighbours
@@ -246,13 +230,9 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
             return list(projected.split(self.split_sizes, dim=-1)[:6])
         q_side, kv_size = sum(self.split_sizes[:4]), self.split_sizes[4]
         k_end = q_side + kv_size
-        projected = linear_k_groups(
-            x_q.contiguous(), weight[: sum(self.q_side_splits)], x_q.dtype
-        )
+        projected = linear_k_groups(x_q.contiguous(), weight[: sum(self.q_side_splits)], x_q.dtype)
         k = linear_k_groups(x_k.contiguous(), weight[q_side:k_end], x_k.dtype)
-        v = linear_k_groups(
-            x_v.contiguous(), weight[k_end : k_end + kv_size], x_v.dtype
-        )
+        v = linear_k_groups(x_v.contiguous(), weight[k_end : k_end + kv_size], x_v.dtype)
         return [*projected.split(self.q_side_splits, dim=-1)[:4], k, v]
 
     def _pass_cache(self, pass_idx: int) -> tuple[str, torch.Tensor]:
@@ -262,12 +242,8 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
         cache = self.pass_caches[pass_idx - 1]
         return cache.prefix, cache.kv_cache
 
-    def _split_kv_cache(
-        self, kv_cache: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        key_cache, value_cache = kv_cache.transpose(1, 2).split(
-            self.head_dim, dim=-1
-        )
+    def _split_kv_cache(self, kv_cache: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_dim, dim=-1)
         return (
             canonicalize_singleton_dim_strides(key_cache),
             canonicalize_singleton_dim_strides(value_cache),
@@ -347,9 +323,7 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
         key_cache, value_cache = self._split_kv_cache(kv_cache)
         clipped_q = q.new_empty(q.shape)
         # Sheared as `rel_attention` reads it (see attention_prologue).
-        rel_logits = q.new_empty(
-            (num_tokens + 128, self.num_heads, self.rel_extent + 256)
-        )
+        rel_logits = q.new_empty((num_tokens + 128, self.num_heads, self.rel_extent + 256))
         attention_prologue(
             q,
             r.view(num_tokens, self.num_heads, self.d_rel),

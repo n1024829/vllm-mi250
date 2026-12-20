@@ -1,4 +1,5 @@
 """Standard-library entry point. Device imports belong to workers."""
+
 import argparse
 import json
 import os
@@ -15,22 +16,30 @@ def main(argv=None):
     doctor = sub.add_parser("doctor", help="Inspect runtime pins and optionally check weights")
     doctor.add_argument("--checkpoint", type=Path)
     doctor.add_argument("--verify-sha", action="store_true")
-    for name, desc in (("serve", "Forward arguments to vllm serve"), ("bench", "Run or compare benchmarks"),
-                       ("compat", "Check pinned upstream APIs"), ("report", "Compare benchmark directories")):
+    for name, desc in (
+        ("serve", "Forward arguments to vllm serve"),
+        ("bench", "Run or compare benchmarks"),
+        ("compat", "Check pinned upstream APIs"),
+        ("report", "Compare benchmark directories"),
+    ):
         sub.add_parser(name, help=desc, add_help=False)
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] in ("bench","compat","report","serve"):
-        cmd,*rest = args
-        if cmd=="serve":
+    if args and args[0] in ("bench", "compat", "report", "serve"):
+        cmd, *rest = args
+        if cmd == "serve":
             env = os.environ.copy()
-            env.setdefault("VLLM_CDNA2_ENABLE","1")
-            os.execvpe("vllm",["vllm","serve",*rest],env)
-        if cmd=="compat":
+            env.setdefault("VLLM_CDNA2_ENABLE", "1")
+            os.execvpe("vllm", ["vllm", "serve", *rest], env)
+        if cmd == "compat":
             from . import compat
+
             return compat.main(rest)
         from . import bench
-        return bench.main(["compare",*rest] if cmd=="report" else rest)
+
+        return bench.main(["compare", *rest] if cmd == "report" else rest)
     opts = parser.parse_args(args)
     errors = checkpoint_check(opts.checkpoint, hash_weights=opts.verify_sha) if opts.checkpoint else []
-    print(json.dumps(dict(runtime=runtime(),profile=profile()._asdict(),checkpoint_errors=errors),indent=2))
+    print(
+        json.dumps(dict(runtime=runtime(), profile=profile()._asdict(), checkpoint_errors=errors), indent=2)
+    )
     return int(bool(errors))

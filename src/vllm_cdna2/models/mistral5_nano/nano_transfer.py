@@ -1,4 +1,5 @@
 """Host adapter for a supervised Nano session. No automatic launch or provider access."""
+
 import hashlib
 import json
 import os
@@ -26,25 +27,34 @@ PLAN_SHA256 = "3f48f9eb3b696672da50b737485b655044a55705ba6571dc268469e5df7d0d0d"
 def policy():
     # The original Mini controller still enforces its own 8 GiB cap. Reserve
     # all of that here even if Mini uses less. Neither pool can borrow.
-    return dict(transfer_cap_bytes=NANO_CAP + OTHER_CAP, nano_cap_bytes=NANO_CAP,
-                other_cap_bytes=OTHER_CAP, evidence_cap_bytes=8 * GIB,
-                min_free_before_bytes=MIN_FREE, chunk_bytes=CHUNK, request_allowance_bytes=OVERHEAD,
-                rate_limit_bytes_s=RATE, shutdown_reserve_s=RESERVE, windows=list(WINDOWS))
+    return dict(
+        transfer_cap_bytes=NANO_CAP + OTHER_CAP,
+        nano_cap_bytes=NANO_CAP,
+        other_cap_bytes=OTHER_CAP,
+        evidence_cap_bytes=8 * GIB,
+        min_free_before_bytes=MIN_FREE,
+        chunk_bytes=CHUNK,
+        request_allowance_bytes=OVERHEAD,
+        rate_limit_bytes_s=RATE,
+        shutdown_reserve_s=RESERVE,
+        windows=list(WINDOWS),
+    )
 
 
 def check_plan(raw, config):
     if hashlib.sha256(raw).hexdigest() != PLAN_SHA256:
         raise ValueError("Unrecognised Nano plan")
     plan = json.loads(raw)
-    if (hashlib.sha256(config).hexdigest() != plan["config_sha256"]
-            or any(plan[k] != v for k, v in policy().items())):
+    if hashlib.sha256(config).hexdigest() != plan["config_sha256"] or any(
+        plan[k] != v for k, v in policy().items()
+    ):
         raise ValueError("Changed Nano config or limits")
     return plan
 
 
 def _append(path, **record):
     with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(dict(utc=time.time(), **record))+"\n")
+        stream.write(json.dumps(dict(utc=time.time(), **record)) + "\n")
         stream.flush()
         os.fsync(stream.fileno())
 
@@ -65,7 +75,7 @@ def _release_pages(stream, length):
     # files. Advise only completed ranges on our own file, never global caches.
     if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
         try:
-            os.posix_fadvise(stream.fileno(), stream.tell()-length, length, os.POSIX_FADV_DONTNEED)
+            os.posix_fadvise(stream.fileno(), stream.tell() - length, length, os.POSIX_FADV_DONTNEED)
         except OSError:
             pass  # Some filesystems do not implement cache hints.
 
@@ -78,9 +88,11 @@ def _exclusive(path):
     with path.open("ab") as handle:
         if os.name == "nt":
             import msvcrt
+
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
+
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
@@ -101,20 +113,22 @@ def _request(url, start, count, size, rate, check):
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.build_opener(_HTTPS).open(req, timeout=10) as response:
         h = response.headers
-        if (response.status != (206 if partial else 200)
-                or (partial and h.get("Content-Range") != f"bytes {start}-{end}/{size}")
-                or h.get("Content-Length") not in (None, str(count))
-                or h.get("Content-Encoding", "identity") != "identity"):
+        if (
+            response.status != (206 if partial else 200)
+            or (partial and h.get("Content-Range") != f"bytes {start}-{end}/{size}")
+            or h.get("Content-Length") not in (None, str(count))
+            or h.get("Content-Encoding", "identity") != "identity"
+        ):
             raise ValueError("Unexpected range response")
         data = bytearray()
         started = time.monotonic()
         while len(data) < count:
             check()
-            block = response.read(min(MIB, count-len(data)))
+            block = response.read(min(MIB, count - len(data)))
             if not block:
                 raise ValueError("Short range")
             data.extend(block)
-            time.sleep(max(0, started + len(data)/rate - time.monotonic()))
+            time.sleep(max(0, started + len(data) / rate - time.monotonic()))
         if h.get("Content-Length") is None and response.read(1):
             raise ValueError("Oversized range")
         return data
@@ -130,10 +144,15 @@ class Transfer:
 
     def __init__(self, run, store, *, end, cutoff, protect, rate=RATE, kit=None):
         kit = Path(__file__).parent if kit is None else Path(kit)
-        self.config = (kit/"config.json").read_bytes()
-        self.plan = check_plan((kit/"nano-plan.json").read_bytes(), self.config)
-        if (type(end) is not int or type(cutoff) is not int or cutoff > end-RESERVE
-                or type(rate) is not int or not MIB <= rate <= RATE):
+        self.config = (kit / "config.json").read_bytes()
+        self.plan = check_plan((kit / "nano-plan.json").read_bytes(), self.config)
+        if (
+            type(end) is not int
+            or type(cutoff) is not int
+            or cutoff > end - RESERVE
+            or type(rate) is not int
+            or not MIB <= rate <= RATE
+        ):
             raise ValueError("Invalid Nano cutoff or rate")
         if Path(store).is_symlink():
             raise ValueError("Unexpected storage link")
@@ -141,9 +160,9 @@ class Transfer:
         if self.store.is_relative_to(self.run) or self.run.is_relative_to(self.store):
             raise ValueError("Keep model files outside evidence")
         self.rate, self.cutoff, self.protect = rate, cutoff, protect
-        self.model = self.store/"model"
-        self.ledger = self.run/"nano-transfers.jsonl"
-        self.log = self.run/"nano-windows.jsonl"
+        self.model = self.store / "model"
+        self.ledger = self.run / "nano-transfers.jsonl"
+        self.log = self.run / "nano-windows.jsonl"
         self.used = self.received = 0
         self.ready = self.active = False
         self.failure = None
@@ -151,7 +170,7 @@ class Transfer:
         self._guard = threading.Lock()
 
     def _check(self):
-        if time.time() >= self.cutoff or (self.run/"halt").exists():
+        if time.time() >= self.cutoff or (self.run / "halt").exists():
             raise TimeoutError("Nano staging stopped")
 
     def _admit(self):
@@ -172,7 +191,7 @@ class Transfer:
         self.used += charge
 
     def _stage(self):
-        if self.model.is_symlink() or (self.run/"nano-ready.jsonl").exists():
+        if self.model.is_symlink() or (self.run / "nano-ready.jsonl").exists():
             raise ValueError("Unexpected model link or stale receipt")
         self.model.mkdir(mode=0o700, exist_ok=True)
         # One ledger per admitted session. An interrupted worker cannot reset it.
@@ -183,7 +202,7 @@ class Transfer:
         base = f"https://huggingface.co/{self.plan['model']}/resolve/{self.plan['revision']}/"
         todo = []
         for name, meta in files.items():
-            dest, part = self.model/name, self.store/(name+".part")
+            dest, part = self.model / name, self.store / (name + ".part")
             final_size, offset = _size(dest), _size(part)
             if dest.exists() and (final_size != meta["size"] or part.exists()):
                 raise ValueError("Invalid or duplicate completed file")
@@ -194,7 +213,7 @@ class Transfer:
         self._space()
         for name, meta, dest, part, offset in todo:
             size = meta["size"]
-            journal = self.store/(name+".progress")
+            journal = self.store / (name + ".progress")
             if dest.exists():
                 yield from self._verify(dest, meta)
                 continue
@@ -217,9 +236,9 @@ class Transfer:
             while offset < size:
                 self._admit()
                 self._space()
-                count = min(CHUNK, size-offset)
+                count = min(CHUNK, size - offset)
                 self._reserve(name, offset, count)
-                body = _request(base+name, offset, count, size, self.rate, self._check)
+                body = _request(base + name, offset, count, size, self.rate, self._check)
                 self._check()
                 if len(body) != count or _size(part) != offset:
                     raise ValueError("Changed Nano range")
@@ -238,7 +257,7 @@ class Transfer:
             if dest.exists():
                 raise ValueError("Refusing to overwrite model file")
             part.rename(dest)
-        cfg = self.model/"config.json"
+        cfg = self.model / "config.json"
         if cfg.exists() or cfg.is_symlink():
             if _size(cfg) != len(self.config) or cfg.read_bytes() != self.config:
                 raise ValueError("Changed plugin config")
@@ -251,8 +270,13 @@ class Transfer:
         self._space()
         if self.received != self.plan["payload_bytes"]:
             raise ValueError("Incomplete Nano checkpoint")
-        _append(self.run/"nano-ready.jsonl", plan=PLAN_SHA256, payload_bytes=self.received,
-                charged_bytes=self.used, revision=self.plan["revision"])
+        _append(
+            self.run / "nano-ready.jsonl",
+            plan=PLAN_SHA256,
+            payload_bytes=self.received,
+            charged_bytes=self.used,
+            revision=self.plan["revision"],
+        )
         self.ready = True
 
     @staticmethod
@@ -273,7 +297,7 @@ class Transfer:
             last = time.monotonic()
             while not stop.is_set():
                 self._check()
-                if time.monotonic()-last >= 5:
+                if time.monotonic() - last >= 5:
                     self._admit()
                     last = time.monotonic()
                 if next(self._steps, False) is False:
@@ -290,7 +314,7 @@ class Transfer:
         try:
             self._admit()
             self.store.mkdir(mode=0o700, exist_ok=True)
-            with _exclusive(self.store/"nano.lock"):
+            with _exclusive(self.store / "nano.lock"):
                 stop = threading.Event()
                 worker = threading.Thread(target=self._work, args=(stop,), name="nano-host")
                 _append(self.log, phase=phase, event="start", received=self.received)
@@ -302,7 +326,14 @@ class Transfer:
                     stop.set()
                     worker.join()
                     self.active = False
-                    _append(self.log, phase=phase, event="idle", received=self.received,
-                            charged=self.used, ready=self.ready, failure=self.failure)
+                    _append(
+                        self.log,
+                        phase=phase,
+                        event="idle",
+                        received=self.received,
+                        charged=self.used,
+                        ready=self.ready,
+                        failure=self.failure,
+                    )
         finally:
             self._guard.release()

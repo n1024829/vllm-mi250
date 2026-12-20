@@ -1,4 +1,5 @@
 """Offline transfer budget, resume and provenance checks using small substitutes."""
+
 import hashlib
 
 import pytest
@@ -13,8 +14,8 @@ def test_pinned_layer_byte_ranges():
     assert sum(t["tensor_bytes"] for t in entries) == 9_407_857_664
     spec, _ = ergo_slice.locked()
     work = list(shard.gaps(shard.SIZE, spec["ranges"]))
-    assert sum(b-a for a, b in work) == 9_152_955_400
-    assert all(0 < b-a <= shard.MAX_HEADER for a, b in work)
+    assert sum(b - a for a, b in work) == 9_152_955_400
+    assert all(0 < b - a <= shard.MAX_HEADER for a, b in work)
     combined = sorted(work + [(r["start"], r["end_exclusive"]) for r in spec["ranges"]])
     assert combined[0][0] == 0 and combined[-1][1] == shard.SIZE
     assert all(a[1] == b[0] for a, b in zip(combined, combined[1:]))
@@ -36,7 +37,7 @@ def test_retry_rehashes_partial_file_and_obeys_cap(tmp_path, monkeypatch):
         budget.reserve(end - start + 1)
         if start == 8 and calls.count(start) == 1:
             raise OSError("Offline test interruption")
-        return raw[start:end+1]
+        return raw[start : end + 1]
 
     monkeypatch.setattr(shard, "read_range", receive)
     with pytest.raises(ValueError, match="Need 16"):

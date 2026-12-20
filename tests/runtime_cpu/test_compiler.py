@@ -12,5 +12,8 @@ def test_triton_offline(module):
     # The interpreter mutates the Triton import mode for the entire process.
     check_version()
     helpers = Path(__file__).resolve().parents[1] / "helpers"
-    subprocess.run([sys.executable, "-m", "pytest", "-q", "--confcutdir", str(helpers),
-                    str(helpers / f"{module}.py")], check=True, timeout=180)
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--confcutdir", str(helpers), str(helpers / f"{module}.py")],
+        check=True,
+        timeout=180,
+    )

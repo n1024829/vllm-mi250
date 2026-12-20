@@ -1,4 +1,5 @@
 """CPU arithmetic experiments for Small DSpark. No changes to serving."""
+
 import argparse
 from functools import partial
 from pathlib import Path
@@ -13,19 +14,28 @@ from vllm_cdna2.models.inkling2_small import small_dspark_cpu as draft
 
 
 def reduced(seed=911, length=7):
-    c = dict(profile(SMALL), hidden_size=16, num_attention_heads=16, num_key_value_heads=8,
-             head_dim=4, intermediate_size=32, markov_rank=8, padded_vocab_size=32,
-             vocab_size=30, sliding_window_size=5)
+    c = dict(
+        profile(SMALL),
+        hidden_size=16,
+        num_attention_heads=16,
+        num_key_value_heads=8,
+        head_dim=4,
+        intermediate_size=32,
+        markov_rank=8,
+        padded_vocab_size=32,
+        vocab_size=30,
+        sliding_window_size=5,
+    )
     rng = torch.Generator().manual_seed(seed)
 
     def rand(*dims):
         return torch.randn(*dims, generator=rng)
 
-    w = {k: (.025*rand(*shape)+int("norm" in k)).bfloat16() for k, shape in shapes(c).items()}
+    w = {k: (0.025 * rand(*shape) + int("norm" in k)).bfloat16() for k, shape in shapes(c).items()}
     embed = torch.nn.Embedding.from_pretrained(rand(32, 16).bfloat16())
     head = rand(32, 16).bfloat16()
     for name in ("weight", "bias"):
-        w["fold_"+name] = (head.double() @ w["markov_head.hidden_out."+name].double()).bfloat16()
+        w["fold_" + name] = (head.double() @ w["markov_head.hidden_out." + name].double()).bfloat16()
     taps = rand(length, 8, 16).bfloat16()
     return c, w, embed, head, taps, 19
 
@@ -43,8 +53,13 @@ def carried_dot(parts, weights):
     acc = torch.zeros(len(parts[0]), len(weights[0]), lanes, dtype=torch.float32)
     offset = 0
     for x, weight in zip(parts, weights, strict=True):
-        if (x.size(1) * draft.TP != width or weight.shape != (acc.size(1), x.size(1))
-                or len(x) != len(acc) or x.dtype != draft.BF or weight.dtype != draft.BF):
+        if (
+            x.size(1) * draft.TP != width
+            or weight.shape != (acc.size(1), x.size(1))
+            or len(x) != len(acc)
+            or x.dtype != draft.BF
+            or weight.dtype != draft.BF
+        ):
             raise ValueError("Unaligned rank")
         for t, w in zip(x.split(lanes, 1), weight.split(lanes, 1), strict=True):
             end = offset + t.size(1)
@@ -71,13 +86,14 @@ def masked(q, k, v, start):
     """Keep masked columns in the softmax and value reduction on every rank."""
     group = q.size(1) // k.size(1)
     keys, values = [x.float().repeat_interleave(group, 1).transpose(0, 1) for x in (k, v)]
-    scores = torch.bmm(q.float().transpose(0, 1), keys.transpose(1, 2)) / q.size(-1)**0.5
+    scores = torch.bmm(q.float().transpose(0, 1), keys.transpose(1, 2)) / q.size(-1) ** 0.5
     scores[..., :start] = -torch.inf
     return torch.bmm(scores.softmax(-1), values).transpose(0, 1)
 
 
 class Paged:
     """Swap just the CPU attention primitive in the isolated staged emulator."""
+
     explicit = False
 
     def __call__(self, q, k, v, out, **kw):
@@ -85,8 +101,8 @@ class Paged:
             return dspark_emulate.attention(q, k, v, out, **kw)
         block, window = kw["block"], kw["window"]
         for i, end in enumerate(kw["cache_seqlens"].tolist()):
-            start = max(0, end-window) if window else 0
-            rows = slice(i*block, (i+1)*block)
+            start = max(0, end - window) if window else 0
+            rows = slice(i * block, (i + 1) * block)
             keys, values = [a[kw["block_table"][i]].flatten(0, 1)[:end] for a in (k, v)]
             out[rows].copy_(masked(q[rows], keys, values, start).reshape(block, -1))
 
@@ -106,7 +122,7 @@ def joint_head(model, stages, anchor):
         state, latent = dspark_emulate.gate(raw[None], state)
         trace[f"state.{j}"] = state[0]
         bias = torch.addmm(head.fold_bias, latent, head.fold_weight.T)
-        prev = model.markov_argmax(logits[j:j+1], bias)
+        prev = model.markov_argmax(logits[j : j + 1], bias)
         tokens.append(prev.item())
     return tokens, trace
 
@@ -119,7 +135,9 @@ def compare(actual, control):
         if row.dtype != ref.dtype:
             raise ValueError(f"Different dtype for {key}")
         changes[key] = int((row != ref).sum())
-    return dict(**stats, changed=changes, exact=stats["matching_positions"] == 7 and not any(changes.values()))
+    return dict(
+        **stats, changed=changes, exact=stats["matching_positions"] == 7 and not any(changes.values())
+    )
 
 
 def check_baseline(old, paths, anchor, control):
@@ -165,13 +183,22 @@ def run(directory, site, baseline=None):
     paged = Paged()
     pin, c, w, embedding, head, stock, rng = draft.fixture(directory, site, attention_fn=paged)
     history = read(baseline) if baseline else None
-    if history is not None and (history["draft"] != pin or
-                                [r["context"] for r in history["cases"]] != [9, 33, 1025]):
+    if history is not None and (
+        history["draft"] != pin or [r["context"] for r in history["cases"]] != [9, 33, 1025]
+    ):
         raise ValueError("Use the original three Small cases and draft")
-    report = dict(device="cpu", torch=torch.__version__, cpu=torch.backends.cpu.get_cpu_capability(),
-                  threads=torch.get_num_threads(), draft=pin, baseline_sha256=sha(baseline) if baseline else None,
-                  target_loaded=False, synthetic=["target_features", "anchor_embedding", "lm_head"],
-                  qualified=False, cases=[])
+    report = dict(
+        device="cpu",
+        torch=torch.__version__,
+        cpu=torch.backends.cpu.get_cpu_capability(),
+        threads=torch.get_num_threads(),
+        draft=pin,
+        baseline_sha256=sha(baseline) if baseline else None,
+        target_loaded=False,
+        synthetic=["target_features", "anchor_embedding", "lm_head"],
+        qualified=False,
+        cases=[],
+    )
     held_out = torch.Generator().manual_seed(20261214)
     for seed, gen, lengths in ((815, rng, [9, 33, 1025]), (20261214, held_out, [17, 1024, 1026])):
         for i, n in enumerate(lengths):
@@ -189,14 +216,25 @@ def run(directory, site, baseline=None):
             paths["tp8_fp32"] = compare(draft.tp_forward(*args, projection=fp32), control)
             if original:
                 paths["tp8_carry"] = compare(draft.tp_forward(*args, projection=projection), control)
-                paths["tp8_carry_masked"] = compare(draft.tp_forward(*args, projection=projection,
-                                                                     attend=masked), control)
-            paths["tp8_aligned"] = compare(draft.tp_forward(*args, projection=projection,
-                                                            attend=masked, joint_rnn=True), control)
+                paths["tp8_carry_masked"] = compare(
+                    draft.tp_forward(*args, projection=projection, attend=masked), control
+                )
+            paths["tp8_aligned"] = compare(
+                draft.tp_forward(*args, projection=projection, attend=masked, joint_rnn=True), control
+            )
             ok = paths["tp8_aligned"]["exact"] and paths["staged_aligned"]["exact"]
             print("Aligned both", ok, flush=True)
-            report["cases"].append(dict(feature_seed=seed, context=n, anchor=anchor, independent=control[0],
-                                        elements=sum(t.numel() for t in control[1].values()), paths=paths, exact=ok))
+            report["cases"].append(
+                dict(
+                    feature_seed=seed,
+                    context=n,
+                    anchor=anchor,
+                    independent=control[0],
+                    elements=sum(t.numel() for t in control[1].values()),
+                    paths=paths,
+                    exact=ok,
+                )
+            )
     report["exact"] = all(r["exact"] for r in report["cases"])
     return report
 

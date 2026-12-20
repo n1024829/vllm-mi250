@@ -1,4 +1,5 @@
 """CPU-only checks of compact routing and comparison against the stock eager MoE."""
+
 import pytest
 import torch
 
@@ -10,12 +11,14 @@ from vllm_cdna2.models.ergo import ergo_layer_reference as eager
 def fixture():
     experts = [0, 2, 4, 6, 8, 9, 12, 15]
     gen = torch.Generator().manual_seed(51)
-    w = {"gate_kernel": torch.zeros(128, 16, dtype=torch.bfloat16),
-         "router_bias": torch.full((16,), -4.),
-         "expert_output_norm.scale": 1 + torch.arange(8)[:, None].expand(8, 128).float() / 8,
-         "shared_expert_output_norm.scale": torch.ones(128)}
+    w = {
+        "gate_kernel": torch.zeros(128, 16, dtype=torch.bfloat16),
+        "router_bias": torch.full((16,), -4.0),
+        "expert_output_norm.scale": 1 + torch.arange(8)[:, None].expand(8, 128).float() / 8,
+        "shared_expert_output_norm.scale": torch.ones(128),
+    }
     w["gate_kernel"][0, experts] = torch.arange(8).bfloat16() / 4
-    w["router_bias"][experts] = torch.tensor([2., 0., 1., 4., 7., 3., 6., 5.])
+    w["router_bias"][experts] = torch.tensor([2.0, 0.0, 1.0, 4.0, 7.0, 3.0, 6.0, 5.0])
     for name, n, k in (("up_proj", 64, 128), ("down_proj", 128, 64)):
         w[name] = torch.randint(256, (8, n, k // 2), generator=gen, dtype=torch.uint8)
         w[name + "_scale"] = torch.randint(120, 124, (8, n, k // 32), generator=gen, dtype=torch.uint8)
@@ -61,7 +64,7 @@ def test_reserved_scale_and_wrong_nibble_order(monkeypatch):
     w = torch.full((1, 2, 16), 0x91, dtype=torch.uint8)
     s = torch.full((1, 2, 1), 127, dtype=torch.uint8)
     decoded = eager.decode_checked(w, s)
-    assert decoded[0, :2, 0].tolist() == [.5, -.5]
+    assert decoded[0, :2, 0].tolist() == [0.5, -0.5]
     with pytest.raises(ValueError, match="reserved"):
         eager.decode_checked(w, s.fill_(255))
     original = eager.packed_cpu.decode
@@ -82,9 +85,9 @@ def test_impact_substitutions_require_matching_coordinates_and_values():
     original = torch.zeros((1, 4), dtype=torch.bfloat16)
     higher = original.clone()
     higher[0, 2] = 1
-    row = dict(row=0, column=2, eager=0, fp64=1, actual=.5)
-    assert replace(original, higher, [row])[0, 2].item() == .5
+    row = dict(row=0, column=2, eager=0, fp64=1, actual=0.5)
+    assert replace(original, higher, [row])[0, 2].item() == 0.5
     assert not original.any()
-    for invalid in ([], [row, row], [dict(row, fp64=.25)], [dict(row, column=1)], [dict(row, actual=.1)]):
+    for invalid in ([], [row, row], [dict(row, fp64=0.25)], [dict(row, column=1)], [dict(row, actual=0.1)]):
         with pytest.raises(ValueError):
             replace(original, higher, invalid)

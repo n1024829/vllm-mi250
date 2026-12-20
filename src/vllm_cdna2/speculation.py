@@ -17,10 +17,14 @@ def method(trial):
     ):
         raise ValueError("Specify dspark with mtp, dflash2 with draft, or none without either")
     from vllm_cdna2.models.inkling2_mini.mini_width import width
+
     sizes = width(trial.get("width_arm"))
     if "width_arm" in trial and (
-        name != "dspark" or trial["width_arm"] is None or "dspark_variant" in trial
-        or trial.get("max_seqs", 16) != 16 or trial.get("chunk_budget", 512) != 512
+        name != "dspark"
+        or trial["width_arm"] is None
+        or "dspark_variant" in trial
+        or trial.get("max_seqs", 16) != 16
+        or trial.get("chunk_budget", 512) != 512
         or trial.get("num_speculative_tokens") != sizes.draft
     ):
         raise ValueError("Expected an isolated Mini DSpark width trial")
@@ -56,6 +60,7 @@ def spec_args(trial):
     # Explicit model avoids DSparkSpeculatorConfig.default_model inheriting
     # the target quantizer. Stock from_target strips the ModelOpt config.
     from vllm_cdna2.models.inkling2_mini.mini_width import width
+
     sizes = width(trial.get("width_arm"))
     return dict(
         method="dspark",

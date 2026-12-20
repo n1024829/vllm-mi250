@@ -1,4 +1,5 @@
 """Validate official projection prefixes against the independent scalar decoder."""
+
 import hashlib
 import math
 import re
@@ -13,9 +14,9 @@ from vllm_cdna2.kernels.common.reference.reference import decode
 
 def _values(meta, data):
     if meta["dtype"] == "BF16":
-        values = [struct.unpack("<f", b"\0\0" + v)[0] for v, in struct.iter_unpack("2s", data)]
+        values = [struct.unpack("<f", b"\0\0" + v)[0] for (v,) in struct.iter_unpack("2s", data)]
     elif meta["dtype"] == "F32":
-        values = [v for v, in struct.iter_unpack("<f", data)]
+        values = [v for (v,) in struct.iter_unpack("<f", data)]
     else:
         raise ValueError("Expected BF16 or F32 support tensor")
     if not values or not all(map(math.isfinite, values)):
@@ -43,7 +44,7 @@ def _support(source, contents):
     factor = config["moe_routed_scaling_factor" if ergo else "route_scale"]
 
     def tensor(suffix, dims):
-        (meta, data), = [v for name, v in contents.items() if name.endswith(suffix)]
+        ((meta, data),) = [v for name, v in contents.items() if name.endswith(suffix)]
         if meta["shape"] != dims:
             raise ValueError(f"Unexpected support tensor shape for {suffix}")
         return _values(meta, data)
@@ -57,12 +58,17 @@ def _support(source, contents):
     count = len(gate) // stride
     if count == 0:
         raise ValueError("No complete router rows")
-    rows = [gate[i * stride:(i + 1) * stride] for i in range(count)]
+    rows = [gate[i * stride : (i + 1) * stride] for i in range(count)]
     # Ergo has [input, expert] storage. Set unsampled input coordinates to zero.
     logits = _dots(zip(*rows) if ergo else rows)
-    checks = {"bias_entries": width, "zero_input_topk": ids, "router_rows": count,
-              "router_columns": stride, "router_dot_sha256": _fingerprint(logits),
-              "router_tail_values": len(gate) % stride}
+    checks = {
+        "bias_entries": width,
+        "zero_input_topk": ids,
+        "router_rows": count,
+        "router_columns": stride,
+        "router_dot_sha256": _fingerprint(logits),
+        "router_tail_values": len(gate) % stride,
+    }
     if not ergo:
         # Seven complete expert rows do not establish the global top eight.
         return checks
@@ -72,10 +78,12 @@ def _support(source, contents):
         data = tensor(name, dims)
         if len(data) % dims[1]:
             raise ValueError("Incomplete shared row")
-        dots = _dots(data[i:i + dims[1]] for i in range(0, len(data), dims[1]))
+        dots = _dots(data[i : i + dims[1]] for i in range(0, len(data), dims[1]))
         checks[name] = {"rows": len(dots), "dot_sha256": _fingerprint(dots)}
-    for suffix, dims in ((".expert_output_norm.scale", [width, hidden]),
-                         (".shared_expert_output_norm.scale", [hidden])):
+    for suffix, dims in (
+        (".expert_output_norm.scale", [width, hidden]),
+        (".shared_expert_output_norm.scale", [hidden]),
+    ):
         scale = tensor(suffix, dims)
         if len(scale) % hidden:
             raise ValueError("Incomplete RMS scale")
@@ -107,7 +115,9 @@ def _observations(directory, cap, *, include_data=False):
         raise ValueError("Staged sample manifest exceeds the configured transfer cap")
     reviewed = read(DATA / "headers.lock.json")
     if digest(manifest) != reviewed["prefix_manifest_sha256"]:
-        raise ValueError("Incomplete or changed official prefix manifest. Check the cap and pinned sample hashes.")
+        raise ValueError(
+            "Incomplete or changed official prefix manifest. Check the cap and pinned sample hashes."
+        )
     trusted = {(s["model"], s["revision"], s["file"]): s for s in reviewed["sources"]}
     for source in manifest["sources"]:
         key = source["model"], source["revision"], source["file"]
@@ -153,17 +163,40 @@ def _observations(directory, cap, *, include_data=False):
                     if not math.isfinite(denominator) or denominator <= 0:
                         raise ValueError("Invalid NVFP4 outer denominator")
                     outer = numerator / denominator
-                value = decode(data[:n * k_stride], scales[:n * scale_stride],
-                               n=n, k=k, fmt=fmt, row_block=1, outer=outer)
+                value = decode(
+                    data[: n * k_stride],
+                    scales[: n * scale_stride],
+                    n=n,
+                    k=k,
+                    fmt=fmt,
+                    row_block=1,
+                    outer=outer,
+                )
                 flat = [element for row in value for element in row]
-                record = {"model": source["model"], "revision": source["revision"], "format": fmt,
-                       "tensor": name, "expert": 0, "rows": n, "columns": k,
-                       "file": source["file"], "offset": meta["offset"], "bytes": len(data),
-                       "scale_offset": sm["offset"], "scale_bytes": len(scales),
-                       "weight_sha256": meta["sha256"], "scale_sha256": sm["sha256"],
-                       "min": min(flat), "max": max(flat), "outer": outer,
-                       "scope": "CPU decoded prefix", "support": support,
-                       "dot_sha256": _fingerprint(_dots(value))}
+                record = {
+                    "model": source["model"],
+                    "revision": source["revision"],
+                    "format": fmt,
+                    "tensor": name,
+                    "expert": 0,
+                    "rows": n,
+                    "columns": k,
+                    "file": source["file"],
+                    "offset": meta["offset"],
+                    "bytes": len(data),
+                    "scale_offset": sm["offset"],
+                    "scale_bytes": len(scales),
+                    "weight_sha256": meta["sha256"],
+                    "scale_sha256": sm["sha256"],
+                    "min": min(flat),
+                    "max": max(flat),
+                    "outer": outer,
+                    "scope": "CPU decoded prefix",
+                    "support": support,
+                    "dot_sha256": _fingerprint(_dots(value)),
+                }
                 if include_data:
-                    record.update(packed=data[:n * k_stride], scales=scales[:n * scale_stride], weights=value)
+                    record.update(
+                        packed=data[: n * k_stride], scales=scales[: n * scale_stride], weights=value
+                    )
                 yield record

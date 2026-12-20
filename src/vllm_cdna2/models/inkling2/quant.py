@@ -1,4 +1,5 @@
 """vLLM quantisation extension. Imported only when the plugin is explicitly enabled."""
+
 from pathlib import Path
 
 from vllm.model_executor.layers.quantization import QuantizationConfig
@@ -26,6 +27,7 @@ class Inkling2QuantConfig(QuantizationConfig):
     @staticmethod
     def get_supported_act_dtypes():
         import torch
+
         return [torch.bfloat16]
 
     def get_quant_method(self, layer, prefix):

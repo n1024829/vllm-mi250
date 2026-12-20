@@ -1,4 +1,5 @@
 """Experimental CPU text target and greedy MTP trace. No network unless explicitly budgeted."""
+
 import argparse
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
@@ -25,12 +26,12 @@ def layer_plan(cfg):
         raise ValueError("Layer count mismatch")
     for i, kind in enumerate(pattern):
         if kind == "E":
-            if not i or pattern[i-1] not in "M*":
+            if not i or pattern[i - 1] not in "M*":
                 raise ValueError("MoE requires a preceding mixer")
             continue
         if kind not in "M*-":
             raise ValueError("Unsupported mixer")
-        yield i, kind, pattern[i+1:i+2] == "E"
+        yield i, kind, pattern[i + 1 : i + 2] == "E"
 
 
 def text_plan(entries):
@@ -50,15 +51,19 @@ def footprint(entries):
     sizes = [sum(t["length"] for t in parts.values()) for parts in experts.values()]
     if not sizes or min(sizes) != max(sizes):
         raise ValueError("Irregular expert bank")
-    return dict(shared_bytes=sum(t["length"] for t in core.values()), expert_bytes=sum(sizes),
-                one_expert_bytes=sizes[0], expert_count=len(sizes))
+    return dict(
+        shared_bytes=sum(t["length"] for t in core.values()),
+        expert_bytes=sum(sizes),
+        one_expert_bytes=sizes[0],
+        expert_count=len(sizes),
+    )
 
 
 def ranges(parts):
     blocks = []
     for key, meta in sorted(parts.items(), key=lambda item: (item[1]["file"], item[1]["offset"])):
         file, off, size = meta["file"], meta["offset"], meta["length"]
-        if not blocks or blocks[-1][0] != file or blocks[-1][1]+blocks[-1][2] != off:
+        if not blocks or blocks[-1][0] != file or blocks[-1][1] + blocks[-1][2] != off:
             blocks.append([file, off, 0, {}])
         blocks[-1][3][key] = meta
         blocks[-1][2] += size
@@ -67,20 +72,23 @@ def ranges(parts):
 
 class TargetBank:
     """Memory-map the shared layers and only the experts actually selected."""
+
     def __init__(self, root, name, cap=0):
         _, self.lock, self.entries = store.inventory(root, name)
         self.core, self.experts = text_plan(self.entries)
-        self.root = root/"target"/self.lock["revision"]
+        self.root = root / "target" / self.lock["revision"]
         self.cap, self.fetched = cap, 0
         self.verified = {}
         _, sample = m5.fixture(name)
         existing = load(root, sample)
-        self.local = {k: v for k, v in existing.items() if v.numel()*v.element_size() == self.entries[k]["length"]}
+        self.local = {
+            k: v for k, v in existing.items() if v.numel() * v.element_size() == self.entries[k]["length"]
+        }
 
     def _block(self, spec):
         file, offset, length, parts = spec
         total = self.lock["shards"][file]["size"]
-        path = self.root/f"{file[:18]}-{offset}-{length}.bin"
+        path = self.root / f"{file[:18]}-{offset}-{length}.bin"
         record = path.with_suffix(".json")
         if path not in self.verified:
             if not record.exists():
@@ -91,22 +99,27 @@ class TargetBank:
                 checksum = hashlib.sha256()
                 temp = path.with_suffix(".partial")
                 with temp.open("wb") as handle:
-                    for start in range(offset, offset+length, store.CHUNK):
-                        data = store.download(url, start, min(store.CHUNK, offset+length-start), total)
+                    for start in range(offset, offset + length, store.CHUNK):
+                        data = store.download(url, start, min(store.CHUNK, offset + length - start), total)
                         checksum.update(data)
                         handle.write(data)
                 temp.replace(path)
                 save(record, dict(sha256=checksum.hexdigest(), file=file, offset=offset, length=length))
             meta = read(record)
-            if (meta["file"] != file or meta["offset"] != offset or meta["length"] != length
-                    or path.stat().st_size != length or sha(path) != meta["sha256"]):
+            if (
+                meta["file"] != file
+                or meta["offset"] != offset
+                or meta["length"] != length
+                or path.stat().st_size != length
+                or sha(path) != meta["sha256"]
+            ):
                 raise ValueError("Invalid target cache")
             self.verified[path] = meta["sha256"]
         data = torch.from_file(str(path), dtype=torch.uint8, size=length)
         result = {}
         for key, t in parts.items():
-            start = t["offset"]-offset
-            raw = data[start:start+t["length"]]
+            start = t["offset"] - offset
+            raw = data[start : start + t["length"]]
             if start % m5.SIZES[t["dtype"]]:
                 raw = raw.clone()
             kind = {"BF16": cpu.BF, "F32": torch.float32, "U8": torch.uint8}[t["dtype"]]
@@ -123,10 +136,10 @@ class TargetBank:
                 else:
                     missing[k] = v
             jobs.extend(ranges(missing))
-        need = sum(n for f, o, n, _ in jobs if not (self.root/f"{f[:18]}-{o}-{n}.json").exists())
+        need = sum(n for f, o, n, _ in jobs if not (self.root / f"{f[:18]}-{o}-{n}.json").exists())
         if need and not self.cap:
             raise FileNotFoundError(f"Target offline, request needs {need} new bytes")
-        if self.fetched+need > self.cap:
+        if self.fetched + need > self.cap:
             raise ValueError(f"Target download cap reached before fetching {need} more bytes")
         self.fetched += need
         if jobs:
@@ -145,12 +158,13 @@ def block(streams, t, cfg, kind, moe, state, selected=None):
     eps, limit = cfg["norm_eps"], cfg["squared_relu_tanh_clamp_scale"]
 
     def reader(connection, norm):
-        return cpu.wide_read(streams, t[connection+".read_logit"], t[norm+".weight"], eps)
+        return cpu.wide_read(streams, t[connection + ".read_logit"], t[norm + ".weight"], eps)
 
     if moe:
         shortcut = reader("shortcut_moe_reader", "shortcut_moe_pre_norm")
-        gains, ids = cpu.route(F.linear(shortcut.float(), t["gate.weight"].float()),
-                              t["router_biases"], cfg["moe"])
+        gains, ids = cpu.route(
+            F.linear(shortcut.float(), t["gate.weight"].float()), t["router_biases"], cfg["moe"]
+        )
     if kind != "-":
         x = reader("attention_connection.reader", "attention_norm")
         a = sub(t, "attention.")
@@ -167,12 +181,12 @@ def block(streams, t, cfg, kind, moe, state, selected=None):
     if moe or kind == "-":
         x = reader("ffn_connection.reader", "ffn_norm")
         base = "shared_experts" if moe else "ffn.ffn"
-        hidden = cpu.activate(cpu.linear(x, t, base+".w1"), limit, routed=False)
-        update = cpu.linear(hidden, t, base+".w2")
+        hidden = cpu.activate(cpu.linear(x, t, base + ".w1"), limit, routed=False)
+        update = cpu.linear(hidden, t, base + ".w2")
         if moe:
             local = selected(ids[0].tolist())
             routed, _ = fast.routed(shortcut, gains, ids, {**t, **local}, cfg)
-            update = update.float()+routed.float()
+            update = update.float() + routed.float()
         streams = cpu.wide_write(streams, update, t, "ffn_connection", discount)
     return streams, state
 
@@ -195,8 +209,9 @@ class TextTarget:
         streams = self.w["tok_embeddings.weight"][token].view(1, 1, -1).repeat(1, 3, 1)
         for layer in self.layers:
             i, kind, moe, t, state = layer
-            streams, layer[4] = block(streams, t, self.cfg, kind, moe, state,
-                                      lambda ids: self.bank.selected(i, ids))
+            streams, layer[4] = block(
+                streams, t, self.cfg, kind, moe, state, lambda ids: self.bank.selected(i, ids)
+            )
         return cpu.wide_read(streams, self.readout, self.norm, self.cfg["norm_eps"])
 
 
@@ -204,12 +219,12 @@ def generate(target, prompt, count):
     if not prompt or count < 3:
         raise ValueError("Need at least three generated tokens and a prompt")
     tokens, states = list(prompt), []
-    for i in range(len(prompt)+count-1):
+    for i in range(len(prompt) + count - 1):
         h = target.step(tokens[i])
         states.append(h)
-        if i+1 >= len(prompt):
+        if i + 1 >= len(prompt):
             tokens.append(vocab.greedy(h, target.w["output.weight"]))
-            print("generated", len(tokens)-len(prompt), tokens[-1], flush=True)
+            print("generated", len(tokens) - len(prompt), tokens[-1], flush=True)
             if tokens[-1] == 2:
                 break
     return tokens, torch.cat(states)
@@ -238,28 +253,43 @@ def smoke(root, name):
         expected = run(core)
         compare(run(fast.prepare(core)), expected)
         result[str(i)] = fingerprint(expected)
-    return dict(model=name, layers=result, acceptance_measured=False, footprint=footprint(bank.entries),
-                physical_layers=len(list(layer_plan(cfg))), fetched=bank.fetched)
+    return dict(
+        model=name,
+        layers=result,
+        acceptance_measured=False,
+        footprint=footprint(bank.entries),
+        physical_layers=len(list(layer_plan(cfg))),
+        fetched=bank.fetched,
+    )
 
 
 def run(root, name, prompt, count, cap):
     cfg, w, manifest = store.load(root, name)
-    enc = vocab.tokenizer(root.parent/"tekken.json")
-    seed = [1]+enc.encode_ordinary(prompt)
+    enc = vocab.tokenizer(root.parent / "tekken.json")
+    seed = [1] + enc.encode_ordinary(prompt)
     bank = TargetBank(root, name, cap)
     start = perf_counter()
-    target = TextTarget(cfg, w, bank, len(seed)+count)
+    target = TextTarget(cfg, w, bank, len(seed) + count)
     tokens, hidden = generate(target, seed, count)
-    elapsed = perf_counter()-start
+    elapsed = perf_counter() - start
     del target
     ready = fast.prepare(w)
     trials = {str(depth): replay(tokens, hidden, len(seed), ready, cfg, depth=depth) for depth in (1, 2, 3)}
-    trials["adaptive"] = replay(tokens, hidden, len(seed), ready, cfg, margin=1.)
-    return dict(model=name, revision=manifest["revision"], prompt=prompt, tokens=tokens, prompt_ids=seed,
-                greedy_text=enc.decode(tokens[len(seed):]), hidden_sha256=fingerprint(hidden),
-                target_seconds=elapsed, downloaded=bank.fetched, verification=trials,
-                acceptance_measured=all(t["summary"] is not None for t in trials.values()),
-                range_sha256={p.name: h for p, h in bank.verified.items()})
+    trials["adaptive"] = replay(tokens, hidden, len(seed), ready, cfg, margin=1.0)
+    return dict(
+        model=name,
+        revision=manifest["revision"],
+        prompt=prompt,
+        tokens=tokens,
+        prompt_ids=seed,
+        greedy_text=enc.decode(tokens[len(seed) :]),
+        hidden_sha256=fingerprint(hidden),
+        target_seconds=elapsed,
+        downloaded=bank.fetched,
+        verification=trials,
+        acceptance_measured=all(t["summary"] is not None for t in trials.values()),
+        range_sha256={p.name: h for p, h in bank.verified.items()},
+    )
 
 
 if __name__ == "__main__":
@@ -274,8 +304,11 @@ if __name__ == "__main__":
     if not __debug__ or args.output.exists() or args.fetch_target_bytes < 0:
         cli.error("Use assertions, a fresh report and a nonnegative byte budget")
     torch.set_num_threads(2)
-    root = Path("staging/mistral5")/args.name
+    root = Path("staging/mistral5") / args.name
     with torch.inference_mode():
-        report = (smoke(root, args.name) if args.smoke else
-                  run(root, args.name, args.prompt, args.count, args.fetch_target_bytes))
+        report = (
+            smoke(root, args.name)
+            if args.smoke
+            else run(root, args.name, args.prompt, args.count, args.fetch_target_bytes)
+        )
         save(args.output, report)

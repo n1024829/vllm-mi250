@@ -1,4 +1,5 @@
 """Bounded safetensors reads. Accept only matching HTTP 206 byte slices."""
+
 import hashlib
 import json
 import re
@@ -31,12 +32,15 @@ def read_range(url, start, end, total, budget, opener=urllib.request.urlopen):
         raise ValueError("Invalid or oversized byte range")
     budget.reserve(count)
     requested = urllib.request.Request(
-        url, headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"})
+        url, headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
+    )
     with opener(requested, timeout=30) as response:
-        if (response.status != 206
-                or response.headers.get("Content-Range") != f"bytes {start}-{end}/{total}"
-                or response.headers.get("Content-Encoding", "identity") != "identity"
-                or response.headers.get("Content-Length") not in (None, str(count))):
+        if (
+            response.status != 206
+            or response.headers.get("Content-Range") != f"bytes {start}-{end}/{total}"
+            or response.headers.get("Content-Encoding", "identity") != "identity"
+            or response.headers.get("Content-Length") not in (None, str(count))
+        ):
             raise ValueError("Server did not honour the exact byte range")
         data = response.read(count)
         if len(data) != count:
@@ -69,8 +73,14 @@ def fetch_samples(output, cap, *, headers_only=False):
         model = known[job["model"]]
         file = job["file"]
         url = f"https://huggingface.co/{model['id']}/resolve/{model['revision']}/{quote(file)}"
-        record = {"model": model["id"], "revision": model["revision"], "file": file,
-                  "format": job["format"], "tensors": [], "fixture_kind": "checkpoint_prefix"}
+        record = {
+            "model": model["id"],
+            "revision": model["revision"],
+            "file": file,
+            "format": job["format"],
+            "tensors": [],
+            "fixture_kind": "checkpoint_prefix",
+        }
         try:
             offset, header = tensor_header(url, job["bytes"], budget)
             for name, meta in sorted(header.items()):
@@ -80,8 +90,14 @@ def fetch_samples(output, cap, *, headers_only=False):
                 if not 0 <= left < right <= job["bytes"] - offset:
                     raise ValueError("Tensor outside shard")
                 count = min(right - left, min(job["per_tensor_bytes"], MAX_SLICE))
-                row = {"tensor": name, "dtype": meta["dtype"], "shape": meta["shape"],
-                       "offset": offset + left, "prefix_bytes": count, "tensor_bytes": right - left}
+                row = {
+                    "tensor": name,
+                    "dtype": meta["dtype"],
+                    "shape": meta["shape"],
+                    "offset": offset + left,
+                    "prefix_bytes": count,
+                    "tensor_bytes": right - left,
+                }
                 if not headers_only:
                     data = read_range(url, offset + left, offset + left + count - 1, job["bytes"], budget)
                     key = hashlib.sha256(data).hexdigest()
@@ -93,6 +109,13 @@ def fetch_samples(output, cap, *, headers_only=False):
             record["status"] = "blocked"
             record["error"] = str(error)
         records.append(record)
-        save(output / "samples.json", {"schema_version": 1, "reserved_bytes": cap - budget.remaining,
-                                       "headers_only": headers_only, "sources": records})
+        save(
+            output / "samples.json",
+            {
+                "schema_version": 1,
+                "reserved_bytes": cap - budget.remaining,
+                "headers_only": headers_only,
+                "sources": records,
+            },
+        )
     return records

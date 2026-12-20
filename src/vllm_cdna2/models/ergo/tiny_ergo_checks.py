@@ -13,10 +13,11 @@ from vllm_cdna2.models.ergo.tiny_ergo import LOCK, load, make_model, unpack
 from vllm_cdna2.models.ergo.tiny_ergo_reference import decode_banks, feed_forward, forward, layer_weights, moe
 
 
-def compare(name, expected, actual, atol=0.):
+def compare(name, expected, actual, atol=0.0):
     if expected.shape != actual.shape or expected.dtype != actual.dtype:
-        raise ValueError(f"{name}: layout mismatch {expected.shape}/{expected.dtype} vs "
-                         f"{actual.shape}/{actual.dtype}")
+        raise ValueError(
+            f"{name}: layout mismatch {expected.shape}/{expected.dtype} vs {actual.shape}/{actual.dtype}"
+        )
     delta = (actual - expected).abs()
     if not torch.isfinite(delta).all() or delta.max() > atol:
         loc = (delta.isnan() | (delta > atol)).nonzero()[0].tolist()
@@ -31,9 +32,11 @@ def observe(model, tokens, keep):
     values = {}
     activations = {i: [] for i in range(1, 4)}
     with ExitStack() as stack:
+
         def watch(module, name, select=lambda args, out: out[0]):
             def hook(_, args, out):
                 values[name] = select(args, out)
+
             stack.enter_context(module.register_forward_hook(hook))
 
         for i, layer in enumerate(model.model.layers):
@@ -46,10 +49,12 @@ def observe(model, tokens, keep):
                 watch(layer.mlp.up_proj, prefix + "up")
                 continue
             ff = layer.mlp
+
             # Eager dispatch visits occupied experts in ascending order. Recover
             # token/slot order below before comparing these intermediate rows.
             def collect(_, args, out, rows=activations[i]):
                 rows.append((args[0], out))
+
             stack.enter_context(ff.experts.act_fn.register_forward_hook(collect))
             watch(ff.gate, prefix + "gate", lambda args, out: out)
             watch(ff.experts.post_expert_norm, prefix + "down", lambda args, out: args[0])
@@ -81,12 +86,15 @@ def check_cache(model, tokens, reference):
     cache = None
     records = []
     for length in range(510, 515):
-        chunk = tokens[:length] if cache is None else tokens[length - 1:length]
+        chunk = tokens[:length] if cache is None else tokens[length - 1 : length]
         step = model(input_ids=chunk[None], cache=cache, use_cache=True, logits_to_keep=1)
         cache = step.cache
         sizes = [layer.keys.shape[-2] for layer in cache.layers]
-        if (sizes != [min(length, 511)] * 3 + [length] or cache.get_seq_length() != length
-                or any(layer.values.shape != layer.keys.shape for layer in cache.layers)):
+        if (
+            sizes != [min(length, 511)] * 3 + [length]
+            or cache.get_seq_length() != length
+            or any(layer.values.shape != layer.keys.shape for layer in cache.layers)
+        ):
             raise ValueError(f"Incorrect KV retention at {length}: {sizes}")
         delta = compare(f"cache.{length}.logits", reference[length - 510], step.logits[0, -1], 2e-6)
         records.append(dict(length=length, stored=sizes, max_abs=delta, argmax=step.logits.argmax().item()))
@@ -103,8 +111,14 @@ def check_batch(model, sequences):
     ids[mask.bool()] = torch.cat(sequences)
     pre = model(input_ids=ids, position_ids=positions, attention_mask=mask, use_cache=True, logits_to_keep=1)
     next_ids = pre.logits.argmax(-1)
-    step = model(input_ids=next_ids, cache=pre.cache, position_ids=lengths[:, None], use_cache=True,
-                 attention_mask=torch.cat((mask, torch.ones_like(next_ids)), dim=1), logits_to_keep=1)
+    step = model(
+        input_ids=next_ids,
+        cache=pre.cache,
+        position_ids=lengths[:, None],
+        use_cache=True,
+        attention_mask=torch.cat((mask, torch.ones_like(next_ids)), dim=1),
+        logits_to_keep=1,
+    )
     rows = []
     for i, seq in enumerate(sequences):
         single = model(input_ids=torch.cat((seq, next_ids[i]))[None], use_cache=False, logits_to_keep=2)
@@ -119,9 +133,9 @@ def control(model, raw, banks, short):
     weights = feed_forward(layer_weights(raw, banks, 1))
     ids = torch.arange(256)
     channel = torch.arange(128)
-    weights["router_bias"] = torch.linspace(-.4, .4, 256)
-    weights["expert_output_norm.scale"] = .5 + ((ids[:, None] + channel) % 13) / 16
-    weights["shared_expert_output_norm.scale"] = .75 + (channel % 5) / 8
+    weights["router_bias"] = torch.linspace(-0.4, 0.4, 256)
+    weights["expert_output_norm.scale"] = 0.5 + ((ids[:, None] + channel) % 13) / 16
+    weights["shared_expert_output_norm.scale"] = 0.75 + (channel % 5) / 8
     x = short["layer1.input"]
     expected = moe(x, weights)
     if torch.equal(short["layer1.ids"], expected["ids"]):
@@ -145,13 +159,16 @@ def control(model, raw, banks, short):
 
 def official_samples(directory):
     from vllm_cdna2.sample_checks import prefixes
+
     checked = {}
     for row in prefixes(directory, 2290984, include_data=True):
         if row["model"] != "Amazon-FMR/Ergo":
             continue
         n = row["rows"]
-        packed, scale = [torch.frombuffer(bytearray(row[k]), dtype=torch.uint8).reshape(n, -1)
-                         for k in ("packed", "scales")]
+        packed, scale = [
+            torch.frombuffer(bytearray(row[k]), dtype=torch.uint8).reshape(n, -1)
+            for k in ("packed", "scales")
+        ]
         actual = unpack(packed, scale)
         compare(row["tensor"], torch.tensor(row["weights"]), actual.float())
         checked[row["tensor"]] = list(actual.shape)
@@ -174,11 +191,18 @@ def run(root, output, samples=None):
     decoded = decode_banks(raw, model)
     print("Verified every routed expert against the scalar decoder", flush=True)
     sources = ("tiny_ergo.py", "tiny_ergo_reference.py", "tiny_ergo_checks.py", "reference.py")
-    report = dict(checkpoint=LOCK, device="cpu", device_execution_gfx90a=False,
-                  source_sha256={f: sha(Path(__file__).with_name(f)) for f in sources},
-                  torch=torch.__version__, transformers=transformers.__version__,
-                  threads=torch.get_num_threads(), decoded_values=sum(v.numel() for v in decoded.values()),
-                  official_samples=official_samples(samples) if samples else None, cases={})
+    report = dict(
+        checkpoint=LOCK,
+        device="cpu",
+        device_execution_gfx90a=False,
+        source_sha256={f: sha(Path(__file__).with_name(f)) for f in sources},
+        torch=torch.__version__,
+        transformers=transformers.__version__,
+        threads=torch.get_num_threads(),
+        decoded_values=sum(v.numel() for v in decoded.values()),
+        official_samples=official_samples(samples) if samples else None,
+        cases={},
+    )
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     prompt = "Four short sequences use the same key and value cache. Which token comes next?"
     short = torch.tensor([2] + tokenizer.encode(prompt, add_special_tokens=False).ids[:15])
@@ -188,12 +212,16 @@ def run(root, output, samples=None):
         observed = observe(model, tokens, keep)
         if set(observed) != {k for k in expected if not k.endswith(".reduction_order")}:
             raise ValueError("Incomplete layer observations")
-        errors = {k: compare(case + "." + k, expected[k], v, 2e-6 if v.dtype == torch.float32 else 0.)
-                  for k, v in observed.items()}
-        report["cases"][case] = dict(tokens=len(tokens), max_abs=errors,
-                                     greedy=expected["logits"].argmax(-1).tolist(),
-                                     expert_coverage=[expected[f"layer{i}.ids"].unique().numel()
-                                                      for i in range(1, 4)])
+        errors = {
+            k: compare(case + "." + k, expected[k], v, 2e-6 if v.dtype == torch.float32 else 0.0)
+            for k, v in observed.items()
+        }
+        report["cases"][case] = dict(
+            tokens=len(tokens),
+            max_abs=errors,
+            greedy=expected["logits"].argmax(-1).tolist(),
+            expert_coverage=[expected[f"layer{i}.ids"].unique().numel() for i in range(1, 4)],
+        )
         print(case, "largest stage error", max(errors.values()), flush=True)
         tensors[case + ".tokens"] = tokens
         tensors.update({case + "." + k: v for k, v in expected.items()})

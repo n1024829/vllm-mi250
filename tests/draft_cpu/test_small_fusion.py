@@ -1,4 +1,5 @@
 """CPU launch contracts for the standalone Small TP8 operator."""
+
 import ast
 
 import pytest
@@ -8,10 +9,16 @@ from vllm_cdna2.catalog import DATA
 
 
 def generate():
-    return (DATA.parent/"models/inkling2_small/small_fusion.py").read_text(encoding="utf8")
+    return (DATA.parent / "models/inkling2_small/small_fusion.py").read_text(encoding="utf8")
+
 
 def test_shared_grouped_kernel():
-    assert any(a.name == "_grouped_mm" for n in ast.parse(generate()).body if isinstance(n, ast.ImportFrom) for a in n.names)
+    assert any(
+        a.name == "_grouped_mm"
+        for n in ast.parse(generate()).body
+        if isinstance(n, ast.ImportFrom)
+        for a in n.names
+    )
     assert "def _grouped_mm(" not in generate()
     assert "def _small_prepare(" in generate()
 
@@ -27,6 +34,7 @@ def dispatch():
             def record(*args, **kwargs):
                 assert kwargs["enable_fp_fusion"] is False
                 calls.append((self.name, grid, args, kwargs))
+
             return record
 
     ns = dict(torch=torch)
@@ -43,11 +51,16 @@ def operands(nv, rank):
         return torch.empty(shape, dtype=dtype, device="meta")
 
     return dict(
-        x=t((136, 4608), torch.bfloat16), gamma=t((17, 8)), table=t((2, 65536)),
-        ids=t((17, 8), torch.int64), padding=t((17,), torch.bool), rank=rank,
+        x=t((136, 4608), torch.bfloat16),
+        gamma=t((17, 8)),
+        table=t((2, 65536)),
+        ids=t((17, 8), torch.int64),
+        padding=t((17,), torch.bool),
+        rank=rank,
         weight=t((48, 4608, 1152 if nv else 2304), torch.uint8 if nv else torch.float8_e4m3fn),
         scales=t((48, 4608, 144 if nv else 72), torch.float8_e4m3fn if nv else torch.uint8),
-        amax=t((48,)) if nv else None, denominator=t((1,)) if nv else None,
+        amax=t((48,)) if nv else None,
+        denominator=t((1,)) if nv else None,
         routing=tuple(t((s,), torch.int32) for s in (2176, 136, 1)),
     )
 
@@ -63,7 +76,7 @@ def test_small_launch_order(nv, rank):
     prepare, w2, combine = calls
     assert prepare[:2] == ("_small_prepare", (136,))
     assert prepare[2][0].shape == (136, 2304) and prepare[2][0].dtype == torch.int32
-    assert prepare[2][5] == rank*48
+    assert prepare[2][5] == rank * 48
     assert prepare[3]["NV"] is nv and prepare[3]["num_warps"] == (8 if nv else 4)
     assert w2[:2] == ("_grouped_mm", (53, 144))
     assert w2[2][0] is prepare[2][6] and w2[2][3] is prepare[2][7]
@@ -76,11 +89,19 @@ def test_small_launch_order(nv, rank):
 def test_reject_invalid_operands_before_launch():
     ns, calls = dispatch()
     args = operands(True, 0)
-    for key, value in (("rank", -1), ("rank", 8), ("rank", True), ("denominator", None),
-                       ("weight", args["weight"][:47]), ("padding", args["padding"].int()),
-                       ("x", args["x"].float()), ("ids", args["ids"].int()),
-                       ("gamma", args["gamma"].T.contiguous().T), ("table", args["table"][:, :-1]),
-                       ("routing", tuple(t.long() for t in args["routing"]))):
+    for key, value in (
+        ("rank", -1),
+        ("rank", 8),
+        ("rank", True),
+        ("denominator", None),
+        ("weight", args["weight"][:47]),
+        ("padding", args["padding"].int()),
+        ("x", args["x"].float()),
+        ("ids", args["ids"].int()),
+        ("gamma", args["gamma"].T.contiguous().T),
+        ("table", args["table"][:, :-1]),
+        ("routing", tuple(t.long() for t in args["routing"])),
+    ):
         with pytest.raises(ValueError):
             ns["small_down"](**{**args, key: value})
     with pytest.raises(ValueError):

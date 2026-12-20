@@ -1,7 +1,3 @@
-
-
-
-
 import numpy as np
 
 from tests.helpers import ergo_kernel_model as model
@@ -25,7 +21,7 @@ def routed(x, raw, s):
         words *= model.SCALES[s[tile], None]
         products = words.reshape(-1, len(x))
         products *= x
-        lanes = products.reshape(-1, len(x)//4, 4)
+        lanes = products.reshape(-1, len(x) // 4, 4)
         np.add.accumulate(lanes, axis=1, out=lanes)
         out[tile] = serial(lanes[:, -1], -1)
     return bf(out)
@@ -47,6 +43,6 @@ def shared(x, matrix):
 
 
 def inverse(x):
-    blocks = (x*x).reshape(len(x), 16, 16, 4, 8)
+    blocks = (x * x).reshape(len(x), 16, 16, 4, 8)
     total = serial(serial(serial(serial(blocks, 2), 1), 1), 1)
     return 1 / np.sqrt(total / np.float32(8192) + np.float32(1e-12))
