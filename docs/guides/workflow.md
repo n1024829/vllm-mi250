@@ -4,6 +4,7 @@ Claim a [roadmap item](../../ROADMAP.md) and follow the [branch and review rules
 
 ## Research index
 
+- [2026-12-20 · CPU validation of the unified Docker image](../research/2026-12-20-container-validation.md)
 - [2026-12-19 · Review runbook](../research/2026-12-19-review-runbook.md)
 - [2026-12-19 · Mini DSpark serving](../research/2026-12-19-probabilistic-dspark-serving.md)
 - [2026-12-19 · Nano CPU replay, rounding and residual fusion](../research/2026-12-19-nano-ordered.md)
