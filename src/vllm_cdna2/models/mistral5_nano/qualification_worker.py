@@ -170,6 +170,39 @@ def check_environment(torch):
         raise RuntimeError("Invalid qualification environment") from exc
 
 
+def solo_4k(engine, target, out, report, measure, reset):
+    arm, mode = report["arm"], report["mode"]
+    captures = report["capture_seconds"]
+    report["boundary_perf"] = {}
+    control = None if arm == "eager-1" else read(out.parent / "eager-1" / "boundary.json")
+    for phase in ("first", "warm"):
+        reset()
+        count = len(captures)
+        before = performance.counters(target)
+        with measure():
+            row = nf_generate_boundary(engine, arm + "-" + phase)
+        save(out / f"boundary-{phase}.json", row)
+        if control is None:
+            control = row
+        q.check_pair(row, control)
+        sample = dict(
+            dispatch=[before, performance.counters(target)],
+            captures=captures[count:],
+            digest=digest(row["tokens"]),
+            max_error=max(abs(x - y) for x, y in zip(row["scores"], control["scores"], strict=True)),
+            ttft=row["ttft"],
+            prompt_tps=4088 / row["ttft"],
+            elapsed=row["elapsed"],
+            decode_tps=row["decode_tps"],
+        )
+        report["boundary_perf"][phase] = sample
+        save(out / "boundary-perf.json", report["boundary_perf"])
+        performance.check_boundary(mode, phase, sample)
+        if phase == "first":
+            first = row
+    return first
+
+
 def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None):
     import torch
     from vllm import LLM
@@ -356,25 +389,16 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
             require(report["chat"] == read(control_dir / "result.json")["chat"], "Chat drift across launches")
         if not depth:
             stage("4096")
-            reset()
             begin = time.monotonic()
-            if initial:
+            if mode:
+                long = solo_4k(engine, target, out, report, measure, reset)
+            elif initial:
+                reset()
+                long = nf_generate_boundary(engine, arm)
+            if not initial:
+                reset()
                 if mode:
-                    boundary_before = performance.counters(target)
-                with measure():
-                    long = nf_generate_boundary(engine, arm)
-                if mode:
-                    report["dispatch"]["boundary"] = [boundary_before, performance.counters(target)]
-                    performance.dispatch(mode, *report["dispatch"]["boundary"])
-                    report["boundary_perf"] = dict(
-                        ttft=long["ttft"],
-                        prompt_tps=4088 / long["ttft"],
-                        elapsed=long["elapsed"],
-                        decode_tps=long["decode_tps"],
-                    )
-                    if mode != "eager":
-                        q.check_pair(long, read(root / "eager-1" / "boundary.json"))
-            else:
+                    mixed_before = performance.counters(target)
                 control = read(control_dir / "boundary.json")
                 # Schedule the short prompt first, so the 4088-token prefill shares
                 # the initial chunk and reaches decode while the short request is live.
@@ -386,8 +410,14 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
                         arm + "-mixed",
                         limit_case="boundary",
                     )
-                long = pair["boundary"]
                 save(out / "mixed.json", pair)
+                if mode:
+                    q.check_pair(pair["boundary"], read(root / "eager-1" / "boundary.json"))
+                    report["mixed"] = digest(pair["boundary"]["tokens"])
+                    report["dispatch"]["mixed"] = [mixed_before, performance.counters(target)]
+                    performance.dispatch(mode, *report["dispatch"]["mixed"])
+                else:
+                    long = pair["boundary"]
             save(out / "boundary.json", long)
             report["boundary"] = digest(long["tokens"])
             report["boundary_seconds"] = time.monotonic() - begin

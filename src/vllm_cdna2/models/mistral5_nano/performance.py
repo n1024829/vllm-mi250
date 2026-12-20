@@ -1,6 +1,8 @@
 """Bounded target-only comparisons. No device imports or provider actions."""
 
+import math
 from contextlib import contextmanager
+from statistics import median
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -10,6 +12,11 @@ from vllm_cdna2.models.mistral5_nano.nano_full import require
 from vllm_cdna2.models.mistral5_nano.session import PACKAGE
 
 REFERENCE_SHA256 = "da55a41563f9adb768714798f1aee46f91d88668985743f827cc311f51055317"
+# Same 4088-token fixture and eight output IDs as the prior eager solo,
+# mixed and HTTP passes. This is a regression check, not a CPU oracle.
+BOUNDARY_INPUT = "da0a6d7cd4d03bfa65931518e47b82be8a5cab1eb0992eba254ece6cedf5577f"
+BOUNDARY_OUTPUT = "670fab971ea71237baf9b2cc39b03eab472cf9f2ee9b42b2e17ced60ce31c853"
+METRICS = ("ttft", "elapsed", "decode_tps", "prompt_tps")
 FLAGS = ("VLLM_CDNA2_NANO_GRAPH_4K", "VLLM_CDNA2_NANO_PREFILL_4K")
 MODES = {"eager": (0, 0), "graph": (1, 0), "prefill": (0, 1), "combined": (1, 1)}
 CASES = (*q.TIMED, "suffix-english", "suffix-code")
@@ -67,6 +74,48 @@ def trial_dispatch(mode, case, length, before, after):
     return delta
 
 
+def positive(value):
+    return type(value) in (float, int) and math.isfinite(value) and value > 0
+
+
+def check_boundary(mode, phase, sample):
+    graph, prefill = MODES[mode]
+    delta = dispatch(mode, *sample["dispatch"])
+    # Eight chunks (7 x 512 + 504), each 32 GDP + 8 sparse. Token one
+    # comes from prefill. A new 4096 body warms on its first decode.
+    cold = phase == "first"
+    require(
+        delta == [graph * (7 - cold), prefill * 320]
+        and len(sample["captures"]) == graph * cold
+        and all(positive(t) for t in sample["captures"]),
+        f"Wrong {phase} 4K dispatch or capture",
+    )
+    require(
+        sample["digest"] == BOUNDARY_OUTPUT and 0 <= sample["max_error"] <= q.nf.ATOL,
+        "4K output drift",
+    )
+    require(
+        all(positive(sample[k]) for k in METRICS)
+        and sample["elapsed"] > sample["ttft"]
+        and math.isclose(sample["prompt_tps"] * sample["ttft"], 4088)
+        and math.isclose(sample["decode_tps"] * (sample["elapsed"] - sample["ttft"]), 7),
+        "Invalid 4K timing",
+    )
+
+
+def paired_boundary(reports, modes):
+    """Two independent launches per mode. Never pool first-use and warm requests."""
+    result = {}
+    for mode in modes:
+        result[mode] = {}
+        for phase in ("first", "warm"):
+            stats = result[mode][phase] = {}
+            for key in METRICS:
+                values = [reports[f"{mode}-{i}"]["boundary"][phase][key] for i in (1, 2)]
+                stats[key] = dict(median=median(values), minimum=min(values), maximum=max(values))
+    return result
+
+
 @contextmanager
 def capture_times(torch, samples):
     """Host time in graph capture contexts, including entry and exit. Timed trials must have none."""
@@ -90,10 +139,13 @@ def summary(row, mode, full, expected, control):
     require(
         row["mode"] == mode and row["flags"] == flags(mode) and row["full"] is full, "Wrong campaign settings"
     )
-    require(row["peak_bytes"] > 0 and row["stage_seconds"]["load"] > 0, "Missing resource evidence")
+    require(
+        positive(row["peak_bytes"]) and positive(row["stage_seconds"]["load"]), "Missing resource evidence"
+    )
     samples = row["capture_seconds"]
     require(
-        all(t > 0 for t in samples) and bool(samples) == bool(MODES[mode][0]), "Missing or unexpected capture"
+        all(positive(t) for t in samples) and bool(samples) == bool(MODES[mode][0]),
+        "Missing or unexpected capture",
     )
     passes = row["passes"]
     require(len(passes) == (2 if full else 1) and len({p["digest"] for p in passes}) == 1, "Dirty passes")
@@ -105,16 +157,15 @@ def summary(row, mode, full, expected, control):
     for phase in ("parity", "timing"):
         dispatch(mode, *row["dispatch"][phase])
     if full:
-        if row["arm"].endswith("-1"):
-            dispatch(mode, *row["dispatch"]["boundary"])
-            require(
-                all(row["boundary_perf"][k] > 0 for k in ("ttft", "prompt_tps", "elapsed", "decode_tps")),
-                "Missing 4K timing",
-            )
+        for phase in ("first", "warm"):
+            check_boundary(mode, phase, row["boundary_perf"][phase])
+        if row["arm"].endswith("-2"):
+            dispatch(mode, *row["dispatch"]["mixed"])
+            require(row["mixed"] == BOUNDARY_OUTPUT, "Mixed 4K drift")
         require(
             row["isolation"]["overlap"]
             and row["isolation"]["recovered"]
-            and row["boundary"] == control["boundary"]
+            and row["boundary"] == control["boundary"] == BOUNDARY_OUTPUT
             and row["chat"] == control["chat"],
             "Boundary, isolation or chat drift",
         )
@@ -133,10 +184,7 @@ def summary(row, mode, full, expected, control):
             ),
             "Unmatched timed work",
         )
-        result[case] = {
-            key: q.distribution([r[key] for r in trials])
-            for key in ("ttft", "elapsed", "decode_tps", "prompt_tps")
-        }
+        result[case] = {key: q.distribution([r[key] for r in trials]) for key in METRICS}
     return dict(
         cases=result,
         capture_seconds=samples,
@@ -212,8 +260,9 @@ def schedule(launch, root, left, campaign, features, manifest, references):
             if name == "http":
                 require(
                     digest(row["boundary"]) == first[mode]["boundary"]
-                    and row["over_limit"]
-                    and row["seconds_4k"] > 0
+                    and isinstance(row["over_limit"], str)
+                    and any(n in row["over_limit"] for n in ("4096", "4097"))
+                    and positive(row["seconds_4k"])
                     and row["flags"] == flags(mode),
                     "Invalid HTTP evidence",
                 )
@@ -236,14 +285,19 @@ def schedule(launch, root, left, campaign, features, manifest, references):
             return state
         orders = [[m + "-1" for m in modes], [m + "-2" for m in reversed(modes)]]
         state["planned_orders"] = orders
+        if full:
+            require(digest(q.boundaries()) == BOUNDARY_INPUT, "Changed 4K fixture")
         if not execute("verify", "eager", 1, 600):
             return state
         for index, order in enumerate(orders):
             if index and full and not execute("http", selected, 420, 900):
                 return state
             for name in order:
-                if not execute(name, name.split("-")[0], 780 if full else 480, 1500 if full else 1080):
+                minimum = 1200 if name == "eager-2" else 780
+                if not execute(name, name.split("-")[0], minimum if full else 480, 1650 if full else 1080):
                     return state
+        if full:
+            state["boundary_stats"] = paired_boundary(state["reports"], modes)
         state.update(
             status="complete" if full else "screened",
             orders=orders,

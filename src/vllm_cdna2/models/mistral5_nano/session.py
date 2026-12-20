@@ -219,7 +219,8 @@ def coordinate(root, launch, release, left, sleep=time.sleep):
 def campaign_minutes(campaign):
     if campaign == "screen-all":
         return 98
-    return 80 if campaign.startswith("qualify-") else 48
+    # First-use and warm 4K requests on all four engines, plus two mixed runs.
+    return 90 if campaign.startswith("qualify-") else 48
 
 
 def campaign_queue(root, launch, release, left, campaign, fallback):

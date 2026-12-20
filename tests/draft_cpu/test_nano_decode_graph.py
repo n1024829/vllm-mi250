@@ -132,9 +132,7 @@ def test_boundaries_cancellation_and_slot_reuse(engine):
     assert dg.DecodeGraph().replay_count == 0
 
 
-@pytest.mark.parametrize("mode", performance.MODES)
-def test_warm_screen_dispatch(engine, monkeypatch, mode):
-    """Use real routing and counters with CPU caches and stand-in device kernels."""
+def setup_dispatch(engine, monkeypatch, mode):
     from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
@@ -160,6 +158,14 @@ def test_warm_screen_dispatch(engine, monkeypatch, mode):
     if graph:
         engine.decode_graph(engine, x)
         engine.decode_graph(engine, x)
+    return ordered, pages, x
+
+
+@pytest.mark.parametrize("mode", performance.MODES)
+def test_warm_screen_dispatch(engine, monkeypatch, mode):
+    """Use real routing and counters with CPU caches and stand-in device kernels."""
+    ordered, pages, x = setup_dispatch(engine, monkeypatch, mode)
+    graph, prefill = performance.MODES[mode]
     for case in performance.CASES:
         name = case.removeprefix("suffix-")
         rows = len(performance.q.CASES[name][1]) + (56 if name != case else 0)
@@ -178,6 +184,34 @@ def test_warm_screen_dispatch(engine, monkeypatch, mode):
                 engine.decode_graph(engine, x)
         delta = performance.trial_dispatch(mode, case, length, before, performance.counters(engine))
         assert delta == [graph * (length - 1), 40 * prefill * (rows > 16)]
+
+
+@pytest.mark.parametrize("mode", performance.MODES)
+def test_first_and_warm_4k_dispatch(engine, monkeypatch, mode):
+    ordered, pages, x = setup_dispatch(engine, monkeypatch, mode)
+    graph, prefill = performance.MODES[mode]
+    prompt = len(performance.q.boundaries())
+    for cold in (True, False):
+        before = performance.counters(engine)
+        for start in range(0, prompt, 512):
+            rows = min(512, prompt - start)
+            meta = NS(maximum=start + rows, slots=range(rows))
+            query = torch.empty(rows, 16, 256)
+            for _, kind, _ in dg.layers():
+                if kind == "M":
+                    ordered.window(None, "", query, None, None)
+                if kind == "*":
+                    ordered.attend(pages, meta, query, None, None, None, None)
+        if graph:
+            # Reuse the graph with different live pages and recurrent slot.
+            engine.m = recurrent(1 if cold else 2)
+            for end in range(prompt + 1, 4096):
+                engine.s = batch(end, flip=not cold)
+                result = engine.decode_graph(engine, x)
+                assert torch.equal(engine._logits(result), engine.decode_graph.logits(engine, result))
+            assert engine.decode_graph.inputs.limit == 4096
+        delta = performance.dispatch(mode, before, performance.counters(engine))
+        assert delta == [graph * (6 if cold else 7), 320 * prefill]
 
 
 def test_prefill_mixed_two_slots_observer_and_invalidation(engine):

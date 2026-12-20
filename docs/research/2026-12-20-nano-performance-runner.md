@@ -1,5 +1,7 @@
 # M2.6 · Nano target performance rehearsal · 20 December 2026
 
+For the current qualification budget, long-request trials and caps, see [M2.8](2026-12-20-nano-4k-combined.md). The original 80-minute work floor below applied to the earlier runner.
+
 **CPU rehearsal only.** The shortest useful experiment is a 60-minute paired screen of one available candidate. Prefer graph first because the [short diagnostic](2026-12-19-nano-ordered-mi210.md) suggests a large opportunity and has no corrected 4K evidence. Allow 120 minutes to screen the complete matrix or qualify one selected build with margin. Keep production on Mini.
 
 ## What the previous run cost

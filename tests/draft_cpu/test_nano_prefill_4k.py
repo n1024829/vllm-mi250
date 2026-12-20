@@ -40,7 +40,17 @@ def ordered(monkeypatch):
     return obj
 
 
-def test_chunk_history_and_short_peer(monkeypatch, ordered):
+@pytest.mark.parametrize(
+    "chunks,expected_chunks",
+    [
+        ([[512], [1, 511], [504, 8], [16, 17]], [512, 511, 504, 17]),
+        ([[512]] * 7 + [[504]] + [[1]] * 7, [512] * 7 + [504]),
+        # English takes six rows then one per step. The final five long
+        # prompt rows and both requests' decode steps use serial recurrence.
+        ([[506, 6]] + [[1, 511]] * 7 + [[5, 1]] + [[1, 1]] * 7, [506] + [511] * 7),
+    ],
+)
+def test_chunk_history_and_short_peer(monkeypatch, ordered, chunks, expected_chunks):
     # Exercise the actual scheduling and commit code with a small, order-sensitive
     # recurrence. The runtime tier independently tests the production kernels.
     optimized = []
@@ -65,8 +75,8 @@ def test_chunk_history_and_short_peer(monkeypatch, ordered):
     memory = torch.zeros(3, 1, dtype=torch.int64)
     oracle = {slot: [0, 0, 0] for slot in (1, 2)}
     totals = {1: 0, 2: 0}
-    for sizes in ([512], [1, 511], [504, 8], [16, 17]):
-        slots = [2, 1] if sizes[0] == 1 else [1, 2][: len(sizes)]
+    for sizes in chunks:
+        slots = [2, 1] if len(sizes) == 2 and sizes[0] == 1 else [1, 2][: len(sizes)]
         meta = NS(
             non_spec_state_indices_tensor=torch.tensor(slots),
             non_spec_query_start_loc=torch.tensor([0, *sizes]).cumsum(0),
@@ -85,7 +95,7 @@ def test_chunk_history_and_short_peer(monkeypatch, ordered):
             assert memory[slot].item() == totals[slot]
             assert histories[slot, :, 0].tolist() == oracle[slot][-3:]
         assert result[:, 0].tolist() == expected
-    assert optimized == [512, 511, 504, 17]
+    assert optimized == expected_chunks
     assert ordered.prefill_count == len(optimized)
 
 

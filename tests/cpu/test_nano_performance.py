@@ -19,6 +19,11 @@ IDENTITY = dict(reference=perf.REFERENCE_SHA256)
 BOUNDARY = [140] * 8
 
 
+@pytest.fixture(autouse=True)
+def synthetic_4k(monkeypatch):
+    monkeypatch.setattr(perf, "BOUNDARY_OUTPUT", digest(BOUNDARY))
+
+
 def mock_launch(name, limit, mode, level):
     assert limit > 0
     row = dict(
@@ -61,9 +66,22 @@ def mock_launch(name, limit, mode, level):
         capture_seconds=[0.25] * graph,
         chat="same",
         boundary=digest(BOUNDARY),
-        boundary_perf=dict(ttft=1, elapsed=2, decode_tps=8, prompt_tps=4088),
+        mixed=digest(BOUNDARY),
+        boundary_perf={
+            phase: dict(
+                ttft=1,
+                elapsed=2,
+                decode_tps=7,
+                prompt_tps=4088,
+                digest=digest(BOUNDARY),
+                max_error=0.1,
+                dispatch=[[0, 0], [graph * (7 - cold), prefill * 320]],
+                captures=[0.1] * (graph * cold),
+            )
+            for phase, cold in (("first", 1), ("warm", 0))
+        },
         isolation=dict(overlap=True, recovered=True),
-        dispatch={phase: [[0, 0], [graph, prefill]] for phase in ("parity", "timing", "boundary")},
+        dispatch={phase: [[0, 0], [graph, prefill]] for phase in ("parity", "timing", "mixed")},
         passes=[dict(digest=mode, errors=dict.fromkeys(REF, 0.10))] * (1 + int(full)),
     )
 
@@ -86,6 +104,61 @@ def test_both_orders_and_limits(tmp_path):
     )
     assert perf.flags("combined") == dict.fromkeys(perf.FLAGS, "1")
     assert perf.flags("eager") == dict.fromkeys(perf.FLAGS, "0")
+
+
+def test_independent_4k_orders_and_phases(tmp_path):
+    def launch(name, *args):
+        row = mock_launch(name, *args)
+        if name == "combined-2":
+            row["boundary_perf"]["warm"].update(ttft=3, elapsed=4, prompt_tps=4088 / 3)
+        return row
+
+    stats = campaign(tmp_path, launch=launch)["boundary_stats"]
+    assert stats["combined"]["warm"]["ttft"] == dict(minimum=1, median=2, maximum=3)
+    assert stats["combined"]["first"]["ttft"]["median"] == stats["eager"]["warm"]["ttft"]["median"] == 1
+
+
+@pytest.mark.parametrize(
+    "stage,mutate",
+    [
+        ("eager-1", lambda r: r["boundary_perf"]["first"].update(digest="other")),
+        ("combined-1", lambda r: r["boundary_perf"]["first"].update(dispatch=[[0, 0], [5, 320]])),
+        ("combined-1", lambda r: r["boundary_perf"]["warm"].update(dispatch=[[0, 0], [6, 320]])),
+        ("combined-2", lambda r: r["boundary_perf"]["warm"].update(dispatch=[[0, 0], [7, 319]])),
+        ("combined-2", lambda r: r["boundary_perf"]["first"].update(max_error=0.1001)),
+        ("combined-2", lambda r: r["boundary_perf"]["warm"].update(captures=[0.12])),
+        ("combined-2", lambda r: r["boundary_perf"]["warm"].update(elapsed=float("inf"))),
+        ("combined-2", lambda r: r["boundary_perf"]["warm"].update(prompt_tps=16)),
+        ("combined-2", lambda r: r["dispatch"].update(mixed=[[0, 0], [0, 320]])),
+        ("eager-2", lambda r: r.update(mixed="other")),
+        ("eager-2", lambda r: r["boundary_perf"].pop("first")),
+        ("http", lambda r: r.update(over_limit="unrelated error")),
+        ("http", lambda r: r.update(seconds_4k=float("inf"))),
+    ],
+)
+def test_reject_invalid_4k_evidence(tmp_path, stage, mutate):
+    def launch(name, *args):
+        row = mock_launch(name, *args)
+        if name == stage:
+            mutate(row)
+        return row
+
+    with pytest.raises((KeyError, ValueError)):
+        campaign(tmp_path, launch=launch)
+    state = read(tmp_path / "status.json")
+    assert state["stage"] == stage and state["status"] == "stopped"
+    assert "boundary_stats" not in state
+
+
+def test_changed_4k_prompt_rejected_before_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(q, "boundaries", lambda: [1] * 4088)
+    with pytest.raises(ValueError, match="fixture"):
+        campaign(tmp_path, launch=pytest.fail)
+
+
+def test_qualification_work_floor(tmp_path):
+    with pytest.raises(ValueError, match="Insufficient campaign time"):
+        session.campaign_queue(tmp_path, pytest.fail, pytest.fail, lambda: 5399, "qualify-combined", False)
 
 
 @pytest.mark.parametrize(
@@ -188,6 +261,20 @@ def test_exhaustion_before_launch(tmp_path):
     assert result["attempted_order"] == ["verify"] and result["status"] == "incomplete"
 
 
+def test_last_control_requires_twenty_minutes(tmp_path):
+    remaining = [5400]
+
+    def launch(name, limit, *args):
+        charge = {"verify": 300, "eager-1": 1300, "combined-1": 900, "http": 600, "combined-2": 1101}
+        assert charge[name] <= limit
+        remaining[0] -= charge[name]
+        return mock_launch(name, limit, *args)
+
+    result = campaign(tmp_path, launch=launch, left=lambda: remaining[0])
+    assert result["stage"] == "eager-2" and result["status"] == "incomplete"
+    assert "eager-2" not in result["attempted_order"] and "boundary_stats" not in result
+
+
 @pytest.mark.parametrize("failure", ["timeout", "rejection"])
 def test_original_order_includes_failed_attempt(tmp_path, failure):
     def launch(name, limit):
@@ -204,7 +291,7 @@ def test_original_order_includes_failed_attempt(tmp_path, failure):
 
 @pytest.mark.parametrize(
     "available,minutes,last",
-    [(True, 115, "retry"), (True, 90, "diagnostic"), (False, 115, "mini"), (True, 80, "diagnostic")],
+    [(True, 110, "retry"), (True, 109, "diagnostic"), (False, 105, "mini"), (True, 90, "diagnostic")],
 )
 def test_one_replacement_no_idle(tmp_path, available, minutes, last):
     calls = []
@@ -217,7 +304,7 @@ def test_one_replacement_no_idle(tmp_path, available, minutes, last):
             return dict(status="rejected")
         if name == "mini":
             assert budget == 1200 and not fixed
-            left[0] -= 1200
+            left[0] -= 600
             return dict(status="complete")
         assert fixed == "new" and plan == ("screen-graph" if name == "diagnostic" else "qualify-graph")
         return dict(status="screened" if name == "diagnostic" else "complete")
@@ -232,7 +319,7 @@ def test_one_replacement_no_idle(tmp_path, available, minutes, last):
     )
     assert calls == result["attempted_order"] and calls[-1] == last
     assert (result["status"] == "complete") == (last == "retry")
-    assert left[0] == (minutes - 30) * 60
+    assert left[0] == (minutes - 20) * 60
 
 
 def test_no_fallback_on_crash(tmp_path):
@@ -350,9 +437,11 @@ def test_mini_grid(monkeypatch, tmp_path):
     ]
 
 
-@pytest.mark.parametrize("broken,full", [(False, False), (True, False), (False, True)])
-def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monkeypatch, broken, full):
-    arm = "combined-1"
+@pytest.mark.parametrize(
+    "broken,full,launch", [(False, False, 1), (True, False, 1), (False, True, 1), (False, True, 2)]
+)
+def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monkeypatch, broken, full, launch):
+    arm = f"combined-{launch}"
     (tmp_path / arm).mkdir()
     target = NS(
         decode_graph=NS(replay_count=0), model=NS(ordered=NS(prefill_count=0), serial_projections=True), tp=1
@@ -410,14 +499,28 @@ def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monke
     monkeypatch.setattr(worker.nf, "generate", generate)
     monkeypatch.setattr(worker, "trial", trial)
     if full:
-        boundary = dict(worker.prefix(REF["english"]), ttft=1, elapsed=2, decode_tps=7)
+        boundary = dict(worker.prefix(REF["english"]), tokens=BOUNDARY, ttft=1, elapsed=2, decode_tps=7)
         (tmp_path / "eager-1").mkdir()
         session.save(tmp_path / "eager-1" / "boundary.json", boundary)
+        if launch == 2:
+            (tmp_path / "combined-1").mkdir()
+            session.save(tmp_path / "combined-1" / "boundary.json", boundary)
+            session.save(tmp_path / "combined-1" / "result.json", dict(chat="same"))
 
-        def long_request(*args):
-            advance()
+            def mixed(engine, prompts, expected, tag, *, limit_case):
+                assert len(prompts["boundary"]) == 4088 and limit_case == "boundary"
+                assert seen[-2:] == ["boundary", "boundary"]
+                advance()
+                return expected
+
+            monkeypatch.setattr(worker, "simultaneous", mixed)
+
+        def long_request(engine, tag):
+            cold = tag.endswith("-first")
+            target.decode_graph.replay_count += 7 - cold
+            target.model.ordered.prefill_count += 320
             seen.append("boundary")
-            with cuda.graph():
+            with cuda.graph() if cold else nullcontext():
                 return boundary
 
         monkeypatch.setattr(worker, "nf_generate_boundary", long_request)
@@ -438,6 +541,7 @@ def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monke
         summary = perf.summary(result, "combined", full, REF, result)
         assert len(summary["capture_seconds"]) == (3 if full else 1)
         assert len(result["passes"]) == (2 if full else 1)
+        assert (tmp_path / arm / "mixed.json").exists() == (launch == 2)
 
 
 @pytest.mark.parametrize("failure", [None, "changed", "timeout", "missing"])
