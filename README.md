@@ -19,10 +19,15 @@ Use Python 3.11+. See [testing](docs/guides/testing.md) for PyTorch and runtime 
 
 ## Deployment
 
-Build locally with bash scripts/build-container.sh. Use VLLM_CDNA2_ENABLE=0 for stock vLLM in the same image. Set VLLM_CDNA2_PROFILE=untuned for the grouped control with the plugin enabled.
+Build locally with `bash scripts/build-container.sh`. To check stock vLLM on a CPU host, disable the plugin and select the CPU explicitly. The [Docker validation](docs/research/2026-12-20-container-validation.md) passed all 232 runtime tests with this configuration.
 
 ~~~sh
-docker run --rm vllm-cdna2:0.2.0 --help
+docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu vllm-cdna2:0.2.0 --help
+~~~
+
+Omit `VLLM_TARGET_DEVICE=cpu` for GPU serving. With the plugin enabled, set `VLLM_CDNA2_PROFILE=untuned` for the grouped control. For HPC deployments, convert the Docker image with the appropriate tool.
+
+~~~sh
 apptainer build cdna2.sif docker-daemon://vllm-cdna2:0.2.0
 ch-convert -i docker -o dir vllm-cdna2:0.2.0 cdna2-root
 ~~~

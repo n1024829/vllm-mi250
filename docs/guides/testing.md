@@ -30,10 +30,13 @@ The original T0 image and API checks now run during build and compatibility test
 
 ## Pinned runtime
 
-Build the [image](deployment.md) first. Mount a checkout and a directory of compatible offline pytest and jsonschema wheels including their dependencies. The following command uses no GPU devices.
+Build the [image](deployment.md#cpu-smoke-checks) first. Set `VLLM_CDNA2_TEST_WHEELS` to the absolute path of a directory containing compatible offline pytest and jsonschema wheels and their dependencies. Run from the checkout root.
+
+Set `VLLM_TARGET_DEVICE=cpu` for this container so vLLM can parse all three Mini configurations without a GPU. The [20 December 2026 run](../research/2026-12-20-container-validation.md) passed all 232 tests with the plugin disabled.
 
 ~~~sh
-docker run --rm --network none --entrypoint bash -e VLLM_CDNA2_ENABLE=0 \
+docker run --rm --network none --entrypoint bash \
+  -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu \
   -v "$PWD:/work:ro" -v "$VLLM_CDNA2_TEST_WHEELS:/wheels:ro" -w /work vllm-cdna2:0.2.0 \
   -c 'python -m pip install --no-index --find-links /wheels pytest jsonschema && python -m pytest -p no:cacheprovider --tier runtime_cpu'
 ~~~

@@ -2,11 +2,17 @@
 
 Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.lock.json). Run the [build helper](../../scripts/build-container.sh) from a checkout. For an offline build, pre-load that digest in Docker and populate the uv build cache before setting UV_OFFLINE=1. The image installs only the project wheel. No weights or private run files enter the build context.
 
+## CPU smoke checks
+
+The smoke helper reads the runtime lock and profile. For stock `vllm --help`, disable the plugin and set `VLLM_TARGET_DEVICE=cpu` on the container. The pinned ROCm build otherwise fails to infer a device when it builds the CLI parser on a CPU host.
+
 ~~~sh
 bash scripts/build-container.sh
 bash scripts/container-run.sh --cpu /opt/cdna2/smoke.py
-docker run --rm -e VLLM_CDNA2_ENABLE=0 vllm-cdna2:0.2.0 --help
+docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu vllm-cdna2:0.2.0 --help
 ~~~
+
+See the [runtime test command](testing.md#pinned-runtime) and [CPU validation results](../research/2026-12-20-container-validation.md). Omit the CPU override for GPU serving.
 
 ## Mini
 
