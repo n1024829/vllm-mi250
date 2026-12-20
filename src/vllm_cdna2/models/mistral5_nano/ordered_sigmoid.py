@@ -8,6 +8,7 @@ until a single FP32 rounding. See https://github.com/shibatch/sleef/blob/master/
 and the project's Boost Software License 1.0.
 """
 
+import os
 import struct
 
 import torch
@@ -65,10 +66,43 @@ def vector_silu(x):
     return (x.double() / (1.0 + vector_exp(-x)).double()).float()
 
 
+softmax_dispatches = 0
+
+
+def _use_fused_softmax(score, live):
+    flag = os.getenv("VLLM_CDNA2_NANO_ORDERED_SOFTMAX", "0")
+    if flag not in ("0", "1"):
+        raise ValueError("Expected VLLM_CDNA2_NANO_ORDERED_SOFTMAX=0 or 1")
+    return (
+        flag == "1"
+        and os.getenv("VLLM_CDNA2_NANO_4K") == "1"
+        and torch.version.hip is not None
+        and score.is_cuda
+        and score.device == live.device
+        and score.dtype == torch.float32
+        and live.dtype == torch.bool
+        and score.ndim == 3
+        and score.size(1) == 16
+        and 0 < len(score) <= 64
+        and score.size(-1) in (16, 32, 64, 128, 256, 512, 1024, 2048)
+        and score.is_contiguous()
+        and live.is_contiguous()
+        and not torch.cuda.is_current_stream_capturing()
+    )
+
+
 def vector_softmax(score, live):
     """Replicate the pinned AVX2 last-axis reduction on packed causal rows."""
     if score.size(-1) < 8 or score.size(-1) % 8 or live.shape != (len(score), score.size(-1)):
         raise ValueError("Expected padded attention rows")
+    if _use_fused_softmax(score, live):
+        from vllm_cdna2.models.mistral5_nano.ordered_softmax import _fused_softmax
+
+        global softmax_dispatches
+        result = _fused_softmax(score, live)
+        softmax_dispatches += 1
+        return result
+
     mask = live[:, None, :]
     peak = score.masked_fill(~mask, -torch.inf).amax(-1, keepdim=True)
     weights = vector_exp((score - peak).masked_fill(~mask, 0.0)).masked_fill(~mask, 0.0)
