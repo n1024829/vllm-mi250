@@ -1,10 +1,18 @@
 # vLLM for AMD CDNA 2
 
-Run Inkling 2 Mini and evaluate experimental model integrations on gfx90a with a Python plugin for stock vLLM 0.35.0 and ROCm 10.1. The controller and lock checks run without a GPU.
+Run [Inkling 2 Mini](docs/models/inkling2-mini.md) and evaluate [Mistral 5 Nano at 4K](docs/models/mistral5-nano.md) on gfx90a with a Python plugin for stock vLLM 0.35.0 and ROCm 10.1. The controller and lock checks run without a GPU.
 
 ## Measured on one MI210
 
-[Mini](docs/models/inkling2-mini.md) served two independent 256K histories at **49.95 tokens/s combined** on warm turns. [Nano](docs/models/mistral5-nano.md) matched **40 of 40 greedy decisions** twice in a short ordered experiment. These [historical results](docs/research/2026-12-19-mi210-records/README.md) predate the unified wheel. MI250 scaling and the new image still need device validation.
+### Inkling 2 Mini
+
+Mini served two independent 256K histories at **49.95 tokens/s combined** on warm turns. This [measurement](docs/research/2026-12-19-mi210-records/README.md) predates the unified wheel. MI250 scaling and the new image still need device validation.
+
+### Mistral 5 Nano
+
+**The experimental 4K target passed on two fresh engines and over HTTP.** Both engines reproduced the same 320 greedy decisions twice against the CPU reference. A 4,088-token prompt produced the same eight tokens alone, over HTTP and alongside a shorter request. The server rejected 4,097 input tokens.
+
+Median eager decode rates ranged from **2.40 to 2.81 tokens/s** on short English and code prompts. The 4,088-token prompt took **134.89 seconds to first token** when run alone. [Current optimisation work](docs/models/mistral5-nano.md#optimisation-work) targets decode speed and prompt processing time. Nano remains opt-in. See the [MI210 results and release criteria](docs/research/2026-12-20-nano-4k-mi210.md).
 
 ## Start on CPU
 
