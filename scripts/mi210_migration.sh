@@ -21,6 +21,8 @@ set -euo pipefail
 [[ $1 == run ]] || exit 2
 shift
 for arg in "$@"; do
+    # After the image, -p is a pytest plugin argument, not a published port.
+    if [[ "$arg" == "$VLLM_CDNA2_IMAGE" ]]; then break; fi
     case "$arg" in -p|--publish*|--network*|*:/models*) exit 2 ;; esac
 done
 exec "$MI210_DOCKER" run --pull never --network none -e HF_HUB_OFFLINE=1 "$@"
