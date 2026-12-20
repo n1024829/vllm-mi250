@@ -50,6 +50,7 @@ from vllm.triton_utils import triton
 from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
 
 pytestmark = [
+    pytest.mark.architecture,
     pytest.mark.accuracy,
     pytest.mark.skipif(
         not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
@@ -157,6 +158,3 @@ def test_downstream_activated_quantization_gates(tokens):
     assert torch.equal(stored_cpu, source), _mismatch_report(
         stored_cpu, source, f"tokens={tokens} downstream"
     )
-
-
-pytestmark = pytest.mark.architecture

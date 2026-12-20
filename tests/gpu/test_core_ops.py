@@ -16,14 +16,17 @@ from vllm_cdna2.models.inkling2.backend.ops.sconv import attention_prologue, shi
 
 _is_rocm = current_platform.is_rocm()
 
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available()
-    or (
-        _is_rocm
-        and not (current_platform.is_device_capability(90) or current_platform.is_device_capability(95))
+pytestmark = [
+    pytest.mark.architecture,
+    pytest.mark.skipif(
+        not torch.cuda.is_available()
+        or (
+            _is_rocm
+            and not (current_platform.is_device_capability(90) or current_platform.is_device_capability(95))
+        ),
+        reason="needs CUDA, gfx90a or gfx950",
     ),
-    reason="needs CUDA, gfx90a or gfx950",
-)
+]
 
 DEVICE = "cuda"
 
@@ -514,6 +517,3 @@ def test_blend_rms_norm_matches_per_stream_reference(tokens, streams, broadcast)
     out = blend_rms_norm(dest, message, gain_forget, norm_weight, 1e-6)
     assert out.dtype == torch.bfloat16
     torch.testing.assert_close(out, ref, atol=2e-2, rtol=2e-2)
-
-
-pytestmark = pytest.mark.architecture

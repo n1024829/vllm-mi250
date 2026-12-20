@@ -71,6 +71,7 @@ def _linear_k_groups():
 
 
 pytestmark = [
+    pytest.mark.architecture,
     pytest.mark.accuracy,
     pytest.mark.skipif(
         not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
@@ -313,6 +314,3 @@ def test_live_cdna2_router(dist_init, monkeypatch, nv, ties, sharded):
                 baseline = current
             for old, new in zip(baseline, current):
                 assert torch.equal(old.view(torch.uint8), new.view(torch.uint8)), (count, slot)
-
-
-pytestmark = pytest.mark.architecture

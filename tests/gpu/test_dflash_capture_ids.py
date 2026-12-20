@@ -25,6 +25,7 @@ from vllm.platforms import current_platform
 from vllm_cdna2.models.inkling2.backend.loop import Inkling2LoopForConditionalGeneration
 
 pytestmark = [
+    pytest.mark.architecture,
     pytest.mark.accuracy,
     pytest.mark.skipif(
         not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
@@ -72,6 +73,3 @@ def test_accepts_working_draft_feature_ids(ids):
 def test_rejects_invalid_draft_feature_ids(ids):
     with pytest.raises(ValueError):
         _target().set_aux_hidden_state_layers(ids)
-
-
-pytestmark = pytest.mark.architecture

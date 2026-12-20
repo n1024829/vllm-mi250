@@ -99,3 +99,47 @@ def test_package_data():
     assert (DATA / "dspark-workloads.json").is_file()
     assert (DATA / "nano-upstream.lock.json").is_file()
     assert (DATA.parent / "models/mistral5_nano/LICENSE-SLEEF.txt").is_file()
+
+
+def test_shared_contract(monkeypatch):
+    sampler = "probabilistic"
+    assert joint.SHARED_WINDOW == 262928
+    model = NS(max_model_len=262928, logits_processors=None)
+    spec = NS(
+        method="dspark",
+        draft_sample_method=sampler,
+        target_model_config=model,
+        model="mini",
+        draft_model_config=NS(model="mini", max_model_len=262928),
+        draft_load_config=None,
+        target_parallel_config=NS(data_parallel_size=1),
+    )
+    sched = NS(
+        scheduler_cls=joint.SHARED_SCHEDULER,
+        async_scheduling=True,
+        async_scheduling_depth=2,
+        enable_chunked_prefill=True,
+        max_num_seqs=4,
+        max_num_batched_tokens=4096,
+    )
+    cache = NS(enable_prefix_caching=True, prefix_cache_retention_interval=16384)
+    cfg = NS(speculative_config=spec, model_config=model, scheduler_config=sched, cache_config=cache)
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda group: [])
+    joint.configure_admission(spec)
+    assert model.logits_processors == ([joint.POLICY] if sampler == "probabilistic" else None)
+    joint.validate_shared(cfg)
+    for obj, key, bad in (
+        (joint, "ARM", "int8"),
+        (model, "max_model_len", 262912),
+        (sched, "scheduler_cls", None),
+        (sched, "async_scheduling", False),
+        (sched, "async_scheduling_depth", 3),
+        (sched, "enable_chunked_prefill", False),
+        (sched, "max_num_seqs", 5),
+        (sched, "max_num_batched_tokens", 512),
+        (cache, "enable_prefix_caching", False),
+        (cache, "prefix_cache_retention_interval", 0),
+    ):
+        with monkeypatch.context() as patch, pytest.raises(ValueError):
+            patch.setattr(obj, key, bad)
+            joint.validate_shared(cfg)

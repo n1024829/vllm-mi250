@@ -9,10 +9,13 @@ from vllm.triton_utils import tl, triton
 
 from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows, _round_e2m1, _round_e4m3, project
 
-pytestmark = pytest.mark.skipif(
-    not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
-    reason="CDNA2 expert projection",
-)
+pytestmark = [
+    pytest.mark.architecture,
+    pytest.mark.skipif(
+        not (current_platform.is_rocm() and current_platform.is_device_capability(90)),
+        reason="CDNA2 expert projection",
+    ),
+]
 
 
 def round_nv(x):
@@ -469,6 +472,3 @@ def test_cdna2_moe_layer_matches_fp64_reference(dist_init, nv):
     ref = ref.bfloat16()
     assert actual.dtype == torch.bfloat16
     torch.testing.assert_close(actual.float(), ref.float(), atol=2e-2, rtol=2e-2)
-
-
-pytestmark = pytest.mark.architecture
