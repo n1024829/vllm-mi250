@@ -1,0 +1,110 @@
+[
+  {
+    "kind": "mini",
+    "model": "thinkingmachines/Inkling-2-Mini",
+    "revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+    "timeout": 2700,
+    "gpu_ids": [
+      0
+    ],
+    "scope": "model",
+    "format": "mixed",
+    "fixture_kind": "official",
+    "order": 7,
+    "runtime": "plugin",
+    "image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
+    "version": "0.35.0",
+    "candidate": "eager",
+    "mode": "eager",
+    "tp": 1,
+    "starts": 2,
+    "prefix_cache": false,
+    "screen": false,
+    "pair": "plugin-mini-tp1-cache0",
+    "blocks": 5,
+    "input_tokens": 1024,
+    "output_tokens": 128,
+    "concurrency": 1,
+    "shape": {
+      "hidden": 2304,
+      "intermediate": 1152,
+      "experts": 128,
+      "topk": 8,
+      "shared_intermediate": 0,
+      "loop_passes": 3
+    },
+    "id": "a15895934c1588c48bfa"
+  },
+  {
+    "kind": "mini",
+    "model": "thinkingmachines/Inkling-2-Mini",
+    "revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+    "timeout": 2700,
+    "gpu_ids": [
+      0
+    ],
+    "scope": "model",
+    "format": "mixed",
+    "fixture_kind": "official",
+    "order": 10,
+    "runtime": "plugin",
+    "image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
+    "version": "0.35.0",
+    "candidate": "graph",
+    "mode": "graph",
+    "tp": 1,
+    "starts": 2,
+    "prefix_cache": false,
+    "screen": false,
+    "pair": "plugin-mini-tp1-cache0",
+    "blocks": 5,
+    "input_tokens": 1024,
+    "output_tokens": 128,
+    "concurrency": 1,
+    "shape": {
+      "hidden": 2304,
+      "intermediate": 1152,
+      "experts": 128,
+      "topk": 8,
+      "shared_intermediate": 0,
+      "loop_passes": 3
+    },
+    "id": "4ce0e432b58713d76034"
+  },
+  {
+    "kind": "mini",
+    "model": "thinkingmachines/Inkling-2-Mini",
+    "revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+    "timeout": 2700,
+    "gpu_ids": [
+      0
+    ],
+    "scope": "model",
+    "format": "mixed",
+    "fixture_kind": "official",
+    "order": 11,
+    "runtime": "plugin",
+    "image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
+    "version": "0.35.0",
+    "candidate": "eager-cached",
+    "mode": "eager",
+    "tp": 1,
+    "starts": 2,
+    "prefix_cache": true,
+    "screen": false,
+    "pair": "plugin-mini-tp1-cache1",
+    "blocks": 5,
+    "input_tokens": 1024,
+    "output_tokens": 128,
+    "concurrency": 1,
+    "shape": {
+      "hidden": 2304,
+      "intermediate": 1152,
+      "experts": 128,
+      "topk": 8,
+      "shared_intermediate": 0,
+      "loop_passes": 3
+    },
+    "id": "7e6e900f8cb55714cebf"
+  }
+]

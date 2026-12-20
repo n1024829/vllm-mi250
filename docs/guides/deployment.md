@@ -1,0 +1,27 @@
+# Deployment on gfx90a
+
+Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.lock.json). Run the [build helper](../../scripts/build-container.sh) from a checkout. For an offline build, pre-load that digest in Docker and populate the uv build cache before setting UV_OFFLINE=1. The image installs only the project wheel. No weights or private run files enter the build context.
+
+~~~sh
+bash scripts/build-container.sh
+bash scripts/container-run.sh --cpu /opt/cdna2/smoke.py
+docker run --rm -e VLLM_CDNA2_ENABLE=0 vllm-cdna2:0.2.0 --help
+~~~
+
+## Mini
+
+Use a complete verified snapshot with the original bundled MTP file for speculative decoding. The container user needs permission on /dev/kfd and the assigned /dev/dri render nodes. Run only after explicit GPU authorisation. Export WEIGHTS as the absolute checkpoint directory. Choose one command at a time.
+
+~~~sh
+bash scripts/container-run.sh serve /models --host 0.0.0.0 --config /opt/cdna2/configs/mini-4k.yaml
+bash scripts/container-run.sh serve /models --host 0.0.0.0 --config /opt/cdna2/configs/mini-256k.yaml
+bash scripts/container-run.sh serve /models --host 0.0.0.0 --config /opt/cdna2/configs/mini-shared-256k.yaml
+~~~
+
+The 4K file is a plain target baseline. The two 256K profiles use probabilistic DSpark and require the sampling settings in their YAML. Use independent chats for two distinct histories and the shared profile for four readers at a common branch point. The measurements predate this image. Confirm parity before timing.
+
+Set VLLM_CDNA2_PROFILE=untuned for grouped control. VLLM_CDNA2_ENABLE=0 skips registration entirely. Use an upstream-supported model and stock flags for this comparison. Stock vLLM may reject plugin-specific architectures and quantisation. Compare identical workloads in both launch orders.
+
+## Other models
+
+Nano is opt-in via VLLM_CDNA2_NANO=1 and still requires independent rollback evidence. Flash, Small and Ergo have no qualified serving command. See the [roadmap](../../ROADMAP.md) before requesting hardware. Use the [Apptainer](../../deploy/apptainer/README.md) or [Charliecloud](../../deploy/charliecloud/README.md) instructions on read-only hosts.

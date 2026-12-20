@@ -1,0 +1,7 @@
+**
+!configs/
+!configs/*.yaml
+!dist/
+!dist/vllm_cdna2-*.whl
+!scripts/
+!scripts/smoke.py

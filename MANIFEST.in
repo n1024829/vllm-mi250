@@ -1,3 +1,0 @@
-include scripts/mini-mi210-linear.json
-include licenses/LICENSE-2.0.txt licenses/NOTICE.txt
-recursive-include plugin *.py
