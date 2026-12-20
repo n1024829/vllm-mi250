@@ -60,8 +60,8 @@ class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
 
-    def __init__(self, bank):
-        self.prefill = prefill_enabled()
+    def __init__(self, bank, *, prefill):
+        self.prefill = prefill
         self.prefill_count = 0
         from vllm_cdna2.models.mistral5_nano.ordered_device import rms
         from vllm_cdna2.models.mistral5_nano.ordered_mx import projector

@@ -4,8 +4,73 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace as NS
 
 import pytest
+
+
+@pytest.mark.parametrize(
+    "flag,base,depth,draft,valid",
+    [
+        (None, "1", 0, False, True),
+        ("0", "1", 1, False, True),
+        ("1", "1", 0, False, True),
+        ("1", "0", 0, False, False),
+        ("true", "0", 0, False, False),
+        ("", "1", 0, False, False),
+        ("1", "1", 1, False, False),
+        ("1", "1", 0, True, False),
+    ],
+)
+def test_prefill_model_contract(monkeypatch, flag, base, depth, draft, valid):
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import candidate
+    from vllm_cdna2.models.mistral5_nano import integration as api
+
+    key = "VLLM_CDNA2_NANO_PREFILL_4K"
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", base)
+    monkeypatch.delenv(key, raising=False)
+    if flag is not None:
+        monkeypatch.setenv(key, flag)
+    monkeypatch.setattr(api, "get_tensor_model_parallel_world_size", lambda: 1)
+    monkeypatch.setattr(api, "get_tensor_model_parallel_rank", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: NS(gcnArchName="gfx90a"))
+    cfg = NS(
+        model_config=NS(enforce_eager=True, dtype=torch.bfloat16, max_model_len=4096),
+        cache_config=NS(enable_prefix_caching=False, use_replayssm=False),
+        parallel_config=NS(
+            pipeline_parallel_size=1,
+            decode_context_parallel_size=1,
+            prefill_context_parallel_size=1,
+            enable_expert_parallel=False,
+        ),
+        num_speculative_tokens=depth,
+        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=2),
+        device_config=NS(device="cuda"),
+        compilation_config=NS(static_forward_context={}),
+    )
+    if not valid:
+        model = api.CDNA2NanoMTP if draft else api.CDNA2NanoForCausalLM
+        monkeypatch.setattr(api, "Bank", lambda *args: pytest.fail("Allocated before validation"))
+        with pytest.raises(ValueError, match="Nano prefill|NANO_PREFILL"):
+            model(vllm_config=cfg)
+        return
+
+    class Bank:
+        def load(self, weights):
+            pass
+
+        def __getitem__(self, name):
+            return torch.zeros(1, 1)
+
+    monkeypatch.setattr(api, "Bank", lambda *args: Bank())
+    monkeypatch.setattr(candidate, "Ordered", lambda bank, *, prefill: NS(prefill=prefill))
+    target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
+    # Weight loading must use the validated setting, even after an environment change.
+    monkeypatch.setenv(key, "0" if flag == "1" else "1")
+    target.load_weights([])
+    assert target.model.ordered.prefill is (flag == "1")
 
 
 @pytest.mark.parametrize("width", [64, 2048])

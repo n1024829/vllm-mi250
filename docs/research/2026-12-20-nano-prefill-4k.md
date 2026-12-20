@@ -33,9 +33,19 @@ The CPU interpreter tests use NaNs in skipped tiles and masked values, include l
 
 ## Handoff and verification
 
-Set `VLLM_CDNA2_NANO_PREFILL_4K=1` only on the [audited](2026-12-20-nano-4k.md) eager TP1 target with `VLLM_CDNA2_NANO_4K=1`. Default is 0. The candidate checks the flag on construction and increments `target.model.ordered.prefill_count` once per successful optimized layer window or attention batch outside capture. For the isolated eight chunks expect 256 GDP plus 64 attention dispatches. Measure deltas around actual requests. Tiny prompts, single-row decode, capture and the off arm must not increment it.
+Set `VLLM_CDNA2_NANO_PREFILL_4K=1` only on the [audited](2026-12-20-nano-4k.md) eager TP1 target with `VLLM_CDNA2_NANO_4K=1`. Default is 0. The model constructor validates the flag before allocating the bank, rejects drafts and speculation when enabled and passes the validated setting through weight loading. This covers direct construction outside the runner, including malformed flags with the base candidate disabled.
 
-M2.4 owns integration and optional local decode replay. M2.6 owns runner propagation, configuration rejection before target construction and dispatch checks. In particular, the candidate cannot validate an environment if the 4K target is never constructed or see a separate speculator configuration. Require target-only operation without MTP. Keep graph replay off for attribution, then qualify combinations separately. No profile, launcher, lock or reference changes.
+M2.4 owns optional local decode replay. M2.6 propagates both flags and checks dispatch. Keep graph replay off for attribution, then qualify combinations separately. No profile, launcher, lock or reference changes.
+
+For the [M2.4 controller](https://github.com/n1024829/vllm-mi250/pull/8) at `dfae312` and [M2.6 runner](https://github.com/n1024829/vllm-mi250/pull/10) at `eef305e`, measure integer deltas of `target.decode_graph.replay_count` and `target.model.ordered.prefill_count` around each direct request. The prefill counter increments once per successful optimized GDP window or attention batch outside capture. Each disabled path contributes zero. HTTP runs separately and cannot supply direct dispatch evidence.
+
+| Fixed request | Graph enabled | Prefill enabled |
+|---|---:|---:|
+| Warm English or code, 64 outputs | 63 | 0 |
+| Warm 62/63-row suffix, eight outputs | 7 | 40 |
+| Isolated 4,088 + 8 after short requests | 6 after one cold warmup | 320 |
+
+The boundary comprises seven 512-row chunks and a 504-row tail. Each runs 32 GDP and eight sparse layers. These counts are specific to the fixtures. A mixed schedule can split GDP by request, and a 17–32-row prompt with padded width below 64 can run optimized GDP with eager attention.
 
 CPU checks cover flag parsing, mixed chunk commits and counter behavior. The pinned interpreter checks exact synthetic readouts and final FP32 memory across two chunks, strided FP8 pages, both attention products, the paired edge and 2,048-key serial case. Its BF16 stores truncate. Device comparisons must use the unchanged reference rounding. Offline gfx90a compilation produced code objects without private scratch for the tested signatures. High register pressure, few concurrent GDP waves, compiler specialization, occupancy and real-device arithmetic remain open.
 

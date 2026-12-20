@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from vllm_cdna2.models.mistral5_nano import candidate, model
+from vllm_cdna2.models.mistral5_nano import candidate, layout, model, nano_full
 from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 
 FLAG = "VLLM_CDNA2_NANO_PREFILL_4K"
@@ -108,6 +108,38 @@ def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled):
         assert ordered.prefill_count == int(active)
         assert (ordered.attend(pages, batch, q, None, None, None, None) is marker) == active
         assert ordered.prefill_count == 2 * int(active)
+
+
+def test_runner_prefill_deltas(monkeypatch, ordered):
+    # Stub computation only. Count real Ordered dispatches across the
+    # checkpoint's actual layer pattern and the runner's fixed inputs.
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill", NS(recurrent_chunk=object()))
+    monkeypatch.setattr(Tables, "window", lambda *args, **kwargs: None)
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=lambda *args: None))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
+    monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
+
+    def prompt(length):
+        before = ordered.prefill_count
+        for start in range(0, length, 512):
+            n = min(512, length - start)
+            batch = NS(maximum=start + n, slots=range(n))
+            pages = NS(draft=False, write=lambda *args: None, select=lambda *args: range(n))
+            q = torch.zeros(1).expand(n, 16, 256)
+            for _, kind, _ in layout.layers():
+                if kind == "M":
+                    # The GDP scheduler sends short requests one row at a time.
+                    for window in q.split(1 if n <= 16 else n):
+                        ordered.window(None, "", window, None, None)
+                elif kind == "*":
+                    ordered.attend(pages, batch, q, None, None, None, None)
+        return ordered.prefill_count - before
+
+    for name in ("english", "code"):
+        short = len(nano_full.CASES[name][1])
+        assert prompt(short) == 0
+        assert prompt(short + 64 - nano_full.CAP) == 40
+    assert prompt(4088) == 320
 
 
 def test_locations_across_scratch_boundary():

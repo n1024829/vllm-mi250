@@ -154,6 +154,8 @@ class Nano(nn.Module):
     draft = False
 
     def __init__(self, *, vllm_config, prefix=""):
+        from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
+
         super().__init__()
         cfg = vllm_config
         parallel = cfg.parallel_config
@@ -183,6 +185,9 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        self.prefill = prefill_enabled()
+        if self.prefill and (self.draft or cfg.num_speculative_tokens):
+            raise ValueError("Nano prefill requires a target only, without speculation")
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096
@@ -216,7 +221,7 @@ class Nano(nn.Module):
             if self.candidate:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
-                self.model.ordered = Ordered(self.model)
+                self.model.ordered = Ordered(self.model, prefill=self.prefill)
                 self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()
