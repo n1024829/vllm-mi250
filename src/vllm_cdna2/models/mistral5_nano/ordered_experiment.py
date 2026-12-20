@@ -98,7 +98,7 @@ class Tables:
             raise ValueError("Unexpected retention")
         return write(streams, update, self.writer[key])
 
-    def window(self, w, a, x, conv, state):
+    def window(self, w, a, x, conv, state, *, wave64=False):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
 
         if not x.is_cuda or (
@@ -137,6 +137,7 @@ class Tables:
                 beta[i],
                 decay[i],
                 divide=self.divide_readout,
+                wave64=wave64,
             )
             outputs.append(y)
         gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(-1, 24, 64)

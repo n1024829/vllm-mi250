@@ -1,10 +1,21 @@
 """Per-target ordered TP1 candidate. No global model or kernel replacements."""
 
+import os
+
 import torch
 
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
+
+
+def wave64_enabled():
+    flag = os.getenv("VLLM_CDNA2_NANO_WAVE64_DECODE", "0")
+    if flag not in ("0", "1"):
+        raise ValueError("Expected VLLM_CDNA2_NANO_WAVE64_DECODE=0 or 1")
+    if flag == "1" and os.getenv("VLLM_CDNA2_NANO_4K") != "1":
+        raise ValueError("Wave64 decode requires VLLM_CDNA2_NANO_4K=1")
+    return flag == "1"
 
 
 def gather(pages, batch, selection, start, count):
@@ -38,6 +49,8 @@ class Ordered(Tables):
     wide_write = Tables.write
 
     def __init__(self, bank):
+        self.wave64_decode = wave64_enabled()
+        self.wave64_count = 0
         from vllm_cdna2.models.mistral5_nano.ordered_device import rms
         from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
 
@@ -52,6 +65,10 @@ class Ordered(Tables):
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
     def window(self, w, a, x, conv, state):
+        if len(x) == 1 and self.wave64_decode and not torch.cuda.is_current_stream_capturing():
+            result = super().window(w, a, x, conv, state, wave64=True)
+            self.wave64_count += 1
+            return result
         if len(x) == 1 or 16 < len(x) <= 512:
             return super().window(w, a, x, conv, state)
         if not 1 < len(x) <= 4:
