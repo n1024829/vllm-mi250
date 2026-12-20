@@ -72,9 +72,9 @@ def exercise(baseline, chat, boundary):
     )
 
 
-def smoke(model, kit, root, identity):
+def smoke(model, kit, root, identity, *, control="target-1", **metadata):
     baseline, _ = worker_inputs(kit, model, identity)
-    chat = read(root / "target-1" / "result.json")["chat"]
+    chat = read(root / control / "result.json")["chat"]
     cmd = [
         "vllm",
         "serve",
@@ -103,7 +103,7 @@ def smoke(model, kit, root, identity):
             finally:
                 client.close()
             time.sleep(2)
-        results = exercise(baseline, chat, read(root / "target-1" / "boundary.json"))
+        results = exercise(baseline, chat, read(root / control / "boundary.json"))
         if server.poll() is not None:
             raise RuntimeError("Server exited during loopback checks")
     finally:
@@ -114,4 +114,7 @@ def smoke(model, kit, root, identity):
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait(timeout=10)
-    save(root / "http" / "result.json", dict(stage="complete", **results))
+    save(
+        root / "http" / "result.json",
+        dict(stage="complete", identity=digest(identity), **metadata, **results),
+    )

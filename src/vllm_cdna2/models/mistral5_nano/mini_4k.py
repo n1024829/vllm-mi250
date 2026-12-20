@@ -1,6 +1,9 @@
 """Short target-only Mini regression in an isolated container. No timing claims."""
 
+import math
 import os
+import time
+import urllib.request
 
 from vllm_cdna2 import catalog, isolation, runtime, serve
 from vllm_cdna2.io import save
@@ -38,6 +41,7 @@ def preflight(model):
         "Mini CLI drift",
     )
     print("Verified Mini checkpoint and CLI", identity)
+    print("Offline Mini draft inventory", draft_status(model))
 
 
 def compare(before, after):
@@ -81,7 +85,82 @@ def probe(model, out):
     return results
 
 
-def run(model, out):
+def draft_status(model):
+    from vllm_cdna2.models.inkling2 import dspark
+
+    if not (model / dspark.WEIGHT).exists():
+        return "absent"
+    try:
+        return dspark.verify_draft(model)["sha256"]
+    except (OSError, ValueError):
+        return "invalid"
+
+
+def metrics():
+    from prometheus_client.parser import text_string_to_metric_families
+
+    with urllib.request.urlopen(serve.ADDRESS + "/metrics", timeout=5) as response:
+        text = response.read().decode()
+    samples = [s for family in text_string_to_metric_families(text) for s in family.samples]
+    result = {}
+    for column in ("queue", "prefill"):
+        key = "vllm:request_" + column + "_time_seconds"
+        result[column] = tuple(
+            sum(s.value for s in samples if s.name == key + tail) for tail in ("_count", "_sum")
+        )
+    return result
+
+
+def stream(prompt, ref, tag):
+    before = metrics()
+    row = serve.stream_request(prompt, 8, tag)
+    require(row["status"] == "pass" and row["output_token_ids"] == ref["token_ids"], "Mini stream drift")
+    for _ in range(10):
+        after = metrics()
+        if all(after[k][0] > before[k][0] for k in before):
+            break
+        time.sleep(0.1)
+    for key, (count, total) in before.items():
+        delta = after[key][1] - total
+        require(after[key][0] == count + 1 and math.isfinite(delta) and delta >= 0, "Ambiguous Mini metrics")
+        row[key + "_s"] = delta
+    row["elapsed_s"] = row["end"] - row["start"]
+    require(row["ttft_s"] > 0 and row["tpot_s"] and row["tpot_s"] > 0, "Missing Mini client timing")
+    return row
+
+
+def boundary_probe(model, out, identity):
+    lengths = (511, 512, 513, 767, 768, 769)
+    controls = {}
+    rows = []
+    for budget in (512, 1024):
+        with serve.serving(dict(trial(model), chunk_budget=budget), out / str(budget)) as dispatch:
+            require([w["rank"] for w in dispatch["workers"]] == [0], "Expected one Mini worker")
+            for size in lengths:
+                prompts = [[i + 151] * size for i in range(3)]
+                singles = [serve.greedy_batch([p], max_tokens=8)[0] for p in prompts]
+                refs = controls.setdefault(size, singles)
+                for order in (
+                    singles,
+                    serve.greedy_batch(prompts, max_tokens=8),
+                    serve.greedy_batch(prompts[::-1], max_tokens=8)[::-1],
+                ):
+                    for ref, actual in zip(refs, order, strict=True):
+                        require(
+                            isolation.compare_continuations(str(size), ref, actual)["verdict"] == "pass",
+                            "Mini batch or budget drift",
+                        )
+            for direction, sizes in (("up", lengths), ("down", lengths[::-1])):
+                for size in sizes:
+                    for i, ref in enumerate(controls[size]):
+                        row = stream(ref["prompt_token_ids"], ref, f"{budget}-{direction}-{size}-{i}")
+                        rows.append(dict(budget=budget, direction=direction, **row))
+                    save(out / "streams.json", rows)
+        require(catalog.checkpoint_identity(model) == identity, "Changed Mini checkpoint")
+    save(out / "result.json", dict(stage="complete", streams=len(rows), dspark="deferred"))
+
+
+def run(model, out, *, boundaries=False):
     require(
         os.environ.get("MINI_SESSION_ID") == out.name and not os.getenv("VLLM_CDNA2_NANO"),
         "Missing isolated Mini session",
@@ -100,6 +179,14 @@ def run(model, out):
     )
     save(out / "device.json", devices)
     identity = check(model)
+    if boundaries:
+        os.environ["VLLM_CDNA2_PROFILE"] = "default"
+        save(out / "inventory.json", dict(identity=identity, draft=draft_status(model)))
+        try:
+            boundary_probe(model, out, identity)
+        except ValueError as exc:
+            save(out / "result.json", dict(stage="rejected", failure=str(exc)))
+        return
     reports = []
     for name in ("default", "untuned"):
         os.environ["VLLM_CDNA2_PROFILE"] = name

@@ -1,13 +1,14 @@
 """One isolated qualification arm, started only by the bounded controller."""
 
 import time
+from contextlib import nullcontext
 from importlib.metadata import version
 
 from vllm_cdna2 import runtime
 from vllm_cdna2.io import digest, read, save, sha
 from vllm_cdna2.models.mistral5_nano import nano_full as nf
+from vllm_cdna2.models.mistral5_nano import performance, rollback
 from vllm_cdna2.models.mistral5_nano import qualification as q
-from vllm_cdna2.models.mistral5_nano import rollback
 from vllm_cdna2.models.mistral5_nano.nano_full import CASES, require
 from vllm_cdna2.models.mistral5_nano.nano_study import check_triton
 from vllm_cdna2.models.mistral5_nano.reference_4k import DECISIONS, prefix
@@ -107,11 +108,14 @@ def concurrent(engine, expected, tag):
     return dict(overlap=True, completed=sorted(seen), recovered=True)
 
 
-def trial(engine, name, tag, ref):
+def trial(engine, name, tag, ref, *, suffix=False):
     import torch
 
     prompt = CASES[name][1]
-    params = sampling(DECISIONS, scored=False)
+    if suffix:
+        prompt = prompt + ref["tokens"][: -nf.CAP]
+        ref = dict(tokens=ref["tokens"][-nf.CAP :], finish=ref["finish"])
+    params = sampling(len(ref["tokens"]), scored=False)
     torch.cuda.synchronize()
     start = time.perf_counter()
     engine.add_request(tag, {"prompt_token_ids": prompt.copy()}, params)
@@ -145,6 +149,7 @@ def trial(engine, name, tag, ref):
         length=len(tokens),
         finish=finish,
         ttft=times[0],
+        prompt_tps=len(prompt) / times[0],
         elapsed=elapsed,
         decode_tps=(len(tokens) - 1) / (times[-1] - times[0]),
     )
@@ -165,7 +170,7 @@ def check_environment(torch):
         raise RuntimeError("Invalid qualification environment") from exc
 
 
-def run(model, kit, root, arm, identity):
+def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None):
     import torch
     from vllm import LLM
     from vllm.plugins import load_general_plugins
@@ -173,6 +178,9 @@ def run(model, kit, root, arm, identity):
     from vllm_cdna2.models.mistral5_nano.integration import CDNA2NanoForCausalLM
 
     out = root / arm
+    screen = level == "screen"
+    initial = arm.endswith("-1") if mode else arm == "target-1"
+    control_dir = root / (f"{mode}-1" if mode else "target-1")
     depth = int(arm.startswith("mtp"))
     baseline, expected = q.worker_inputs(kit, model, identity)
     environment = check_environment(torch)
@@ -187,6 +195,24 @@ def run(model, kit, root, arm, identity):
         clears=[],
         trials={},
     )
+
+    captures = []
+    if mode:
+        report.update(
+            mode=mode,
+            flags=performance.flags(mode),
+            full=not screen,
+            manifest=manifest,
+            capture_seconds=captures,
+            dispatch={},
+        )
+
+    def measure():
+        return (
+            performance.capture_times(torch, captures)
+            if mode and performance.MODES[mode][0]
+            else nullcontext()
+        )
 
     started = time.monotonic()
     report["stage_seconds"] = {}
@@ -206,7 +232,8 @@ def run(model, kit, root, arm, identity):
     report["identity"] = digest(identity)
     report["traces"] = {}
     stage("load")
-    llm = LLM(**settings)
+    with measure():
+        llm = LLM(**settings)
     engine = llm.llm_engine
     (target,) = llm.apply_model(lambda m: m)
     require(
@@ -267,7 +294,8 @@ def run(model, kit, root, arm, identity):
 
     stage("short")
     reset()
-    short = cases("original", nf.CAP)
+    with measure():
+        short = cases("original", nf.CAP)
     nf.compare(short, baseline)
     if arm in ("target-1", "mtp-1", "mtp-2"):
         stage("trace")
@@ -287,10 +315,13 @@ def run(model, kit, root, arm, identity):
             }
             save(out / "windows.json", windows)
             report["rollback"] = q.rollback_gate(windows)
-    for rep in range(2):
+    if mode:
+        before = performance.counters(target)
+    for rep in range(1 if screen else 2):
         stage(f"extended-{rep}")
         reset()
-        rows = cases(f"long-{rep}", DECISIONS)
+        with measure():
+            rows = cases(f"long-{rep}", DECISIONS)
         gaps = nf.compare(rows, expected, cap=DECISIONS)
         signature = digest({n: [r["tokens"], r["scores"], r["finish"]] for n, r in rows.items()})
         if rep:
@@ -310,47 +341,72 @@ def run(model, kit, root, arm, identity):
         q.check_pair(
             suffix, dict(tokens=ref["tokens"][split:], scores=ref["scores"][split:], finish=ref["finish"])
         )
-    stage("isolation")
-    reset()
-    report["isolation"] = concurrent(engine, baseline, arm)
-    stage("text")
-    reset()
-    report["chat"] = text_check(llm, baseline)
-    if arm != "target-1":
-        require(
-            report["chat"] == read(root / "target-1" / "result.json")["chat"], "Chat drift across launches"
-        )
-    if not depth:
-        stage("4096")
+    if mode:
+        report["dispatch"]["parity"] = [before, performance.counters(target)]
+        performance.dispatch(mode, *report["dispatch"]["parity"])
+    if not screen:
+        stage("isolation")
         reset()
-        begin = time.monotonic()
-        if arm == "target-1":
-            long = nf_generate_boundary(engine, arm)
-        else:
-            control = read(root / "target-1" / "boundary.json")
-            # Schedule the short prompt first, so the 4088-token prefill shares
-            # the initial chunk and reaches decode while the short request is live.
-            pair = simultaneous(
-                engine,
-                {"english": CASES["english"][1], "boundary": q.boundaries()},
-                {"english": expected["english"], "boundary": control},
-                arm + "-mixed",
-                limit_case="boundary",
-            )
-            long = pair["boundary"]
-            save(out / "mixed.json", pair)
-        save(out / "boundary.json", long)
-        report["boundary"] = digest(long["tokens"])
-        report["boundary_seconds"] = time.monotonic() - begin
-
+        report["isolation"] = concurrent(engine, baseline, arm)
+        stage("text")
+        reset()
+        report["chat"] = text_check(llm, baseline)
+        if not initial:
+            require(report["chat"] == read(control_dir / "result.json")["chat"], "Chat drift across launches")
+        if not depth:
+            stage("4096")
+            reset()
+            begin = time.monotonic()
+            if initial:
+                if mode:
+                    boundary_before = performance.counters(target)
+                long = nf_generate_boundary(engine, arm)
+                if mode:
+                    report["dispatch"]["boundary"] = [boundary_before, performance.counters(target)]
+                    performance.dispatch(mode, *report["dispatch"]["boundary"])
+                    report["boundary_perf"] = dict(
+                        ttft=long["ttft"],
+                        prompt_tps=4088 / long["ttft"],
+                        elapsed=long["elapsed"],
+                        decode_tps=long["decode_tps"],
+                    )
+                    if mode != "eager":
+                        q.check_pair(long, read(root / "eager-1" / "boundary.json"))
+            else:
+                control = read(control_dir / "boundary.json")
+                # Schedule the short prompt first, so the 4088-token prefill shares
+                # the initial chunk and reaches decode while the short request is live.
+                pair = simultaneous(
+                    engine,
+                    {"english": CASES["english"][1], "boundary": q.boundaries()},
+                    {"english": expected["english"], "boundary": control},
+                    arm + "-mixed",
+                    limit_case="boundary",
+                )
+                long = pair["boundary"]
+                save(out / "mixed.json", pair)
+            save(out / "boundary.json", long)
+            report["boundary"] = digest(long["tokens"])
+            report["boundary_seconds"] = time.monotonic() - begin
+    if mode and performance.MODES[mode][0]:
+        require(captures, "Missing graph capture")
     stage("timing")
-    for name in q.TIMED:
-        report["trials"][name] = []
+    if mode:
+        before = performance.counters(target)
+    for case in performance.CASES if mode else q.TIMED:
+        name = case.removeprefix("suffix-")
+        report["trials"][case] = []
         for j in range(q.REPEATS):
             reset()
-            result = trial(engine, name, f"{arm}-{name}-{j}", expected[name])
-            report["trials"][name].append(result)
+            count = len(captures)
+            with measure():
+                result = trial(engine, name, f"{arm}-{case}-{j}", expected[name], suffix=case != name)
+            require(len(captures) == count, "Graph capture during warm timing")
+            report["trials"][case].append(result)
             save(out / "trials.json", report["trials"])
+    if mode:
+        report["dispatch"]["timing"] = [before, performance.counters(target)]
+        performance.dispatch(mode, *report["dispatch"]["timing"])
     stage("complete")
     save(out / "result.json", report)
 
