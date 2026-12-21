@@ -24,8 +24,13 @@ grep -Fq "$base" deploy/docker/Dockerfile || { echo "Image differs from runtime 
 grep -Fq "From: $base" deploy/apptainer/apptainer.def || { echo "Image differs from runtime lock" >&2; exit 1; }
 
 if [[ $mode == docker || $mode == all ]]; then
-  # Send only the source inputs that the recipe copies into the build stages.
-  tar -cf - pyproject.toml README.md LICENSE NOTICE THIRD_PARTY.md src configs scripts/smoke.py |
+  # Archive only tracked recipe inputs, plus the Dockerfile resolved by -f.
+  inputs=(
+    pyproject.toml README.md LICENSE NOTICE THIRD_PARTY.md
+    src configs scripts/smoke.py deploy/docker/Dockerfile
+  )
+  git ls-files -z -- "${inputs[@]}" |
+    tar --null -T - -cf - |
     docker build -f deploy/docker/Dockerfile --build-arg "VERSION=$version" -t "vllm-cdna2:$version" -
 fi
 
