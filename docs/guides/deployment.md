@@ -14,9 +14,13 @@ docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu 
 
 See the [runtime test command](testing.md#pinned-runtime) and [CPU validation results](../research/2026-12-20-container-validation.md). Omit the CPU override for GPU serving.
 
+## GPU access
+
+[Standing approval](../../CONTRIBUTING.md#gpu-access) covers all AMD Slurm batch jobs, including retries. Run the GPU commands below inside the assigned compute allocation. Other GPU runs need individual approval.
+
 ## Weight-free GPU checks
 
-Run each command only on an explicitly authorised gfx90a host. Both modes use Python with the GPU devices attached and leave the serving port closed. Smoke checks ignore WEIGHTS. Python diagnostics mount it read-only when set.
+On gfx90a, both modes use Python with the GPU devices attached and leave the serving port closed. Smoke checks ignore WEIGHTS. Python diagnostics mount it read-only when set.
 
 ~~~sh
 bash scripts/container-run.sh --smoke-gpu
@@ -32,7 +36,7 @@ bash scripts/container-run.sh --python -m pytest -p no:cacheprovider --tier gpu
 
 ## Mini
 
-Use a complete verified snapshot with the original bundled MTP file for speculative decoding. The container user needs permission on /dev/kfd and the assigned /dev/dri render nodes. Run only after explicit GPU authorisation. Export WEIGHTS as the absolute checkpoint directory. Choose one command at a time.
+Use a complete verified snapshot with the original bundled MTP file for speculative decoding. The container user needs permission on /dev/kfd and the assigned /dev/dri render nodes. Export WEIGHTS as the absolute checkpoint directory. Choose one command at a time.
 
 ~~~sh
 bash scripts/container-run.sh serve /models --host 0.0.0.0 --config /opt/cdna2/configs/mini-4k.yaml
@@ -46,6 +50,6 @@ Set VLLM_CDNA2_PROFILE=untuned for grouped control. VLLM_CDNA2_ENABLE=0 skips re
 
 ## Other models
 
-The [Nano 4K qualification guide](../research/2026-12-20-nano-4k.md) describes the experimental TP1 profile, offline checks and the time-limited launcher. It requires separate approval for each hardware run.
+The [Nano 4K qualification guide](../research/2026-12-20-nano-4k.md) describes the experimental TP1 profile, offline checks and the time-limited launcher. The same [GPU access policy](#gpu-access) applies to Nano.
 
 Nano is opt-in via VLLM_CDNA2_NANO=1 and still requires independent rollback evidence. Flash, Small and Ergo have no qualified serving command. See the [roadmap](../../ROADMAP.md) before requesting hardware. Use the [Apptainer](../../deploy/apptainer/README.md) or [Charliecloud](../../deploy/charliecloud/README.md) instructions on read-only hosts.

@@ -1,6 +1,6 @@
 # Roadmap
 
-Claim a task by ID in a PR. Hardware work requires separate approval. The [contribution guide](CONTRIBUTING.md) describes the ready-gpu and review requirements.
+Claim a task by ID in a PR. AMD Slurm batch jobs have [standing GPU approval](CONTRIBUTING.md#gpu-access). Other GPU runs require separate approval. The [contribution guide](CONTRIBUTING.md) describes the ready-gpu and review requirements.
 
 ## D1 · Container deployment
 
@@ -65,3 +65,4 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 ## P1 · Contribution guidance
 
 - [x] P1.1 Document [when agents must require GPU qualification before merge](AGENTS.md#gpu-qualification-before-merge).
+- [x] P1.2 Document [standing approval for AMD Slurm batch jobs](CONTRIBUTING.md#gpu-access).

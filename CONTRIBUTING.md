@@ -19,7 +19,15 @@ uv build
 
 Run runtime_cpu in the pinned image when available. Use --tier for collection isolation. Report missing coverage, uncertainties, pass thresholds, rollback and estimated GPU minutes before marking an item ready-gpu. Docs-only changes need no GPU.
 
-Only start a remote GPU run with explicit approval for that run. Use the pinned image and wheel. Check correctness first, then compare matched inputs in both launch orders. Report median, spread, hardware, profile flags, rejected alternatives and remaining uncertainties. Link dated evidence in the PR.
+## GPU access
+
+Agents have standing approval for all project GPU batch jobs submitted with `sbatch` on the AMD cluster. Submit tests, benchmarks, profiling runs, job arrays and retries as needed without asking the user again. This includes `srun` steps within those jobs. The project sets no cap on job count or cumulative GPU time.
+
+Respect site policy, quotas and Slurm limits. Use only the GPUs assigned to the job. Never run GPU workloads on login nodes. Obtain explicit approval for each GPU run outside this scope, including interactive allocations, other clusters and paid rentals.
+
+For covered jobs, this policy supersedes per-run approval requests in older research notes and runbooks. Keep required run IDs, evidence checks, timeouts and stop conditions. The [pre-test branch and draft PR requirements](AGENTS.md#gpu-qualification-before-merge) still apply.
+
+Use the pinned image and wheel. Check correctness first, then compare matched inputs in both launch orders. Report median, spread, hardware, profile flags, rejected alternatives and remaining uncertainties. Link dated evidence in the PR.
 
 ## Review and merge
 

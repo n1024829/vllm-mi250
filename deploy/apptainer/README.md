@@ -20,7 +20,7 @@ apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 cdna2
 
 ## GPU serving
 
-Set WEIGHTS to the checkpoint directory and SCRATCH to a private writable directory on the compute node. With device approval and host ROCm access, use a fresh job cache.
+Set WEIGHTS to the checkpoint directory and SCRATCH to a private writable directory on the compute node. For AMD Slurm batch jobs, [standing approval](../../CONTRIBUTING.md#gpu-access) covers GPU use inside the allocation. Confirm host ROCm access and use a fresh job cache.
 
 ~~~sh
 mkdir -p "$SCRATCH"

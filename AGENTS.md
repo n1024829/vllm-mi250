@@ -6,7 +6,11 @@ Read the relevant [architecture decision records](docs/decisions/README.md) befo
 
 Use lazy GPU imports and runtime flags. Reuse common kernels. Add CPU contracts and numerical tests. Run Ruff, the wheel build, pytest --tier cpu and pytest --tier draft_cpu. Run runtime_cpu in the pinned runtime when available. Record uncertainties, success criteria, estimated minutes and rollback before marking ready-gpu.
 
-GPU use is remote and requires explicit approval for each run. Check parity before timing. Report both launch orders, median and spread in the PR. Keep experimental paths opt-in. Require two clean passes and rollback for new models. Follow review and squash merge requirements. Agents may update the roadmap and open draft PRs.
+## GPU access
+
+You have standing approval to submit, monitor and resubmit project GPU jobs via `sbatch` on the AMD cluster. Do not ask for approval per job, retry or campaign. Run GPU workloads only on allocated compute nodes and respect Slurm and site limits. All other GPU use requires explicit approval for each run. See [GPU access](CONTRIBUTING.md#gpu-access) for scope and how to apply older runbooks.
+
+Check parity before timing. Report both launch orders, median and spread in the PR. Keep experimental paths opt-in. Require two clean passes and rollback for new models. Follow review and squash merge requirements. Agents may update the roadmap and open draft PRs.
 
 ## GPU qualification before merge
 
@@ -16,4 +20,4 @@ Commit and push work to its feature branch before GPU testing. Open a draft PR a
 - Link the dated results in the PR. Identify the tested commit, wheel, hardware, settings, coverage and rollback. Check that the proposed merge still matches the tested behaviour. Repeat affected tests after relevant code, configuration or integration changes. A documentation-only follow-up does not invalidate a run.
 - If GPU testing is irrelevant, briefly explain why in the PR. Documentation, tooling and CPU-only changes normally qualify for this exception when device behaviour is unchanged. Cite the original evidence for any device claims.
 
-If applicability is unclear or evidence is missing, keep the PR in draft and describe the remaining check. Never start a GPU run without separate approval for that run.
+If applicability is unclear or evidence is missing, keep the PR in draft and describe the remaining check.
