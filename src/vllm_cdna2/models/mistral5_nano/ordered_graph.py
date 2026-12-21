@@ -1,4 +1,4 @@
-"""Opt-in single-request graph replay for short, target-only Nano diagnostics.
+"""Shared Nano replay buffers and the isolated short diagnostic.
 
 vLLM still owns the scheduler, page allocation, prefill and sampling. Each
 decode copies fresh sparse metadata and recurrent slot indices into stable
@@ -53,8 +53,10 @@ def address(t):
 
 
 class Buffers:
-    def __init__(self):
+    def __init__(self, limit=128):
+        self.limit = limit
         self.cache = {}
+        self.pools = {}
         self.inputs = {}
         self.groups = {}
 
@@ -68,8 +70,14 @@ class Buffers:
             signature = (kind, id(meta))
             group = groups.setdefault(signature, i)
             check(self.groups.setdefault(i, group) == group, "Metadata grouping changed")
-            key = tuple(address(t) for t in pool) if kind == "M" else address(pool.cache)
+            key = (
+                tuple(address(t) for t in pool)
+                if kind == "M"
+                else (address(pool.cache), getattr(pool, "index_mode", None))
+            )
             check(self.cache.setdefault(i, key) == key, "Cache reallocated")
+            # A pointer comparison alone cannot detect allocator address reuse.
+            self.pools.setdefault(i, pool)
             if group == i:
                 if kind == "M":
                     check(len(pool[0]) == len(pool[1]), "Invalid recurrent pool")
@@ -81,13 +89,13 @@ class Buffers:
                     check(
                         len(meta.slots) == 1
                         and len(meta.table) == 1
-                        and 0 < meta.maximum <= min(128, pool.p * meta.table.shape[1]),
+                        and 0 < meta.maximum <= min(self.limit, pool.p * meta.table.shape[1]),
                         "Expected a short single-user paged batch",
                     )
                     src = meta.table, meta.slots, meta.requests, meta.ends
                     if i not in self.inputs:
                         self.inputs[i] = Batch(
-                            *(torch.empty_like(t) for t in src), min(128, pool.p * meta.table.shape[1])
+                            *(torch.empty_like(t) for t in src), min(self.limit, pool.p * meta.table.shape[1])
                         )
                     dst = self.inputs[i]
                     for d, s in zip((dst.table, dst.slots, dst.requests, dst.ends), src):
@@ -103,41 +111,43 @@ class Buffers:
                 )
             else:
                 check(pool.p == prepared[group][0].p, "Unequal sparse block sizes")
-            prepared[i] = pool, self.inputs[group]
+            prepared[i] = self.pools[i], self.inputs[group]
         check(len(prepared) == 40, "Expected all cache layers")
         return prepared
 
 
 class Replay:
-    def __init__(self):
+    def __init__(self, *, warmup=False):
+        self.warmup = warmup
+        self.stream = None
         self.graph = None
         self.calls = 0
 
     def run(self, fn, x):
         check(x.shape == (1, 3072) and x.dtype == torch.bfloat16 and x.is_cuda, "Expected a single Nano row")
-        if self.graph is None:
+        if self.stream is None:
             self.buffer = x.clone()
-            self.graph = torch.cuda.CUDAGraph()
             self.stream = torch.cuda.Stream()
+            if self.warmup:
+                # hipBLASLt handles are stream-local. Use this real step once,
+                # then capture on the same stream at the next eligible step.
+                caller = torch.cuda.current_stream()
+                self.stream.wait_stream(caller)
+                with torch.cuda.stream(self.stream):
+                    result = fn(self.buffer)
+                caller.wait_stream(self.stream)
+                result.record_stream(caller)
+                return result
+        else:
+            self.buffer.copy_(x)
+        if self.graph is None:
+            self.graph = torch.cuda.CUDAGraph()
             self.stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.graph(self.graph, stream=self.stream):
                 self.output = fn(self.buffer)
-        self.buffer.copy_(x)
         self.graph.replay()
         self.calls += 1
         return self.output.clone()
-
-
-class CandidateGraph:
-    """Single-user short decode only, attached to one already warmed target."""
-
-    def __init__(self):
-        self.inputs, self.body, self.head = Buffers(), Replay(), Replay()
-
-    def __call__(self, target, x):
-        check(target.candidate and target.model.observer is None, "Unexpected graph target")
-        meta = self.inputs.update(target.lookup)
-        return self.body.run(lambda buf: model.target(target.model, buf, meta.__getitem__, target.reduce), x)
 
 
 @contextmanager

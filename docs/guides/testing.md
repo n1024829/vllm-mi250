@@ -32,7 +32,7 @@ The original T0 image and API checks now run during build and compatibility test
 
 Build the [image](deployment.md#cpu-smoke-checks) first. Set `VLLM_CDNA2_TEST_WHEELS` to the absolute path of a directory containing compatible offline pytest and jsonschema wheels and their dependencies. Run from the checkout root.
 
-Set `VLLM_TARGET_DEVICE=cpu` for this container so vLLM can parse all three Mini configurations without a GPU. The [20 December 2026 run](../research/2026-12-20-container-validation.md) passed all 232 tests with the plugin disabled.
+The `runtime_cpu` tier sets `VLLM_TARGET_DEVICE=cpu` and `VLLM_CDNA2_ENABLE=0` before collecting tests. Pass both settings at container startup as well for tools that import vLLM before pytest runs. Keep them local to CPU commands. The [20 December 2026 checks](../research/2026-12-20-container-validation.md) passed the same 232 tests in Docker, Apptainer and Charliecloud.
 
 ~~~sh
 docker run --rm --network none --entrypoint bash \

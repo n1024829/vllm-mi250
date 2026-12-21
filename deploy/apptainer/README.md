@@ -9,6 +9,17 @@ docker save -o cdna2.tar vllm-cdna2:0.2.0
 apptainer build cdna2-offline.sif docker-archive://cdna2.tar
 ~~~
 
+## Local CPU checks
+
+Use either SIF. The [local validation](../../docs/research/2026-12-20-container-validation.md) used disk-backed `APPTAINER_TMPDIR` and Zstandard compression. For the smoke check and stock CLI, select the CPU per invocation and omit `--rocm`.
+
+~~~sh
+apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 cdna2.sif python /opt/cdna2/smoke.py
+apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 cdna2.sif vllm --help
+~~~
+
+## GPU serving
+
 Set WEIGHTS to the checkpoint directory and SCRATCH to a private writable directory on the compute node. With device approval and host ROCm access, use a fresh job cache.
 
 ~~~sh

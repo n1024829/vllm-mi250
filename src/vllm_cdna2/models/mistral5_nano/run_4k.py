@@ -14,6 +14,7 @@ from zipfile import ZipFile
 import vllm_cdna2
 from vllm_cdna2 import runtime
 from vllm_cdna2.io import read, save, sha
+from vllm_cdna2.models.mistral5_nano import performance
 from vllm_cdna2.models.mistral5_nano import qualification as q
 from vllm_cdna2.models.mistral5_nano.nano_full import require
 
@@ -102,6 +103,7 @@ def schedule(launch, root, deadline, clock=time.monotonic, *, focus=None):
     status = dict(
         status="running",
         order=[],
+        attempted_order=[],
         production_enabled=False,
         seconds={},
         target_checks="pending",
@@ -117,6 +119,8 @@ def schedule(launch, root, deadline, clock=time.monotonic, *, focus=None):
         save(root / "status.json", status)
         minimum = {"verify": 1, "http": HTTP_MIN}.get(name, 480)
         require(limit >= minimum, f"Insufficient time for {name}")
+        status["attempted_order"].append(name)
+        save(root / "status.json", status)
         try:
             result = launch(name, limit)
         finally:
@@ -201,7 +205,8 @@ def supervise(args):
         "Explicit per-run approval ID must match the new evidence directory",
     )
     # Also respect the remaining wall clock of the rental, including host startup.
-    budget = min(q.WORK_SECONDS, args.stop_epoch - time.time() - 300)
+    campaign = getattr(args, "campaign", None)
+    budget = min(115 * 60 if campaign else q.WORK_SECONDS, args.stop_epoch - time.time() - 300)
     require(budget >= 480, "No startup allowance before shutdown reserve")
     args.out.mkdir(parents=True)
 
@@ -210,7 +215,10 @@ def supervise(args):
 
     signal.signal(signal.SIGTERM, interrupt)
 
-    def launch(name, remaining):
+    def left():
+        return min(start + budget - time.monotonic(), args.stop_epoch - time.time() - 300)
+
+    def launch(name, remaining, mode="eager", level=None):
         stage = args.out / name
         stage.mkdir()
         cmd = [
@@ -224,13 +232,15 @@ def supervise(args):
             str(args.out),
             name,
         ]
+        if level:
+            cmd.extend(["--level", level, "--variant", mode])
         with (stage / "stdout.log").open("xb") as log:
             process = subprocess.Popen(
                 cmd,
                 start_new_session=True,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                env={**os.environ, **ENV, "NANO_RUN_ID": args.approved_run},
+                env={**os.environ, **ENV, **performance.flags(mode), "NANO_RUN_ID": args.approved_run},
             )
             try:
                 rc = process.wait(timeout=remaining)
@@ -248,6 +258,23 @@ def supervise(args):
                             raise RuntimeError("Worker could not be reaped") from exc
         return read(stage / "result.json")
 
+    if campaign:
+        verify(args.kit, args.sha256)
+        require(
+            sha(args.kit / "reference.json") == performance.REFERENCE_SHA256, "Changed campaign reference"
+        )
+        wheel = args.kit / read(args.kit / "manifest.json")["wheel"]
+
+        def references():
+            receipt = read(args.out / "verify" / "result.json")
+            return q.worker_inputs(args.kit, args.model, receipt["identity"])[1]
+
+        status = performance.schedule(
+            launch, args.out, left, campaign, performance.available(wheel), args.sha256, references
+        )
+        if status["status"] not in ("screened", "complete"):
+            sys.exit(1)
+        return
     status = schedule(launch, args.out, start + budget, focus=args.focus)
     if status["status"] == "diagnostic":
         return
@@ -271,11 +298,18 @@ def main():
         if name in ("run", "worker", "mini"):
             p.add_argument("out", type=Path)
         if name == "run":
-            p.add_argument("--focus", choices=(*q.ARMS, "http"))
+            group = p.add_mutually_exclusive_group()
+            group.add_argument("--focus", choices=(*q.ARMS, "http"))
+            group.add_argument("--campaign")
             p.add_argument("--approved-run", required=True)
             p.add_argument("--stop-epoch", required=True, type=int)
         elif name == "worker":
-            p.add_argument("arm", choices=("verify", *q.ARMS, "http"))
+            p.add_argument(
+                "arm",
+                choices=("verify", *q.ARMS, "http", *(f"{m}-{i}" for m in performance.MODES for i in (1, 2))),
+            )
+            p.add_argument("--variant", choices=performance.MODES)
+            p.add_argument("--level", choices=("screen", "qualify"))
     args = parser.parse_args()
     if args.mode == "prepare":
         prepare(args)
@@ -289,10 +323,15 @@ def main():
             if args.mode == "check-mini":
                 mini_4k.preflight(args.model)
             else:
-                mini_4k.run(args.model, args.out)
+                mini_4k.run(args.model, args.out, boundaries=os.getenv("MINI_BOUNDARIES") == "1")
             return
         if args.mode == "check":
             q.inputs(args.kit, args.model, verify=True)
+            wheel = args.kit / read(args.kit / "manifest.json")["wheel"]
+            print(
+                "Nano candidate declarations",
+                dict(zip(performance.FLAGS, performance.available(wheel), strict=True)),
+            )
             if os.getenv("VLLM_TARGET_DEVICE") == "cpu":
                 q.check_mount(args.model)
                 q.check_renderers(args.model)
@@ -303,6 +342,15 @@ def main():
             os.environ.get("NANO_RUN_ID") == args.out.name and all(os.getenv(k) == v for k, v in ENV.items()),
             "Worker requires the bounded controller",
         )
+        flags = performance.flags(args.variant or "eager")
+        require(all(os.getenv(k) == v for k, v in flags.items()), "Wrong candidate flags")
+        if args.variant:
+            require(
+                args.level and args.arm in ("verify", "http", args.variant + "-1", args.variant + "-2"),
+                "Unexpected target-only arm",
+            )
+        else:
+            require(not args.level and args.arm in ("verify", "http", *q.ARMS), "Unknown legacy arm")
         if args.arm == "verify":
             _, _, identity = q.inputs(args.kit, args.model, verify=True)
             from vllm.tokenizers.registry import get_tokenizer
@@ -311,7 +359,7 @@ def main():
             q.check_tokenizer(get_tokenizer(str(q.TOKENIZER), tokenizer_mode="mistral"))
             save(
                 args.out / "verify" / "result.json",
-                dict(stage="complete", identity=identity, manifest=args.sha256),
+                dict(stage="complete", arm=args.arm, identity=identity, manifest=args.sha256),
             )
             return
         receipt = read(args.out / "verify" / "result.json")
@@ -320,11 +368,29 @@ def main():
             if args.arm == "http":
                 from vllm_cdna2.models.mistral5_nano.http_4k import smoke
 
-                smoke(args.model, args.kit, args.out, receipt["identity"])
+                smoke(
+                    args.model,
+                    args.kit,
+                    args.out,
+                    receipt["identity"],
+                    control=f"{args.variant}-1" if args.variant else "target-1",
+                    manifest=args.sha256,
+                    arm=args.arm,
+                    flags=flags,
+                )
             else:
                 from vllm_cdna2.models.mistral5_nano.qualification_worker import run
 
-                run(args.model, args.kit, args.out, args.arm, receipt["identity"])
+                run(
+                    args.model,
+                    args.kit,
+                    args.out,
+                    args.arm,
+                    receipt["identity"],
+                    mode=args.variant,
+                    level=args.level,
+                    manifest=args.sha256,
+                )
         except (ValueError, ImportError, AssertionError) as exc:
             # An explicit, inspectable rejection is distinct from an unknown
             # process exit, a hung kernel or a lost device.
@@ -340,7 +406,7 @@ def main():
                     manifest=args.sha256,
                 ),
             )
-            if not args.arm.startswith("mtp"):
+            if not args.variant and not args.arm.startswith("mtp"):
                 raise
 
 
