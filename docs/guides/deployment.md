@@ -4,7 +4,7 @@ Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.loc
 
 ## CPU smoke checks
 
-The smoke helper reads the runtime lock and profile. For stock `vllm --help`, disable the plugin and set `VLLM_TARGET_DEVICE=cpu` on the container. The pinned ROCm build otherwise fails to infer a device when it builds the CLI parser on a CPU host.
+The `--cpu` wrapper runs Python with `VLLM_TARGET_DEVICE=cpu` and `VLLM_CDNA2_ENABLE=0`. The smoke script reads the runtime lock and profile. Check stock `vllm --help` separately with the same settings to exercise the CLI parser. Automatic device detection can fail on a CPU host even when the smoke script succeeds.
 
 ~~~sh
 bash scripts/build-container.sh
@@ -13,6 +13,22 @@ docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu 
 ~~~
 
 See the [runtime test command](testing.md#pinned-runtime) and [CPU validation results](../research/2026-12-20-container-validation.md). Omit the CPU override for GPU serving.
+
+## Weight-free GPU checks
+
+Run each command only on an explicitly authorised gfx90a host. Both modes use Python with the GPU devices attached and leave the serving port closed. Smoke checks ignore WEIGHTS. Python diagnostics mount it read-only when set.
+
+~~~sh
+bash scripts/container-run.sh --smoke-gpu
+VLLM_CDNA2_PROFILE=untuned bash scripts/container-run.sh --smoke-gpu
+bash scripts/container-run.sh --python -c 'from vllm_cdna2 import runtime; print(runtime.profile())'
+~~~
+
+For the GPU tier, select a matching test image with pytest and the test dependencies installed via `VLLM_CDNA2_IMAGE`. The wrapper mounts the checkout's tests and pyproject.toml read-only for `--python -m pytest`. Use the same revision as the installed wheel.
+
+~~~sh
+bash scripts/container-run.sh --python -m pytest -p no:cacheprovider --tier gpu
+~~~
 
 ## Mini
 

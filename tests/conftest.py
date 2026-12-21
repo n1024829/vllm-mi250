@@ -49,7 +49,10 @@ def pytest_configure(config):
         os.environ.update(
             HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1", VLLM_USE_RUST_FRONTEND="0", VLLM_ROCM_USE_AITER="0"
         )
-        if tier not in ("runtime_cpu", "draft_cpu"):
+        if tier == "runtime_cpu":
+            # vLLM selects its platform during collection, before fixtures run.
+            os.environ.update(VLLM_TARGET_DEVICE="cpu", VLLM_CDNA2_ENABLE="0")
+        elif tier != "draft_cpu":
             os.environ.update(VLLM_CDNA2_ENABLE="1", VLLM_PLUGINS="vllm_cdna2")
 
 

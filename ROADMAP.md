@@ -1,6 +1,10 @@
 # Roadmap
 
-Claim a task by ID in a PR. All items below are open. Hardware work requires separate approval. The [contribution guide](CONTRIBUTING.md) describes the ready-gpu and review requirements.
+Claim a task by ID in a PR. Hardware work requires separate approval. The [contribution guide](CONTRIBUTING.md) describes the ready-gpu and review requirements.
+
+## D1 · Container deployment
+
+- [x] D1.1 Select the CPU for local runtime checks and [verify Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md). GPU qualification remains separate.
 
 ## M1 · Finalise Inkling 2 Mini DSpark
 
@@ -10,9 +14,19 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 
 ## M2 · Mistral 5 Nano
 
+- [ ] M2.13 [Plan the staged MI210 qualification queue and bounded repair handoffs](docs/research/2026-12-20-mi210-qualification-queue.md) (claimed on docs/mi210-qualification-queue).
 - [ ] M2.3 Prepare the opt-in TP1 4K candidate and bounded qualification run (claimed on models/nano/4k-qualification). Includes the local M2.1 reference extension and M2.2 rollback fixtures.
 - [ ] M2.1 Extend independent traces past eight decisions per prompt. Isolate decay and routing differences.
-- [ ] M2.2 Prove native rollback before depth-one MTP timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
+- [ ] M2.2 [Replay depth-one MTP on real CPU target histories](docs/research/2026-12-20-nano-cpu-workstreams.md#depth-one-speculative-decoding) and prove native rollback before timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
+
+### Nano CPU workstreams
+
+The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Claim each implementation separately. Keep the M2.8 qualification bundle unchanged.
+
+- [ ] M2.9 Reuse the wave64 prefill recurrence for single-token GDP decode. Compare readout, full recurrent state and slot reuse against the ordered path.
+- [ ] M2.10 Fuse masked softmax for sparse attention. Preserve the ordered exponential, short-row sums and eight-lane reduction.
+- [ ] M2.11 Fuse four-tap convolution and SiLU. Evaluate gated RMS normalisation separately, retaining the intermediate rounding points.
+- [ ] M2.12 Test wave64 MXFP4 expert projection tiles and reuse packed weights across prefill rows routed to the same expert. Preserve route order and four-way accumulation.
 
 ## M3 · Mistral 5 Flash
 
@@ -28,3 +42,12 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 
 - [ ] M5.1 Verify exact arithmetic and route order on device against Tiny Ergo and complete layer fixtures.
 - [ ] M5.2 Validate model integration and speculative decoding before serving.
+
+## R1 · Migration follow-ups
+
+- [ ] R1.1 Fix stale linear settings and attention selection when switching profiles. Check both orders on CPU and qualify both paths on gfx90a before merge.
+- [x] R1.2 Support weight-free GPU smoke checks and Python diagnostics in the container wrapper. Both modes passed the [MI210 follow-up](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md).
+- [x] R1.3 Select the exact project wheel for Docker builds even when older versions remain in dist.
+- [x] R1.4 Remove obsolete blame exclusions and document how to record mechanical squash commits.
+- [ ] R1.5 After M1.1 passes, remove the shared Inkling backend's dependency on Mini fusion code and consolidate equivalent FP8 and FP4 helpers in kernels/common. Preserve rounding semantics and repeat numerical and GPU parity checks before merge.
+- [ ] R1.6 As M1 through M5 complete, audit probe and study imports, CLI entry points and qualification jobs against the installed wheel. Move test-only helpers to tests/helpers, retire superseded studies and group controller helpers where useful. Preserve active probes and verify the affected workflows.
