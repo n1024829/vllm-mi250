@@ -2,10 +2,14 @@
 
 import argparse
 import os
+import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from mi210_queue import require
+if __package__:
+    from .mi210_queue import require
+else:
+    from mi210_queue import require
 
 OPS = (
     "rel_attention",
@@ -81,7 +85,14 @@ def switches(torch, attention, runtime):
             print("Verified", profile, reader.__name__, len(calls), flush=True)
 
 
-def workers(model, out):
+def arm_fits(work_end, now):
+    if work_end is None:
+        return True
+    require(now < work_end, "Deadline")
+    return work_end - now >= 420
+
+
+def workers(model, out, work_end=None):
     from vllm_cdna2 import catalog, runtime
     from vllm_cdna2.io import save
     from vllm_cdna2.models.mistral5_nano import mini_4k
@@ -92,6 +103,13 @@ def workers(model, out):
     failures = []
     for i, order in enumerate(ORDERS):
         for name in order:
+            now = int(time.time())
+            if not arm_fits(work_end, now):
+                save(
+                    out / "result.json",
+                    dict(stage="overrun", next_arm=f"{i}-{name}", at=now, failures=failures),
+                )
+                return 75
             os.environ["VLLM_CDNA2_PROFILE"] = name
             profile = runtime.profile()
             require(profile.tuned == (name == "default") and profile.fusion is None, "Wrong profile")
@@ -109,8 +127,13 @@ def workers(model, out):
                 results.append(result)
             require(catalog.checkpoint_identity(model) == identity, "Changed checkpoint")
             save(out / "progress.json", dict(arm=path.name, failures=failures))
-    for result in results[1:]:
-        mini_4k.compare(results[0], result)
+    for index, result in enumerate(results[1:], 1):
+        try:
+            mini_4k.compare(results[0], result)
+        except ValueError as exc:
+            if str(exc) != "Mini default/untuned drift":
+                raise
+            failures.append([f"comparison-{index}", str(exc)])
     save(
         out / "result.json",
         dict(stage="rejected" if failures else "complete", failures=failures, identity=identity),
@@ -121,6 +144,7 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--approved", required=True, choices=["switches", "workers"])
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--work-end", type=int)
     args = parser.parse_args()
     from vllm_cdna2 import runtime
     from vllm_cdna2.models.inkling2_mini.components import gpu
@@ -134,8 +158,8 @@ def main():
         switches(torch, attention, runtime)
     else:
         require(args.out and args.out.name == os.environ.get("MINI_SESSION_ID"), "Wrong session")
-        workers(Path("/models"), args.out)
+        return workers(Path("/models"), args.out, args.work_end)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

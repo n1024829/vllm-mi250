@@ -244,7 +244,7 @@ def compare(torch, ordered, prefill, initial, data, check):
         emit(**record)
 
 
-def run(check, folder):
+def run(check, folder, *, manifest=M28):
     import torch
     import triton
 
@@ -259,7 +259,7 @@ def run(check, folder):
     require("MI210" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx90a", "Expected gfx90a MI210")
     emit(
         wheel=SHA,
-        manifest=M28,
+        manifest=manifest,
         gpu=gpu.name,
         arch=gpu.gcnArchName,
         torch=torch.__version__,

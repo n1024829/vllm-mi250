@@ -254,7 +254,7 @@ def timings(torch, data, tile, check):
             )
 
 
-def run(check, folder):
+def run(check, folder, *, manifest=M28):
     import torch
 
     import vllm_cdna2.models.mistral5_nano.ordered_mx as mx
@@ -263,7 +263,7 @@ def run(check, folder):
     require(torch.version.hip and torch.cuda.device_count() == 1, "Expected one ROCm device")
     gpu = torch.cuda.get_device_properties(0)
     require("MI210" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx90a", "Expected gfx90a MI210")
-    emit(wheel=SHA, manifest=M28, gpu=gpu.name, arch=gpu.gcnArchName, torch=torch.__version__)
+    emit(wheel=SHA, manifest=manifest, gpu=gpu.name, arch=gpu.gcnArchName, torch=torch.__version__)
     torch.set_num_threads(2)
     os.environ["VLLM_CDNA2_NANO_4K"] = "1"
     try:

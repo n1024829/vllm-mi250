@@ -219,13 +219,13 @@ def timings(tables, stage, rows, data, check):
             select(tables, stage, 0)
 
 
-def run(check):
+def run(check, *, manifest=M28):
     probe = load()
     check()
     require(torch.version.hip and torch.cuda.device_count() == 1, "Expected one ROCm device")
     gpu = torch.cuda.get_device_properties(0)
     require("MI210" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx90a", "Expected gfx90a MI210")
-    emit(wheel=SHA, gpu=gpu.name, arch=gpu.gcnArchName, torch=torch.__version__, manifest=M28)
+    emit(wheel=SHA, gpu=gpu.name, arch=gpu.gcnArchName, torch=torch.__version__, manifest=manifest)
     os.environ["VLLM_CDNA2_NANO_4K"] = "1"
     try:
         tables = candidate.Tables({"device": torch.empty(0, device="cuda")}, convolution="vector")

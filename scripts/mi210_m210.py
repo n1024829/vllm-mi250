@@ -68,9 +68,40 @@ def fixture(torch, width, device):
     return [t.to(device) for t in (score, live, rows, lengths)]
 
 
+class WordMismatch(RuntimeError):
+    """An exact mismatch after verifying that the original path still works."""
+
+
+def differences(reference, observed, lengths, width, flag):
+    records = []
+    for name, ref, actual in zip(("probability", "mixture"), reference, observed, strict=True):
+        mismatch = ref != actual
+        if not mismatch.any():
+            continue
+        index = tuple(mismatch.nonzero()[0].tolist())
+        bits = ref.element_size() * 8
+        mask = (1 << bits) - 1
+        records.append(
+            dict(
+                tensor=name,
+                width=width,
+                seed=210 + width,
+                flag=flag,
+                index=list(index),
+                live=int(lengths[index[0]].item()),
+                bits=bits,
+                expected=int(ref[index].item()) & mask,
+                observed=int(actual[index].item()) & mask,
+                count=int(mismatch.sum().item()),
+            )
+        )
+    return records
+
+
 def parity(torch, ordered, mix, opts, data):
     scores, live, rows, lengths = data
     results = []
+    candidate_errors = []
     for flag in ("0", "1", "0"):
         os.environ[FLAG] = flag
         before = ordered.softmax_dispatches
@@ -82,8 +113,15 @@ def parity(torch, ordered, mix, opts, data):
         require(not prob.masked_select(~live[:, None, :]).any() and not y[0].any(), "Padding")
         words = (prob.view(torch.int32), y.view(torch.int16))
         if results:
-            for ref, actual in zip(results[0], words):
-                require(torch.equal(ref, actual), f"Word mismatch, width {scores.size(-1)}, flag {flag}")
+            errors = differences(results[0], words, lengths, scores.size(-1), flag)
+            for error in errors:
+                emit(difference=error)
+            if flag == "1":
+                candidate_errors = errors
+            else:
+                require(not errors, "Control failed to recover")
+                if candidate_errors:
+                    raise WordMismatch(f"Word mismatch, width {scores.size(-1)}, flag 1")
         results.append(words)
 
 
