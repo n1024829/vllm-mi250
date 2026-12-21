@@ -1,22 +1,31 @@
 # Deployment on gfx90a
 
-Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.lock.json). Run the [build helper](../../scripts/build-container.sh) from a checkout. For an offline build, pre-load that digest in Docker and populate the uv build cache before setting UV_OFFLINE=1. The image installs only the project wheel. No weights or private run files enter the build context.
+Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.lock.json). Run the [build helper](../../scripts/build-container.sh) from a checkout. It builds the project wheel inside the container from source, then installs only that wheel in the runtime stage. The Docker and Apptainer recipes use the same pinned digest, version, environment, configs, smoke helper and installed paths; [hygiene](../../.github/hygiene.py) keeps them in sync. No weights or private run files enter the build context.
+
+~~~sh
+bash scripts/build-container.sh              # Docker
+bash scripts/build-container.sh --apptainer  # Apptainer SIF
+bash scripts/build-container.sh --all        # both
+~~~
+
+The builder resolves the Python packaging backend from the package index unless it is already available in the base image or a local cache. See [deploy](../../deploy/README.md) for direct recipe builds and temporary storage options.
 
 ## CPU smoke checks
 
 The `--cpu` wrapper runs Python with `VLLM_TARGET_DEVICE=cpu` and `VLLM_CDNA2_ENABLE=0`. The smoke script reads the runtime lock and profile. Check stock `vllm --help` separately with the same settings to exercise the CLI parser. Automatic device detection can fail on a CPU host even when the smoke script succeeds.
 
 ~~~sh
-bash scripts/build-container.sh
 bash scripts/container-run.sh --cpu /opt/cdna2/smoke.py
 docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu vllm-cdna2:0.2.0 --help
+apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 vllm-cdna2-0.2.0.sif python /opt/cdna2/smoke.py
+apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 vllm-cdna2-0.2.0.sif vllm --help
 ~~~
 
 See the [runtime test command](testing.md#pinned-runtime) and [CPU validation results](../research/2026-12-20-container-validation.md). Omit the CPU override for GPU serving.
 
 ## GPU access
 
-[Standing approval](../../CONTRIBUTING.md#gpu-access) covers all AMD Slurm batch jobs, including retries. Run the GPU commands below inside the assigned compute allocation. Other GPU runs need individual approval.
+Project GPU jobs on the AMD Slurm cluster need no per-run approval ([GPU access](../../CONTRIBUTING.md#gpu-access)). Run the commands below inside the assigned allocation; other GPU runs need individual approval.
 
 ## Weight-free GPU checks
 
@@ -33,6 +42,10 @@ For the GPU tier, select a matching test image with pytest and the test dependen
 ~~~sh
 bash scripts/container-run.sh --python -m pytest -p no:cacheprovider --tier gpu
 ~~~
+
+## Local weights
+
+Keep checkpoints outside Git, for example under `~/models/mistral5-nano` and `~/models/inkling2-mini`, and point `WEIGHTS` at the snapshot directory. Mount it read-only at `/models`. The locked revisions and file inventories are in [models.lock.json](../../src/vllm_cdna2/data/models.lock.json).
 
 ## Mini
 
@@ -52,4 +65,4 @@ Set VLLM_CDNA2_PROFILE=untuned for grouped control. VLLM_CDNA2_ENABLE=0 skips re
 
 The [Nano 4K qualification guide](../research/2026-12-20-nano-4k.md) describes the experimental TP1 profile, offline checks and the time-limited launcher. The same [GPU access policy](#gpu-access) applies to Nano.
 
-Nano is opt-in via VLLM_CDNA2_NANO=1 and still requires independent rollback evidence. Flash, Small and Ergo have no qualified serving command. See the [roadmap](../../ROADMAP.md) before requesting hardware. Use the [Apptainer](../../deploy/apptainer/README.md) or [Charliecloud](../../deploy/charliecloud/README.md) instructions on read-only hosts.
+Nano is opt-in via VLLM_CDNA2_NANO=1 and still requires independent rollback evidence. Flash, Small and Ergo have no qualified serving command. See the [roadmap](../../ROADMAP.md) for current priorities. Use the [Apptainer](../../deploy/apptainer/README.md) or [Charliecloud](../../deploy/charliecloud/README.md) instructions when Docker is unavailable.

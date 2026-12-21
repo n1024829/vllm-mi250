@@ -16,15 +16,15 @@ python -m pip install -e '.[test,draft,mistral5]'
 python -m pytest --tier draft_cpu
 ~~~
 
-[GPU access](../../CONTRIBUTING.md#gpu-access) covers all device tiers. AMD Slurm batch jobs have standing approval. Other GPU runs need approval for each run.
+[GPU access](../../CONTRIBUTING.md#gpu-access) covers all device tiers. Project AMD Slurm jobs need no per-run approval; other GPU runs need approval for each run.
 
 | Tier | What it exercises | Prerequisites |
 |---|---|---|
 | cpu | Controller, locks, API contracts and profile selection | pytest and jsonschema |
 | draft_cpu | Tensor oracles, packing, Nano replay and draft caches | CPU PyTorch and reference dependencies |
 | runtime_cpu | Renderer, parser, offline compiler and interpreter | Pinned image, no GPU |
-| gpu | Kernels, registration, dummy models and geometry | Authorised gfx90a allocation |
-| model | Checkpoint-backed serving | Verified local weights and approved device access |
+| gpu | Kernels, registration, dummy models and geometry | Allocated gfx90a job |
+| model | Checkpoint-backed serving | Verified local weights and allocated gfx90a job |
 
 ### Coverage from the pinned Inkling repository
 

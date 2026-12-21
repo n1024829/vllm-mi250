@@ -8,7 +8,7 @@ Use lazy GPU imports and runtime flags. Reuse common kernels. Add CPU contracts 
 
 ## GPU access
 
-You have standing approval to submit, monitor and resubmit project GPU jobs via `sbatch` on the AMD cluster. Do not ask for approval per job, retry or campaign. Run GPU workloads only on allocated compute nodes and respect Slurm and site limits. All other GPU use requires explicit approval for each run. See [GPU access](CONTRIBUTING.md#gpu-access) for scope and how to apply older runbooks.
+Project GPU jobs on the AMD Slurm cluster need no per-run approval; see [GPU access](CONTRIBUTING.md#gpu-access) for scope. Other GPU use still needs explicit approval for each run. Run GPU workloads only on allocated compute nodes and respect Slurm and site limits.
 
 Check parity before timing. Report both launch orders, median and spread in the PR. Keep experimental paths opt-in. Require two clean passes and rollback for new models. Follow review and squash merge requirements. Agents may update the roadmap and open draft PRs.
 
