@@ -16,7 +16,16 @@ Claim a task by ID in a PR. Hardware work requires separate approval. The [contr
 
 - [ ] M2.3 Prepare the opt-in TP1 4K candidate and bounded qualification run (claimed on models/nano/4k-qualification). Includes the local M2.1 reference extension and M2.2 rollback fixtures.
 - [ ] M2.1 Extend independent traces past eight decisions per prompt. Isolate decay and routing differences.
-- [ ] M2.2 Prove native rollback before depth-one MTP timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
+- [ ] M2.2 [Replay depth-one MTP on real CPU target histories](docs/research/2026-12-20-nano-cpu-workstreams.md#depth-one-speculative-decoding) and prove native rollback before timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
+
+### Nano CPU workstreams
+
+The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Claim each implementation separately. Keep the M2.8 qualification bundle unchanged.
+
+- [ ] M2.9 Reuse the wave64 prefill recurrence for single-token GDP decode. Compare readout, full recurrent state and slot reuse against the ordered path.
+- [ ] M2.10 Fuse masked softmax for sparse attention. Preserve the ordered exponential, short-row sums and eight-lane reduction.
+- [ ] M2.11 Fuse four-tap convolution and SiLU. Evaluate gated RMS normalisation separately, retaining the intermediate rounding points.
+- [ ] M2.12 Test wave64 MXFP4 expert projection tiles and reuse packed weights across prefill rows routed to the same expert. Preserve route order and four-way accumulation.
 
 ## M3 · Mistral 5 Flash
 
