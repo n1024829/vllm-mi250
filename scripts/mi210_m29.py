@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 
 M28 = "9bffd7073a09b2d53e704193f1ddf0b7b280866d3659422ed7acf72007af6a2c"
-SHA = "fb30d59d02dedf0cfa742da4210c2048f1f3825cd3b3f3b23eb6f7b2d23e173a"
+SHA = "5bba402db236848c105a9e640b9d88b7ab4d310e15e586c78b41267a97f626e0"
 ARMS = ("ordered", "original", "reload80")
 ORDERS = tuple(itertools.permutations(ARMS))
 WARMUPS, TRIALS, REPEATS = 3, 9, 8
