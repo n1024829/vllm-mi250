@@ -30,7 +30,7 @@ from vllm.v1.kv_cache_interface import AttentionSpec
 from vllm.v1.kv_cache_layout import KVCacheLayout
 from vllm.v1.worker.gpu.spec_decode.mtp.config import MTPSpeculatorConfig
 
-from vllm_cdna2.models.mistral5_nano import model
+from vllm_cdna2.models.mistral5_nano import fusion, model
 from vllm_cdna2.models.mistral5_nano.layout import hf_config, layers
 from vllm_cdna2.models.mistral5_nano.sparse import Batch, Paged, page_bytes
 from vllm_cdna2.models.mistral5_nano.weights import Bank
@@ -65,7 +65,9 @@ class Builder(AttentionMetadataBuilder):
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
 
     def build(self, common_prefix_len, common_attn_metadata, fast_build=False):
-        return Batch.from_common(common_attn_metadata)
+        batch = Batch.from_common(common_attn_metadata)
+        batch.is_prefilling = getattr(common_attn_metadata, "is_prefilling", None)
+        return batch
 
 
 class Backend(AttentionBackend):
@@ -183,15 +185,35 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        self.fusion_policy = fusion.parse_policy(os.getenv("VLLM_CDNA2_NANO_FUSION", "off"))
+        self.fusion_calls = {rows: 0 for rows in self.fusion_policy}
+        c4 = os.getenv("VLLM_CDNA2_NANO_C4", "0")
+        if c4 not in ("0", "1"):
+            raise ValueError("Expected VLLM_CDNA2_NANO_C4=0 or 1")
+        if self.fusion_policy or c4 == "1":
+            if (
+                not self.candidate
+                or cfg.num_speculative_tokens
+                or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0") != "0"
+            ):
+                raise ValueError("Nano fusion and C4 require an eager ordered 4K target without speculation")
+            if (c4 == "1" and cfg.scheduler_config.max_num_seqs != 4) or (
+                4 in self.fusion_policy and c4 != "1"
+            ):
+                raise ValueError("C4 requires the separate Nano C4 opt-in and four request slots")
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096
             or cfg.num_speculative_tokens > 1
             or cfg.scheduler_config.max_num_batched_tokens > 512
-            or cfg.scheduler_config.max_num_seqs > 2
+            or cfg.scheduler_config.max_num_seqs > (4 if c4 == "1" else 2)
         ):
-            raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
+            raise ValueError(
+                "Nano 4K requires TP1, <=512 rows, approved slot count and at most one draft token"
+            )
         self.decode_graph = None
+        if self.fusion_policy:
+            self.fusion_index = next(i for i, kind, _ in layers() if kind == "*")
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft)
         self.model.embed_tokens = None
         self.lm_head = None
@@ -276,6 +298,26 @@ class CDNA2NanoForCausalLM(Nano, HasInnerState, IsHybrid):
         x = self.embed_input_ids(input_ids) if inputs_embeds is None else inputs_embeds
         if self.decode_graph is not None and len(x) == 1:
             return self.decode_graph(self, x)
+        rows = len(x)
+        if (
+            rows in self.fusion_policy
+            and self.decode_graph is None
+            and self.model.observer is None
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            # Sparse layers share the scheduler's request layout. Check once
+            # before any layer updates its cache, never from a graph replay.
+            _, batch = self.lookup(self.fusion_index)
+            choice = fusion.select(self.fusion_policy, rows, batch)
+            if choice is not None:
+                from vllm_cdna2.models.mistral5_nano.ordered_writer import launch
+
+                def write(streams, update, gains):
+                    out = launch(streams, update, gains, writer=choice)
+                    self.fusion_calls[rows] += 1
+                    return out
+
+                return model.target(self.model, x, self.lookup, self.reduce, writer=write)
         return model.target(self.model, x, self.lookup, self.reduce)
 
 

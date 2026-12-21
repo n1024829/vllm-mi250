@@ -11,6 +11,8 @@ The vllm-cdna2 distribution and command use the vllm_cdna2 Python package and ge
 | CDNA2_TRAFFIC | VLLM_CDNA2_TRAFFIC | Request instrumentation |
 | CDNA2_TEST_WHEELS | VLLM_CDNA2_TEST_WHEELS | Offline test wheel directory |
 | Fusion builds | VLLM_CDNA2_FUSION | Optional A, activation or B experiment, default off |
+| Nano residual fusion | VLLM_CDNA2_NANO_FUSION | Opt-in eager decode choices by request count, default off |
+| Nano four-slot experiment | VLLM_CDNA2_NANO_C4 | 1 admits a separate four-slot eager target, default 0. See the [offline search](../research/2026-12-21-nano-offline-search.md). |
 
 Set variables before process startup. Other operational CDNA2_ settings use VLLM_CDNA2_ with the same suffix. Preserve the model identifiers cdna2_inkling2, cdna2_dflash2, cdna2_nano and cdna2_nano_mtp, publisher architecture names, tensor keys and checkpoint revisions. VLLM_PLUGINS selects vllm_cdna2 when using an allowlist.
 

@@ -185,6 +185,101 @@ def test_4k_candidate_scope(binding, monkeypatch):
         setattr(obj, key, old)
 
 
+def fusion_config(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_FUSION", "c1=b64w1,c4=b128w2")
+    c = cfg(0)
+    c.model_config.max_model_len = 4096
+    c.scheduler_config = NS(max_num_batched_tokens=512, max_num_seqs=4)
+    return c
+
+
+@pytest.mark.parametrize("change", ["off", "draft", "graph", "no_c4", "missing_slots", "too_many", "bad"])
+def test_nano_fusion_scope(binding, monkeypatch, change):
+    c = fusion_config(monkeypatch)
+    if change == "off":
+        monkeypatch.delenv("VLLM_CDNA2_NANO_4K")
+    elif change == "draft":
+        c.num_speculative_tokens = 1
+    elif change == "graph":
+        monkeypatch.setenv("VLLM_CDNA2_NANO_GRAPH_4K", "1")
+    elif change == "no_c4":
+        monkeypatch.delenv("VLLM_CDNA2_NANO_C4")
+    elif change == "missing_slots":
+        c.scheduler_config.max_num_seqs = 2
+    elif change == "too_many":
+        c.scheduler_config.max_num_seqs = 5
+    else:
+        monkeypatch.setenv("VLLM_CDNA2_NANO_C4", "yes")
+    with pytest.raises(ValueError):
+        binding.CDNA2NanoForCausalLM(vllm_config=c)
+
+
+def test_nano_fusion_rechecks_each_forward(binding, monkeypatch):
+    from vllm_cdna2.models import mistral5_nano
+    from vllm_cdna2.models.mistral5_nano.ordered_fp32 import write
+
+    c = fusion_config(monkeypatch)
+    target = binding.CDNA2NanoForCausalLM(vllm_config=c)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_FUSION", "off")
+    c.compilation_config.static_forward_context = {}
+    assert binding.CDNA2NanoForCausalLM(vllm_config=c).fusion_policy == {}
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    seen = []
+
+    def launch(streams, update, gains, *, writer):
+        seen.append(writer.name)
+        return write(streams, update, gains)
+
+    monkeypatch.setattr(mistral5_nano, "ordered_writer", NS(launch=launch), raising=False)
+    monkeypatch.setitem(sys.modules, mistral5_nano.__name__ + ".ordered_writer", mistral5_nano.ordered_writer)
+    gains = torch.tensor([[0.25, 0.5, 0.75], [1.0, 0.5, 1.0]])
+    key = "layers.1.ffn_connection"
+    # Exercise the real block and FP32 writer with synthetic residuals.
+    bank = {key + ".reader.read_logit": None, "layers.1.ffn_norm.weight": None}
+    target.model.values = bank
+    target.model.ordered = NS(
+        writer={key: gains},
+        wide_read=lambda streams, *_: streams[:, 0],
+        wide_write=lambda streams, update, *_: write(streams, update, gains),
+    )
+    monkeypatch.setattr(model, "layers", lambda: [(1, "-", False)])
+    bank.update({"wide_residual_readout.read_logit": None, "norm.weight": None})
+    monkeypatch.setattr(model, "ffn", lambda w, p, x: x.neg())
+    for rows in (4, 3, 2, 1, 4):
+        b = NS(
+            table=torch.ones(rows, 1),
+            requests=torch.arange(rows),
+            slots=torch.arange(rows),
+            ends=torch.full((rows,), 9),
+            is_prefilling=torch.zeros(rows, dtype=torch.bool),
+        )
+        monkeypatch.setattr(target, "lookup", Mock(return_value=(None, b)))
+        x = torch.arange(rows * 3072).reshape(rows, 3072).bfloat16()
+        expected = write(x[:, None].expand(-1, 3, -1), -x, gains)[:, 0]
+        assert torch.equal(target(None, None, inputs_embeds=x), expected)
+        b.is_prefilling[-1] = True
+        assert torch.equal(target(None, None, inputs_embeds=x), expected)
+        b.is_prefilling[-1] = False
+        b.slots[-1] = -1
+        assert torch.equal(target(None, None, inputs_embeds=x), expected)
+        b.slots[-1] = rows - 1
+        b.is_prefilling = None
+        assert torch.equal(target(None, None, inputs_embeds=x), expected)
+        b.is_prefilling = torch.zeros(rows, dtype=torch.bool)
+        with patch.object(torch.cuda, "is_current_stream_capturing", return_value=True):
+            assert torch.equal(target(None, None, inputs_embeds=x), expected)
+        if rows == 4:
+            b.requests[-1] = 2
+            assert torch.equal(target(None, None, inputs_embeds=x), expected)
+            b.requests[-1] = 3
+            b.slots[-1] = 2
+            assert torch.equal(target(None, None, inputs_embeds=x), expected)
+    assert seen == ["b128w2", "b64w1", "b128w2"]
+    assert target.fusion_calls == {1: 1, 4: 2}
+
+
 def test_reject_unverified_modes(binding):
     c = cfg(3)
     c.cache_config.enable_prefix_caching = True

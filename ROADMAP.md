@@ -10,6 +10,11 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 
 ## M2 · Mistral 5 Nano
 
+- [ ] M2.18 [Build the offline optimisation framework](docs/research/2026-12-21-nano-offline-search.md) with independent C1 and C4 shortlists and opt-in adaptive residual fusion through the plugin (claimed on feat/m2.18-nano-offline-search).
+- [ ] M2.19 Check Nano C4 cache and scratch capacity, slot isolation, mixed batches, refill and drain before adding multi-request graph replay. Keep C2 and C3 controls.
+- [ ] M2.20 Extend the offline screen to GDP, sparse attention and expert projections. Compare up to 24 finalists on MI210 after parity and combined 4K qualification. Measure C1 latency and C4 throughput and tails independently.
+- [ ] M2.21 Qualify the selected adaptive policies in both orders under normal scheduling. Compare one MI250 die with two independent replicas and verify rollback.
+
 - [ ] M2.3 Prepare the opt-in TP1 4K candidate and bounded qualification run (claimed on models/nano/4k-qualification). Includes the local M2.1 reference extension and M2.2 rollback fixtures.
 - [ ] M2.1 Extend independent traces past eight decisions per prompt. Isolate decay and routing differences.
 - [ ] M2.2 Prove native rollback before depth-one MTP timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
