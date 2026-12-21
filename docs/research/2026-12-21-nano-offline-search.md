@@ -1,4 +1,4 @@
-# M2.18 · Nano offline optimisation and adaptive fusion · 21 December 2026
+# M2.18 Â· Nano offline optimisation and adaptive fusion Â· 21 December 2026
 
 Start with the ordered TP1 [residual writer](../../src/vllm_cdna2/models/mistral5_nano/ordered_writer.py).
 Each of 72 writes combines an update with three residual streams. The fused kernel
@@ -54,7 +54,8 @@ and the original `b256w2` writer for calibration.
 ## Local evidence
 
 On the pinned Triton 3.8.0 ROCm 10.1 build, all 14 configurations passed 112
-interpreter cases and emitted 56 gfx90a code objects. Every object reported zero
+interpreter cases and emitted 168 gfx90a code objects across the three
+pointer specialisations. Every object reported zero
 vector or scalar spills, private scratch and shared memory. Worst-case vector
 register counts per configuration ranged from 12 to 136. The interpreter compared
 BF16 bits with the ordered CPU expression at both widths for dense and expanded
@@ -86,12 +87,31 @@ tracing and capture keep the control path. Check the deltas of
 and zero on the fallback path. Do not infer dispatch from the configured slot ceiling.
 The standard qualification controller explicitly disables both experiments.
 
+## Four-slot payload estimate
+
+The locked target config has 32 recurrent, eight attention and four MLP
+layers. With TP1, no drafting and four 4,096-token requests, the raw live
+payload is 190.875 MiB before padding and allocation overhead. The same
+calculation gives 95.4375 MiB at two slots.
+
+| Per request | Calculation in bytes | MiB |
+| --- | --- | ---: |
+| [Attention and index](../../src/vllm_cdna2/models/mistral5_nano/sparse.py) | 8 x 4,096 x 660 | 20.625 |
+| [Recurrent state](../../src/vllm_cdna2/models/mistral5_nano/integration.py) | 32 x (3 x 16,896 x 2 + 24 x 64 x 128 x 4) | 27.09375 |
+
+This counts one BF16 convolution history and one FP32 recurrent state per
+layer per request. Pool reservation, hybrid block alignment, scratch space,
+allocator fragmentation and concurrent prefill peaks require measurement.
+A fixed cache pool may already reserve these bytes. Require the observed
+block count, allocated and reserved peaks and minimum free memory at four
+slots before claiming capacity.
+
 ## Remaining gates
 
 This item is CPU-only. No device time is requested. Before a device screen,
 complete combined 4K qualification, measure C4 capacity including scratch and
 cache headroom, and establish the four-slot unfused reference. Keep multi-request
-graph replay separate. Test 4 → 3 → 2 → 1 → 4, cancellations, mixed prefill,
+graph replay separate. Test 4 â†’ 3 â†’ 2 â†’ 1 â†’ 4, cancellations, mixed prefill,
 asymmetric histories and the 2,048-key boundary. Require exact residuals,
 routes, recurrent state, token IDs and stops, with the existing 0.10 nat score limit.
 Stop on a mismatch, unexpected dispatch or memory failure.
