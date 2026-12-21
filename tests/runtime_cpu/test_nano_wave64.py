@@ -49,7 +49,10 @@ def test_wave64_compile_decode():
         M="*fp32", Q="*fp32", K="*fp32", V="*bf16", Beta="*fp32", Decay="*fp32", Y="*bf16", Final="*fp32"
     )
     aligned = {(i,): [["tt.divisibility", 16]] for i in range(len(signature))}
-    for attrs in ({}, aligned):
+    # HIP specialises small allocations for buffer operations. With this attribute
+    # the old wide index compiled to the same 60 scalar spills as the control.
+    small = {i: attrs + [["tt.pointer_range", 32]] for i, attrs in aligned.items()}
+    for attrs in ({}, aligned, small):
         compiled = triton.compile(
             ASTSource(fn=_chunk, signature=signature, constexprs={"T": 1, "RELOAD": True}, attrs=attrs),
             target=GPUTarget("hip", "gfx90a", 64),
@@ -62,6 +65,8 @@ def test_wave64_compile_decode():
             if "_spill_count: " in line
         )
         assert int(fields[".sgpr_spill_count"]) == int(fields[".vgpr_spill_count"]) == 0
+        assert "v_readlane_b32" not in compiled.asm["amdgcn"]
+        assert "v_writelane_b32" not in compiled.asm["amdgcn"]
         assert ".amdhsa_private_segment_fixed_size 0" in compiled.asm["amdgcn"]
 
 
