@@ -31,6 +31,8 @@ Claim a task by ID in a PR. Hardware work requires separate approval. The [contr
 
 ### Nano CPU workstreams
 
+- [ ] M2.23 [Prepare the MI210 qualification runner for all 24 Nano finalists](docs/research/2026-12-21-nano-finalists.md) with independent C1 and C4 controls, parity and both launch orders (claimed on feat/m2.23-nano-mi210-finalists).
+
 The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Claim each implementation separately. Keep the M2.8 qualification bundle unchanged.
 
 - [ ] M2.9 Reuse the wave64 prefill recurrence for single-token GDP decode. Compare readout, full recurrent state and slot reuse against the ordered path.
