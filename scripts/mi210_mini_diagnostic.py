@@ -38,22 +38,38 @@ def verify_partials(path, profile, unsplit):
             chunks["partial"].shape == (15, count, 24, 128) and chunks["log2_lse"].shape == (15, count, 24),
             "Invalid Mini split layout",
         )
+        masses = chunks["log2_lse"]
+        live = torch.isfinite(masses)
+        require(
+            (live | torch.isneginf(masses)).all()
+            and live.any(dim=1).all()
+            and torch.isfinite(chunks["partial"][live]).all(),
+            "Invalid live Mini attention partials",
+        )
         diff = path / f"{prefix}-differences.json"
         if profile == "default":
             require(read(diff) == {"partial": [0] * 15, "log2_lse": [0] * 15}, "Default partial drift")
         else:
             require(not diff.exists() and (count == 1 if unsplit else 1 < count <= 128), "Wrong stock reader")
         counts[prefix] = count
-    return counts, parity_check.convolution_history(torch, path)
+    history = parity_check.convolution_history(torch, path)
+    require(
+        not any(any(v) for v in history["cache_misses"].values())
+        and not any(any(row["replay_misses"]) for row in history["positions"].values()),
+        "Convolution replay mismatch",
+    )
+    return counts, history
 
 
-def trace(model, path, profile, unsplit):
+def trace(model, path, profile, unsplit, teacher_tile=False):
     # serve.serving starts a fresh process, so neither cached settings nor
     # module bindings in this controller can select a worker's reader.
     previous = os.environ.get(PROFILE)
     os.environ[PROFILE] = profile
     try:
         trial = dict(mini_4k.trial(model), layer_diagnostic=True, unsplit=unsplit, **runtime.build_identity())
+        if teacher_tile:
+            trial["teacher_tile"] = True
         save(path / "config.json", trial)
         with serve.serving(trial, path) as dispatch:
             (worker,) = dispatch["workers"]
@@ -76,10 +92,15 @@ def trace(model, path, profile, unsplit):
     require(result["stream_match"], "Mini stream mismatch")
     first = layer_probe.summarise(rows(path / "layers.jsonl"))
     save(path / "first.json", first)
+    if teacher_tile:
+        from vllm_cdna2.models.inkling2_mini.probe_detail import verify_teacher_tile
+
+        verify_teacher_tile(rows(path / "detail.jsonl"))
     counts, history = verify_partials(path, profile, unsplit)
     return dict(
         profile=profile,
         unsplit=unsplit,
+        teacher_tile=teacher_tile,
         bad=bad,
         gaps=[r["difference"] for r in result["checks"]],
         tokens=digest(result["generated"]["token_ids"]),
@@ -120,6 +141,8 @@ def fixed_input(op, torch, tensors, position, side, device, splits):
 
     proxy = SimpleNamespace(gated_rel_attention=teacher, rel_decode_attention=decode)
     live = parity_check.replay(proxy, torch, tensors, position, side, device)
+    observed = tensors["gated_output"][side][position - 2].to(device).view(torch.int16)
+    live[f"decode_{splits}"] = int((outputs[splits][0] != observed).sum())
     ref = outputs["teacher_144"]
     changes = {str(k): int((v != ref).sum()) for k, v in outputs.items()}
     return dict(against_live=live, against_teacher=changes)
@@ -151,7 +174,7 @@ def replay(path):
     return report
 
 
-def run(model, out, work_end):
+def run(model, out, work_end, *, teacher_tile=False):
     require(
         out.name == os.getenv("MINI_SESSION_ID")
         and not out.exists()
@@ -165,6 +188,12 @@ def run(model, out, work_end):
         and os.getenv("TRITON_INTERPRET", "0") == "0",
         "Require a clean isolated Mini session",
     )
+    schedule = ARMS
+    if teacher_tile:
+        from vllm_cdna2.models.inkling2_mini import probe_detail
+
+        require(hasattr(probe_detail, "verify_teacher_tile"), "Teacher tile requires the R1.1 wheel")
+        schedule = ARMS[:3] + (("untuned", True),) + ARMS[3:]
     remaining = work_end - time.time()
     require(0 < remaining <= 3600, "Invalid work window")
     deadline = time.monotonic() + remaining
@@ -192,12 +221,12 @@ def run(model, out, work_end):
         "Expected one MI210 and the locked vLLM build",
     )
     identity = mini_4k.check(model)
-    for index, (profile, unsplit) in enumerate(ARMS):
+    for index, (profile, unsplit) in enumerate(schedule):
         name = f"{index}-{profile}"
         if not fits(name, 600):
             return 75
         save(out / "progress.json", dict(active=name, arms=arms))
-        arm = trace(model, out / name, profile, unsplit)
+        arm = trace(model, out / name, profile, unsplit, teacher_tile and index == 3)
         require(catalog.checkpoint_identity(model) == identity, "Mini checkpoint changed")
         if profile == "default":
             require(not arm["bad"] and (not arms or arm["checks"] == arms[0]["checks"]), "Control drift")
@@ -207,7 +236,7 @@ def run(model, out, work_end):
     save(out / "progress.json", dict(active="replay", arms=arms))
     fixed = replay(out / "1-untuned")
     fits("finish", 0)
-    require(arms[1]["checks"] == arms[3]["checks"], "Unstable untuned control")
+    require(arms[1]["checks"] == arms[-2]["checks"], "Unstable untuned control")
     rejected = any(a["bad"] or a["tokens"] != arms[0]["tokens"] for a in arms)
     save(
         out / "result.json",
@@ -225,11 +254,12 @@ def run(model, out, work_end):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--approved-mini-diagnostic", action="store_true", required=True)
+    parser.add_argument("--teacher-tile", action="store_true", help="Add R1.1 unsplit teacher geometry probe")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--work-end", type=int, required=True)
     args = parser.parse_args()
-    return run(args.checkpoint, args.output, args.work_end)
+    return run(args.checkpoint, args.output, args.work_end, teacher_tile=args.teacher_tile)
 
 
 if __name__ == "__main__":

@@ -19,3 +19,16 @@ Each fresh TP1 eager worker uses 4K, cache reuse off, no drafting and the same 1
 - Retain raw traces, tensors and server logs privately. Shut down each worker before the next, restore the default profile, verify the final control and device release. Keep stock attention and the default unchanged.
 
 CPU tests exercise both orders, controlled rejection and early yield, mixed flags, exact replay word counts and split layouts with synthetic tensors. They cannot verify service startup, hooks on the actual model, physical split choice or GPU arithmetic.
+
+## Joint diagnostic with R1.1
+
+For [#20](https://github.com/n1024829/vllm-mi250/pull/20) use this same
+driver with the verified R1.1 wheel and add `--teacher-tile`. Allow 35-50
+minutes within the same 60-minute limit. A sixth worker is inserted directly
+after unsplit stock. Only this worker uses the teacher query bound for
+unsplit singletons. Require evidence for each layer visit and position.
+Missing wheel support, invalid live partials, cache misses or inexact
+convolution replay invalidate the diagnostic. Check the actual split count
+against the observed BF16 output, including counts outside 1, 13 and 17.
+A passing fourth arm cannot override a failing ordinary stock control.
+The standard five-worker run is still available with the M2.16 wheel.

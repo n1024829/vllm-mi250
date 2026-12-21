@@ -126,3 +126,24 @@ def test_default_drift_fails_closed(session, monkeypatch):
     with pytest.raises(ValueError, match="Control drift"):
         diagnostic.run(session.parent, session, 3000)
     assert not (session / "result.json").exists()
+
+
+def test_geometry_arm_requires_proof_and_keeps_both_orders(session, monkeypatch):
+    from vllm_cdna2.models.inkling2_mini import probe_detail
+
+    monkeypatch.delattr(probe_detail, "verify_teacher_tile", raising=False)
+    with pytest.raises(ValueError, match="R1.1 wheel"):
+        diagnostic.run(session.parent, session, 3400, teacher_tile=True)
+    monkeypatch.setattr(probe_detail, "verify_teacher_tile", lambda rows: None, raising=False)
+    calls = []
+
+    def trace(model, path, profile, unsplit, tile):
+        calls.append((profile, unsplit, tile))
+        return dict(bad=[6] if unsplit and not tile else [], tokens="same", checks=profile)
+
+    monkeypatch.setattr(diagnostic, "trace", trace)
+    monkeypatch.setattr(diagnostic, "replay", lambda path: {})
+    diagnostic.run(session.parent, session, 3400, teacher_tile=True)
+    assert [(p, u) for p, u, t in calls] == [*diagnostic.ARMS[:3], ("untuned", True), *diagnostic.ARMS[3:]]
+    assert [t for p, u, t in calls] == [False, False, False, True, False, False]
+    assert read(session / "result.json")["stage"] == "rejected"

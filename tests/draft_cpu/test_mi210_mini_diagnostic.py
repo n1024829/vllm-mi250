@@ -38,12 +38,14 @@ def test_live_split_replay_compares_words_even_if_both_paths_miss_live():
     }
     out = diagnostic.fixed_input(reader, torch, tensors, 6, "decode", "cpu", 26)
     assert seen == [1, 26, 13, 17]
+    assert out["against_live"].pop("decode_26") == 2
     assert set(out["against_live"].values()) == {1}
     assert out["against_teacher"] == {"1": 0, "13": 0, "17": 0, "26": 1, "teacher_1": 0, "teacher_144": 0}
 
 
 def test_split_dispatch_proof(tmp_path, monkeypatch):
-    monkeypatch.setattr(diagnostic.parity_check, "convolution_history", lambda torch, path: {})
+    history = dict(cache_misses={"decode": [0]}, positions={"6": {"replay_misses": [0, 0]}})
+    monkeypatch.setattr(diagnostic.parity_check, "convolution_history", lambda torch, path: history)
     for name in ("split", "split5"):
         torch.save(
             dict(partial=torch.zeros(15, 1, 24, 128), log2_lse=torch.zeros(15, 1, 24)),
@@ -57,3 +59,21 @@ def test_split_dispatch_proof(tmp_path, monkeypatch):
     diagnostic.verify_partials(tmp_path, "default", False)
     with pytest.raises(ValueError, match="stock reader"):
         diagnostic.verify_partials(tmp_path, "untuned", True)
+
+    history["positions"]["6"]["replay_misses"][0] = 1
+    with pytest.raises(ValueError, match="replay mismatch"):
+        diagnostic.verify_partials(tmp_path, "default", False)
+
+
+@pytest.mark.parametrize("corrupt", ["empty", "nan", "infinite", "output"])
+def test_reject_invalid_live_rows(tmp_path, corrupt):
+    masses = torch.zeros(15, 2, 24)
+    values = torch.zeros(15, 2, 24, 128)
+    masses[4, 0, 3] = -torch.inf
+    if corrupt == "output":
+        values[4, 1, 3, 1] = torch.nan
+    else:
+        masses[4, 1, 3] = {"empty": -torch.inf, "nan": torch.nan, "infinite": torch.inf}[corrupt]
+    torch.save(dict(log2_lse=masses, partial=values), tmp_path / "split.pt")
+    with pytest.raises(ValueError, match="Invalid live"):
+        diagnostic.verify_partials(tmp_path, "untuned", False)
