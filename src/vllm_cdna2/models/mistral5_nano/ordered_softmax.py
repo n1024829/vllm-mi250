@@ -67,8 +67,15 @@ def _softmax(Score, Live, Out, N: tl.constexpr, HIGH: tl.constexpr, LOW: tl.cons
         lanes = lanes + a + b + c + d + e + f + g + h
 
     a, b, c, d, e, f, g, h = _eight(lanes, 1)
-    scalar = a + b + c + d + e + f + g + h
-    tree = ((a + e) + (c + g)) + ((b + f) + (d + h))
+    # All weights are nonnegative. Keep each rounded prefix visible to LLVM.
+    # Without abs, gfx90a SLP can sum e,f,g before adding the a..d prefix.
+    scalar = a
+    for term in tl.static_range(1, 8):
+        scalar = tl.abs(scalar + (a, b, c, d, e, f, g, h)[term])
+    # Protect the AVX2 tree too. Otherwise SLP can fold it into the lane sums.
+    even = tl.abs(a + e) + tl.abs(c + g)
+    odd = tl.abs(b + f) + tl.abs(d + h)
+    tree = tl.abs(even) + tl.abs(odd)
     total = tl.where(short, scalar, tree)
     inv = (1.0 / total.to(tl.float64)).to(tl.float32)
     tl.debug_barrier()

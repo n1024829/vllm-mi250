@@ -40,13 +40,17 @@ def check_mix(prob, expected, counts):
 def check_rows(width, lengths):
     counts = torch.tensor(lengths, dtype=torch.int32)
     live = torch.arange(width)[None, :] < counts[:, None]
-    score = torch.randn(len(counts), 16, width) * 2
+    gen = torch.Generator().manual_seed(210 + width)
+    score = torch.randn(len(counts), 16, width, generator=gen) * 2
     score[:, 1] = 12.0
     score[:, 2, :8] = torch.tensor([0.0, -86.0, -88.0, -100.0, -103.0, -104.0, -105.0, -1e30])
     score[:, 2, 8:] = -1e30
     score[:, 3, :2] = torch.tensor([3e38, -3e38])
     score.masked_fill_(~live[:, None, :], torch.nan)
     control = ordered.vector_softmax(score, live)
+    if width == 16:
+        # Seven live keys. Summing e,f,g before the a..d prefix gives 1028673675.
+        assert control[1, 0, 0].view(torch.int32).item() == 1028673674
     before = ordered.softmax_dispatches
     with patch.object(ordered, "_use_fused_softmax", return_value=True):
         prob = ordered.vector_softmax(score, live)

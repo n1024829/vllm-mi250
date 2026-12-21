@@ -21,11 +21,14 @@ def test_compile_ordered_softmax(width):
         fn=_softmax,
         signature=dict(Score="*fp32", Live="*i1", Out="*fp32"),
         constexprs=dict(N=width, HIGH=_HIGH, LOW=_LOW, POLY=_POLY),
+        attrs={(i,): [["tt.divisibility", 16], ["tt.pointer_range", 32]] for i in range(3)},
     )
     compiled = triton.compile(
         src, target=GPUTarget("hip", "gfx90a", 64), options=dict(**OPTS, allow_flush_denorm=False)
     )
     assert compiled.asm["hsaco"]
+    # A packed reduction here changed 30 FP32 probabilities at width 16.
+    assert "call float @llvm.vector.reduce.fadd" not in compiled.asm["llir"]
     asm = compiled.asm["amdgcn"]
     assert ".amdhsa_private_segment_fixed_size 0" in asm
     assert ".amdhsa_float_denorm_mode_32 3" in asm
