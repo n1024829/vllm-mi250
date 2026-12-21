@@ -1,8 +1,2 @@
-# Relocate sources and tests
-ab4f66d808a36bfea41429b3e00444ee05a502c1
-# Relocate attention and MXFP8 kernels
-8dc69f877cfb0d89ea0a61537abec9ef446309fc
-# Ruff format
-0edc5cd6b3238e1e3fc795d44e9731a37bcdde64
-# Format restored cache regression
-22d11f2c6417af514b0a7f679ea46b46d0fb953f
+# Only list full commit IDs from main for purely mechanical changes.
+# The migration squash included runtime changes and must remain visible.
