@@ -67,6 +67,24 @@ def test_failure_handoffs_and_cross_build_limit():
     assert queue.select(CLOCK.work - 450) is None
 
 
+def test_repair_cannot_reset_budget_by_renaming_issue():
+    queue = q.Queue(CLOCK)
+    queue.begin("primary", START)
+    queue.finish("rejected", issue="graph", **OK)
+    queue.begin("primary", START + 10, issue="graph", revision="a" * 40)
+    queue.finish("rejected", issue="renamed", **OK)
+    assert queue.closed and queue.repairs == {"graph": ["a" * 40]}
+    assert queue.failures == {"primary": "graph"}
+
+
+@pytest.mark.parametrize("overrides", [{"evidence": "missing"}, {"issue": "unresolved"}])
+def test_ambiguous_completion_stops_queue(overrides):
+    queue = q.Queue(CLOCK)
+    queue.begin("primary", START)
+    queue.finish("complete", **(OK | overrides))
+    assert queue.closed and not queue.passed
+
+
 @pytest.mark.parametrize("condition", [*OK, "cancelled", "timeout", "incomplete"])
 def test_stop(condition):
     queue = q.Queue(CLOCK)

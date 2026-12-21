@@ -165,12 +165,16 @@ class Queue:
         job = self.active
         require(job is not None and not self.closed, "No active job")
         self.active = None
-        if not (released and protected and evidence):
+        if not all(flag is True for flag in (released, protected, evidence)):
             self.closed = True
-        elif status == "complete":
+        elif status == "complete" and issue is None:
             self.failures.pop(job, None)
             self.passed.append(job)
         elif status == "rejected" and issue:
+            if job in self.failures and self.failures[job] != issue:
+                # Reclassify offline. A new label must not reset the retry budget.
+                self.closed = True
+                return
             self.failures[job] = issue
             self.repairs.setdefault(issue, [])
         else:
