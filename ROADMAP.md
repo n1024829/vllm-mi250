@@ -10,6 +10,8 @@ Claim a task by ID in a PR. All items below are open. Hardware work requires sep
 
 ## M2 · Mistral 5 Nano
 
+- [ ] M2.16 Compare Nano fusion and wave64 against combined 4K, verify dispatch and rehearse independent diagnostics (claimed on feat/m2.16-nano-model-comparison).
+
 - [ ] M2.14 Requalify updated Nano prefill alone and with decode graphs at 4K (claimed on feat/m2.14-nano-4k-refresh).
 - [ ] M2.7 [Integrate and rehearse the 120-minute Nano optimisation screen](docs/research/2026-12-20-nano-screen-integration.md) (claimed on feat/m2.7-nano-screen-integration).
 - [ ] M2.8 [Qualify combined Nano graph decode and prefill at 4K](docs/research/2026-12-20-nano-4k-combined.md) (claimed on feat/m2.8-nano-4k-qualification).

@@ -9,13 +9,17 @@ from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def prefill_enabled():
-    flag = os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
+def enabled(name):
+    flag = os.getenv(name, "0")
     if flag not in ("0", "1"):
-        raise ValueError("Expected VLLM_CDNA2_NANO_PREFILL_4K=0 or 1")
+        raise ValueError(f"Expected {name}=0 or 1")
     if flag == "1" and os.getenv("VLLM_CDNA2_NANO_4K") != "1":
-        raise ValueError("Nano prefill requires VLLM_CDNA2_NANO_4K=1")
+        raise ValueError(f"{name} requires VLLM_CDNA2_NANO_4K=1")
     return flag == "1"
+
+
+def prefill_enabled():
+    return enabled("VLLM_CDNA2_NANO_PREFILL_4K")
 
 
 def locations(pages, batch, selection, start, count, *, packed=False):
@@ -59,6 +63,8 @@ def gather(pages, batch, selection, start, count):
 class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
+    wave64_decode = fuse_softmax = False
+    wave64_count = softmax_count = 0
 
     def __init__(self, bank, *, prefill):
         self.prefill = prefill
@@ -72,11 +78,21 @@ class Ordered(Tables):
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
         self.divide_readout = True
+        # Bind once per target. Warmup, capture and replay must agree even
+        # if another target is later constructed with different options.
+        self.fuse_conv = enabled("VLLM_CDNA2_NANO_CONV_SILU")
+        self.fuse_rms = enabled("VLLM_CDNA2_NANO_GATED_RMS")
+        self.wave64_decode = enabled("VLLM_CDNA2_NANO_WAVE64_DECODE")
+        self.fuse_softmax = enabled("VLLM_CDNA2_NANO_ORDERED_SOFTMAX")
         self.rms = rms
         self.project = projector(experts=True, panels=True, four=True, max_rows=512)
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
     def window(self, w, a, x, conv, state):
+        if len(x) == 1 and self.wave64_decode:
+            result = super().window(w, a, x, conv, state, wave64=True)
+            self.wave64_count += 1
+            return result
         if 16 < len(x) <= 512 and self.prefill and not torch.cuda.is_current_stream_capturing():
             from vllm_cdna2.models.mistral5_nano.prefill import recurrent_chunk
 
@@ -97,6 +113,28 @@ class Ordered(Tables):
             state = snapshot[0]
         return torch.cat(outputs), torch.cat(history), torch.cat(states)
 
+    def _softmax(self, score, live):
+        if not (
+            torch.version.hip is not None
+            and score.is_cuda
+            and score.device == live.device
+            and score.dtype == torch.float32
+            and live.dtype == torch.bool
+            and score.ndim == 3
+            and score.size(1) == 16
+            and 0 < len(score) <= 64
+            and score.size(-1) in (16, 32, 64, 128, 256, 512, 1024, 2048)
+            and live.shape == (len(score), score.size(-1))
+            and score.is_contiguous()
+            and live.is_contiguous()
+        ):
+            raise ValueError("Expected packed ROCm attention rows")
+        from vllm_cdna2.models.mistral5_nano.ordered_softmax import _fused_softmax
+
+        result = _fused_softmax(score, live)
+        self.softmax_count += 1
+        return result
+
     def attend(self, pages, batch, q, kv, iq, key, weights):
         from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
 
@@ -105,6 +143,7 @@ class Ordered(Tables):
         pages.write(batch, key, kv)
         ids = pages.select(batch, iq, weights)
         count = min(TOP, 1 << (max(16, batch.maximum) - 1).bit_length())
+        options = {"softmax": self._softmax} if self.fuse_softmax else {}
         if (
             16 < len(ids) <= 512
             and count >= 64
@@ -113,12 +152,12 @@ class Ordered(Tables):
         ):
             from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk
 
-            result = attention_chunk(pages, batch, q, ids, count, self.lut)
+            result = attention_chunk(pages, batch, q, ids, count, self.lut, **options)
             self.prefill_count += 1
             return result
         outputs = []
         # Bound the expanded FP32 KV scratch even during long chunked prefills.
         for i in range(0, len(ids), 8):
             rows, live = gather(pages, batch, ids[i : i + 8], i, count)
-            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered"))
+            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered", **options))
         return torch.cat(outputs)

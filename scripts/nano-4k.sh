@@ -61,7 +61,7 @@ elif [[ ( ( $mode == approved-run || $mode == approved-mini || $mode == approved
     maximum=5400
     if [[ $mode == approved-performance ]]; then
         maximum=7200
-        [[ $8 =~ ^(screen-(graph|prefill|combined|all)|qualify-(graph|prefill|combined))$ ]] || usage
+        [[ $8 =~ ^(screen-all|(screen|qualify)-(graph|prefill|combined|conv|rms|wave|softmax|stack))$ ]] || usage
     fi
     (( stop > now + 780 && stop <= now + maximum )) || usage
     limit=$((stop - now - 240))

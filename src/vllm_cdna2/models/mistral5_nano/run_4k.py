@@ -238,7 +238,13 @@ def supervise(args):
                 start_new_session=True,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                env={**os.environ, **ENV, **performance.flags(mode), "NANO_RUN_ID": args.approved_run},
+                env={
+                    **os.environ,
+                    **ENV,
+                    **dict.fromkeys(performance.KERNEL_FLAGS, "0"),
+                    **performance.flags(mode),
+                    "NANO_RUN_ID": args.approved_run,
+                },
             )
             try:
                 rc = process.wait(timeout=remaining)
@@ -304,9 +310,14 @@ def main():
         elif name == "worker":
             p.add_argument(
                 "arm",
-                choices=("verify", *q.ARMS, "http", *(f"{m}-{i}" for m in performance.MODES for i in (1, 2))),
+                choices=(
+                    "verify",
+                    *q.ARMS,
+                    "http",
+                    *(f"{m}-{i}" for m in performance.VARIANTS for i in (1, 2)),
+                ),
             )
-            p.add_argument("--variant", choices=performance.MODES)
+            p.add_argument("--variant", choices=performance.VARIANTS)
             p.add_argument("--level", choices=("screen", "qualify"))
     args = parser.parse_args()
     if args.mode == "prepare":
@@ -341,6 +352,10 @@ def main():
             "Worker requires the bounded controller",
         )
         flags = performance.flags(args.variant or "eager")
+        require(
+            all(os.getenv(k, "0") == flags.get(k, "0") for k in performance.KERNEL_FLAGS),
+            "Wrong kernel flags",
+        )
         require(all(os.getenv(k) == v for k, v in flags.items()), "Wrong candidate flags")
         if args.variant:
             require(

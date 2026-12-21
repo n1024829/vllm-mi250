@@ -96,7 +96,7 @@ def _step(M, Key, V, Beta, Dst, J: tl.constexpr, DIVIDE: tl.constexpr = False):
         tl.store(Dst + h * 64 + v, (dot * (128.0**-0.5)).to(tl.bfloat16))
 
 
-def recurrent(state, q, k, v, beta, decay_factor, *, snapshots=None, divide=False):
+def recurrent(state, q, k, v, beta, decay_factor, *, snapshots=None, divide=False, wave64=False):
     if (
         state.shape != (24, 64, 128)
         or state.dtype != torch.float32
@@ -108,6 +108,26 @@ def recurrent(state, q, k, v, beta, decay_factor, *, snapshots=None, divide=Fals
         or decay_factor.shape != (24,)
     ):
         raise ValueError("Expected a single TP1 GDP token")
+    if wave64 and divide and snapshots is None:
+        # The prefill kernel uses the same row strides, division and final-only
+        # state contract. Keep the caller's cache untouched until GDP commits.
+        from vllm_cdna2.models.mistral5_nano.prefill import _chunk
+
+        y = torch.empty((24, 64), device=state.device, dtype=torch.bfloat16)
+        final = torch.empty_like(state, memory_format=torch.contiguous_format)
+        _chunk[(24,)](
+            state.contiguous(),
+            normalize(q),
+            normalize(k),
+            v.contiguous(),
+            beta.contiguous(),
+            decay_factor.contiguous(),
+            y,
+            final,
+            1,
+            **OPTS,
+        )
+        return y, final
     m = (state * decay_factor[:, None, None]).contiguous()
     keys, query = normalize(k), normalize(q)
     v, beta = v.contiguous(), beta.contiguous()

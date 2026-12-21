@@ -338,3 +338,43 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
     restarted = dg.DecodeGraph()
     restarted(t, x)
     assert restarted.replay_count == 0 and restarted.body is not g.body
+
+
+def test_captured_kernel_counts(engine, monkeypatch):
+    """Only warmup and capture execute Python. Count a new body separately."""
+
+    class Submission:
+        def __init__(self, *, warmup):
+            self.warmup = warmup
+            self.calls = 0
+
+        def run(self, fn, x):
+            if self.warmup:
+                self.warmup = False
+                return fn(x)
+            if not self.calls:
+                self.out = fn(x)
+            self.calls += 1
+            return self.out.clone()
+
+    counts = engine.model.ordered = NS(conv_count=0, rms_count=0, wave64_count=0, softmax_count=0)
+    launches = []
+
+    def forward(bank, x, lookup, reduce):
+        launches.append(engine.s.maximum)
+        counts.conv_count += 32
+        counts.wave64_count += 32
+        # Deliberately different at warmup and capture to detect stale counts.
+        counts.softmax_count += engine.s.maximum
+        return x
+
+    monkeypatch.setattr(dg, "Replay", Submission)
+    monkeypatch.setattr(model, "target", forward)
+    for end in (126, 127, 128, 129, 130, 131):
+        engine.s = batch(end)
+        engine.decode_graph(engine, torch.ones(1, 1))
+    assert launches == [126, 127, 129, 130]
+    assert engine.decode_graph.replay_count == 4
+    assert counts.conv_count == counts.wave64_count == 6 * 32
+    assert counts.rms_count == 0
+    assert counts.softmax_count == 126 + 2 * 127 + 129 + 2 * 130

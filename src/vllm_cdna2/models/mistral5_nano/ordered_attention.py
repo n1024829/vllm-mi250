@@ -99,7 +99,7 @@ def attention(mode):
         yield
 
 
-def attend_rows(q, rows, live, lut, mode="sequential"):
+def attend_rows(q, rows, live, lut, mode="sequential", *, softmax=None):
     n, count = live.shape
     scale = rows[:, :, 512:].contiguous().view(torch.float32)
     values = lut[rows[:, :, :512].long()] * scale.repeat_interleave(128, -1)
@@ -116,7 +116,7 @@ def attend_rows(q, rows, live, lut, mode="sequential"):
     if mode == "ordered":
         from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import vector_softmax
 
-        prob = vector_softmax(score, live)
+        prob = (softmax or vector_softmax)(score, live)
     else:
         prob = score.masked_fill(~live[:, None, :], -torch.inf).softmax(-1)
     if mode == "matmul":

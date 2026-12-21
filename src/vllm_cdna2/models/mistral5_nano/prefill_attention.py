@@ -75,7 +75,7 @@ def _product(A, B, Out, Lengths, N: tl.constexpr, SCORE: tl.constexpr):
         tl.store(Out + row * width + col, (acc + other).to(tl.bfloat16))
 
 
-def attention_chunk(pages, batch, q, ids, count, lut):
+def attention_chunk(pages, batch, q, ids, count, lut, *, softmax=vector_softmax):
     if (
         count not in (64, 128, 256, 512, 1024, TOP)
         or q.shape != (len(batch.slots), 16, 256)
@@ -104,7 +104,7 @@ def attention_chunk(pages, batch, q, ids, count, lut):
         # the real zero length and must never read its stale KV scratch.
         live[:, 0] |= pad
         _product[(n, 16, count // 64)](q[sl].contiguous(), scratch, scores, lengths, count, True, **OPTS)
-        prob = vector_softmax(scores[:n], live)
+        prob = softmax(scores[:n], live)
         unpack(*args, False, **OPTS)
         _product[(n, 16, 4)](prob, scratch, result[sl], lengths, count, False, **OPTS)
         del prob

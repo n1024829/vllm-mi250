@@ -174,11 +174,14 @@ def solo_4k(engine, target, out, report, measure, reset):
     arm, mode = report["arm"], report["mode"]
     captures = report["capture_seconds"]
     report["boundary_perf"] = {}
-    control = None if arm == "eager-1" else read(out.parent / "eager-1" / "boundary.json")
+    base = performance.control(mode) + "-1"
+    control = None if arm == base else read(out.parent / base / "boundary.json")
     for phase in ("first", "warm"):
         reset()
         count = len(captures)
         before = performance.counters(target)
+        if mode in performance.KERNELS:
+            kernels = performance.kernel_counts(target)
         with measure():
             row = nf_generate_boundary(engine, arm + "-" + phase)
         save(out / f"boundary-{phase}.json", row)
@@ -195,6 +198,8 @@ def solo_4k(engine, target, out, report, measure, reset):
             elapsed=row["elapsed"],
             decode_tps=row["decode_tps"],
         )
+        if mode in performance.KERNELS:
+            sample["kernels"] = [kernels, performance.kernel_counts(target)]
         report["boundary_perf"][phase] = sample
         save(out / "boundary-perf.json", report["boundary_perf"])
         performance.check_boundary(mode, phase, sample)
@@ -238,12 +243,13 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
             manifest=manifest,
             capture_seconds=captures,
             dispatch={},
+            kernels={},
         )
 
     def measure():
         return (
             performance.capture_times(torch, captures)
-            if mode and performance.MODES[mode][0]
+            if mode and performance.VARIANTS[mode][0]
             else nullcontext()
         )
 
@@ -350,6 +356,8 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
             report["rollback"] = q.rollback_gate(windows)
     if mode:
         before = performance.counters(target)
+    if mode in performance.KERNELS:
+        kernel_start = performance.kernel_counts(target)
     for rep in range(1 if screen else 2):
         stage(f"extended-{rep}")
         reset()
@@ -378,6 +386,9 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
     if mode:
         report["dispatch"]["parity"] = [before, performance.counters(target)]
         performance.dispatch(mode, *report["dispatch"]["parity"])
+        if mode in performance.KERNELS:
+            report["kernels"]["parity"] = [kernel_start, performance.kernel_counts(target)]
+            performance.check_kernels(mode, report["kernels"]["parity"])
     if not screen:
         stage("isolation")
         reset()
@@ -412,7 +423,9 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
                     )
                 save(out / "mixed.json", pair)
                 if mode:
-                    q.check_pair(pair["boundary"], read(root / "eager-1" / "boundary.json"))
+                    q.check_pair(
+                        pair["boundary"], read(root / (performance.control(mode) + "-1") / "boundary.json")
+                    )
                     report["mixed"] = digest(pair["boundary"]["tokens"])
                     report["dispatch"]["mixed"] = [mixed_before, performance.counters(target)]
                     performance.dispatch(mode, *report["dispatch"]["mixed"])
@@ -421,7 +434,7 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
             save(out / "boundary.json", long)
             report["boundary"] = digest(long["tokens"])
             report["boundary_seconds"] = time.monotonic() - begin
-    if mode and performance.MODES[mode][0]:
+    if mode and performance.VARIANTS[mode][0]:
         require(captures, "Missing graph capture")
         if not screen:
             # The 4K boundary can evict the single resident short graph.
@@ -434,6 +447,8 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
     stage("timing")
     if mode:
         before = performance.counters(target)
+    if mode in performance.KERNELS:
+        kernel_start = performance.kernel_counts(target)
     for case in performance.CASES if mode else q.TIMED:
         name = case.removeprefix("suffix-")
         report["trials"][case] = []
@@ -442,17 +457,37 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
             count = len(captures)
             if mode:
                 start_counts = performance.counters(target)
+            if mode in performance.KERNELS:
+                trial_start = performance.kernel_counts(target)
             with measure():
                 result = trial(engine, name, f"{arm}-{case}-{j}", expected[name], suffix=case != name)
             require(len(captures) == count, "Graph capture during warm timing")
             if mode:
                 result["dispatch"] = [start_counts, performance.counters(target)]
                 performance.trial_dispatch(mode, case, result["length"], *result["dispatch"])
+            if mode in performance.KERNELS:
+                result["kernels"] = [trial_start, performance.kernel_counts(target)]
+                performance.check_kernels(mode, result["kernels"])
             report["trials"][case].append(result)
             save(out / "trials.json", report["trials"])
     if mode:
         report["dispatch"]["timing"] = [before, performance.counters(target)]
         performance.dispatch(mode, *report["dispatch"]["timing"])
+    if mode in performance.KERNELS:
+        report["kernels"]["timing"] = [kernel_start, performance.kernel_counts(target)]
+        performance.check_kernels(mode, report["kernels"]["timing"])
+    if mode in performance.KERNELS and not screen:
+        from vllm_cdna2.models.mistral5_nano import prefill_profile
+
+        stage("profile")
+        reset()
+        with measure():
+            profiled, spans = prefill_profile.measure(
+                torch, target.model.ordered, lambda: nf_generate_boundary(engine, arm + "-profile")
+            )
+        q.check_pair(profiled, read(out / "boundary.json"))
+        save(out / "profile.json", spans)
+        report["prefill_ms"] = spans["inclusive_ms"]
     stage("complete")
     save(out / "result.json", report)
 

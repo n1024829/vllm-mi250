@@ -37,7 +37,13 @@ def mock_launch(name, limit, mode, level):
         return row
     if name == "http":
         return dict(**row, boundary=BOUNDARY, over_limit="4097", seconds_4k=140)
-    graph, prefill = perf.MODES[mode]
+    graph, prefill = perf.VARIANTS[mode]
+    if mode in perf.KERNELS:
+        counts = list(perf.KERNELS[mode])
+        row["kernels"] = {phase: [[0] * 4, counts] for phase in ("parity", "timing")}
+        row["prefill_ms"] = dict.fromkeys(
+            ("target", "gdp", "attention", "ffn", "routed", "conv", "rms", "recurrence", "sparse"), 1
+        )
     trials = {}
     for case in perf.CASES:
         ref = REF[case.removeprefix("suffix-")]
@@ -48,6 +54,7 @@ def mock_launch(name, limit, mode, level):
                 finish="length",
                 length=len(tokens),
                 dispatch=[[0, 0], [graph * (len(tokens) - 1), prefill * 40 * case.startswith("suffix-")]],
+                kernels=row.get("kernels", {}).get("timing"),
                 elapsed=t,
                 ttft=1,
                 decode_tps=10,
@@ -77,6 +84,9 @@ def mock_launch(name, limit, mode, level):
                 max_error=0.1,
                 dispatch=[[0, 0], [graph * (7 - cold), prefill * 320]],
                 captures=[0.1] * (graph * cold),
+                kernels=[[0] * 4, [a * b for a, b in zip((480, 480, 224, 568), counts, strict=True)]]
+                if mode in perf.KERNELS
+                else None,
             )
             for phase, cold in (("first", 1), ("warm", 0))
         },
@@ -88,6 +98,50 @@ def mock_launch(name, limit, mode, level):
 
 def campaign(root, plan="qualify-combined", features=(True, True), launch=mock_launch, left=lambda: 6500):
     return perf.schedule(launch, root, left, plan, features, "kit", lambda: REF)
+
+
+@pytest.mark.parametrize("name", ["conv", "rms", "wave", "softmax", "stack"])
+def test_paired_kernels(tmp_path, name):
+    state = campaign(tmp_path, "qualify-" + name)
+    assert state["status"] == "complete" and state["http"] == "passed"
+    assert state["order"] == ["verify", "control-1", name + "-1", "http", name + "-2", "control-2"]
+    assert list(perf.flags("control").values()) == ["1", "1", "0", "0", "0", "0"]
+    assert state["reports"][name + "-2"]["prefill_ms"]["target"] > 0
+
+
+@pytest.mark.parametrize("error", ["control", "capture", "active", "short", "profile"])
+def test_kernel_drift(tmp_path, error):
+    def drift(name, *args):
+        row = mock_launch(name, *args)
+        if name == "control-1" and error == "control":
+            row["kernels"]["parity"][1][0] = 1
+        if name == "stack-1":
+            if error == "capture":
+                row["boundary_perf"]["warm"]["kernels"][1][2] -= 32
+            if error == "active":
+                row["kernels"]["parity"][1][3] = 1
+            if error == "short":
+                row["trials"]["english"][0]["kernels"] = [[0] * 4, [0] * 4]
+            if error == "profile":
+                row["prefill_ms"]["gdp"] = 0
+        return row
+
+    with pytest.raises(ValueError):
+        campaign(tmp_path, "qualify-stack", launch=drift)
+
+
+def test_profile_shape_and_intervals():
+    from vllm_cdna2.models.mistral5_nano.prefill_profile import summarize
+
+    spans = {name: [0.5] * 32 for name in ("gdp", "conv", "rms", "recurrence")}
+    spans.update(target=[100], attention=[1] * 8, routed=[1], ffn=[1])
+    chunks = [dict(rows=n, spans=spans) for n in [512] * 7 + [504]]
+    assert summarize(chunks)["conv"] == 128
+    with pytest.raises(ValueError):
+        summarize(chunks[::-1])
+    spans["rms"][0] = float("nan")
+    with pytest.raises(ValueError):
+        summarize(chunks)
 
 
 def test_both_orders_and_limits(tmp_path):
