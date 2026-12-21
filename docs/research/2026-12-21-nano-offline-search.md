@@ -19,7 +19,9 @@ python -m vllm_cdna2.models.mistral5_nano.offline_search --verify --limit 6
 The first command needs only Python and the package. Its JSON is marked
 `geometry_only`. The verified run uses the pinned ROCm Triton distribution,
 an isolated CPU interpreter process and offline HIP compilation for gfx90a wave64.
-It records source hashes, worst register and shared memory counts, exclusions,
+Compile 12 specialisations per writer. Cross both layouts and update types
+with generic pointers, aligned pointers and aligned small allocations with
+a 32-bit pointer range. The report records source hashes, worst register and shared memory counts, exclusions,
 both rankings and the comparison list. It fails if nothing survives. Keep the JSON
 under ignored `runs/` and compare source and compiler identities before combining results.
 
@@ -100,3 +102,22 @@ whole-window throughput, slowest request, p95 and peak memory. Compare the
 adaptive policy with both static finalists. Recheck on one MI250 die before
 testing two replicas. Roll back by unsetting both new flags, restoring the
 two-slot config, restarting, and verifying known outputs and zero fused calls.
+
+## Optional isolated arithmetic check
+
+The [standalone probe](../../scripts/mi210_nano_writers.py) prepares the
+arithmetic part of a future device screen. It never loads a model, enables
+fusion in serving or times a kernel. Use only after separate approval and
+the admission checks above. Allow 3-5 minutes with a ten-minute external
+limit. In a fresh offline pinned container install the verified wheel, set
+`VLLM_CDNA2_ENABLE=0` and `HF_HUB_OFFLINE=1`, and supply the private CPU
+report via `--screen`, the installed archive via `--wheel`, its digest via
+`--sha256`, the host deadline via `--stop-epoch` and `--approved-synthetic`.
+
+Require every writer at C1 and C4 with both update types, expanded and dense
+streams. Include BF16 ties, cancellation and fractional gains. Compare
+every word with the unfused CPU oracle and repeat the unfused device control
+before and after each variant. Stop at the first difference, control failure
+or deadline. Exit 75 means incomplete. Discard the worker for rollback.
+Even complete agreement leaves model-level routing, cache capacity, actual
+dispatch, cancellation, scores and both timing orders unverified.

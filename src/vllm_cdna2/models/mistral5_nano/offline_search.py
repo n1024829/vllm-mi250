@@ -72,16 +72,24 @@ def compile_writer(writer):
     stats = []
     for expanded in (False, True):
         for update in ("*bf16", "*fp32"):
-            source = ASTSource(
-                fn=residual_write,
-                signature=dict(Streams="*bf16", Update=update, Gains="*fp32", Out="*bf16"),
-                constexprs=dict(BLOCK=writer.block, EXPANDED=expanded),
-            )
-            obj = triton.compile(source, target=GPUTarget("hip", "gfx90a", 64), options=writer.options())
-            if not obj.asm["hsaco"]:
-                raise ValueError("Missing code object")
-            stats.append(inspect_assembly(obj.asm["amdgcn"]))
-    return {key: max(item[key] for item in stats) for key in stats[0]}
+            # HIP specialises small tensor allocations separately. Check the
+            # generic path, aligned pointers and the aligned 32-bit range.
+            for attributes in (
+                [],
+                [["tt.divisibility", 16]],
+                [["tt.divisibility", 16], ["tt.pointer_range", 32]],
+            ):
+                source = ASTSource(
+                    fn=residual_write,
+                    attrs={(i,): attributes for i in range(4)} if attributes else {},
+                    signature=dict(Streams="*bf16", Update=update, Gains="*fp32", Out="*bf16"),
+                    constexprs=dict(BLOCK=writer.block, EXPANDED=expanded),
+                )
+                obj = triton.compile(source, target=GPUTarget("hip", "gfx90a", 64), options=writer.options())
+                if not obj.asm["hsaco"]:
+                    raise ValueError("Missing code object")
+                stats.append(inspect_assembly(obj.asm["amdgcn"]))
+    return dict(variants=len(stats), **{key: max(item[key] for item in stats) for key in stats[0]})
 
 
 def verify_writers():
@@ -115,7 +123,7 @@ def verify_writers():
 
 def screen(limit=6, *, verify=False):
     if not 1 <= limit <= len(WRITERS):
-        raise ValueError(f"Select 1–{len(WRITERS)} candidates per workload")
+        raise ValueError(f"Select 1â€“{len(WRITERS)} candidates per workload")
     resources, rejected, compiler = ({name: {} for name in WRITERS}, {}, None)
     if verify:
         resources, rejected, compiler = verify_writers()

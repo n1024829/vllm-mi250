@@ -9,4 +9,5 @@ def test_writer_grid():
     assert not report["rejected"], report["rejected"]
     assert len(report["resources"]) == 14
     assert all(stats["vgpr"] > 0 for stats in report["resources"].values())
+    assert all(stats["variants"] == 12 for stats in report["resources"].values())
     assert report["policy_pairs"] == 36
