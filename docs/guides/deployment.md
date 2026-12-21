@@ -14,6 +14,22 @@ docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu 
 
 See the [runtime test command](testing.md#pinned-runtime) and [CPU validation results](../research/2026-12-20-container-validation.md). Omit the CPU override for GPU serving.
 
+## Weight-free GPU checks
+
+Run each command only on an explicitly authorised gfx90a host. Both modes use Python with the GPU devices attached and leave the serving port closed. Smoke checks ignore WEIGHTS. Python diagnostics mount it read-only when set.
+
+~~~sh
+bash scripts/container-run.sh --smoke-gpu
+VLLM_CDNA2_PROFILE=untuned bash scripts/container-run.sh --smoke-gpu
+bash scripts/container-run.sh --python -c 'from vllm_cdna2 import runtime; print(runtime.profile())'
+~~~
+
+For the GPU tier, select a matching test image with pytest and the test dependencies installed via `VLLM_CDNA2_IMAGE`. The wrapper mounts the checkout's tests and pyproject.toml read-only for `--python -m pytest`. Use the same revision as the installed wheel.
+
+~~~sh
+bash scripts/container-run.sh --python -m pytest -p no:cacheprovider --tier gpu
+~~~
+
 ## Mini
 
 Use a complete verified snapshot with the original bundled MTP file for speculative decoding. The container user needs permission on /dev/kfd and the assigned /dev/dri render nodes. Run only after explicit GPU authorisation. Export WEIGHTS as the absolute checkpoint directory. Choose one command at a time.
