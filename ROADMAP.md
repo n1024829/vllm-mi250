@@ -46,9 +46,9 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 ## R1 · Migration follow-ups
 
 - [ ] R1.1 Fix stale linear settings and attention selection when switching profiles. Check both orders on CPU and qualify both paths on gfx90a before merge.
-- [ ] R1.2 Support weight-free GPU smoke checks and Python diagnostics in the container wrapper. Verify both modes on an approved GPU host before merge.
-- [ ] R1.3 Select the exact project wheel for Docker builds even when older versions remain in dist.
-- [ ] R1.4 Remove obsolete blame exclusions and document how to record mechanical squash commits.
+- [x] R1.2 Support weight-free GPU smoke checks and Python diagnostics in the container wrapper. Both modes passed the [MI210 follow-up](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md).
+- [x] R1.3 Select the exact project wheel for Docker builds even when older versions remain in dist.
+- [x] R1.4 Remove obsolete blame exclusions and document how to record mechanical squash commits.
 - [ ] R1.5 After M1.1 passes, remove the shared Inkling backend's dependency on Mini fusion code and consolidate equivalent FP8 and FP4 helpers in kernels/common. Preserve rounding semantics and repeat numerical and GPU parity checks before merge.
 - [ ] R1.6 As M1 through M5 complete, audit probe and study imports, CLI entry points and qualification jobs against the installed wheel. Move test-only helpers to tests/helpers, retire superseded studies and group controller helpers where useful. Preserve active probes and verify the affected workflows.
 
