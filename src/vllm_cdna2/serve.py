@@ -748,6 +748,7 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         "VLLM_CDNA2_CHUNK_DIAGNOSTIC",
         "VLLM_CDNA2_LAYER_DIAGNOSTIC",
         "VLLM_CDNA2_UNSPLIT_DIAGNOSTIC",
+        "VLLM_CDNA2_TEACHER_TILE_DIAGNOSTIC",
     ):
         env.pop(key, None)
     if trial.get("api_validation"):
@@ -768,6 +769,10 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         env.pop("VLLM_BATCH_INVARIANT", None)
         if trial["invariant"]:
             env["VLLM_BATCH_INVARIANT"] = trial["invariant"]
+    if trial.get("teacher_tile"):
+        if not (trial.get("layer_diagnostic") and trial.get("unsplit") and trial["mode"] == "eager"):
+            raise ValueError("Teacher tile requires an eager unsplit layer diagnostic")
+        env["VLLM_CDNA2_TEACHER_TILE_DIAGNOSTIC"] = "1"
     if trial.get("layer_diagnostic"):
         env["VLLM_CDNA2_LAYER_DIAGNOSTIC"] = "1"
         env["VLLM_CDNA2_UNSPLIT_DIAGNOSTIC"] = str(int(trial.get("unsplit", False)))
