@@ -15,3 +15,7 @@ The vllm-cdna2 distribution and command use the vllm_cdna2 Python package and ge
 Set variables before process startup. Other operational CDNA2_ settings use VLLM_CDNA2_ with the same suffix. Preserve the model identifiers cdna2_inkling2, cdna2_dflash2, cdna2_nano and cdna2_nano_mtp, publisher architecture names, tensor keys and checkpoint revisions. VLLM_PLUGINS selects vllm_cdna2 when using an allowlist.
 
 Generic kernels belong under kernels/common. Family packages own model contracts and share code between variants. Keep worker registration independent of CLI parsing. See the [testing guide](testing.md) for the evidence required before promoting a profile.
+
+## Architecture decisions
+
+[ADR 0001](../decisions/0001-preserve-publisher-precision.md) explains which weight conversions preserve the publisher's precision and when to reconsider custom quantisation. See the [decision index](../decisions/README.md) for all records.
