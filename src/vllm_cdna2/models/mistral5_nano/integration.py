@@ -65,7 +65,10 @@ class Builder(AttentionMetadataBuilder):
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
 
     def build(self, common_prefix_len, common_attn_metadata, fast_build=False):
-        return Batch.from_common(common_attn_metadata)
+        batch = Batch.from_common(common_attn_metadata)
+        # A final one-token prefill chunk can also look like a GDN decode.
+        batch.is_prefilling = common_attn_metadata.is_prefilling
+        return batch
 
 
 class Backend(AttentionBackend):
@@ -192,6 +195,20 @@ class Nano(nn.Module):
         ):
             raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
         self.decode_graph = None
+        from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
+
+        self.prefill = prefill_enabled()
+        if self.prefill and (not self.candidate or cfg.num_speculative_tokens):
+            raise ValueError("Nano prefill requires a 4K target without speculation")
+        graph = os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0")
+        if graph not in ("0", "1"):
+            raise ValueError("Expected VLLM_CDNA2_NANO_GRAPH_4K=0 or 1")
+        if graph == "1":
+            if not self.candidate or cfg.num_speculative_tokens:
+                raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
+            from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
+
+            self.decode_graph = DecodeGraph()
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft)
         self.model.embed_tokens = None
         self.lm_head = None
@@ -216,7 +233,7 @@ class Nano(nn.Module):
             if self.candidate:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
-                self.model.ordered = Ordered(self.model)
+                self.model.ordered = Ordered(self.model, prefill=self.prefill)
                 self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()
@@ -230,10 +247,13 @@ class Nano(nn.Module):
         return self.model.embed_tokens(input_ids)
 
     def compute_logits(self, hidden_states):
-        if self.candidate and len(hidden_states) > 1:
-            return torch.cat([self.compute_logits(row) for row in hidden_states.split(1)])
         if self.decode_graph is not None:
-            return self.decode_graph.head.run(self._logits, hidden_states)
+            return self.decode_graph.logits(self, hidden_states)
+        return self._eager_logits(hidden_states)
+
+    def _eager_logits(self, hidden_states):
+        if self.candidate and len(hidden_states) > 1:
+            return torch.cat([self._logits(row) for row in hidden_states.split(1)])
         return self._logits(hidden_states)
 
     def _logits(self, hidden_states):
@@ -274,7 +294,7 @@ class CDNA2NanoForCausalLM(Nano, HasInnerState, IsHybrid):
 
     def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None):
         x = self.embed_input_ids(input_ids) if inputs_embeds is None else inputs_embeds
-        if self.decode_graph is not None and len(x) == 1:
+        if self.decode_graph is not None:
             return self.decode_graph(self, x)
         return model.target(self.model, x, self.lookup, self.reduce)
 

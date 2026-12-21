@@ -24,12 +24,16 @@ PATCHABLE = {
     PACKAGE + name + ".py"
     for name in (
         "candidate",
+        "decode_graph",
+        "prefill",
+        "prefill_attention",
         "integration",
         "model",
         "weights",
         "sparse",
         "ops",
         "ordered_attention",
+        "ordered_graph",
         "ordered_device",
         "ordered_experiment",
         "ordered_fp32",
@@ -212,6 +216,69 @@ def coordinate(root, launch, release, left, sleep=time.sleep):
     return state
 
 
+def campaign_minutes(campaign):
+    if campaign == "screen-all":
+        return 98
+    # First-use and warm 4K requests on all four engines, plus two mixed runs.
+    return 90 if campaign.startswith("qualify-") else 48
+
+
+def campaign_queue(root, launch, release, left, campaign, fallback):
+    """No idle polling. Only a classified rejection can open one repair window."""
+    state = dict(status="running", campaign=campaign, attempted_order=[], order=[], production_enabled=False)
+    report = root / "session.json"
+
+    def job(name, plan=None, fixed=None):
+        budget = int(min(MINI if name == "mini" else 115 * MINUTE, left()))
+        require(budget > 0, "Work deadline")
+        state["attempted_order"].append(name)
+        state.update(active=name, allowance=budget)
+        save(report, state)
+        result = launch(name, budget, fixed=fixed, plan=plan)
+        state[name] = result
+        require(left() >= 0, "Work deadline passed")
+        if result["status"] in ("complete", "screened"):
+            state["order"].append(name)
+        return result
+
+    try:
+        require(left() >= campaign_minutes(campaign) * MINUTE, "Insufficient campaign time")
+        last = job("nano", campaign)
+        if last["status"] == "rejected":
+            fixed = release()
+            if fixed is None and fallback and left() >= MINI:
+                job("mini")
+                fixed = release()
+            if fixed is None:
+                state["retest"] = "no approved fix"
+            elif left() >= campaign_minutes(campaign) * MINUTE:
+                last = job("retry", campaign, fixed)
+            elif campaign == "screen-all" and left() >= 48 * MINUTE:
+                # After a late rejection compare just that candidate against
+                # fresh controls. Never promote this to a full matrix result.
+                mode, order = last["stage"].split("-")
+                require(
+                    mode in ("eager", "graph", "prefill", "combined") and order in ("1", "2"),
+                    "Invalid failed screen arm",
+                )
+                # If the control failed, rerun it with the first candidate.
+                plan = "screen-" + ("graph" if mode == "eager" else mode)
+                job("diagnostic", plan, fixed)
+                state["retest"] = plan + " only"
+            elif campaign.startswith("qualify-") and left() >= 48 * MINUTE:
+                job("diagnostic", campaign.replace("qualify-", "screen-"), fixed)
+                state["retest"] = "screen only"
+            else:
+                state["retest"] = "insufficient time"
+        state.update(status=last["status"], active=None)
+        return state
+    except BaseException as exc:
+        state.update(status="stopped", failure=str(exc))
+        raise
+    finally:
+        save(report, state)
+
+
 def run(args):
     def interrupt(*_):
         raise InterruptedError("Session interrupted")
@@ -226,6 +293,11 @@ def run(args):
     # io.save creates private (0600) evidence in the stock rootful container.
     require(os.geteuid() == 0, "Use a root session on the dedicated Docker host to read worker evidence")
     signal.signal(signal.SIGTERM, interrupt)
+    campaign = getattr(args, "campaign", None)
+    fallback = getattr(args, "mini_boundaries", False)
+    require(not fallback or campaign, "Mini boundaries require campaign")
+    if campaign:
+        require(args.stop_epoch - wall <= 120 * MINUTE, "Campaign exceeds 120 minutes")
     base = args.kit.resolve(strict=True)
     verify_kit(base, args.sha256)
     nano, mini, output = (path.resolve(strict=True) for path in (args.nano, args.mini, args.evidence))
@@ -240,10 +312,12 @@ def run(args):
     (root / "inbox").mkdir()
     jobs = root / "jobs"
     jobs.mkdir()
-    deadline = start + (args.stop_epoch - wall) - RESERVE
+    # Keep launcher cleanup (90s grace + 40s TERM + 10s KILL) outside the shutdown reserve.
+    reserve = RESERVE + (140 if campaign else 0)
+    deadline = start + (args.stop_epoch - wall) - reserve
 
     def left():
-        return min(deadline - time.monotonic(), args.stop_epoch - time.time() - RESERVE)
+        return min(deadline - time.monotonic(), args.stop_epoch - time.time() - reserve)
 
     def announce(stage, marker):
         request = root / "repair-request.json"
@@ -264,7 +338,7 @@ def run(args):
         )
         print("NANO REPAIR REQUEST", request, sha(request), flush=True)
 
-    def launch(name, budget, *, fixed=None, focus=None):
+    def launch(name, budget, *, fixed=None, focus=None, plan=None):
         kit, checksum = fixed or (base, args.sha256)
         job_id = args.run_id + "-" + name
         workspace = jobs / name
@@ -272,6 +346,8 @@ def run(args):
         result = workspace / job_id
         is_mini = name == "mini"
         mode = "approved-mini" if is_mini else "approved-probe" if focus else "approved-run"
+        if campaign:
+            mode = "approved-boundaries" if is_mini else "approved-performance"
         # Inner launcher subtracts four minutes for Mini and five for Nano.
         stop = min(args.stop_epoch, int(time.time() + min(budget, left()) + (240 if is_mini else RESERVE)))
         cmd = [
@@ -285,8 +361,8 @@ def run(args):
             job_id,
             str(stop),
         ]
-        if focus:
-            cmd.append(focus)
+        if focus or plan:
+            cmd.append(focus or plan)
         print(name, "work seconds", budget, flush=True)
         with (root / (name + ".log")).open("xb") as log:
             end = time.monotonic() + budget + 90
@@ -294,7 +370,12 @@ def run(args):
             try:
                 while proc.poll() is None:
                     require(time.monotonic() < end and left() > -90, "Launcher exceeded cleanup deadline")
-                    if name == "nano" and not (root / "repair-request.json").exists():
+                    if campaign and name == "nano" and not (root / "repair-request.json").exists():
+                        if (result / "status.json").exists():
+                            stage = read(result / "status.json").get("stage")
+                            if stage and (result / stage / "failure.json").exists():
+                                announce(stage, result / stage / "failure.json")
+                    elif not campaign and name == "nano" and not (root / "repair-request.json").exists():
                         for stage in FOCUS_MIN:
                             marker = result / stage / "result.json"
                             if (result / stage / "failure.json").exists():
@@ -318,6 +399,28 @@ def run(args):
             require(outcome in ("complete", "rejected"), "Invalid Mini result")
             return dict(status=outcome, manifest=checksum)
         status = read(result / "status.json")
+        if campaign:
+            outcome = status["status"]
+            require(
+                status["manifest"] == checksum
+                and status["campaign"] == plan
+                and (proc.returncode, outcome)
+                in ((0, "complete"), (0, "screened"), (1, "incomplete"), (1, "skipped"), (1, "rejected")),
+                "Unclassified campaign failure",
+            )
+            if outcome == "rejected":
+                stage = status["stage"]
+                marker = result / stage / "result.json"
+                rejection = read(marker)
+                require(
+                    rejection["stage"] == "rejected"
+                    and rejection["manifest"] == checksum
+                    and rejection["arm"] == stage,
+                    "Wrong rejection",
+                )
+                if name == "nano":
+                    announce(stage, marker)
+            return status
         outcome = dict(
             status=status["status"],
             manifest=checksum,
@@ -359,9 +462,15 @@ def run(args):
             outcome["repair"] = stage
         return outcome
 
-    state = coordinate(root, launch, lambda: accept(root, base, args.sha256), left)
+    def release():
+        return accept(root, base, args.sha256)
+
+    if campaign:
+        state = campaign_queue(root, launch, release, left, campaign, fallback)
+    else:
+        state = coordinate(root, launch, release, left)
     print(json.dumps(state, indent=2))
-    return 0 if state["status"] == "complete" else 1
+    return 0 if state["status"] in ("complete", "screened") else 1
 
 
 def main():
@@ -374,6 +483,18 @@ def main():
     session.add_argument("evidence", type=Path)
     session.add_argument("run_id")
     session.add_argument("stop_epoch", type=int)
+    session.add_argument(
+        "--campaign",
+        choices=[
+            "screen-all",
+            *(
+                f"{level}-{mode}"
+                for level in ("screen", "qualify")
+                for mode in ("graph", "prefill", "combined")
+            ),
+        ],
+    )
+    session.add_argument("--mini-boundaries", action="store_true")
     fix = sub.add_parser("approve-fix")
     fix.add_argument("root", type=Path)
     fix.add_argument("sha256")
