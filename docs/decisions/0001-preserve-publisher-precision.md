@@ -1,0 +1,29 @@
+# ADR 0001 · Preserve publisher precision
+
+**Accepted · 20 December 2026**
+
+Applies to checkpoint weights across all model families.
+
+## Decision
+
+Use the publisher's weights, scales and specified rounding rules as the reference for each checkpoint. Preserve mixed precision when the publisher assigns different formats to different layers. Keep checkpoint loading, weight layout and kernel execution separate so future formats can reuse the same execution paths.
+
+## Why
+
+We need a stable reference to distinguish implementation errors from changes in model behaviour. The [Nano MI210 study](../research/2026-12-19-nano-ordered-mi210.md) matched all 40 greedy decisions, but the independent reference covered only eight decisions per prompt. A new weight representation that changes the values would need a separate assessment of model quality, in addition to the existing parity and performance checks.
+
+## What to optimise now
+
+- Repack codes and scales losslessly for CDNA 2. Check that unpacking reproduces the original codes and scales.
+- Apply conversions specified by the publisher, including during loading. Verify decoded values against an independent reference.
+- Tune dequantisation, memory access and kernels within the existing [numerical checks](../guides/testing.md). Report weight storage, compute precision and cache precision separately.
+
+Defer custom weight quantisation at load time or offline, calibration tooling, caches of requantised weights and selectable weight precision profiles. This decision leaves KV cache and activation experiments under their existing model-specific plans.
+
+For example, measure how much of Nano's decode time the BF16 vocabulary projection takes. Converting that projection to INT8 changes the weights even if the MXFP4 experts stay untouched. Keep that conversion out of routine parity runs.
+
+## When to reconsider
+
+Revisit this decision if a measured memory limit prevents a target workload from fitting, profiling identifies a material bottleneck, or a separately validated checkpoint offers a clear deployment benefit. Prefer an existing evaluated checkpoint where available.
+
+For a proposed exception, identify the affected tensors, quantify the expected benefit against the publisher baseline and define how to check quality on representative tasks. Keep the experiment opt-in and retain the original path for rollback. Record any change to this decision in a linked follow-up ADR.
