@@ -4,7 +4,7 @@ Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.loc
 
 ## CPU smoke checks
 
-The smoke helper reads the runtime lock and profile. For stock `vllm --help`, disable the plugin and set `VLLM_TARGET_DEVICE=cpu` on the container. The pinned ROCm build otherwise fails to infer a device when it builds the CLI parser on a CPU host.
+The `--cpu` wrapper runs Python with `VLLM_TARGET_DEVICE=cpu` and `VLLM_CDNA2_ENABLE=0`. The smoke script reads the runtime lock and profile. Check stock `vllm --help` separately with the same settings to exercise the CLI parser. Automatic device detection can fail on a CPU host even when the smoke script succeeds.
 
 ~~~sh
 bash scripts/build-container.sh
