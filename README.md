@@ -19,9 +19,10 @@ Use Python 3.11+. See [testing](docs/guides/testing.md) for PyTorch and runtime 
 
 ## Deployment
 
-Build locally with `bash scripts/build-container.sh`. To check stock vLLM on a CPU host, disable the plugin and select the CPU explicitly. The [Docker validation](docs/research/2026-12-20-container-validation.md) passed all 232 runtime tests with this configuration.
+Build locally with `bash scripts/build-container.sh`. The `--cpu` helper runs Python with the CPU selected and plugin registration disabled. Pass the same settings to Docker for stock CLI help. [Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md) each passed all 232 runtime tests.
 
 ~~~sh
+bash scripts/container-run.sh --cpu /opt/cdna2/smoke.py
 docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu vllm-cdna2:0.2.0 --help
 ~~~
 

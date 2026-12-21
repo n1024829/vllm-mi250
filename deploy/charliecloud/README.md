@@ -6,6 +6,17 @@ Use [ch-convert](https://charliecloud.io/latest/ch-convert) to unpack the Docker
 ch-convert -i docker -o dir vllm-cdna2:0.2.0 cdna2-root
 ~~~
 
+## Local CPU checks
+
+Load the image environment first, then select the CPU and disable plugin registration. For a flattened tarball, save the environment before export with `docker image inspect vllm-cdna2:0.2.0 --format '{{range .Config.Env}}{{println .}}{{end}}' > docker-env` and substitute `docker-env` for `cdna2-root/ch/environment` as in the [local validation](../../docs/research/2026-12-20-container-validation.md).
+
+~~~sh
+ch-run --set-env=cdna2-root/ch/environment --set-env=VLLM_TARGET_DEVICE=cpu --set-env=VLLM_CDNA2_ENABLE=0 ./cdna2-root -- python /opt/cdna2/smoke.py
+ch-run --set-env=cdna2-root/ch/environment --set-env=VLLM_TARGET_DEVICE=cpu --set-env=VLLM_CDNA2_ENABLE=0 ./cdna2-root -- vllm --help
+~~~
+
+## GPU serving
+
 Set WEIGHTS to a read-only checkpoint directory and SCRATCH to private writable storage. The [ch-run mount rules](https://charliecloud.io/latest/ch-run) expose host devices through /dev. Confirm that the job can access /dev/kfd and /dev/dri before starting. Use a site-approved device allocation.
 
 ~~~sh
