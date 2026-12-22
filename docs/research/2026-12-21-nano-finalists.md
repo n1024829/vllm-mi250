@@ -104,3 +104,39 @@ are changed. A later end-to-end trial still needs the independent four-slot
 serving control, capacity checks, cache and route isolation, exact tokens
 and stops, the existing 0.10 nat score bound, per-user tails and rollback
 before any adaptive plugin selection.
+
+## Device runs · 22 December 2026
+
+**Current head validation.** Commit `f0c328c` built with the pinned base and current `main`; wheel `vllm_cdna2-0.2.0-py3-none-any.whl` SHA-256 `824066c9840f7996c8a16bdb290557f10c27c0ec9dc3bdd6402f742782e89a7b`, kit manifest `983ccfd6df5420ce81692e394950fe1100009f4182d6e30cda449f18f3a2abab`. Slurm job `11844` ran on one MI250 GCD (`electra018`, AMD Instinct MI250X / MI250, 104 CUs, 68.7 GB visible memory, PyTorch 2.13.0+rocm10.1.0, HIP 7.16.26385, Triton 3.8.0); `status.json` reports `complete`, peak allocated device memory 1,803,931,648 bytes. All 100 parity checks passed before timing; both orders, 21 interleaved repetitions per comparison, medians/MAD/ranges/p95 and paired speedups are in `runs/pr33/outroot/job-11844/results.json` outside Git. With a warm Triton cache this run finished in 35 s.
+
+An earlier fresh-cache run on one MI210 (`electra025`, job `11804`, 13m01s) used the same code tree before the device-name gate was widened to allow MI250 GCDs (kit manifest `e10cebdbb699fe76039c87a3c90dd6af10ad477017d8a30ecaece01177c98d2e`). Its raw results are in `runs/pr33/outroot/job-11804/results.json`.
+
+| Run | Workload | Plans advancing | Top plan | Worst median speedup | Second plan | Worst median speedup |
+|---|---|---:|---|---:|---|---:|
+| MI210 job 11804 | C1 | 24/24 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.780 | `gdp-w4/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.769 |
+| MI210 job 11804 | C4 | 20/24 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | 1.327 | `gdp-w4/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.326 |
+| MI250 job 11844 | C1 | 24/24 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.746 | `gdp-w4/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.737 |
+| MI250 job 11844 | C4 | 20/24 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.323 | `gdp-w4/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.318 |
+
+Detailed paired results for the MI210 top plans (median batch ms, paired speedup median, speedup MAD, and p95 batch ms for control and candidate; AB and BA separate):
+
+| Workload | Plan | Order | Control median ms | Candidate median ms | Speedup median | MAD | Control p95 | Candidate p95 |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | AB | 0.594 | 0.334 | 1.784 | 0.014 | 0.604 | 0.347 |
+| C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | BA | 0.593 | 0.334 | 1.780 | 0.017 | 0.602 | 0.340 |
+| C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | AB | 1.435 | 0.810 | 1.784 | 0.025 | 1.474 | 0.818 |
+| C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | BA | 1.434 | 0.808 | 1.786 | 0.019 | 1.481 | 0.818 |
+| C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | AB | 1.266 | 0.947 | 1.338 | 0.006 | 1.277 | 0.956 |
+| C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | BA | 1.264 | 0.958 | 1.322 | 0.005 | 1.274 | 0.966 |
+| C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | AB | 2.268 | 1.513 | 1.498 | 0.007 | 2.280 | 1.519 |
+| C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | BA | 2.269 | 1.512 | 1.500 | 0.007 | 2.286 | 1.520 |
+| C4 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | AB | 0.595 | 0.338 | 1.763 | 0.010 | 0.610 | 0.343 |
+| C4 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | BA | 0.593 | 0.337 | 1.760 | 0.015 | 0.603 | 0.343 |
+| C4 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | AB | 1.431 | 0.814 | 1.766 | 0.013 | 1.461 | 0.819 |
+| C4 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | BA | 1.429 | 0.809 | 1.765 | 0.006 | 1.470 | 0.814 |
+| C4 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | AB | 1.267 | 0.953 | 1.330 | 0.006 | 1.275 | 0.963 |
+| C4 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | BA | 1.268 | 0.955 | 1.327 | 0.005 | 1.276 | 0.962 |
+| C4 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | AB | 2.274 | 1.525 | 1.491 | 0.005 | 2.287 | 1.534 |
+| C4 | `gdp-w1/score-w8/mix-w4/w1-w1-b16/w2-w2-b8` | BA | 2.272 | 1.524 | 1.489 | 0.009 | 2.286 | 1.533 |
+
+The MI250 run reproduced the same 24/24 C1 and 20/24 C4 advancing counts and the same C1 winner; C4's top two plans were within 0.005 worst-median speedup of each other (the MI210 run ranked the 16/16 W1 layout first at 1.327 and the 32/32 W1 layout second at 1.326; the MI250 run ranked the 32/32 W1 layout first at 1.323). Three C4 plans regressed at 0.75–0.77x and were excluded. These are synthetic component rates, not generated-token throughput and not serving qualification. Keep serving defaults and ordered control unchanged; the four-slot capacity, route/token parity, 0.10 nat score bound, per-user tails and end-to-end 4K model gates remain open.
