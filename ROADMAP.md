@@ -5,6 +5,7 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 ## D1 · Container deployment
 
 - [x] D1.1 Select the CPU for local runtime checks and [verify Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md). GPU qualification remains separate.
+- [x] D1.2 [Validate the R1.7 Docker source build and CPU tiers](docs/research/2026-12-22-docker-source.md).
 
 ## M1 · Finalise Inkling 2 Mini DSpark
 
@@ -62,7 +63,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [ ] R1.5 After M1.1 passes, remove the shared Inkling backend's dependency on Mini fusion code and consolidate equivalent FP8 and FP4 helpers in kernels/common. Preserve rounding semantics and repeat numerical and GPU parity checks before merge.
 - [ ] R1.6 As M1 through M5 complete, audit probe and study imports, CLI entry points and qualification jobs against the installed wheel. Move test-only helpers to tests/helpers, retire superseded studies and group controller helpers where useful. Preserve active probes and verify the affected workflows.
 - [x] R1.7 Build the Docker and Apptainer images from source inside the container, keep both recipes in parity, and document local checkpoint storage.
-- [ ] R1.8 [Prepare a shared offline compiler and paired expert benchmark](docs/research/2026-12-22-expert-screen.md) for M1.4 and M2.24. Gate timing on parity and rollback (feat/r1.8-expert-screen).
+- [x] R1.8 [Test the paired expert benchmark](docs/research/2026-12-22-expert-screen.md) with pinned Mini and Nano checkouts. Retain the original model commits for reproduction.
 
 ## P1 · Contribution guidance
 
