@@ -192,14 +192,19 @@ class Nano(nn.Module):
         c4 = os.getenv("VLLM_CDNA2_NANO_C4", "0")
         if c4 not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_C4=0 or 1")
+        reference = os.getenv("VLLM_CDNA2_NANO_C4_REFERENCE", "0")
+        if reference not in ("0", "1") or (reference == "1" and (c4 != "1" or graph != "0")):
+            raise ValueError("Nano C4 reference requires four eager slots")
         if c4 == "1" and (
             not self.candidate
-            or graph != "1"
+            or (graph != "1" and reference != "1")
             or cfg.num_speculative_tokens
             or cfg.scheduler_config.max_num_seqs != 4
             or os.getenv("VLLM_CDNA2_NANO_FUSION", "off") != "off"
         ):
-            raise ValueError("Nano C4 requires four slots, 4K graph replay, no speculation and fusion off")
+            raise ValueError(
+                "Nano C4 requires four slots, 4K graph replay or explicit reference, no speculation and fusion off"
+            )
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096

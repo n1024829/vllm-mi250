@@ -144,3 +144,23 @@ def test_compile_graph_sparse_index():
         options=index_options(False),
     )
     assert compiled.asm["hsaco"]
+
+
+@pytest.mark.parametrize(
+    "reference,graph,c4,valid",
+    [("1", "0", "1", True), ("1", "1", "1", False), ("1", "0", "0", False), ("yes", "0", "1", False)],
+)
+def test_unfused_reference_opt_in(monkeypatch, nano, reference, graph, c4, valid):
+    api, cfg = nano
+    cfg.scheduler_config.max_num_seqs = 4
+    cfg.scheduler_config.max_num_batched_tokens = 512
+    cfg.num_speculative_tokens = 0
+    for k, v in dict(C4=c4, GRAPH_4K=graph, C4_REFERENCE=reference, FUSION="off", PREFILL_4K="1").items():
+        monkeypatch.setenv("VLLM_CDNA2_NANO_" + k, v)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
+    if valid:
+        target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
+        assert target.decode_graph is None and target.prefill
+    else:
+        with pytest.raises(ValueError, match="C4"):
+            api.CDNA2NanoForCausalLM(vllm_config=cfg)
