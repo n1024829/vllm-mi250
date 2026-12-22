@@ -95,7 +95,7 @@ def check_block():
             patch.object(Tables, "writer", range(72), create=True),
             patch.object(Tables, "decay", range(32), create=True),
         ):
-            bank.ordered = Ordered(bank)
+            bank.ordered = Ordered(bank, prefill=False)
         for rows in [1, 17] if tiles in ((0, 0), (8, 32)) else [1]:
             for changed in (False, True):
                 routes = ids[:rows].flip(1) if changed else ids[:rows]
