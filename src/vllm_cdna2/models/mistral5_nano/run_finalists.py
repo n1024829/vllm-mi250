@@ -83,7 +83,7 @@ def run(kit, checksum, out):
         proc.start()
         proc.join(TIMEOUT)
         if proc.is_alive():
-            raise TimeoutError("MI210 component screen exceeded 45 minutes")
+            raise TimeoutError("MI210/MI250 component screen exceeded 45 minutes")
         require(proc.exitcode == 0 and (out / "results.json").is_file(), "Incomplete qualification")
     except BaseException:
         if proc.is_alive():

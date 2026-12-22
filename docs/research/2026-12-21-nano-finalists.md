@@ -2,7 +2,7 @@
 
 The [controller](../../src/vllm_cdna2/models/mistral5_nano/run_finalists.py)
 prepares a self-contained wheel, search report and manifest for a bounded
-component comparison on one remote MI210. Preparation and verification are
+component comparison on one remote MI210 or one MI250 GCD. Preparation and verification are
 CPU-only. No GPU was started. Serving, checkpoint loading and plugin dispatch
 are unchanged.
 
@@ -31,7 +31,7 @@ Use the manifest checksum printed by preparation as `MANIFEST_SHA256`.
 Verify it independently at the destination. Verification checks all kit
 members, installed wheel contents, workload definitions and the pinned image
 identifier. The operator must use that image digest. The worker also checks
-the vLLM, PyTorch and Triton builds, HIP, one visible gfx90a MI210 with 104
+the vLLM, PyTorch and Triton builds, HIP, one visible gfx90a MI210 or MI250 GCD with 104
 CUs and at least 6 GiB free for synthetic inputs and scratch.
 
 ## What the measurements cover
@@ -87,7 +87,8 @@ alignment hints. Keep the original 24 selections fixed and recheck actual
 runtime specialisation before drawing conclusions from that difference.
 
 Budget 30–45 minutes including compilation. The worker has a 45-minute
-cutoff. **Only after separate approval for this run**, use the
+cutoff. The same runner accepts a single MI210 or one MI250 GCD (both 104 CUs);
+the hardware record in `results.json` identifies the actual device. **Only after separate approval for this run**, use the
 [pinned runtime](../guides/testing.md#pinned-runtime), install the exact kit
 wheel without dependencies, mount the kit read-only, and verify again.
 The device action is `run` with the same `--kit` and `--sha256`, a fresh

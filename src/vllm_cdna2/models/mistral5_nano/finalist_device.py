@@ -15,7 +15,10 @@ def hardware(torch):
     compiler = check_environment(torch)
     props = torch.cuda.get_device_properties(0)
     free, total = torch.cuda.mem_get_info()
-    require("MI210" in props.name and props.multi_processor_count == 104, "Expected a single MI210")
+    require(
+        ("MI210" in props.name or "MI250" in props.name) and props.multi_processor_count == 104,
+        "Expected a single MI210 or MI250 GCD",
+    )
     require(free >= 6 * 1024**3, "Insufficient free memory for fixtures")
     return dict(
         name=props.name,
