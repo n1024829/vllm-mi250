@@ -137,6 +137,10 @@ def _quantize_rows(X, Out, RowMax, K: tl.constexpr, B: tl.constexpr, NV: tl.cons
     tl.store(Out + row * K + cols, tl.reshape(result, (B,)), cols < K)
 
 
+# Only the explicit offline/device probe supplies a tiled bank.
+MINI_TILED_LOADER = 3
+
+
 @triton.jit
 def _grouped_mm(
     A,
@@ -177,14 +181,28 @@ def _grouped_mm(
         a = tl.load(A + src[:, None] * K + col[None, :], r[:, None] < R, other=0)
         wrow = e * N + n[:, None]
         if LOADER:
-            pos = start // pack + tl.arange(0, BK // pack)
-            raw = tl.load(W + wrow * (K // pack) + pos[None, :])
-            idx = start // group + tl.arange(0, BK // group)
-            s = tl.load(S + wrow * (K // group) + idx[None, :])
+            if LOADER == 3:
+                # Experimental Mini bank: 32 columns of codes followed by
+                # their scales for each K step. BN only partitions columns.
+                tl.static_assert((BN == 16 or BN == 32) and N % 32 == 0)
+                tl.static_assert(K % BK == 0 and BK == (128 if NV else 64))
+                code_bytes: tl.constexpr = BK // pack
+                scale_bytes: tl.constexpr = BK // group
+                tile = (wrow // 32) * (K // BK) + start // BK
+                base = tile * (32 * (code_bytes + scale_bytes))
+                codes_at = base + (n[:, None] % 32) * code_bytes
+                scales_at = base + 32 * code_bytes + (n[:, None] % 32) * scale_bytes
+                raw = tl.load(W + codes_at + tl.arange(0, code_bytes)[None, :])
+                s = tl.load(W + scales_at + tl.arange(0, scale_bytes)[None, :])
+            else:
+                pos = start // pack + tl.arange(0, BK // pack)
+                raw = tl.load(W + wrow * (K // pack) + pos[None, :])
+                idx = start // group + tl.arange(0, BK // group)
+                s = tl.load(S + wrow * (K // group) + idx[None, :])
             if NV:
                 pair = tl.join(raw & 15, raw >> 4)
                 codes = tl.reshape(pair, (BN, BK)).to(tl.int32)
-                if LOADER == 2:
+                if LOADER == 2 or LOADER == 3:
                     # Low to high nibbles are twice the E2M1 magnitudes.
                     # Signed int32 spelling of 0xC8643210 for Triton's shift.
                     mag = (-932957680 >> ((codes & 7) * 4)) & 15
@@ -201,7 +219,7 @@ def _grouped_mm(
                     (exponent << 23).to(tl.float32, bitcast=True),
                 )
                 scale = tl.where(exponent == 255, float("nan"), scale)
-                if LOADER == 2:
+                if LOADER == 2 or LOADER == 3:
                     # Exact exponent rebias including subnormals via IEEE FP16.
                     u = raw.to(tl.int32)
                     bits = ((u & 127) << 7) | ((u & 128) << 8)
