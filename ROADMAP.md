@@ -60,7 +60,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 ## M3 · Mistral 5 Flash
 
 - [ ] M3.1 Validate real target histories against the CPU oracle and locked vocabulary.
-  - On `feat/m3.1-flash-target-histories`, extend the [synthetic replay](docs/models/mistral5-flash.md) with locked real prefixes. Check token IDs, positions and next-token scores against the CPU oracle before handing verified histories to M3.2 for device and MTP checks.
+  - [#12](https://github.com/n1024829/vllm-mi250/pull/12) adds [bounded target histories](docs/research/2026-12-22-flash-history.md), independent CPU checks and resumable fixtures. Require a complete locked trace and offline reproduction before using the fixture for M3.2. Keep serving disabled.
 - [ ] M3.2 Establish memory fit, device parity and MTP acceptance before serving.
 
 ## M4 · Inkling 2 Small
