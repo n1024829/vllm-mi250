@@ -1,7 +1,9 @@
 """Exercise the overnight controller without Slurm, credentials, network, or a GPU."""
 
 import json
+import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -43,6 +45,9 @@ def test_select():
     assert night.selected(draft(), "tester")
     assert not night.selected(draft(), "other")
     pr = draft()
+    pr["assignees"] = [dict(login="another-owner")]
+    assert not night.selected(pr, "tester", True)
+    assert night.selected(pr, "another-owner", True)
     pr["assignees"] = []
     assert not night.selected(pr, "tester")
     assert night.selected(pr, "tester", True)
@@ -105,7 +110,9 @@ def test_accounting(campaign, monkeypatch, state, code, marker, passed):
     monkeypatch.setattr(night, "run", fake)
     monkeypatch.setattr(night, "api", api)
     if marker:
-        (campaign.folder / "slurm.log").write_text(f"PR_NIGHT_PASS boundary {HEAD}")
+        (campaign.folder / "slurm.log").write_text(
+            f"PR_NIGHT_STARTED boundary\nPR_NIGHT_PASS boundary {HEAD}"
+        )
     assert campaign.submit(draft(), "boundary", campaign.folder)["passed"] == passed
     assert calls == ["comment", "sbatch", "squeue", "sacct"]
     assert not (campaign.folder / "active.json").exists()
@@ -118,15 +125,16 @@ def test_pending_cancel(campaign, monkeypatch):
         calls.append(args)
         if args[0] == "sbatch":
             (campaign.folder / "stop").touch()
-        return "123"
+        return "" if args[0] == "squeue" else "123"
 
     monkeypatch.setattr(night, "run", fake)
     monkeypatch.setattr(night, "api", lambda *a: draft())
     with pytest.raises(night.Stop):
         campaign.submit(draft(), "boundary", campaign.folder)
-    assert calls[-1][0] == "scancel"
-    assert "--job-name=" + calls[-1][-1] in calls[0]
-    assert "--user" in calls[-1] and "--name" in calls[-1]
+    assert calls[-2][0] == "scancel" and calls[-1][0] == "squeue"
+    assert "--job-name=" + calls[-2][-1] in calls[0]
+    assert "--user" in calls[-2] and "--name" in calls[-2]
+    assert not (campaign.folder / "active.json").exists()
 
 
 def test_open_code(monkeypatch, tmp_path):
@@ -159,13 +167,29 @@ def test_repair_guard(tmp_path):
 def test_retry_after_verified_publication(campaign, monkeypatch):
     events = []
     next_sha = "b" * 40
+    sources = {}
+
+    if sys.platform == "win32":
+        # The Linux worker consumes a directory link. Simulate that one OS
+        # call on Windows hosts without the symlink creation privilege.
+        def link(path, target, *, target_is_directory):
+            assert path.name == "source" and target_is_directory and target.is_dir()
+            sources[path] = target
+
+        monkeypatch.setattr(Path, "symlink_to", link)
+
+    repo_heads = {}
 
     def checkout(pr, repo):
+        repo_heads[pr["head"]["sha"]] = repo.resolve()
         item = repo / FILE
         item.parent.mkdir(parents=True)
         item.write_text("x = 1\n" if pr["head"]["sha"] == HEAD else "x = 2\n")
 
     def submit(pr, probe, path):
+        link = path / "source"
+        assert sources.get(link, link.resolve()) == repo_heads[pr["head"]["sha"]]
+        assert (path / "commit").read_text().strip() == pr["head"]["sha"]
         events.append((probe, pr["head"]["sha"]))
         return {"passed": pr["head"]["sha"] == next_sha, "state": "FAILED", "ran": True}
 
@@ -196,3 +220,61 @@ def test_retry_after_verified_publication(campaign, monkeypatch):
     monkeypatch.setattr(campaign, "submit", submit)
     campaign.process(draft())
     assert events == [("boundary", HEAD), "cpu", "commit", ("boundary", next_sha)]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"C:\Users\Example Owner\repo\test.py",
+        "c:/Users/Example Owner/repo/test.py",
+        "/Users/Example Owner/repo/test.py",
+        "/home/Example Owner/repo/test.py",
+    ],
+)
+def test_home_component_with_spaces(path):
+    assert night.clean(f"at {path}\nnext line") == "at <home>\nnext line"
+
+
+@pytest.mark.parametrize(
+    "before,after,expected",
+    [
+        ("", "", (False, False)),
+        ("", f"PR_NIGHT_PASS boundary {HEAD}", (False, False)),
+        ("PR_NIGHT_STARTED boundary-extra", f"PR_NIGHT_PASS boundary {HEAD}", (False, False)),
+        ("PR_NIGHT_STARTED boundary", "traceback", (True, False)),
+        ("PR_NIGHT_STARTED boundary", f"PR_NIGHT_PASS boundary {HEAD}x", (True, False)),
+        ("PR_NIGHT_STARTED boundary", f"PR_NIGHT_PASS boundary {'b' * 40}", (True, False)),
+        ("PR_NIGHT_STARTED boundary", "x" * 512 + f"PR_NIGHT_PASS boundary {HEAD}", (True, False)),
+        ("PR_NIGHT_STARTED boundary", f"PR_NIGHT_PASS boundary {HEAD}", (True, True)),
+    ],
+)
+def test_log_markers_independent_of_tail(tmp_path, before, after, expected):
+    p = tmp_path / "slurm.log"
+    assert night.probe_evidence(p, "boundary", HEAD) == (False, False)
+    p.write_text(before + "\n" + "x" * 20000 + "\n" + after + "\n")
+    assert "PR_NIGHT_STARTED" not in night.tail(p)
+    assert night.probe_evidence(p, "boundary", HEAD) == expected
+
+
+@pytest.mark.parametrize("state", ["busy", "unknown", "delayed", "ambiguous"])
+def test_cancel_confirmation(campaign, monkeypatch, state):
+    pending = []
+
+    def fake(*args, **kw):
+        if args[0] == "sbatch":
+            (campaign.folder / "stop").touch()
+            return "ambiguous" if state == "ambiguous" else "321"
+        if args[0] == "scancel":
+            return ""
+        assert args[0] == "squeue" and "--name" in args
+        pending.append(args)
+        if state == "unknown":
+            raise ValueError("Queue unavailable")
+        return "" if state == "delayed" and len(pending) == 2 else "321"
+
+    monkeypatch.setattr(night.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(night, "run", fake)
+    monkeypatch.setattr(night, "api", lambda *args: draft())
+    with pytest.raises(night.Stop, match="Stopped" if state == "delayed" else "Verify cleanup"):
+        campaign.submit(draft(), "boundary", campaign.folder)
+    assert (campaign.folder / "active.json").exists() == (state != "delayed")

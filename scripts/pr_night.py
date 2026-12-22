@@ -42,7 +42,13 @@ class Stop(Exception):
 
 def clean(text):
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]", "", text)
-    text = re.sub(r"(?:/home/|/Users/|[A-Z]:\\Users\\)[^\s/\\]+", "<home>", text)
+    # Usernames may contain spaces. Remove the entire home directory
+    # component regardless of the slash style used in a multiline log.
+    text = re.sub(
+        r"(?i)(?:/(?:home|users)/|[a-z]:[\\/]users[\\/])[^/\\\r\n]+(?:[\\/][^\s\"'<>]*)?",
+        "<home>",
+        text,
+    )
     text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|[\w.+-]+@[\w.-]+", "<private>", text)
     return re.sub(r"(?:sk-|github_pat_|gh[pousr]_)[\w-]{10,}", "<secret>", text)
 
@@ -94,7 +100,10 @@ def selected(pr, login, authored=False):
         and (head.get("repo") or {}).get("full_name") == REPO
         and head["ref"] not in ("main", "master", "HEAD", (head.get("repo") or {}).get("default_branch"))
         and re.fullmatch(r"[0-9a-f]{40}", head["sha"]) is not None
-        and (any(a["login"] == login for a in pr["assignees"]) or (authored and pr["user"]["login"] == login))
+        and (
+            any(a["login"] == login for a in pr["assignees"])
+            or (authored and not pr["assignees"] and pr["user"]["login"] == login)
+        )
     )
 
 
@@ -319,6 +328,42 @@ def tail(path):
         return clean(f.read().decode(errors="replace"))
 
 
+def probe_evidence(path, probe, sha):
+    """Read exact worker lines even when verbose output displaced them from the report tail."""
+    if not path.is_file():
+        return False, False
+    start = f"PR_NIGHT_STARTED {probe}".encode()
+    done = f"PR_NIGHT_PASS {probe} {sha}".encode()
+    ran = False
+    with path.open("rb") as stream:
+        while chunk := stream.readline(512):
+            # Skip a long line as one unit without buffering it all or
+            # accepting a continuation fragment as a new marker.
+            if len(chunk) == 512 and not chunk.endswith(b"\n"):
+                while chunk and not chunk.endswith(b"\n"):
+                    chunk = stream.readline(512)
+                continue
+            line = chunk.rstrip(b"\r\n")
+            if line == start:
+                ran = True
+            elif ran and line == done:
+                return True, True
+    return ran, False
+
+
+def cancel(name, job):
+    """scancel acknowledges a request. Retain the recovery pointer until release."""
+    run("scancel", "--user", getpass.getuser(), "--name", name, timeout=20)
+    if not job or not re.fullmatch(r"[1-9]\d*", job):
+        raise Stop("Unconfirmed submission")
+    for attempt in range(3):
+        if attempt:
+            time.sleep(2)
+        if not run("squeue", "-h", "--me", "--name", name, "-o", "%i", timeout=10):
+            return
+    raise Stop("Job still present after cancellation")
+
+
 def dry_run(login, opts):
     """Use real refs and scheduling estimates without commenting, inference or allocation."""
     import tempfile
@@ -397,12 +442,13 @@ class Campaign:
         finally:
             if active.exists():
                 try:
-                    run("scancel", "--user", getpass.getuser(), "--name", name, timeout=20)
+                    cancel(name, job)
                     active.unlink()
                 except Exception:
                     raise Stop(f"Verify cleanup of job {name}") from None
+        ran, complete = probe_evidence(path / "slurm.log", probe, sha)
         log = tail(path / "slurm.log")
-        passed = state == "COMPLETED" and code == "0:0" and f"PR_NIGHT_PASS {probe} {sha}" in log
+        passed = state == "COMPLETED" and code == "0:0" and complete
         self.note(f"#{number} job {job} {state} {code} verified={passed}")
         return dict(
             job=job,
@@ -411,7 +457,7 @@ class Campaign:
             probe=probe,
             passed=passed,
             tail=log,
-            ran=f"PR_NIGHT_STARTED {probe}" in log,
+            ran=ran,
         )
 
     def process(self, pr):
@@ -595,7 +641,7 @@ def main():
     parser.add_argument("--hours", type=float, default=6)
     parser.add_argument("--max-jobs", type=int, default=8)
     parser.add_argument("--attempts", type=int, default=3)
-    parser.add_argument("--authored", action="store_true", help="Also include drafts I authored")
+    parser.add_argument("--authored", action="store_true", help="Also include unassigned drafts I authored")
     parser.add_argument("--pr", type=int, help="Restrict the selected queue to this PR")
     parser.add_argument("--no-repair", action="store_true")
     opts = parser.parse_args()

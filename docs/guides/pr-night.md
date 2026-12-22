@@ -20,7 +20,7 @@ pr-night stop
 
 `list` and `preview` work before setup using the public repository owner's assignments. Preview checks out the current head and asks Slurm for a scheduling estimate. It makes no allocation, model request or GitHub write. Queue availability can change. Pick a current PR number and a probe that exists on its head.
 
-For a whole queue, omit `--pr`. Add `--authored` to include your own unassigned drafts. Only same-repository, open drafts qualify. The worker reads the queue at launch and finishes after one pass or when a limit applies. A later assignment needs a new campaign. You can disconnect after the start message. A private tmux server on the same host runs the controller. Automatic recovery after a host restart is unsupported.
+For a whole queue, omit `--pr`. Add `--authored` to include your own unassigned drafts. A draft assigned only to another contributor stays outside your queue even if you authored it. Only same-repository, open drafts qualify. The worker reads the queue at launch and finishes after one pass or when a limit applies. A later assignment needs a new campaign. You can disconnect after the start message. A private tmux server on the same host runs the controller. Automatic recovery after a host restart is unsupported.
 
 ~~~sh
 pr-night start --hours 8 --max-jobs 8 --attempts 3 \
@@ -39,13 +39,13 @@ The default is six hours, eight submissions and three attempts per PR. Queue wai
 | device | MI210 | 15 | Device arithmetic and plugin smoke |
 | gpu | MI210 | 45 | Single-device GPU pytest tier |
 
-The controller skips documentation-only changes and reports missing checkpoint work. It has no serving, timing or multi-GPU recipe. A probe pass requires successful Slurm accounting and the worker's matching completion marker. It covers only that probe. Use the [qualification guide](../research/2026-12-22-qualification-inputs.md) for the remaining evidence. Keep production defaults unchanged.
+The controller skips documentation-only changes and reports missing checkpoint work. It has no serving, timing or multi-GPU recipe. A probe pass requires successful Slurm accounting and the worker's exact start and matching completion lines in order. Both are checked across the log, separately from the short filtered excerpt. It covers only that probe. Use the [qualification guide](../research/2026-12-22-qualification-inputs.md) for the remaining evidence. Keep production defaults unchanged.
 
 OpenCode receives the goal, PR text, selected public code, comments, previous decisions and filtered output excerpts. Keep private information out of those inputs. Tool use is denied in the review session. The controller validates structured proposals. Only a failed job that reached the probe enables an edit to an existing changed Python implementation file. The controller runs Ruff, builds the wheel, runs all three CPU tiers and rechecks the assignment and head. GitHub accepts the commit only at the expected parent SHA. The controller fetches that published revision before retrying. Inspect any generated commit and evidence before approval. CPU tests alone cannot validate a model.
 
 ## Status and rollback
 
-Reports and job outputs stay under `~/.local/share/pr-night` outside Git. `status` shows the latest report tail and active Slurm job. `stop` signals the worker to cancel its uniquely named job. Verify with `squeue --me` and `sacct`. On abnormal termination, check the recorded job ID and name before cancelling it. A missing finish record or unresolved active job blocks a new launch. Preserve the old campaign directory and move its `last.json` pointer aside only after checking that the worker has exited and no job remains. Revert an unwanted repair with a new reviewed commit on the draft branch.
+Reports and job outputs stay under `~/.local/share/pr-night` outside Git. `status` shows the latest report tail and active Slurm job. `stop` signals the worker to cancel its uniquely named job. The controller waits for the job to disappear from your queue before clearing the active record. If cancellation, submission identity or queue visibility is uncertain it keeps the record and blocks a new launch. Verify with `squeue --me` and `sacct`. See the [rehearsal and recovery checks](../research/2026-12-22-pr-night-controller.md). On abnormal termination, check the recorded job ID and name before cancelling it. A missing finish record or unresolved active job blocks a new launch. Preserve the old campaign directory and move its `last.json` pointer aside only after checking that the worker has exited and no job remains. Revert an unwanted repair with a new reviewed commit on the draft branch.
 
 ## Deployment
 
