@@ -1,18 +1,12 @@
 # M2.24 · One Nano expert bank across row counts
 
-This extends the [M2.22 layout](2026-12-21-nano-petit-layout.md) at e4dc961. Existing 32/8 measurements used different physical storage. They cannot predict the latency of reading eight outputs from a 32-column tile.
+This extends the [M2.22 layout](2026-12-21-nano-petit-layout.md) at `83e5db9`. Existing 32/8 measurements used different physical storage. They cannot predict the latency of reading eight outputs from a 32-column tile.
 
 For the ordered TP1 4K target with both Petit widths set to 32, set VLLM_CDNA2_NANO_SINGLE=32/8 before construction to try 32 W1 and eight W2 outputs per wave. Each width may be 8, 16 or 32. The setting is optional. A projection with ten routed slots uses the single-position pair, including the last row of a prompt if it is issued alone. Larger calls keep 32/32. The reader advances one full 32-column group at every K step. The loader and resident weights are unchanged. The dispatch counter records the launched width for adaptive calls. Graph replay bypasses Python.
 
 ## CPU evidence on 22 December 2026
 
-Python 3.12, CPU PyTorch 2.16.0, Triton 3.8.0 and AVX2. Ruff and the wheel build passed, along with 741 cpu and 469 draft_cpu tests. The pinned vLLM runtime was unavailable. The focused module passed 18 tests in isolation using the following command.
-
-~~~sh
-ATEN_CPU_CAPABILITY=avx2 python -m pytest --noconftest -q tests/runtime_cpu/test_nano_petit.py
-~~~
-
-This checks storage guards, transitions through 1, 2, 17, 512 and 1 positions with unchanged tensor identities, and offline generic and aligned gfx90a code generation. The interpreter compared BF16 words with the row-major control at K=768 and 4096, including subtiles beyond the first wave. All 16 R1.8 builds for control and fixed-storage variants were spill-free. The interpreter truncates BF16 stores. Repeat in the pinned runtime and on hardware.
+In the pinned Apptainer runtime (Python 3.14, CPU device, no GPU access), the rebased branch passed 762 cpu, 472 draft_cpu and 287 runtime_cpu tests. Host Python 3.11 passed 762 cpu tests. Ruff, formatting, hygiene, whitespace, the wheel build and all five GitHub CI jobs passed. The focused module checks storage guards, transitions through 1, 2, 17, 512 and 1 positions with unchanged tensor identities, and offline generic and aligned gfx90a code generation. The interpreter compared BF16 words with the row-major control at K=768 and 4096, including subtiles beyond the first wave. All 16 R1.8 builds for control and fixed-storage variants were spill-free. The interpreter truncates BF16 stores; hardware parity and rollback are recorded below.
 
 ## Qualification and rollback
 
@@ -73,7 +67,7 @@ Slurm job `11866` (3m35s, same SIF/wheel and one MI250 GCD) loaded the staged lo
 
 ### Full Nano 4K qualification
 
-Slurm job `11871` (36m15s, exit 0, same SIF/wheel) ran `run_4k run --campaign qualify-combined` with the experiment explicitly enabled (`VLLM_CDNA2_NANO_PETIT_W1=32`, `W2=32`, `VLLM_CDNA2_NANO_SINGLE=32/8`) against the locked checkpoint and the sealed fixtures from #43 (`nano-plan.json`, `original.json`, `reference.json`). The kit manifest SHA-256 was `d1c000ce2978d375817d0c9d4b732886690ade880fd3ee70622e5bd0c005c657` (kit wheel `a27a66de…`, rebuilt from `5c71099` and package-verified against the SIF-installed wheel); raw evidence remains outside Git at `runs/pr40/evidence/job-11871/`.
+Slurm job `11871` (36m15s, exit 0, same SIF/wheel) ran `run_4k run --campaign qualify-combined` with the experiment explicitly enabled (`VLLM_CDNA2_NANO_PETIT_W1=32`, `W2=32`, `VLLM_CDNA2_NANO_SINGLE=32/8`) against the locked checkpoint and the sealed R1.9 fixtures on main (`nano-plan.json`, `original.json`, `reference.json`). The kit manifest SHA-256 was `d1c000ce2978d375817d0c9d4b732886690ade880fd3ee70622e5bd0c005c657` (kit wheel `a27a66de…`, rebuilt from `5c71099` and package-verified against the SIF-installed wheel); raw evidence remains outside Git at `runs/pr40/evidence/job-11871/`.
 
 The run completed `verify` → `eager-1` → `combined-1` → HTTP → `combined-2` → `eager-2` in both orders with `status: complete`, `target_checks: passed`, `http: passed` (MTP was not part of this campaign and is reported deferred). Every direct arm passed the original 40 decisions, two clean 320-decision extended passes, both suffix replays, isolation, chat and the 4,088 + 8 boundary; all arms shared digest `064e92b8…` with maximum score error 0.000284 nats (well inside 0.10) and boundary digest `670fab971…` matching the eager reference with `max_error: 0.0`. Both combined arms passed capture/replay, isolation recovery and dispatch checks with expected graph and prefill counters (eager arms zero; combined parity delta graph 644 / prefill 80, timing delta graph 420 / prefill 240, mixed delta graph 47 / prefill 320). Peak allocated device memory was 58,154,992,128 bytes for eager and 58,238,894,592 bytes for combined.
 
