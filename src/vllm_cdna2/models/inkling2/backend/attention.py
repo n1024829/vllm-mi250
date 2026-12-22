@@ -32,7 +32,7 @@ from vllm.v1.attention.backends.flash_attn import (
 
 from vllm_cdna2.kernels.common.attention import (
     gated_rel_attention,
-    plan_decode_attention,
+    plan_target_decode_attention,
     rel_decode_attention,
 )
 from vllm_cdna2.models.inkling2.backend.ops.linear import linear_k_groups
@@ -354,9 +354,9 @@ class Inkling2Attention(nn.Module, AttentionLayerBase):
             rel_threshold=self.rel_clip,
             norm_eps=self.eps,
         )
-        # Decode and verify batches split the keys; the split count follows
-        # the batch alone, so it holds for every replay of a CUDA graph.
-        num_splits = plan_decode_attention(
+        # The reader selects split decode or an unsplit prefill tile. The
+        # plan follows the batch alone, so it holds for every CUDA graph replay.
+        num_splits = plan_target_decode_attention(
             self.is_local,
             md.seq_lens.shape[0],
             md.max_query_len,

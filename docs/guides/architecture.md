@@ -5,7 +5,7 @@ The vllm-cdna2 distribution and command use the vllm_cdna2 Python package and ge
 | Previous setting | Runtime setting | Meaning |
 |---|---|---|
 | CDNA2_INKLING | VLLM_CDNA2_ENABLE | 1 registers the plugin, 0 leaves vLLM untouched |
-| Built profile | VLLM_CDNA2_PROFILE | default uses parity attention, two-warp LUT experts and single-row linear tuning. untuned restores four-warp grouped projections and stock attention |
+| Built profile | VLLM_CDNA2_PROFILE | default uses parity attention, two-warp LUT experts and single-row linear tuning. untuned restores four-warp grouped projections and teacher-consistent stock attention (unsplit target decode with a 128-row query tile) |
 | CDNA2_NANO | VLLM_CDNA2_NANO | 1 opts into experimental Nano with the plugin enabled |
 | CDNA2_EVIDENCE_DIR | VLLM_CDNA2_EVIDENCE_DIR | Worker evidence directory |
 | CDNA2_TRAFFIC | VLLM_CDNA2_TRAFFIC | Request instrumentation |
