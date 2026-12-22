@@ -71,6 +71,7 @@ class DecodeGraph:
         self.body_replays = dict.fromkeys(range(1, self.max_rows + 1), 0)
         self.head_replays = self.body_replays.copy()
         self.replay_count = 0
+        self.body_captures = self.head_captures = self.evictions = 0
         self.failed = False
         self.pending_head = False
         self.inputs = self.body = self.head = None
@@ -80,6 +81,7 @@ class DecodeGraph:
         if self.owner is not None:
             # Don't release captured addresses until the last submission drains.
             self.owner.synchronize()
+            self.evictions += 1
         self.inputs = self.body = self.head = None
         self.owner = self.identity = None
         self.pending_head = False
@@ -126,6 +128,7 @@ class DecodeGraph:
             # The vocabulary operation is independent of the attention width.
             if self.inputs is not None:
                 self.owner.synchronize()
+                self.evictions += 1
             self.inputs = Buffers(limit, rows)
             self.body = Replay(warmup=True)
         try:
@@ -144,6 +147,7 @@ class DecodeGraph:
         self.failed = True
         before = self.body.calls
         output = self.body.run(forward, x)
+        self.body_captures += int(before == 0 and self.body.calls > 0)
         self.replay_count += self.body.calls - before
         self.body_replays[rows] += self.body.calls - before
         self.pending_head = True
@@ -167,6 +171,7 @@ class DecodeGraph:
         # Capture the same per-row FP32 projections as the ordered target.
         before = self.head.calls
         logits = self.head.run(target._eager_logits, hidden)
+        self.head_captures += int(before == 0 and self.head.calls > 0)
         self.head_replays[len(hidden)] += self.head.calls - before
         self.failed = False
         return logits
