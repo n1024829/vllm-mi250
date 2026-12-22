@@ -72,3 +72,21 @@ The runner uses the existing [layer probe](../../src/vllm_cdna2/models/inkling2_
 For each ordinary untuned trace, the runner performs a CPU FP64 sensitivity calculation on the newly captured layer 0 tensors. If inputs differ, `matched_inputs` is false and the rounding attribution is withheld. Otherwise compare measured and predicted changes, coordinate overlap, exact endpoint matches and residual without BF16 probability rounding. Inspect any disagreement before suggesting changes. The unsplit arm tests the separate history mechanism.
 
 A clean numerical result requires repeatable observations, identical IDs and teacher winners, and every gap strictly below 0.02. This diagnostic cannot qualify serving, isolation or performance. No timing is requested. Stop the job on a device failure, release the allocation and restore the prior image and default profile. No model or production settings change.
+
+## Device reproduction on one MI250 GCD · 22 December 2026
+
+Slurm job `11867` ran the procedure on one gfx90a GCD of `electra018` (AMD Instinct MI250X / MI250, 104 CUs, 68.7 GB visible memory; PyTorch 2.13.0+rocm10.1.0, HIP 7.16.26385, Triton 3.8.0) in 11m02s. The SIF was built from branch commit `3d0a3b3` (`vllm-cdna2-0.2.0.sif` SHA-256 `b78f62d45051602bb5a50752c4ad35886d054112ccb66343c4916aabaeaa9658`; installed wheel SHA-256 `2f1b34eb4ac51505eaae61570355e01a4e97680f466cb1c04a4960642d163c1c`) and mounted the locked Mini snapshot read-only at `/models`. Raw evidence, including all per-arm tensors, traces and `drift.json`, remains outside Git at `runs/pr42/evidence/trace-11867/` (a first attempt, job `11859`, hit the 480 s server startup deadline during cold checkpoint prefetch and left only partial evidence under `trace-11859/`).
+
+The six fresh TP1 eager workers ran default → untuned → unsplit and the reverse. All arms produced identical generated IDs and streams, every teacher winner matched, and the forward/reverse pairs were exactly repeatable (`stable: true`). All four lag-history cache miss counts and both replay miss counts were zero. The run exited nonzero only after writing the complete report because the documented untuned/unsplit score gaps exceed the 0.02 nat limit; the default control passed.
+
+| Arm (both orders) | Bad positions | Max abs gap (nats) | First difference | Layer 0 gated words changed (2/5/6) | Stock splits |
+|---|---:|---:|---|---|---:|
+| default | none | 7.75e-06 | none | 0 / 0 / 0 | — |
+| untuned | 2, 6 | 0.164523 | layer 0 attention, position 2 (36 words) | 16 / 139 / 115 | 17 |
+| unsplit | 6 | 0.044079 | layer 5 attention_conv, position 6 (13 words) | 0 / 0 / 0 | 1 |
+
+Fresh-input CPU FP64 attribution on the untuned layer-0 inputs matched layer 0 in every case: position 2 predicted/observed 16/16 with 16 exact endpoints; position 5 139/139 with 138 exact endpoints; position 6 115/115 with 115 exact endpoints. Removing BF16 probability rounding reduced the FP64 residual to at most 1.110e-16, while the stock split run differed in 36, 139 and 115 gated words at those positions.
+
+For the forced-unsplit arm, clearing the layer-0 attention split cleared position 2 and reduced the only bad decision to position 6. Layer 5 had 183 changed lag-one words (other lags 0); substituting lag one left 0 changed rounded words while any other single-lag substitution left [13]. The stock-control replay had zero misses and the default profile's outputs and scores are unchanged.
+
+These results reproduce the branch's MI210 findings on one MI250 GCD and support keeping the stock default control unchanged. This diagnostic makes no serving or performance claim; Mini untuned drift remains open for the separate M1.1 resolution.
