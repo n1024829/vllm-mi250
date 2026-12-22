@@ -9,7 +9,7 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 
 ## M1 · Finalise Inkling 2 Mini DSpark
 
-- [ ] M1.1 Verify parity of the consolidated default and untuned paths on gfx90a. Repeat the BF16 control and fusion in reverse order under normal scheduling.
+- [ ] M1.1 Verify parity of the consolidated default and untuned paths on gfx90a. [Reproduce the untuned teacher drift and trace its source](docs/research/2026-12-22-mini-untuned.md). Repeat the BF16 control and fusion in reverse order under normal scheduling.
 - [ ] M1.2 Test sustained multi-turn 256K histories, long answers and independent references. Separate shared-prefix traffic. Verify one MI250 die before measuring both.
 - [ ] M1.3 Recheck probabilistic drafting and frozen-prefix rollback with identical C4 work. Investigate the 768-token prefill boundary and local/full attention spills. Keep mixed INT8 KV on hold.
 
