@@ -22,4 +22,5 @@ repos:
         entry: python .github/whitespace.py
         language: system
         types: [text]
-        exclude: ^(LICENSE|src/vllm_cdna2/models/mistral5_nano/LICENSE-SLEEF.txt)$
+        # The eight-decision reference is hash-locked without a final newline.
+        exclude: ^(LICENSE|src/vllm_cdna2/models/mistral5_nano/LICENSE-SLEEF\.txt|tests/fixtures/nano-4k/original\.json)$
