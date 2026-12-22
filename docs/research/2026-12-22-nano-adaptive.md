@@ -19,3 +19,54 @@ This checks storage guards, transitions through 1, 2, 17, 512 and 1 positions wi
 Budget 20 minutes on one Slurm die for the R1.8 projection screen, then schedule full-block and 4K runs separately. Require two clean passes, exact route and slot agreement, successful control restoration and lower short-row medians in both orders without prefill regression. Check decoded IDs, stops, the existing 0.10 nat bound, graph replay, time to first token, generation speed and peak memory. No device timings or default change here.
 
 Unset VLLM_CDNA2_NANO_SINGLE and rebuild the engine and graphs to restore M2.22. To restore row-major control also clear both Petit widths and reload the checkpoint.
+
+## Device component screen · 22 December 2026
+
+One gfx90a GCD on AMD Instinct MI250X / MI250 (`electra018`), Slurm job `11858`, 104 CUs, PyTorch 2.13.0+rocm10.1.0, HIP 7.16.26385, Triton 3.8.0. The SIF was built from commit `5c71099` (`vllm-cdna2-0.2.0.sif` SHA-256 `6ea02b473f6fb8ac904f5847b3c00f364675a6e0571f12eee3c1050daf4aeb2e`; installed wheel SHA-256 `a2b5356fbf749c9e5fd46d73b222b878460b3e3ee0336fa52551590292693d56`). The published R1.8 driver from `0479c50` was exported unmodified into a clean `5c71099` checkout (`scripts/expert_screen.py` SHA-256 `d4fb27de005160c5a075d96d278c06c432c3136e89a24546a84c17a2c5e4f52a`). Compile and bench evidence remains outside Git under `runs/pr40/` (`compile.jsonl`, `bench-11858.jsonl`).
+
+Offline compilation emitted all 16 gfx90a code objects and all 16 were spill-free. The full matrix (`python -m scripts.expert_screen nano --mode bench`) ran both seeded weight/route fixtures, exact BF16 parity and control rollback before and after every measurement, five interleaved trials in both launch orders AB/BA, all 12 row counts (1 through 512/504) and widths 8, 16 and 32 for both W1 and W2. All 72 comparisons matched BF16 output words exactly and restored the control; no mismatch, incomplete write or rollback failure occurred. Speedups are control / candidate medians (above 1 means the candidate is faster).
+
+**W1**
+
+| Rows | Width 8 AB / BA | Width 16 AB / BA | Width 32 AB / BA |
+|---:|---:|---:|---:|
+| 1 | 1.00x / 1.00x | 1.02x / 1.02x | 1.05x / 1.05x |
+| 2 | 1.00x / 1.01x | 1.04x / 1.05x | 1.14x / 1.16x |
+| 4 | 0.97x / 0.95x | 1.04x / 1.04x | 1.21x / 1.20x |
+| 8 | 0.81x / 0.81x | 1.10x / 1.11x | 1.28x / 1.29x |
+| 16 | 0.71x / 0.71x | 1.21x / 1.22x | 1.47x / 1.46x |
+| 17 | 0.70x / 0.70x | 1.22x / 1.22x | 1.47x / 1.47x |
+| 32 | 0.68x / 0.68x | 1.29x / 1.30x | 1.61x / 1.60x |
+| 64 | 0.67x / 0.67x | 1.31x / 1.31x | 1.65x / 1.65x |
+| 128 | 0.70x / 0.70x | 1.28x / 1.28x | 1.60x / 1.60x |
+| 256 | 0.68x / 0.68x | 1.22x / 1.22x | 1.51x / 1.51x |
+| 504 | 0.67x / 0.67x | 1.21x / 1.21x | 1.49x / 1.49x |
+| 512 | 0.67x / 0.67x | 1.20x / 1.20x | 1.49x / 1.49x |
+
+**W2**
+
+| Rows | Width 8 AB / BA | Width 16 AB / BA | Width 32 AB / BA |
+|---:|---:|---:|---:|
+| 1 | 1.02x / 1.02x | 1.01x / 0.99x | 0.93x / 0.91x |
+| 2 | 1.17x / 1.17x | 1.20x / 1.21x | 1.11x / 1.06x |
+| 4 | 1.24x / 1.23x | 1.67x / 1.67x | 1.64x / 1.62x |
+| 8 | 1.46x / 1.46x | 1.98x / 1.99x | 2.19x / 1.98x |
+| 16 | 1.43x / 1.44x | 2.24x / 2.26x | 2.53x / 2.53x |
+| 17 | 1.37x / 1.36x | 2.10x / 2.11x | 2.44x / 2.44x |
+| 32 | 1.40x / 1.40x | 2.46x / 2.45x | 2.97x / 2.98x |
+| 64 | 1.41x / 1.41x | 2.52x / 2.53x | 3.23x / 3.23x |
+| 128 | 1.44x / 1.44x | 2.60x / 2.60x | 3.51x / 3.51x |
+| 256 | 1.37x / 1.37x | 2.37x / 2.37x | 3.56x / 3.57x |
+| 504 | 1.38x / 1.38x | 2.35x / 2.35x | 3.51x / 3.51x |
+| 512 | 1.38x / 1.38x | 2.35x / 2.35x | 3.51x / 3.51x |
+
+At one row, the intended `VLLM_CDNA2_NANO_SINGLE=32/8` pair improved both orders: W1 width 32 was 0.096 ms against the 0.101/0.100 ms control (1.05x both orders) and W2 width 8 was 0.142/0.140 ms against 0.145/0.144 ms (1.02x both orders). W2 width 32 regressed at one row (0.91–0.93x), and W1 width 8 regressed from 8 rows upward (0.67–0.81x), confirming that width 8 must stay restricted to W2 single-row calls. At prefill rows (504/512), the retained 32/32 storage and execution remained much faster than the row-major control in both orders (W1 1.49x, W2 3.51x at 512 rows), so the screen shows no prefill regression.
+
+
+
+### Full-model dispatch probe
+
+Slurm job `11866` (3m35s, same SIF/wheel and one MI250 GCD) loaded the staged locked checkpoint with `VLLM_CDNA2_NANO_PETIT_W1=32`, `VLLM_CDNA2_NANO_PETIT_W2=32` and `VLLM_CDNA2_NANO_SINGLE=32/8` and recorded the actual projection launches; raw evidence is in `runs/pr40/evidence/single-probe-11866/result.json`.
+
+- On the six-token English prompt, all 364 W1 launches used width 32 (`grid (10, 128)`) and all 364 W2 launches used width 8 (`grid (10, 96)`), both with `STORAGE=32`; the dispatch counter recorded 364 `("w1", 32)` and 364 `("w2", 8)` calls. The eight generated tokens and scores matched the sealed original reference (`parity: ok`).
+- On an 18-token prompt above the 16-row boundary, prefill emitted 28 W1 calls at width 32 (`grid (180, 128)`) and 28 W2 calls at width 32 (`grid (180, 24)`) with `STORAGE=0`, then single-row decode emitted 28 W1 width 32 / 28 W2 width 8 calls with `STORAGE=32`. The counter moved by `w1/32` 56, `w2/32` 28 and `w2/8` 28. Peak allocated device memory was 58,154,992,128 bytes.
