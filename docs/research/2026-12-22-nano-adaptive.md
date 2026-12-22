@@ -70,3 +70,22 @@ Slurm job `11866` (3m35s, same SIF/wheel and one MI250 GCD) loaded the staged lo
 
 - On the six-token English prompt, all 364 W1 launches used width 32 (`grid (10, 128)`) and all 364 W2 launches used width 8 (`grid (10, 96)`), both with `STORAGE=32`; the dispatch counter recorded 364 `("w1", 32)` and 364 `("w2", 8)` calls. The eight generated tokens and scores matched the sealed original reference (`parity: ok`).
 - On an 18-token prompt above the 16-row boundary, prefill emitted 28 W1 calls at width 32 (`grid (180, 128)`) and 28 W2 calls at width 32 (`grid (180, 24)`) with `STORAGE=0`, then single-row decode emitted 28 W1 width 32 / 28 W2 width 8 calls with `STORAGE=32`. The counter moved by `w1/32` 56, `w2/32` 28 and `w2/8` 28. Peak allocated device memory was 58,154,992,128 bytes.
+
+### Full Nano 4K qualification
+
+Slurm job `11871` (36m15s, exit 0, same SIF/wheel) ran `run_4k run --campaign qualify-combined` with the experiment explicitly enabled (`VLLM_CDNA2_NANO_PETIT_W1=32`, `W2=32`, `VLLM_CDNA2_NANO_SINGLE=32/8`) against the locked checkpoint and the sealed fixtures from #43 (`nano-plan.json`, `original.json`, `reference.json`). The kit manifest SHA-256 was `d1c000ce2978d375817d0c9d4b732886690ade880fd3ee70622e5bd0c005c657` (kit wheel `a27a66de…`, rebuilt from `5c71099` and package-verified against the SIF-installed wheel); raw evidence remains outside Git at `runs/pr40/evidence/job-11871/`.
+
+The run completed `verify` → `eager-1` → `combined-1` → HTTP → `combined-2` → `eager-2` in both orders with `status: complete`, `target_checks: passed`, `http: passed` (MTP was not part of this campaign and is reported deferred). Every direct arm passed the original 40 decisions, two clean 320-decision extended passes, both suffix replays, isolation, chat and the 4,088 + 8 boundary; all arms shared digest `064e92b8…` with maximum score error 0.000284 nats (well inside 0.10) and boundary digest `670fab971…` matching the eager reference with `max_error: 0.0`. Both combined arms passed capture/replay, isolation recovery and dispatch checks with expected graph and prefill counters (eager arms zero; combined parity delta graph 644 / prefill 80, timing delta graph 420 / prefill 240, mixed delta graph 47 / prefill 320). Peak allocated device memory was 58,154,992,128 bytes for eager and 58,238,894,592 bytes for combined.
+
+Boundary 4K statistics (median and min–max over the two independent launches, in seconds and tokens/s; the two launches are reported separately in `status.json`):
+
+| Phase | Mode | TTFT (s) | Prompt tok/s | Elapsed (s) | Decode tok/s |
+|---|---|---:|---:|---:|---:|
+| warm | eager | 68.693 (68.225–69.161) | 59.51 | 69.923 | 5.692 |
+| warm | combined | 38.657 (38.634–38.679) | 105.75 | 39.286 | 11.116 |
+| first | eager | 69.574 (68.604–70.544) | 58.77 | 70.806 | 5.684 |
+| first | combined | 51.668 (38.852–64.485) | 84.31 | 52.457 | 8.870 |
+
+For the short timing cases, combined mode reached about 13.19–13.26 decode tok/s versus 5.43–6.44 for eager (English/code medians; suffix prompts included), with first-token medians near 0.64–0.84 s versus 0.96–1.20 s and elapsed medians 5.55–5.74 s versus 12.10–12.71 s. Eager loads took 107–136 s and combined loads 106–129 s on this warm node.
+
+This qualification verifies the adaptive experiment enabled, against the sealed references, at the 4K boundary including generation and prefill. It did not isolate a paired M2.22-disabled control in the same run, and the unset-flag rollback path remains CPU-tested; keep the flags off by default and review the remaining paired control before promoting anything.
