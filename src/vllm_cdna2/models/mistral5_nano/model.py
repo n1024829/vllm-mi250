@@ -235,9 +235,9 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
     if kind != "-":
         x = read("attention_connection.reader", "attention_norm")
         if kind == "M" and isinstance(meta, torch.Tensor):
-            from vllm_cdna2.models.mistral5_nano.ordered_graph import recurrent_one
+            from vllm_cdna2.models.mistral5_nano.ordered_graph import recurrent_rows
 
-            update = recurrent_one(w, p, x, cache, meta)
+            update = recurrent_rows(w, p, x, cache, meta)
         else:
             update = gdp(w, p, x, cache, meta) if kind == "M" else attention(w, p, x, cache, meta)
         streams = write(update, "attention_connection")

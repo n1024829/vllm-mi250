@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Instance-local replay for single-row ordered target decode on an eager host."""
+"""Instance-local replay for ordered target decode on an eager host."""
 
 import torch
 
@@ -9,7 +9,7 @@ from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, addre
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def capacity(lookup):
+def capacity(lookup, rows=1):
     """Reject profiling, padding and even a one-row prefill before any writes."""
     maximum = None
     seen = set()
@@ -23,34 +23,53 @@ def capacity(lookup):
             continue
         seen.add(id(meta))
         if kind == "M":
-            if meta.num_prefills or meta.num_decodes != 1 or meta.non_spec_state_indices_tensor is None:
+            if meta.num_prefills or meta.num_decodes != rows or meta.non_spec_state_indices_tensor is None:
                 return None
         else:
             prefilling = meta.is_prefilling
             if (
                 prefilling is None
-                or prefilling.shape != (1,)
-                or prefilling.item()
-                or len(meta.table) != 1
-                or len(meta.ends) != 1
-                or not 1 < meta.ends.item() <= meta.maximum <= min(4096, pool.p * meta.table.size(1))
+                or prefilling.shape != (rows,)
+                or any(prefilling.tolist())
+                or meta.table.ndim != 2
+                or len(meta.table) != rows
+                or any(t.shape != (rows,) for t in (meta.ends, meta.requests, meta.slots))
+                or not 1 < meta.maximum <= min(4096, pool.p * meta.table.size(1))
                 or (maximum is not None and maximum != meta.maximum)
             ):
                 return None
+            if not all(1 < end <= meta.maximum for end in meta.ends.tolist()):
+                return None
+            if rows > 1:
+                # Batch.from_common emits one token per scheduler row in order.
+                slots = meta.slots.tolist()
+                if min(slots) < 0 or meta.requests.tolist() != list(range(rows)):
+                    return None
+                if len(set(slots)) != rows:
+                    raise RuntimeError("Duplicate Nano sparse write slot")
             maximum = meta.maximum
     # Keep short requests cheap, and avoid the indexer until sparse selection
     # is needed. Ordered attention uses live lengths for paired reductions.
     return next(width for width in (128, TOP, 4096) if maximum <= width)
 
 
-def single_row(x):
-    return x.shape == (1, 3072) and x.dtype == torch.bfloat16 and x.is_cuda
+def decode_rows(x, maximum):
+    return (
+        x.ndim == 2
+        and 1 <= len(x) <= maximum
+        and x.size(1) == 3072
+        and x.dtype == torch.bfloat16
+        and x.is_cuda
+    )
 
 
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self):
+    def __init__(self, *, c4=False):
+        self.max_rows = 4 if c4 else 1
+        self.body_replays = dict.fromkeys(range(1, self.max_rows + 1), 0)
+        self.head_replays = self.body_replays.copy()
         self.replay_count = 0
         self.failed = False
         self.pending_head = False
@@ -74,7 +93,7 @@ class DecodeGraph:
         def eager():
             return model.target(bank, x, target.lookup, target.reduce)
 
-        eligible = single_row(x) and bank.observer is None
+        eligible = decode_rows(x, self.max_rows) and bank.observer is None
         if not eligible and self.owner is None:
             return eager()
         stream = torch.cuda.current_stream(x.device)
@@ -91,12 +110,13 @@ class DecodeGraph:
         ):
             raise ValueError("Expected ordered TP1 target")
         current = {i: target.lookup(i) for i, kind, _ in layers() if kind != "-"}
-        limit = capacity(current.__getitem__)
+        rows = len(x)
+        limit = capacity(current.__getitem__, rows)
         if limit is None:
             return eager()
         # Bank.load forbids weight reload. Pin the ordered tables and head too.
         identity = (bank, bank.ordered, address(target.lm_head.weight))
-        if self.owner is not None and self.identity != identity:
+        if self.owner is not None and (self.identity != identity or self.inputs.rows != rows):
             self.invalidate()
         if self.owner is None:
             self.owner = stream
@@ -106,7 +126,7 @@ class DecodeGraph:
             # The vocabulary operation is independent of the attention width.
             if self.inputs is not None:
                 self.owner.synchronize()
-            self.inputs = Buffers(limit)
+            self.inputs = Buffers(limit, rows)
             self.body = Replay(warmup=True)
         try:
             prepared = self.inputs.update(current.__getitem__)
@@ -125,6 +145,7 @@ class DecodeGraph:
         before = self.body.calls
         output = self.body.run(forward, x)
         self.replay_count += self.body.calls - before
+        self.body_replays[rows] += self.body.calls - before
         self.pending_head = True
         self.failed = False
         return output
@@ -136,12 +157,16 @@ class DecodeGraph:
         if (
             not pending
             or target.model.observer is not None
-            or not single_row(hidden)
+            or not decode_rows(hidden, self.max_rows)
+            or len(hidden) != self.inputs.rows
             or self.owner != torch.cuda.current_stream(hidden.device)
             or self.identity[2] != address(target.lm_head.weight)
         ):
             return target._eager_logits(hidden)
         self.failed = True
-        logits = self.head.run(target._logits, hidden)
+        # Capture the same per-row FP32 projections as the ordered target.
+        before = self.head.calls
+        logits = self.head.run(target._eager_logits, hidden)
+        self.head_replays[len(hidden)] += self.head.calls - before
         self.failed = False
         return logits

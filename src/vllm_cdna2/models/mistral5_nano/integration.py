@@ -186,29 +186,42 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        graph = os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0")
+        if graph not in ("0", "1"):
+            raise ValueError("Expected VLLM_CDNA2_NANO_GRAPH_4K=0 or 1")
+        c4 = os.getenv("VLLM_CDNA2_NANO_C4", "0")
+        if c4 not in ("0", "1"):
+            raise ValueError("Expected VLLM_CDNA2_NANO_C4=0 or 1")
+        if c4 == "1" and (
+            not self.candidate
+            or graph != "1"
+            or cfg.num_speculative_tokens
+            or cfg.scheduler_config.max_num_seqs != 4
+            or os.getenv("VLLM_CDNA2_NANO_FUSION", "off") != "off"
+        ):
+            raise ValueError("Nano C4 requires four slots, 4K graph replay, no speculation and fusion off")
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096
             or cfg.num_speculative_tokens > 1
             or cfg.scheduler_config.max_num_batched_tokens > 512
-            or cfg.scheduler_config.max_num_seqs > 2
+            or cfg.scheduler_config.max_num_seqs > (4 if c4 == "1" else 2)
         ):
-            raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
+            raise ValueError(
+                "Nano 4K requires TP1, <=512 rows, approved slot count and at most one draft token"
+            )
         self.decode_graph = None
         from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
 
         self.prefill = prefill_enabled()
         if self.prefill and (not self.candidate or cfg.num_speculative_tokens):
             raise ValueError("Nano prefill requires a 4K target without speculation")
-        graph = os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0")
-        if graph not in ("0", "1"):
-            raise ValueError("Expected VLLM_CDNA2_NANO_GRAPH_4K=0 or 1")
         if graph == "1":
             if not self.candidate or cfg.num_speculative_tokens:
                 raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph()
+            self.decode_graph = DecodeGraph(c4=c4 == "1")
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft)
         self.model.embed_tokens = None
         self.lm_head = None

@@ -24,14 +24,16 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 
 ### Next Nano GPU checks
 
-Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
+Prioritise M2.25. M2.26 can start at C1. Hold all C4 performance testing until M2.29 passes correctness and isolation on device.
+
+- [ ] M2.29 **Qualify [four-slot graph decode](docs/research/2026-12-22-nano-c4-graph.md).** Claimed on feat/m2.29-nano-c4-graph. Prove body and vocabulary replay with four live requests, mixed lengths, cancellation, drain, refill and rollback. Require graph replay in both arms of subsequent C4 decode comparisons.
 
 - [ ] M2.25 **Isolate the layout gain.** [Fixed 32/32 tiles](https://github.com/n1024829/vllm-mi250/pull/36#issuecomment-7932423552) helped prefill but slowed single rows. [Adaptive 32/8 passed 4K](https://github.com/n1024829/vllm-mi250/pull/40#issuecomment-7944596930) with tiles enabled in both arms. Compare row-major, fixed 32/32 and adaptive 32/8 on one MI250 die with identical graph and prefill settings.
   - Check full blocks and the [sealed 4K workload](docs/research/2026-12-22-qualification-inputs.md). Verify routes, slot isolation, dispatch, IDs, stops, HTTP and the 0.10 nat bound on two clean passes before timing. Report both orders, medians and ranges for first-token latency, decode and peak memory.
   - Unset the single-row option, then clear both tile settings, reloading weights and graphs at each step. Verify restored outputs and dispatch. Keep M2.22 and M2.24 opt-in. Land [#36](https://github.com/n1024829/vllm-mi250/pull/36) first, then retarget [#40](https://github.com/n1024829/vllm-mi250/pull/40) to main and recheck the integration.
 - [ ] M2.26 **Test the [component finalists](docs/research/2026-12-21-nano-finalists.md) in the full model.** Compare the shared C1 winner and both leading C4 configurations against the ordered baseline. Regenerate the offline report and review the new source hashes if the kernels change. Preserve the original report and checks. Prove four-slot capacity and an unfused reference before C4 timing. Measure single-user latency, four-user throughput and per-user tails separately.
 - [ ] M2.16 **Run the [remaining kernel comparisons](https://github.com/n1024829/vllm-mi250/pull/30#issuecomment-7942669498).** R1.9 supplies the missing inputs. Test convolution/SiLU, gated RMS, ordered softmax and wave64 separately. Combine only passing convolution, RMS and wave64 on the same build. Check counters and rollback per switch. The [256/257 peer isolation probe](https://github.com/n1024829/vllm-mi250/pull/45) still needs gfx90a verification for M2.5.
-- [ ] M2.19 **Establish [writer controls](https://github.com/n1024829/vllm-mi250/pull/31).** Check cache and scratch headroom, cancellations, mixed lengths, drain and refill with fusion off. Then proceed to M2.18 and check exact BF16 updates, route and state equality, measured dispatch, synchronisation cost and rollback to two slots. Keep graph replay and speculation off for this comparison.
+- [ ] M2.19 **Establish [writer controls](https://github.com/n1024829/vllm-mi250/pull/31).** Check cache and scratch headroom, cancellations, mixed lengths, drain and refill with fusion off. Keep speculation off. Before timing M2.18 at C4, integrate writer selection with M2.29 graph capture and check exact BF16 updates, route and state equality, measured dispatch and rollback to two slots.
 
 ### Nano 4K optimisation
 
