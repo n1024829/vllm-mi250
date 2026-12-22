@@ -59,6 +59,12 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [ ] M2.11 Fuse four-tap convolution and SiLU. Evaluate gated RMS normalisation separately, retaining the intermediate rounding points.
 - [ ] M2.12 Test wave64 MXFP4 expert projection tiles and reuse packed weights across prefill rows routed to the same expert. Preserve route order and four-way accumulation.
 
+### Nano writer search
+
+- [ ] M2.18 [Build the offline optimisation framework](docs/research/2026-12-21-nano-offline-search.md) with independent C1 and C4 shortlists and opt-in adaptive residual fusion through the plugin (claimed on feat/m2.18-nano-offline-search).
+- [ ] M2.30 [Qualify the graph writer](docs/research/2026-12-22-nano-graph-writer.md) on feat/m2.30-graph-writer. Keep M2.18 eager diagnostics and M2.29 unfused graphs independent. Require M2.19 and M2.29 before C4 timing. C2 and C3 remain unfused.
+- [ ] M2.21 Qualify the selected adaptive policies in both orders under normal scheduling. Compare one MI250 die with two independent replicas and verify rollback.
+
 ## M3 · Mistral 5 Flash
 
 - [ ] M3.1 Validate real target histories against the CPU oracle and locked vocabulary.

@@ -461,3 +461,137 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
     restarted = dg.DecodeGraph()
     restarted(t, x)
     assert restarted.replay_count == 0 and restarted.body is not g.body
+
+
+def test_graph_writer_replay_and_rollback(four, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import fusion
+    from vllm_cdna2.models.mistral5_nano.ordered_fp32 import write
+
+    class Recorded(Frozen):
+        """Replay a fixed synthetic input without calling the host writer again."""
+
+        def run(self, fn, x):
+            if self.calls:
+                self.calls += 1
+                return self.output.clone()
+            self.output = super().run(fn, x)
+            return self.output
+
+    monkeypatch.setattr(dg, "Replay", Recorded)
+    t = four
+    policy = fusion.parse_policy("c1=b64w1,c4=b128w2")
+    graph = dg.DecodeGraph(c4=True, writers=policy)
+    policy.clear()
+    seen = []
+    gains = torch.tensor([[0.5, 0.25, 0.75], [0.75, 0.5, 1.0]])
+
+    def launch(streams, update, gains, *, writer):
+        seen.append(writer.name)
+        # Reproduce two separate FP32 products and a single BF16 rounding.
+        a = torch.mul(streams.float(), gains[1, :, None])
+        b = torch.mul(update.float()[:, None], gains[0, :, None])
+        return torch.add(a, b).bfloat16()
+
+    monkeypatch.setitem(sys.modules, dg.__package__ + ".ordered_writer", NS(launch=launch))
+
+    def forward(bank, x, lookup, reduce, *, writer=None):
+        streams = x[:, None].expand(-1, 3, -1)
+        for i in range(72):
+            update = (-x.float() + 0.0078125) if i % 2 else x.neg()
+            streams = (writer or write)(streams, update, gains)
+        return streams
+
+    monkeypatch.setattr(model, "target", forward)
+    for n in (4, 2, 3, 1, 4):
+        schedule(t, list(range(1, n + 1)), [12] * 4)
+        x = torch.arange(n * 3072).reshape(n, 3072).bfloat16()
+        expected = forward(None, x, None, None)
+        for _ in range(3):
+            assert torch.equal(graph(t, x).view(torch.int16), expected.view(torch.int16))
+    assert seen == ["b128w2"] * 144 + ["b64w1"] * 144 + ["b128w2"] * 144
+    assert graph.writer_counts == {
+        1: dict(warmup=72, capture=72, replay=144),
+        4: dict(warmup=144, capture=144, replay=288),
+    }
+    assert graph.body_replays == {1: 2, 2: 2, 3: 2, 4: 4}
+    t.s.is_prefilling[1] = True
+    assert torch.equal(graph(t, x), expected)
+    schedule(t, [1], [8] * 4)
+    t.s.slots[0] = -1
+    graph(t, x[:1])
+    t.s.slots[0] = 2
+    t.model.observer = object()
+    graph(t, x[:1])
+    t.model.observer = None
+    rollback = dg.DecodeGraph()
+    for _ in range(2):
+        rollback(t, x[:1])
+    assert rollback.body_replays == {1: 1} and not rollback.writer_counts
+    assert len(seen) == 432
+
+
+def test_incomplete_writer_capture_is_terminal(engine, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import fusion
+
+    g = dg.DecodeGraph(writers=fusion.parse_policy("c1=b64w1"))
+    monkeypatch.setitem(sys.modules, dg.__package__ + ".ordered_writer", NS(launch=lambda *a, **k: None))
+
+    counts = iter((72, 71))
+
+    def incomplete(bank, x, lookup, reduce, *, writer):
+        for _ in range(next(counts)):
+            writer(None, None, None)
+        return x
+
+    monkeypatch.setattr(model, "target", incomplete)
+    x = torch.ones(1, 1)
+    g(engine, x)
+    with pytest.raises(RuntimeError, match="Incomplete Nano graph writer"):
+        g(engine, x)
+    with pytest.raises(RuntimeError, match="restart the engine"):
+        g(engine, x)
+    assert g.writer_counts[1] == dict(warmup=72, capture=0, replay=0)
+
+
+def test_writer_trace_live_records_on_cpu(monkeypatch):
+    from scripts.nano_graph_writer import Trace
+
+    bank = NS(observer=None)
+    engine = NS(step=lambda: None, add_request=None, has_unfinished_requests=None)
+    trace = Trace(torch, NS(lm_head=NS(weight=torch.ones(1))), engine)
+    idx = torch.tensor([1])
+    data = torch.ones(2, 1)
+    pages = sparse.Paged(torch.zeros(2, 16, 660, dtype=torch.uint8), False)
+    meta = NS(slots=idx)
+    residual = torch.ones(1, 3, 1, dtype=torch.bfloat16)
+    experts = torch.ones(1, 10, dtype=torch.int32)
+
+    def forward(bank, x, lookup, reduce):
+        if bank.observer is not None:
+            for i, kind, moe in dg.layers():
+                pool, info = ((data, data), idx) if kind == "M" else (pages, meta)
+                bank.observer(f"layers.{i}.", kind, residual, experts if moe else None, pool, info)
+
+    monkeypatch.setattr(model, "target", forward)
+    with trace.attach(model):
+        model.target(bank, None, lambda i: (None, None), None)
+        trace.step()
+        assert trace.records == []
+        for _ in range(2):
+            model.target(bank, None, lambda i: (None, idx), None)
+            trace.step()
+            assert bank.observer is None
+            data[1] += 1
+        first, second = trace.records
+        assert first["state"] != second["state"] and first["residual"] == second["residual"]
+        # The graph owns stable tensor references, independent of the host callback.
+        pages.keys[0, 1] += 1
+        trace.routes[0].zero_()
+        trace.tick.add_(1)
+        trace.step()
+        assert trace.records[-1]["routes"] != second["routes"]
+        assert trace.records[-1]["state"] != second["state"]
+        trace.tick.add_(2)
+        with pytest.raises(ValueError, match="decode count"):
+            trace.step()
+    assert model.target is forward

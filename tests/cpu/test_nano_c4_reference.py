@@ -15,6 +15,7 @@ def evidence(tmp_path):
         path,
         dict(
             passed=True,
+            writer_policy="off",
             rollback=True,
             manifest="sealed",
             wheel=sha(tmp_path / "model.whl"),
@@ -121,3 +122,11 @@ def test_timing(monkeypatch, fault):
 def test_bad_stats(rows):
     with pytest.raises(ValueError):
         r.stats(rows)
+
+
+def test_fused_summary_cannot_gate_unfused_reference(tmp_path):
+    args = evidence(tmp_path)
+    row = read(args.graph_summary)
+    row["writer_policy"] = "c1=b64w1,c4=b128w2"
+    with pytest.raises(ValueError, match="graph campaign"):
+        r.gate(row, args.manifest, row["wheel"])

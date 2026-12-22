@@ -48,7 +48,8 @@ def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill, n
 def nano(monkeypatch):
     from vllm_cdna2.models.mistral5_nano import integration as api
 
-    monkeypatch.delenv("VLLM_CDNA2_NANO_C4", raising=False)
+    for key in ("C4", "C4_REFERENCE", "FUSION", "GRAPH_WRITER"):
+        monkeypatch.delenv("VLLM_CDNA2_NANO_" + key, raising=False)
     monkeypatch.setattr(api, "get_tensor_model_parallel_world_size", lambda: 1)
     monkeypatch.setattr(api, "get_tensor_model_parallel_rank", lambda: 0)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: NS(gcnArchName="gfx90a"))
@@ -77,6 +78,7 @@ def nano(monkeypatch):
         {"C4": "0"},
         {"C4": "yes"},
         {"4K": "0"},
+        {"GRAPH_4K": "bad"},
         {"GRAPH_4K": "0"},
         {"FUSION": "4=test"},
         {"slots": 2},
@@ -86,7 +88,7 @@ def nano(monkeypatch):
         {"tokens": 513},
     ],
 )
-def test_c4_requires_four_slot_unfused_graph(monkeypatch, nano, override):
+def test_c4_requires_four_slot_target(monkeypatch, nano, override):
     api, cfg = nano
     cfg.scheduler_config.max_num_seqs = override.get("slots", 4)
     cfg.scheduler_config.max_num_batched_tokens = override.get("tokens", 512)
@@ -94,7 +96,7 @@ def test_c4_requires_four_slot_unfused_graph(monkeypatch, nano, override):
     for key in ("4K", "C4", "GRAPH_4K", "PREFILL_4K", "FUSION"):
         monkeypatch.setenv("VLLM_CDNA2_NANO_" + key, override.get(key, "off" if key == "FUSION" else "1"))
     if override:
-        with pytest.raises(ValueError, match="C4|Nano 4K"):
+        with pytest.raises(ValueError, match="C4|Nano 4K|NANO_GRAPH_4K|NANO_FUSION"):
             api.CDNA2NanoForCausalLM(vllm_config=cfg)
     else:
         target = api.CDNA2NanoForCausalLM(vllm_config=cfg)

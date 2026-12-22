@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Instance-local replay for ordered target decode on an eager host."""
 
+from types import MappingProxyType
+
 import torch
 
 from vllm_cdna2.models.mistral5_nano import model
@@ -9,7 +11,7 @@ from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, addre
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def capacity(lookup, rows=1):
+def capacity(lookup, rows=1, *, fused=False):
     """Reject profiling, padding and even a one-row prefill before any writes."""
     maximum = None
     seen = set()
@@ -40,7 +42,7 @@ def capacity(lookup, rows=1):
                 return None
             if not all(1 < end <= meta.maximum for end in meta.ends.tolist()):
                 return None
-            if rows > 1:
+            if rows > 1 or fused:
                 # Batch.from_common emits one token per scheduler row in order.
                 slots = meta.slots.tolist()
                 if min(slots) < 0 or meta.requests.tolist() != list(range(rows)):
@@ -66,10 +68,13 @@ def decode_rows(x, maximum):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self, *, c4=False):
+    def __init__(self, *, c4=False, writers=None):
         self.max_rows = 4 if c4 else 1
         self.body_replays = dict.fromkeys(range(1, self.max_rows + 1), 0)
         self.head_replays = self.body_replays.copy()
+        # Freeze once per engine. Reconfigure only on a fresh engine.
+        self.writers = MappingProxyType(dict(writers or {}))
+        self.writer_counts = {rows: dict(warmup=0, capture=0, replay=0) for rows in self.writers}
         self.replay_count = 0
         self.body_captures = self.head_captures = self.evictions = 0
         self.failed = False
@@ -113,7 +118,8 @@ class DecodeGraph:
             raise ValueError("Expected ordered TP1 target")
         current = {i: target.lookup(i) for i, kind, _ in layers() if kind != "-"}
         rows = len(x)
-        limit = capacity(current.__getitem__, rows)
+        choice = self.writers.get(rows)
+        limit = capacity(current.__getitem__, rows, fused=choice is not None)
         if limit is None:
             return eager()
         # Bank.load forbids weight reload. Pin the ordered tables and head too.
@@ -139,14 +145,38 @@ class DecodeGraph:
             self.invalidate()
             return eager()
 
+        # Choose on the host outside capture. Only shape-static arithmetic
+        # runs on the replay stream after validation of live metadata.
+        writes = 0
+        if choice is not None:
+            from vllm_cdna2.models.mistral5_nano.ordered_writer import launch
+
+            def write(streams, update, gains):
+                nonlocal writes
+                out = launch(streams, update, gains, writer=choice)
+                writes += 1
+                return out
+
         def forward(buf):
-            return model.target(bank, buf, prepared.__getitem__, target.reduce)
+            if choice is None:
+                return model.target(bank, buf, prepared.__getitem__, target.reduce)
+            return model.target(bank, buf, prepared.__getitem__, target.reduce, writer=write)
 
         # Once warmup or replay begins, a failure can leave partial KV/GDP
         # writes. Never retry the same input eagerly, even on a clone failure.
         self.failed = True
         before = self.body.calls
         output = self.body.run(forward, x)
+        if choice is not None:
+            counts = self.writer_counts[rows]
+            if before == 0:
+                # First call warms, second captures and submits the graph.
+                # Later replays bypass Python. Count submitted writer nodes
+                # separately from Python launches, never as measured time.
+                if writes != 72:
+                    raise RuntimeError("Incomplete Nano graph writer dispatch")
+                counts["capture" if self.body.calls else "warmup"] += writes
+            counts["replay"] += 72 * (self.body.calls - before)
         self.body_captures += int(before == 0 and self.body.calls > 0)
         self.replay_count += self.body.calls - before
         self.body_replays[rows] += self.body.calls - before

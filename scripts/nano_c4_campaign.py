@@ -9,7 +9,7 @@ from pathlib import Path
 
 from scripts.nano_c4_graph import check_batch
 from vllm_cdna2.io import digest, read, save, sha
-from vllm_cdna2.models.mistral5_nano import http_4k, performance, run_4k
+from vllm_cdna2.models.mistral5_nano import fusion, http_4k, performance, run_4k
 from vllm_cdna2.models.mistral5_nano import nano_full as nf
 from vllm_cdna2.models.mistral5_nano import qualification as q
 from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
@@ -273,10 +273,33 @@ def inputs(args):
     return original, expected, identity
 
 
+def campaign_policy(value, slots):
+    if value == "off" or slots == 2:
+        return {}
+    choices = fusion.parse_policy(value)
+    require(set(choices) == {1, 4}, "Campaign requires both the C1 and C4 writers")
+    os.environ.update(VLLM_CDNA2_NANO_FUSION=value, VLLM_CDNA2_NANO_GRAPH_WRITER="1")
+    return choices
+
+
+def writer_dispatch(target, choices):
+    graph = target.decode_graph
+    require(graph.writers == choices and not any(target.fusion_calls.values()), "Wrong graph writer")
+    for n in choices:
+        counts = graph.writer_counts[n]
+        require(
+            counts["warmup"] >= counts["capture"] >= 72
+            and counts["replay"] == 72 * graph.body_replays[n] > 0,
+            "Missing graph writer dispatch",
+        )
+    return graph.writer_counts
+
+
 def stage(args):
     name = args.stage
     slots = 2 if name in ("restore", "http-two") else 4
     configure(slots)
+    choices = campaign_policy(args.writers, slots)
     original, expected, identity = inputs(args)
     if name.startswith("http"):
         control = "reverse" if slots == 4 else "restore"
@@ -297,7 +320,11 @@ def stage(args):
         else validate_graph(llm, target, original, expected, name == "reverse")
     )
     report.update(
-        memory=accounting(target, torch), device=torch.cuda.get_device_name(0), manifest=args.manifest
+        writers={n: w.name for n, w in choices.items()},
+        writer_dispatch=writer_dispatch(target, choices),
+        memory=accounting(target, torch),
+        device=torch.cuda.get_device_name(0),
+        manifest=args.manifest,
     )
     save(args.out / name / "boundary.json", report.pop("boundary"))
     save(args.out / name / "result.json", report)
@@ -327,6 +354,7 @@ def launch(module, args, name):
             str(args.out),
             "--stage",
             name,
+            *(["--writers", args.writers] if hasattr(args, "writers") else []),
         ],
         check=True,
         timeout=3600,
@@ -355,10 +383,13 @@ def run(args):
             manifest=args.manifest,
             wheel=sha(next(args.kit.glob("*.whl"))),
             stages=list(reports),
+            writer_policy=getattr(args, "writers", "off"),
         ),
     )
 
 
 if __name__ == "__main__":
-    args = parser(STAGES).parse_args()
+    p = parser(STAGES)
+    p.add_argument("--writers", default="off", help="Optional graph policy, e.g. c1=b64w1,c4=b128w2")
+    args = p.parse_args()
     stage(args) if args.stage else run(args)

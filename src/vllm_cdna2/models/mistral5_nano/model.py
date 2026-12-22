@@ -220,7 +220,7 @@ def gdp(w, p, x, pool, meta):
     return y
 
 
-def block(w, p, kind, moe, streams, cache, meta, reduce):
+def block(w, p, kind, moe, streams, cache, meta, reduce, *, writer=None):
     routes = None
     math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
 
@@ -228,6 +228,8 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
         return math.wide_read(streams, w[p + reader + ".read_logit"], w[p + norm + ".weight"], 1.0e-5)
 
     def write(update, connection):
+        if writer is not None:
+            return writer(streams, update, math.writer[p + connection])
         return math.wide_write(streams, update, w, p + connection, 0.1)
 
     if moe:
@@ -253,11 +255,11 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
     return streams
 
 
-def target(w, embeddings, lookup, reduce):
+def target(w, embeddings, lookup, reduce, *, writer=None):
     streams = embeddings[:, None, :].expand(-1, 3, -1)
     for i, kind, moe in layers():
         cache, meta = lookup(i) if kind != "-" else (None, None)
-        streams = block(w, f"layers.{i}.", kind, moe, streams, cache, meta, reduce)
+        streams = block(w, f"layers.{i}.", kind, moe, streams, cache, meta, reduce, writer=writer)
     math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
     return math.wide_read(
         streams, w["wide_residual_readout.read_logit"], w["norm.weight"], config()["norm_eps"]

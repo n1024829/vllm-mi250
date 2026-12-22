@@ -1,9 +1,12 @@
-"""Opt-in residual write fusion for Nano. Never registered in the plugin."""
+"""Opt-in residual write fusion for the ordered Nano target."""
 
 import triton
 import triton.language as tl
 
-OPTIONS = dict(num_warps=2, num_stages=1, enable_fp_fusion=False)
+from vllm_cdna2.models.mistral5_nano.fusion import WRITERS
+
+DEFAULT = WRITERS["b256w2"]
+OPTIONS = DEFAULT.options()
 
 
 @triton.jit
@@ -24,12 +27,13 @@ def residual_write(Streams, Update, Gains, Out, BLOCK: tl.constexpr, EXPANDED: t
         tl.store(Out + at, result.to(tl.bfloat16))
 
 
-def launch(streams, update, gains):
+def launch(streams, update, gains, *, writer=DEFAULT):
     """Use device copies of ordered_fp32.coefficients. No in-place updates."""
     import torch
 
     if (
-        not streams.is_cuda
+        WRITERS.get(writer.name) != writer
+        or not streams.is_cuda
         or streams.ndim != 3
         or not len(streams)
         or streams.shape[1:] != (3, 3072)
@@ -45,5 +49,7 @@ def launch(streams, update, gains):
     if not expanded and not streams.is_contiguous():
         raise ValueError("Unsupported residual layout")
     out = torch.empty_like(streams, memory_format=torch.contiguous_format)
-    residual_write[(len(streams), 12)](streams, update, gains, out, BLOCK=256, EXPANDED=expanded, **OPTIONS)
+    residual_write[(len(streams), 3072 // writer.block)](
+        streams, update, gains, out, BLOCK=writer.block, EXPANDED=expanded, **writer.options()
+    )
     return out

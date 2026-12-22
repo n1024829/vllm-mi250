@@ -22,6 +22,7 @@ def gate(summary, manifest, wheel):
         summary.get("passed") is True
         and summary.get("rollback") is True
         and summary.get("stages") == list(c.STAGES)
+        and summary.get("writer_policy") == "off"
         and summary.get("manifest") == manifest
         and summary.get("wheel") == wheel,
         "Run the full graph campaign on this build first",
