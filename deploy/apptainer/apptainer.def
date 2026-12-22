@@ -1,0 +1,41 @@
+Bootstrap: docker
+From: docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7
+
+%files
+    pyproject.toml /opt/build/pyproject.toml
+    README.md /opt/build/README.md
+    LICENSE /opt/build/LICENSE
+    NOTICE /opt/build/NOTICE
+    THIRD_PARTY.md /opt/build/THIRD_PARTY.md
+    src /opt/build/src
+    configs /opt/build/configs
+    scripts/smoke.py /opt/build/smoke.py
+
+%post
+    set -eu
+    VERSION="{{ VERSION }}"
+    python -m pip wheel --no-build-isolation --no-index --no-deps --no-cache-dir --wheel-dir /opt/wheels /opt/build
+    set -- /opt/wheels/vllm_cdna2-"$VERSION"-*.whl
+    test -f "$1" && test "$#" -eq 1
+    python -m pip install --no-deps --no-cache-dir "$1"
+    mkdir -p /opt/cdna2/configs /models /scratch
+    cp /opt/build/configs/*.yaml /opt/cdna2/configs/
+    cp /opt/build/smoke.py /opt/cdna2/smoke.py
+    chmod 644 /opt/cdna2/smoke.py /opt/cdna2/configs/*.yaml
+    rm -rf /opt/wheels /opt/build
+
+%environment
+    export VLLM_USE_RUST_FRONTEND=0
+    export VLLM_ROCM_USE_AITER=0
+    export VLLM_NO_USAGE_STATS=1
+    export VLLM_CDNA2_ENABLE=1
+    export VLLM_CDNA2_PROFILE=default
+
+%labels
+    org.opencontainers.image.title vllm-cdna2
+    org.opencontainers.image.version {{ VERSION }}
+    org.opencontainers.image.base.name docker.io/vllm/vllm
+    org.opencontainers.image.base.digest sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7
+
+%runscript
+    exec vllm "$@"

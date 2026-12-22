@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
     echo 'nano-4k.sh check|check-mini MODEL KIT MANIFEST_SHA256' >&2
     echo 'nano-4k.sh approved-run|approved-mini MODEL KIT MANIFEST_SHA256 EVIDENCE RUN_ID STOP_EPOCH' >&2
-    echo 'nano-4k.sh approved-probe MODEL KIT MANIFEST_SHA256 EVIDENCE RUN_ID STOP_EPOCH STAGE' >&2
+    echo 'nano-4k.sh approved-probe|approved-performance MODEL KIT MANIFEST_SHA256 EVIDENCE RUN_ID STOP_EPOCH STAGE_OR_CAMPAIGN' >&2
     exit 2
 }
 [[ $# -ge 4 ]] || usage
@@ -34,7 +34,7 @@ image=${manifest[0]}
 opts=(--rm --pull never --network none --entrypoint bash --shm-size 2g
       -e VLLM_CDNA2_ENABLE=0 -e VLLM_NO_USAGE_STATS=1 -e HF_HUB_OFFLINE=1
       -v "$model:/models:ro" -v "$kit:/kit:ro")
-if [[ $mode != check-mini && $mode != approved-mini ]]; then
+if [[ $mode != check-mini && $mode != approved-mini && $mode != approved-boundaries ]]; then
     opts+=(-v "$model/tekken.json:/nano-tokenizer/tekken.json:ro"
            -v "$model/config.json:/nano-tokenizer/config.json:ro")
 fi
@@ -51,24 +51,31 @@ if [[ ( $mode == check || $mode == check-mini ) && $# == 4 ]]; then
            -e CUDA_VISIBLE_DEVICES= -e HIP_VISIBLE_DEVICES= -e ROCR_VISIBLE_DEVICES=)
     cmd=("$mode" /models /kit "$checksum")
     limit=1800
-elif [[ ( ( $mode == approved-run || $mode == approved-mini ) && $# == 7 ) || ( $mode == approved-probe && $# == 8 ) ]]; then
+elif [[ ( ( $mode == approved-run || $mode == approved-mini || $mode == approved-boundaries ) && $# == 7 ) || ( ( $mode == approved-probe || $mode == approved-performance ) && $# == 8 ) ]]; then
     evidence=$(realpath -e "$5")
     id=$6
     stop=$7
     [[ -d $evidence && $id =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ && ! -e $evidence/$id ]] || usage
     [[ $stop =~ ^[1-9][0-9]{9}$ ]] || usage
     now=$(date +%s)
-    (( stop > now + 780 && stop <= now + 5400 )) || usage
+    maximum=5400
+    if [[ $mode == approved-performance ]]; then
+        maximum=7200
+        [[ $8 =~ ^(screen-(graph|prefill|combined|all)|qualify-(graph|prefill|combined))$ ]] || usage
+    fi
+    (( stop > now + 780 && stop <= now + maximum )) || usage
     limit=$((stop - now - 240))
     opts+=(--device=/dev/kfd --device=/dev/dri -v "$evidence:/evidence:rw"
            --cidfile "$evidence/$id.cid")
-    if [[ $mode == approved-mini ]]; then
+    if [[ $mode == approved-mini || $mode == approved-boundaries ]]; then
+        if [[ $mode == approved-boundaries ]]; then opts+=(-e MINI_BOUNDARIES=1); fi
         (( stop <= now + 1440 )) || usage
         opts+=(-e ROCR_VISIBLE_DEVICES=0 -e MINI_SESSION_ID="$id" -e VLLM_HOST_IP=127.0.0.1
                -e VLLM_CDNA2_NANO= -e VLLM_CDNA2_NANO_4K= -e VLLM_ENABLE_V1_MULTIPROCESSING=1)
         cmd=(mini /models /kit "$checksum" "/evidence/$id")
     else
         cmd=(run /models /kit "$checksum" "/evidence/$id" --approved-run "$id" --stop-epoch "$stop")
+        if [[ $mode == approved-performance ]]; then cmd+=(--campaign "$8"); fi
         if [[ $mode == approved-probe ]]; then cmd+=(--focus "$8"); fi
     fi
     [[ ! -e $evidence/$id.cid ]] || exit 1
