@@ -1,6 +1,6 @@
 # M2.22 · Lossless Nano expert layout · 21 December 2026
 
-**CPU and offline gfx90a checks passed. Both projections default to the original layout.** This implements the M2.17 proposal on main `23d00c9`. It uses Petit's idea of arranging weights for adjacent loads. It requires no Petit library, format conversion or change to the checkpoint.
+**CPU and offline gfx90a checks passed. Both projections default to the original layout.** This implements the M2.17 proposal and is integrated with current `main` at `880f8dd` (merge `7a1605f`). It uses Petit's idea of arranging weights for adjacent loads. It requires no Petit library, format conversion or change to the checkpoint.
 
 ## Opt-in and rollback
 
@@ -25,7 +25,7 @@ Each [ordered wave](../../src/vllm_cdna2/models/mistral5_nano/ordered_mx.py) use
 
 ## Evidence
 
-With the [pinned runtime](../../src/vllm_cdna2/data/runtime.lock.json), no GPU devices and networking disabled, the installed wheel passed 589 CPU, 432 draft CPU and 250 runtime CPU tests. Ruff, formatting, source and wheel builds, wheel contents, bare imports and local vLLM 0.35.0 API checks passed. The local source fingerprint covered 3,745 Python files. Raw evidence stays outside Git.
+After integration with current `main` at `880f8dd`, the [pinned runtime](../../src/vllm_cdna2/data/runtime.lock.json) passed 761 CPU, 472 draft CPU and 282 runtime CPU tests with CPU device selection and no GPU access. The existing kernel-search compiler contract now passes `TILED=False` to the extended expert kernel. Ruff, formatting, hygiene, whitespace, the wheel build, bare imports and pinned vLLM 0.35.0 API checks passed, and all five GitHub CI jobs passed. Raw evidence stays outside Git.
 
 - [Loader tests](../../tests/draft_cpu/test_nano_petit_layout.py) invert both full-size projections and scales for two synthetic experts, including independent widths, reversed load order, signed zeros and reserved-scale rejection. A separate CPU check sampled expert 0 of every routed layer of Nano `734979ee6f2e51b194a223139ce58b00f7a6dde2`. For all 28 layers and all three widths, both matrices and scales round-tripped byte for byte. Decoding the permuted groups and restoring row order matched the original BF16 words exactly.
 - The [interpreter](../../tests/helpers/nano_petit.py) checked all packed byte values at scale codes 0, 1, 127 and 254. Code 254 with large magnitudes deliberately exercises overflow and emits a warning. The independent CPU decoder agrees on the resulting words. The projection checks use full K, two output tiles and two slots per width. They match independent FP32 partials bitwise and the untiled kernel's BF16 outputs. The pinned interpreter truncates BF16 stores. Hardware round-to-nearest-even parity remains open.
@@ -52,7 +52,7 @@ Rotate matched weights and record W1, W2 and full-block medians and min–max ov
 
 ## Device component screen · 22 December 2026
 
-One gfx90a GCD on an AMD Instinct MI250X / MI250 node (`electra018`), Slurm job 11808, 104 CUs, 68.7 GB visible memory, PyTorch 2.13.0+rocm10.1.0, HIP 7.16.26385, Triton 3.8.0. The SIF was built from branch commit `5d4f628` (wheel `vllm_cdna2-0.2.0-py3-none-any.whl` SHA-256 `b153e783fab690d41f30788054f9a51525eedd60c0cbbb091310f30bb3a2b024`); the report and raw timing samples are outside Git at `runs/pr36/petit-11808.json`. This is a component screen on one MI250 GCD, not the MI210 or full-model 4K qualification.
+One gfx90a GCD on an AMD Instinct MI250X / MI250 node (`electra018`), Slurm job 11808, 104 CUs, 68.7 GB visible memory, PyTorch 2.13.0+rocm10.1.0, HIP 7.16.26385, Triton 3.8.0. The SIF was built from the pre-rewrite branch commit `5d4f628`, no longer present in the rewritten repository history (wheel `vllm_cdna2-0.2.0-py3-none-any.whl` SHA-256 `b153e783fab690d41f30788054f9a51525eedd60c0cbbb091310f30bb3a2b024`); the report and raw timing samples are outside Git at `runs/pr36/petit-11808.json`. This is a component screen on one MI250 GCD, not the MI210 or full-model 4K qualification.
 
 The added [`scripts/mi210_nano_petit.py`](../../scripts/mi210_nano_petit.py) runner checked the opt-in parsing for every W1/W2 combination, then ran 30 parity passes: all 15 non-control tile combinations times two matched synthetic weight sets, over 1, 17, 504 and 512 rows with both original and reversed routes. Each pass compared the prepared activation, both projection outputs, the intermediate activation and the combined BF16 output byte-for-byte against the untiled control, required exact dispatch counters for `("w1", w1)` and `("w2", w2)`, and repeated the control after each candidate as a rollback check. All 30 passes matched exactly; the peak allocated device memory was 7,412,785,152 bytes.
 
