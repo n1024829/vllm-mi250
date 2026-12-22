@@ -449,3 +449,16 @@ def test_native_rollback_requires_committed_state(key):
         row[key][0] = "stale"
     with pytest.raises(ValueError):
         rollback.verify(serial, actual, 6, 5, 1)
+
+
+def test_long_rollback_requires_late_resume_and_ignores_truncation():
+    serial, actual = fixture()
+    miss, hit, single = rollback.verify(serial, actual, 6, 5, 1)
+    clipped = dict(miss, resumed_after_rejection=False)
+    early = [miss, hit, hit, hit, single, clipped]
+    with pytest.raises(ValueError, match="after 8"):
+        q.rollback_gate(dict.fromkeys(q.CASES, early), after=8)
+    rows = [*early[:-1], miss, single, clipped]
+    result = q.rollback_gate(dict.fromkeys(q.CASES, rows), after=8)
+    assert result["resumed"] == len(q.CASES)
+    assert result["acceptance"] == 3 / 5

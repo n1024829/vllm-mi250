@@ -290,8 +290,10 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
         for name, (_, prompt) in CASES.items():
             records = []
             if trace:
-                observe = nf.layer_observer(records)
-                target.model.observer = rollback.observer(records, observe) if depth else observe
+                observe = nf.layer_observer(records, decisions=cap)
+                target.model.observer = (
+                    rollback.observer(records, observe, decisions=cap) if depth else observe
+                )
             try:
                 row = nf.generate(engine, prompt, tag + "-" + name, sampling(cap), cap=cap)
             finally:
@@ -333,7 +335,7 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
     if arm in ("target-1", "mtp-1", "mtp-2"):
         stage("trace")
         reset()
-        cases("trace", nf.CAP, trace=True)
+        traced = cases("trace", DECISIONS, trace=True)
         if depth:
             controls = rollback.controls(root / "target-1", report["identity"])
             windows = {
@@ -341,13 +343,13 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
                     controls[name],
                     read(out / f"states-{name}.json"),
                     len(prompt),
-                    len(short[name]["tokens"]),
+                    len(traced[name]["tokens"]),
                     depth,
                 )
                 for name, (_, prompt) in CASES.items()
             }
             save(out / "windows.json", windows)
-            report["rollback"] = q.rollback_gate(windows)
+            report["rollback"] = q.rollback_gate(windows, after=nf.CAP)
     if mode:
         before = performance.counters(target)
     for rep in range(1 if screen else 2):

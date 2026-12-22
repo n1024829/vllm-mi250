@@ -31,8 +31,10 @@ def controls(directory, identity):
     return controls
 
 
-def observer(records, prefill):
+def observer(records, prefill, *, decisions=8):
     import torch
+
+    require(2 <= decisions <= 64, "Invalid trace length")
 
     def fp(t):
         return sha256(t.detach().contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest()
@@ -42,7 +44,7 @@ def observer(records, prefill):
             prefill(prefix, kind, streams, routes, cache, meta)
             return
         n = len(streams)
-        require(1 <= n <= 4 and len(records) < 44 * 8, "Invalid verification window")
+        require(1 <= n <= 4 and len(records) < 44 * decisions, "Invalid verification window")
         row = dict(
             layer=int(prefix.split(".")[1]),
             residual=[fp(t) for t in streams],
