@@ -1,6 +1,6 @@
 # M2.25 · Paired Nano layout qualification · 22 December 2026
 
-**Prepared on CPU. GPU results pending.** The [fixed-layout screen](https://github.com/n1024829/vllm-mi250/blob/5b2613e3c44386ee85e59fa8d0afc6c261680719/docs/research/2026-12-21-nano-petit-layout.md) found 2.42× at 512 rows and 0.84× at one row. [Adaptive job 11871](https://github.com/n1024829/vllm-mi250/blob/a3d516b58b2ed81cd0fa96ed40a632d80aef8083/docs/research/2026-12-22-nano-adaptive.md) enabled tiles in both arms. This run isolates the layout effect with identical graph and prefill flags. It changes no serving defaults.
+**Prepared on CPU. GPU results pending.** The [fixed-layout screen](https://github.com/n1024829/vllm-mi250/blob/83e5db97d0331c3ec211d9659305c30dbe423d77/docs/research/2026-12-21-nano-petit-layout.md) found 2.42× at 512 rows and 0.84× at one row. [Adaptive job 11871](https://github.com/n1024829/vllm-mi250/blob/a9fbd8203a8fe212420f03f57cf8de3de2c9bbc1/docs/research/2026-12-22-nano-adaptive.md) enabled tiles in both arms. This run isolates the layout effect with identical graph and prefill flags. It changes no serving defaults.
 
 ## Frozen inputs
 
@@ -8,12 +8,12 @@ Use the published M2.25 draft commit as the driver. Record its full SHA independ
 
 | Kit | Source commit | Wheel SHA256 | Manifest SHA256 |
 | --- | --- | --- | --- |
-| layout · [M2.22](https://github.com/n1024829/vllm-mi250/pull/4), formerly #36 | `5b2613e3c44386ee85e59fa8d0afc6c261680719` | `2d0df3e958a0d4f8ad73727048d4582fb22bb0133432df8e2193a0b1c1baecc6` | `e545b8f0dc32384dc5dd07ac9511c332b997be2a54c747cabe44e920828dc632` |
-| single · [M2.24](https://github.com/n1024829/vllm-mi250/pull/6), formerly #40 | `a3d516b58b2ed81cd0fa96ed40a632d80aef8083` | `28c6d360836fe94ed757b751460aece584579f4868705095ed5ca23a619607a3` | `4056c3d2788dc004a0933139404207738e039073374e69a7fd2812dff3464040` |
+| layout · [M2.22](https://github.com/n1024829/vllm-mi250/pull/4) | `83e5db97d0331c3ec211d9659305c30dbe423d77` | `df849e545c992b34fc74b17ee1fa5422b98443cc7fe82aba332bc1c0872e73d4` | `0cbc23a9606c76edc8a62c01f7df26b16bcf1b8ecd9c51b6cf96fee1de90b04f` |
+| single · [M2.24](https://github.com/n1024829/vllm-mi250/pull/6) | `a9fbd8203a8fe212420f03f57cf8de3de2c9bbc1` | `3b34e8e36561a06de2ef2a9d11fab9807012cd0c89fef6684bb46816ad3cb625` | `e842e0394e36b202c02abf715eece009feaa9cb546f310f64276d61c0b04a999` |
 
 Both wheels are named `vllm_cdna2-0.2.0-py3-none-any.whl`. Keep the separate directories. The driver installs each offline into its own import path and verifies installed sources. The common block probe must match both commits byte for byte.
 
-- The prepared archive `nano-layout-35bece8e.tar.gz` has SHA256 `f4fb077933e089d010ec59328eca76294aac7871038548f2958a4a7528035b8e`. The separate `bundle.json` digest below binds the probe and both kits. Keep the archive, checkpoint, caches and raw results outside Git.
+- The prepared archive `nano-layout-b7e27e62.tar.gz` has SHA256 `3c1b71084dbf05069e803a7b4fb495eb44147ac51d20b116f32739e9e933fefe`. The separate `bundle.json` digest below binds the probe and both kits. Keep the archive, checkpoint, caches and raw results outside Git.
 - Use the [locked image](../../src/vllm_cdna2/data/runtime.lock.json) `docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7`. Set `SIF` to the prepared Apptainer image and `SIF_SHA256` to its trusted file digest from deployment. The registry digest identifies the base image and cannot verify SIF bytes.
 - Stage the seven [Nano files](../../tests/fixtures/nano-4k/nano-plan.json) for `mistralai/NemoChonk-Nano-95B-A7B-Preview` at `734979ee6f2e51b194a223139ce58b00f7a6dde2` using authorised access. Generate or check the eighth file, `config.json`, before mounting the directory read-only. Keep publisher precision and the original tokenizer.
 
@@ -24,11 +24,11 @@ Use a clean checkout of the driver at its recorded commit. Export absolute paths
 ~~~bash
 set -euo pipefail
 python scripts/nano_inputs.py --model "$MODEL"
-echo "f4fb077933e089d010ec59328eca76294aac7871038548f2958a4a7528035b8e  $ARCHIVE" | sha256sum -c -
+echo "3c1b71084dbf05069e803a7b4fb495eb44147ac51d20b116f32739e9e933fefe  $ARCHIVE" | sha256sum -c -
 test ! -e "$STAGE/bundle"
 tar -xzf "$ARCHIVE" -C "$STAGE"
 export BUNDLE="$STAGE/bundle"
-export BUNDLE_SHA256=35bece8eed261475a0c58269725faf06f2f0e9f1f269cc2ae7834a5001e6781a
+export BUNDLE_SHA256=b7e27e62796e0cd8de0a304adac7b3e8e349c51f14453650cd5708fd8d0950f9
 bash scripts/nano-layout-slurm.sh check
 ~~~
 
@@ -36,7 +36,7 @@ To rebuild, fetch both pinned Git objects, seed the offline uv build cache and u
 
 ## One bounded GPU job
 
-After approval for this run, use one Slurm compute step on **one MI250 gfx90a die, 104 CUs**, TP1, target only, 4,096 context, 512-token chunks. Leave MTP off. Budget **110–165 GPU minutes** based on 36m15s for job 11871 and the extra model loads. Reserve 210 minutes including staging margin. Stop at four hours at the latest. Use local scratch with room for both temporary installs, compilation caches and evidence. Verify the site SIF, binds, available memory and scheduler visibility before proceeding.
+Project GPU jobs on the AMD Slurm cluster need no per-run approval. Use one Slurm compute step on **one MI250 gfx90a die, 104 CUs**, TP1, target only, 4,096 context, 512-token chunks. Leave MTP off. Budget **110–165 GPU minutes** based on 36m15s for job 11871 and the extra model loads. Reserve 210 minutes including staging margin. Stop at four hours at the latest. Use local scratch with room for both temporary installs, compilation caches and evidence. Verify the site SIF, binds, available memory and scheduler visibility before proceeding.
 
 From the same clean checkout, pass the exported variables above into the allocated step. Set `RUN_ID` to a unique approved name. Slurm supplies `SLURM_JOB_ID` and `SLURM_JOB_END_TIME`. If the latter is absent, export `STOP_EPOCH` with the allocation end in Unix seconds. Invoke once inside that step.
 
