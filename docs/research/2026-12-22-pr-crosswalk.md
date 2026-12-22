@@ -1,6 +1,6 @@
 # P1.6 · PR references after repository recreation · 22 December 2026
 
-Use the roadmap ID, linked source and full commit when reproducing a run. Git history and dated reports retain old PR numbers. Current numbers can refer to unrelated work, including the new drafts for Mini and the two Nano arithmetic experiments. The [ownership proposal](https://github.com/n1024829/vllm-mi250/pull/15) separates expert and Mini work from Nano scheduling, attention, Flash and speculation.
+See the [AMD Codex prompt and qualification order](2026-12-22-amd-qualification.md) for the published draft heads. Use the roadmap ID, linked source and full commit when reproducing a run. Git history and dated reports retain old PR numbers. Current numbers can refer to unrelated work, including the new drafts for Mini and the two Nano arithmetic experiments. The [ownership proposal](https://github.com/n1024829/vllm-mi250/pull/15) separates expert and Mini work from Nano scheduling, attention, Flash and speculation.
 
 | Historical PR | Scope | Current source or work |
 | --- | --- | --- |
