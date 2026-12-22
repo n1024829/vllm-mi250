@@ -3,13 +3,13 @@
 The [controller](../../src/vllm_cdna2/models/mistral5_nano/run_finalists.py)
 prepares a self-contained wheel, search report and manifest for a bounded
 component comparison on one remote MI210 or one MI250 GCD. Preparation and verification are
-CPU-only. No GPU was started. Serving, checkpoint loading and plugin dispatch
-are unchanged.
+CPU-only. The [device results](#device-runs--22-december-2026) cover synthetic
+components. Serving, checkpoint loading and plugin dispatch are unchanged.
 
 ## Prepare and verify
 
 Use the exact M2.20 `verified.json` from
-[the search commit](https://github.com/n1024829/vllm-mi250/tree/e267bb16e086bb37d97d14764dd89c47bfa00092).
+[the published search commit](https://github.com/n1024829/vllm-mi250/tree/f8e73491f7b4818179c58d32e8e3914a976b950d).
 To reproduce that input, run the M2.20 module with `--verify --radeon --limit 12`
 in its pinned CPU environment. Keep it outside Git. The CSV alone omits
 resource evidence, parameter definitions, control settings and kernel hashes.
@@ -118,9 +118,9 @@ An earlier fresh-cache run on one MI210 (`electra025`, job `11804`, 13m01s) used
 | MI250 job 11844 | C1 | 24/24 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.746 | `gdp-w4/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.737 |
 | MI250 job 11844 | C4 | 20/24 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.323 | `gdp-w4/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | 1.318 |
 
-Detailed paired results for the MI210 top plans (median batch ms, paired speedup median, speedup MAD, and p95 batch ms for control and candidate; AB and BA separate):
+The first column identifies the workload that selected the plan. Each plan ran on all four fixtures. Within each group of eight rows the AB/BA pairs follow the fixture order above (C1 at 512 and 2,048 keys, then C4 at 512 and 2,048 keys). Only the two pairs for the selecting workload contribute to its ranking. Latencies are batch milliseconds. MAD is the median absolute deviation of paired speedup.
 
-| Workload | Plan | Order | Control median ms | Candidate median ms | Speedup median | MAD | Control p95 | Candidate p95 |
+| Selected by | Plan | Order | Control median ms | Candidate median ms | Speedup median | MAD | Control p95 | Candidate p95 |
 |---|---|---|---:|---:|---:|---:|---:|---:|
 | C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | AB | 0.594 | 0.334 | 1.784 | 0.014 | 0.604 | 0.347 |
 | C1 | `gdp-w1/score-w8/mix-w4/w1-w2-b32/w2-w2-b8` | BA | 0.593 | 0.334 | 1.780 | 0.017 | 0.602 | 0.340 |

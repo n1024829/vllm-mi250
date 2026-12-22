@@ -5,6 +5,7 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 ## D1 · Container deployment
 
 - [x] D1.1 Select the CPU for local runtime checks and [verify Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md). GPU qualification remains separate.
+- [x] D1.2 [Validate the R1.7 Docker source build and CPU tiers](docs/research/2026-12-22-docker-source.md).
 
 ## M1 · Finalise Inkling 2 Mini DSpark
 
@@ -31,9 +32,9 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 
 ### Nano CPU workstreams
 
-- [ ] M2.23 [Prepare the MI210 qualification runner for all 24 Nano finalists](docs/research/2026-12-21-nano-finalists.md) with independent C1 and C4 controls, parity and both launch orders (claimed on feat/m2.23-nano-mi210-finalists).
-
 The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Claim each implementation separately. Keep the M2.8 qualification bundle unchanged.
+
+- [x] M2.23 [Screen all 24 Nano finalists on MI210 and one MI250 die](docs/research/2026-12-21-nano-finalists.md). Both devices advanced 24 C1 and 20 C4 plans in component tests. Serving qualification remains open.
 
 - [ ] M2.9 Reuse the wave64 prefill recurrence for single-token GDP decode. Compare readout, full recurrent state and slot reuse against the ordered path.
 - [ ] M2.10 Fuse masked softmax for sparse attention. Preserve the ordered exponential, short-row sums and eight-lane reduction.
