@@ -1,0 +1,198 @@
+"""Exercise the overnight controller without Slurm, credentials, network, or a GPU."""
+
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import pr_night as night
+
+HEAD = "a" * 40
+FILE = night.PROBES["boundary"][2]
+
+
+def draft(sha=HEAD):
+    return dict(
+        number=7,
+        draft=True,
+        state="open",
+        title="Boundary",
+        body="Check",
+        assignees=[dict(login="tester")],
+        user=dict(login="tester"),
+        head=dict(repo=dict(full_name=night.REPO), ref="feat/example", sha=sha),
+    )
+
+
+@pytest.fixture
+def campaign(tmp_path):
+    options = SimpleNamespace(
+        authored=False,
+        pr=None,
+        no_repair=False,
+        end=int(time.time()) + 3600,
+        attempts=3,
+        max_jobs=4,
+        goal="Check the assigned drafts",
+    )
+    return night.Campaign(tmp_path, options, "tester")
+
+
+def test_select():
+    assert night.selected(draft(), "tester")
+    assert not night.selected(draft(), "other")
+    pr = draft()
+    pr["assignees"] = []
+    assert not night.selected(pr, "tester")
+    assert night.selected(pr, "tester", True)
+    for patch in [dict(state="closed"), dict(draft=False)]:
+        assert not night.selected(draft() | patch, "tester")
+    for patch in [dict(repo=None), dict(ref="main"), dict(repo=dict(full_name="other/fork")), dict(sha="x")]:
+        pr = draft()
+        pr["head"].update(patch)
+        assert not night.selected(pr, "tester")
+
+
+def test_gate_marks_missing_weights():
+    assert night.blocked(draft(), ["ROADMAP.md"]) == "no device changes"
+    assert "blocked" in night.blocked(draft() | {"body": "Run this with a sealed kit"}, [FILE])
+    assert not night.blocked(draft(), [FILE])
+
+
+def test_bounds_and_secrets(tmp_path):
+    with pytest.raises(ValueError):
+        night.slurm_args(tmp_path, "test", "boundary", time.time() + 120)
+    args = night.slurm_args(tmp_path, "test", "boundary", int(time.time()) + 3600)
+    assert {"--partition=MI250", "--time=15", "--gres=gpu:1", "--export=PATH,HOME", "--no-requeue"} <= set(
+        args
+    )
+    assert any(a.startswith("--deadline=") for a in args)
+    assert not set(night.ENV).intersection({"OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"})
+    assert night.clean("test@example.com 192.0.2.1") == "<private> <private>"
+    assert "github_pat_" not in night.clean("github_pat_" + "x" * 20)
+
+
+def test_moved(campaign, monkeypatch):
+    monkeypatch.setattr(night, "api", lambda route: draft("b" * 40))
+    with pytest.raises(ValueError, match="changed"):
+        campaign.submit(draft(), "boundary", campaign.folder)
+    assert campaign.jobs == 0
+
+
+@pytest.mark.parametrize(
+    "state,code,marker,passed",
+    [
+        ("FAILED", "1:0", True, False),
+        ("COMPLETED", "0:0", False, False),
+        ("COMPLETED", "0:0", True, True),
+        ("COMPLETED", "0:9", True, False),
+    ],
+)
+def test_accounting(campaign, monkeypatch, state, code, marker, passed):
+    calls = []
+
+    def fake(*args, **kw):
+        calls.append(args[0])
+        return {"sbatch": "321;site", "squeue": "", "sacct": f"321|{state}|{code}"}[args[0]]
+
+    def api(route, data=None):
+        if data:
+            assert HEAD in data["body"]
+            calls.append("comment")
+        return draft()
+
+    monkeypatch.setattr(night, "run", fake)
+    monkeypatch.setattr(night, "api", api)
+    if marker:
+        (campaign.folder / "slurm.log").write_text(f"PR_NIGHT_PASS boundary {HEAD}")
+    assert campaign.submit(draft(), "boundary", campaign.folder)["passed"] == passed
+    assert calls == ["comment", "sbatch", "squeue", "sacct"]
+    assert not (campaign.folder / "active.json").exists()
+
+
+def test_pending_cancel(campaign, monkeypatch):
+    calls = []
+
+    def fake(*args, **kw):
+        calls.append(args)
+        if args[0] == "sbatch":
+            (campaign.folder / "stop").touch()
+        return "123"
+
+    monkeypatch.setattr(night, "run", fake)
+    monkeypatch.setattr(night, "api", lambda *a: draft())
+    with pytest.raises(night.Stop):
+        campaign.submit(draft(), "boundary", campaign.folder)
+    assert calls[-1][0] == "scancel"
+    assert "--job-name=" + calls[-1][-1] in calls[0]
+    assert "--user" in calls[-1] and "--name" in calls[-1]
+
+
+def test_open_code(monkeypatch, tmp_path):
+    monkeypatch.setattr(night, "ROOT", tmp_path)
+    monkeypatch.setattr(night, "key", lambda name: "example" if name == "openai" else pytest.fail())
+
+    def fake(*args, **kwargs):
+        assert night.MODEL in args and "--standalone" in args and "--auto" not in args
+        assert "Check parity" in kwargs["stdin"]
+        assert "GITHUB_TOKEN" not in kwargs["env"]
+        assert json.loads((kwargs["cwd"] / "opencode.json").read_text())["permissions"][0]["effect"] == "deny"
+        return json.dumps({"type": "text", "part": {"text": '{"action":"run","probe":"boundary"}'}})
+
+    monkeypatch.setattr(night, "run", fake)
+    assert night.decision({"goal": "Check parity"})["probe"] == "boundary"
+
+
+def test_repair_guard(tmp_path):
+    item = tmp_path / FILE
+    item.parent.mkdir(parents=True)
+    item.write_text("x = 1\nx = 1\n")
+    for action in [dict(path=FILE, old="x", new="y"), dict(path="../test.py", old="a", new="b")]:
+        with pytest.raises(ValueError):
+            night.repair(tmp_path, [FILE], action)
+    item.write_text("x = 1\n")
+    with pytest.raises(ValueError):
+        night.repair(tmp_path, [], dict(path=FILE, old="x", new="y"))
+
+
+def test_retry_after_verified_publication(campaign, monkeypatch):
+    events = []
+    next_sha = "b" * 40
+
+    def checkout(pr, repo):
+        item = repo / FILE
+        item.parent.mkdir(parents=True)
+        item.write_text("x = 1\n" if pr["head"]["sha"] == HEAD else "x = 2\n")
+
+    def submit(pr, probe, path):
+        events.append((probe, pr["head"]["sha"]))
+        return {"passed": pr["head"]["sha"] == next_sha, "state": "FAILED", "ran": True}
+
+    def api(route):
+        if "/files" in route:
+            return [dict(filename=FILE)]
+        if "/comments" in route:
+            return []
+        return draft(next_sha if "commit" in events else HEAD)
+
+    def graphql(route, data):
+        assert route == "graphql" and data["variables"]["input"]["expectedHeadOid"] == HEAD
+        events.append("commit")
+        return {"data": {"createCommitOnBranch": {"commit": {"oid": next_sha}}}}
+
+    answers = iter(
+        [
+            dict(action="run", probe="boundary"),
+            dict(action="fix", path=FILE, old="1", new="2"),
+            dict(action="finish"),
+        ]
+    )
+    monkeypatch.setattr(night, "checkout", checkout)
+    monkeypatch.setattr(night, "decision", lambda context: next(answers))
+    monkeypatch.setattr(night, "api", api)
+    monkeypatch.setattr(night, "github", graphql)
+    monkeypatch.setattr(night, "run", lambda *a, **k: events.append(a[2]))
+    monkeypatch.setattr(campaign, "submit", submit)
+    campaign.process(draft())
+    assert events == [("boundary", HEAD), "cpu", "commit", ("boundary", next_sha)]
