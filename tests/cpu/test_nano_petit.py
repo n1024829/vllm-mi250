@@ -25,3 +25,20 @@ def test_petit_opt_in(monkeypatch):
             with pytest.raises(ValueError, match=name):
                 petit_tiles(candidate=True, draft=False)
         monkeypatch.setenv(name, "0")
+
+
+def test_single_widths(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano.layout import single_widths
+
+    name = "VLLM_CDNA2_NANO_SINGLE"
+    monkeypatch.delenv(name, raising=False)
+    assert single_widths((32, 32)) is None
+    for value in ("", "8", "16/4", "16/08", "8/8/8", "8/16 "):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(ValueError):
+            single_widths((32, 32))
+    monkeypatch.setenv(name, "32/8")
+    assert single_widths((32, 32)) == (32, 8)
+    for tiles in ((0, 0), (32, 8), (16, 32)):
+        with pytest.raises(ValueError):
+            single_widths(tiles)

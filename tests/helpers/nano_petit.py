@@ -63,6 +63,11 @@ def check_projection(b, k, repeat):
     _expert_four[(2, 2)](x, packed, codes, ids, out, k, n, repeat, b, True, **OPTS)
     _expert_four[(2, n // 16)](x, raw, scales, ids, baseline, k, n, repeat, 16, False, **OPTS)
     assert torch.equal(out.view(torch.int16), baseline.view(torch.int16))
+    if b == 32:
+        for width in (8, 16, 32):
+            out.fill_(float("nan"))
+            _expert_four[(2, n // width)](x, packed, codes, ids, out, k, n, repeat, width, True, 32, **OPTS)
+            assert torch.equal(out.view(torch.int16), baseline.view(torch.int16))
     # Triton's CPU interpreter truncates BF16 stores. Check the pre-cast FP32
     # reduction against the independent sums before applying that convention.
     acc = sum(expected.unbind(-1))

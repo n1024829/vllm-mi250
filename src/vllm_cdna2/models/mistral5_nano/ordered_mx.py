@@ -56,23 +56,27 @@ def _expert_sums(
     REPEAT: tl.constexpr,
     B: tl.constexpr,
     TILED: tl.constexpr,
+    STORAGE: tl.constexpr = 0,
 ):
     """BF16 bmm in the pinned CPU build uses four ordered partial sums."""
     token = tl.program_id(0).to(tl.int64)
     rows = tl.program_id(1) * B + tl.arange(0, B)
     expert = tl.load(Ids + token).to(tl.int64)
     if TILED:
-        # Each physical row in the common reader is exactly one 32-value
-        # group. Step B rows along K without changing the arithmetic order.
-        base = (expert * N + tl.program_id(1) * B) * (K // 32)
-        names = base + tl.arange(0, B)[:, None]
+        # One wave can read a subrange of a physical tile. K still advances
+        # by the full stored stride, including the other waves' columns.
+        stride: tl.constexpr = STORAGE if STORAGE else B
+        tl.static_assert(stride % B == 0 and N % stride == 0)
+        first = tl.program_id(1) * B
+        base = (expert * N + first // stride * stride) * (K // 32)
+        names = base + first % stride + tl.arange(0, B)[:, None]
     else:
         names = expert * N + rows[:, None]
     sums = tl.full((B, 4), 0.0, tl.float32)
     for start in range(0, K, 32):
         a = tl.load(X + token // REPEAT * K + start + tl.arange(0, 32))
         if TILED:
-            w = _weights(W, S, names + (start // 32) * B, 0, 32, B, 32, "packed")
+            w = _weights(W, S, names + (start // 32) * stride, 0, 32, B, 32, "packed")
         else:
             w = _weights(W, S, names, start, K, B, 32, "packed")
         vals = w.to(tl.float32) * a[None, :].to(tl.float32)
@@ -99,21 +103,28 @@ def _expert_four(
     REPEAT: tl.constexpr,
     B: tl.constexpr,
     TILED: tl.constexpr = False,
+    STORAGE: tl.constexpr = 0,
 ):
     token = tl.program_id(0).to(tl.int64)
     rows = tl.program_id(1) * B + tl.arange(0, B)
-    sums = _expert_sums(X, W, S, Ids, K, N, REPEAT, B, TILED)
+    sums = _expert_sums(X, W, S, Ids, K, N, REPEAT, B, TILED, STORAGE)
     left, right = tl.split(tl.permute(tl.reshape(sums, (B, 2, 2)), (0, 2, 1)))
     a0, a1 = tl.split(left)
     a2, a3 = tl.split(right)
     tl.store(Y + token * N + rows, (a0 + a1 + a2 + a3).to(tl.bfloat16))
 
 
-def projector(*, experts=False, panels=False, four=False, max_rows=1, tiles=(0, 0), dispatch=None):
+def projector(
+    *, experts=False, panels=False, four=False, max_rows=1, tiles=(0, 0), dispatch=None, single=None
+):
     if four and not experts:
         raise ValueError("Four-lane accumulation is specific to the expert bmm")
     if len(tiles) != 2 or any(b not in (0, 8, 16, 32) for b in tiles) or (any(tiles) and not four):
         raise ValueError("Expected ordered W1 and W2 tile widths")
+    if single is not None and (
+        tiles != (32, 32) or len(single) != 2 or any(w not in (8, 16, 32) for w in single)
+    ):
+        raise ValueError("Single-row widths require two 32-column banks")
     base = launch.project
 
     def project(x, w, s, ids, out, mode, *, repeat=1, routing=None):
@@ -154,7 +165,8 @@ def projector(*, experts=False, panels=False, four=False, max_rows=1, tiles=(0, 
         ):
             raise ValueError("Invalid ordered TP1 projection")
         if packed and four:
-            width = tile or 16
+            adaptive = single is not None and len(out) == 10
+            width = single[0 if repeat == 10 else 1] if adaptive else (tile or 16)
             if n % width:
                 raise ValueError("Expected complete expert tiles")
             _expert_four[(len(out), n // width)](
@@ -168,12 +180,13 @@ def projector(*, experts=False, panels=False, four=False, max_rows=1, tiles=(0, 
                 repeat,
                 width,
                 bool(tile),
+                STORAGE=tile if adaptive else 0,
                 num_warps=1,
                 num_stages=1,
                 enable_fp_fusion=False,
             )
             if dispatch is not None:
-                dispatch[("w1" if repeat == 10 else "w2", tile)] += 1
+                dispatch[("w1" if repeat == 10 else "w2", width if adaptive else tile)] += 1
             return
         if panels:
             from vllm_cdna2.models.mistral5_nano.ordered_panel import project as run

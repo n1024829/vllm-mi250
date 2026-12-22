@@ -11,8 +11,8 @@ import pytest
 
 
 @pytest.mark.parametrize("n,k,repeat", [(4096, 768, 10), (768, 4096, 1)])
-@pytest.mark.parametrize("width", [0, 8, 16, 32])
-def test_compile_petit(n, k, repeat, width):
+@pytest.mark.parametrize("width,storage", [(0, 0), (8, 0), (16, 0), (32, 0), (8, 32), (16, 32)])
+def test_compile_petit(n, k, repeat, width, storage):
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
@@ -27,7 +27,7 @@ def test_compile_petit(n, k, repeat, width):
                 fn=_expert_four,
                 signature=signature,
                 attrs=attrs,
-                constexprs=dict(K=k, N=n, REPEAT=repeat, B=width or 16, TILED=bool(width)),
+                constexprs=dict(K=k, N=n, REPEAT=repeat, B=width or 16, TILED=bool(width), STORAGE=storage),
             ),
             target=GPUTarget("hip", "gfx90a", 64),
             options=dict(num_warps=1, num_stages=1, enable_fp_fusion=False),
@@ -78,3 +78,35 @@ def test_petit_interpreter():
     subprocess.run(
         [sys.executable, str(helper)], env={**os.environ, "TRITON_INTERPRET": "1"}, check=True, timeout=240
     )
+
+
+def test_one_bank_across_row_transitions():
+    from collections import Counter
+
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import ordered_mx
+
+    counts = Counter()
+    run = ordered_mx.projector(
+        experts=True, four=True, max_rows=512, tiles=(32, 32), single=(16, 8), dispatch=counts
+    )
+    with (
+        torch.device("meta"),
+        patch.object(torch.Tensor, "is_cuda", True),
+        patch.object(ordered_mx, "_expert_four") as kernel,
+    ):
+        for n, k, repeat, b in [(4096, 768, 10, 16), (768, 4096, 1, 8)]:
+            s = torch.empty((512, n // 32, k // 32, 32), dtype=torch.uint8)
+            w = torch.empty((*s.shape, 16), dtype=torch.uint8)
+            for rows in (1, 2, 17, 512, 1):
+                ids = torch.empty((rows, 10), dtype=torch.int32)
+                x = torch.empty((rows * 10 // repeat, k), dtype=torch.bfloat16)
+                out = torch.empty((rows * 10, n), dtype=torch.bfloat16)
+                run(x, w, s, ids, out, "packed", repeat=repeat)
+                width = b if rows == 1 else 32
+                kernel.__getitem__.assert_called_with((rows * 10, n // width))
+                call = kernel.__getitem__.return_value.call_args
+                assert call.args[1] is w and call.args[2] is s
+                assert call.args[8] == width and call.kwargs["STORAGE"] == (32 if rows == 1 else 0)
+    assert counts == {("w1", 16): 2, ("w2", 8): 2, ("w1", 32): 3, ("w2", 32): 3}

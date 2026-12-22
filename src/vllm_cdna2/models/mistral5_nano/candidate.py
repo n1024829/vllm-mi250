@@ -64,6 +64,7 @@ class Ordered(Tables):
     def __init__(self, bank, *, prefill):
         self.prefill = prefill
         self.prefill_count = 0
+        from vllm_cdna2.models.mistral5_nano.layout import single_widths
         from vllm_cdna2.models.mistral5_nano.ordered_device import rms
         from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
 
@@ -81,6 +82,7 @@ class Ordered(Tables):
             four=True,
             max_rows=512,
             tiles=bank.tiles,
+            single=single_widths(bank.tiles),
             dispatch=self.petit_dispatch if any(bank.tiles) else None,
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
