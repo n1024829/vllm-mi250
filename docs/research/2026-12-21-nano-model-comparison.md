@@ -1,10 +1,12 @@
 # M2.16 · Prioritise Nano time to first token · 21 December 2026
 
+Unlinked PR numbers in this report refer to the original repository. For current Nano testing, use the [allocated worker instructions](2026-12-22-nano-kernel-handoff.md).
+
 ## Why start with prefill
 
-On [the refreshed #28 build](https://github.com/n1024829/vllm-mi250/blob/20f5148afbcb04ec3497e4d6b3d6cc10c19cc70a/docs/research/2026-12-21-mi210-qualification-results.md), 4,088 prompt tokens and eight output tokens took a warm median 48.701 s. The first token took 48.070 s (48.049–48.092), about 85 prompt tokens/s. The next seven took about 0.63 s at 11.105 tok/s. These two launches give little information about tail latency. A short English suffix took about 1.13 s with prefill enabled. Prompt length matters.
+On [the refreshed #28 build](2026-12-21-mi210-qualification-results.md), 4,088 prompt tokens and eight output tokens took a warm median 48.701 s. The first token took 48.070 s (48.049–48.092), about 85 prompt tokens/s. The next seven took about 0.63 s at 11.105 tok/s. These two launches give little information about tail latency. A short English suffix took about 1.13 s with prefill enabled. Prompt length matters.
 
-The [graph-only comparison](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md) raised warm decode to 11.008 tok/s but left first-token latency at 134.033 s against eager's 131.920 s. The graph replays single-token work. Long prefill still runs eight sequential chunks, each with 32 recurrent and eight sparse attention layers plus projections and expert work. Batched prefill brought the combined result below 49 s. We lack component times for the remaining delay. A faster standalone kernel need not improve a whole request.
+The [graph-only comparison](2026-12-21-mi210-followup-results.md) raised warm decode to 11.008 tok/s but left first-token latency at 134.033 s against eager's 131.920 s. The graph replays single-token work. Long prefill still runs eight sequential chunks, each with 32 recurrent and eight sparse attention layers plus projections and expert work. Batched prefill brought the combined result below 49 s. We lack component times for the remaining delay. A faster standalone kernel need not improve a whole request.
 
 ## Next supervised experiment
 

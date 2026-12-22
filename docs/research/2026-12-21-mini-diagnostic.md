@@ -1,6 +1,8 @@
 # M2.16 · Inkling 2 Mini teacher diagnostic · 21 December 2026
 
-**CPU rehearsal only.** The [previous paired experiment](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md) found the same untuned teacher gaps at positions 2 and 6 on both #20 and main. The default passed. The [earlier layer study](2026-12-14-review.md) found that bypassing split decode changed the first observed difference. Neither result identifies a root cause.
+The historical Mini profile PR #20 is now [#1](https://github.com/n1024829/vllm-mi250/pull/1). The original result identifiers below are unchanged.
+
+**CPU rehearsal only.** The [previous paired experiment](2026-12-21-mi210-followup-results.md) found the same untuned teacher gaps at positions 2 and 6 on both #20 and main. The default passed. The [earlier layer study](2026-12-14-review.md) found that bypassing split decode changed the first observed difference. Neither result identifies a root cause.
 
 Run the [diagnostic](../../scripts/mi210_mini_diagnostic.py) once as an independent fallback when eligible Nano work runs out. Reserve 25–40 minutes with a 60-minute maximum work window plus teardown. Use a separately approved, supervised MI210 or one MI250 GCD, the pinned ROCm image, verified M2.16 wheel and read-only locked Mini checkpoint. Require an exclusive offline container, a hard external watchdog, healthy protection and a fresh private output directory name. No checkpoint or device is needed for the tests.
 
@@ -22,7 +24,7 @@ CPU tests exercise both orders, controlled rejection and early yield, mixed flag
 
 ## Joint diagnostic with R1.1
 
-For [#20](https://github.com/n1024829/vllm-mi250/pull/20) use this same
+For [the Mini profile draft, now #1](https://github.com/n1024829/vllm-mi250/pull/1) use this same
 driver with the verified R1.1 wheel and add `--teacher-tile`. Allow 35-50
 minutes within the same 60-minute limit. A sixth worker is inserted directly
 after unsplit stock. Only this worker uses the teacher query bound for

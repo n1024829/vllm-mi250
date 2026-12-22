@@ -1,5 +1,7 @@
 # M2.16 · Synthetic Nano checks · 21 December 2026
 
+Unlinked PR numbers in this report refer to the original repository. For current Nano testing, use the [allocated worker instructions](2026-12-22-nano-kernel-handoff.md).
+
 The [diagnostic](../../scripts/mi210_nano_diagnostics.py) tests the graph controller and prefill kernels independently of the checkpoint. It has no serving entry point and collects no timing evidence. Keep the production switches unset.
 
 ## Admission
