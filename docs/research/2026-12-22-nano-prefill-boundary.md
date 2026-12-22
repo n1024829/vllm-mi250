@@ -29,6 +29,43 @@ hipcc -O2 -std=c++17 -ffp-contract=off --offload-arch=gfx1201 scripts/nano-bound
 
 Two CPU exports agreed byte for byte (SHA-256 `a97d8df0c54b7d9055805c7ea3d2ec08affd80f02f8e9d32767b903a70a2027f`). The [C++ check](../../scripts/nano-boundary.cpp) receives decoded K/V with NaNs outside live prefixes and probabilities from CPU softmax. It recomputes the scaled score and value products using explicit FP32 FMA, including the incomplete eight-key tail, and checks each FP32 word before BF16 conversion. Masked scores use zero in the comparison. This isolates arithmetic. The desktop HIP program does not run Triton, the FP8 cache writer, softmax or routing.
 
+## Desktop results
+
+At [7b377cb](https://github.com/n1024829/vllm-mi250/commit/7b377cbf625a95c60f56905a9cba1f6593898365) the Python CPU comparisons passed in all four cases. Both the scalar C++ build and AMD Radeon RX 9070 (gfx1201, WSL HIP) matched the CPU export bit for bit. Each count includes masked or padded positions. The two executables checked the same fixture.
+
+| Order | Padded width | Query rows including padding | FP32 score words | FP32 value-mix words |
+|---|---:|---:|---:|---:|
+| A | 256 | 17 | 69,632 | 69,632 |
+| B | 512 | 17 | 139,264 | 69,632 |
+| AB | 512 | 19 | 155,648 | 77,824 |
+| BA | 512 | 19 | 155,648 | 77,824 |
+
+The pinned CPU Triton interpreter also ran the real tiled value product on B's 256- and 257-key rows for head zero. Both agreed with the independent loop after emulating the interpreter's truncating BF16 store. The hardware check below retains normal BF16 rounding. To repeat the spot check in the pinned runtime with the installed wheel, use the following command.
+
+~~~sh
+TRITON_INTERPRET=1 ATEN_CPU_CAPABILITY=avx2 OMP_NUM_THREADS=2 python - <<'PY'
+import torch
+from vllm_cdna2.models.mistral5_nano import prefill_boundary as probe
+from vllm_cdna2.models.mistral5_nano.prefill_attention import _product, OPTS
+
+_, batch, q, _, _, histories = probe.fixture("B")
+ref = probe.reference("B")
+for i in (7, 8):
+    n = len(histories[i])
+    x = torch.full((1, 512, 512), torch.nan)
+    x[0, :n] = histories[i]
+    lengths = batch.ends[i:i+1]
+    out = torch.full((1, 16, 256), torch.nan, dtype=torch.bfloat16)
+    _product[(1, 1, 4)](ref["prob"][i:i+1], x[:, :, 256:].contiguous(), out,
+                       lengths, 512, False, **OPTS)
+    mix = probe.products(q[i:i+1], torch.nan_to_num(x), lengths, 512)[3]
+    truncated = (mix.view(torch.int32) & -65536).view(torch.float32)
+    probe.same("head zero", out[0, 0].float(), truncated[0, 0])
+PY
+~~~
+
+A fresh clone built with Docker reproduced the exported bytes. Its installed package and the locally tested wheel have the same Python and JSON site hash `00c8b3e75be5740e780f6e4da283f87636a3539821d46fef438b7860de81a6f6`. The MI250 check on this revision is outstanding.
+
 ## MI250 handoff
 
 Build from this PR's recorded commit on a clean checkout. The [Apptainer recipe](../../deploy/apptainer/README.md) installs the project wheel. No model snapshot, session kit, #30 checkout, desktop binary or local results are needed. Save the commit, SIF digest and wheel SHA-256 from the build log. Use a fresh path for each run.
