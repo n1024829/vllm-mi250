@@ -2,7 +2,7 @@ FROM docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07
 ARG VERSION=0.2.0
 COPY pyproject.toml README.md LICENSE NOTICE THIRD_PARTY.md /src/
 COPY src/ /src/src/
-RUN python -m pip wheel --no-deps --no-cache-dir --wheel-dir /tmp/wheels /src \
+RUN python -m pip wheel --no-build-isolation --no-index --no-deps --no-cache-dir --wheel-dir /tmp/wheels /src \
     && set -- /tmp/wheels/vllm_cdna2-${VERSION}-*.whl \
     && test -f "$1" && test "$#" -eq 1
 

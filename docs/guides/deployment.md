@@ -8,7 +8,7 @@ bash scripts/build-container.sh --apptainer  # Apptainer SIF
 bash scripts/build-container.sh --all        # both
 ~~~
 
-The builder resolves the Python packaging backend from the package index unless it is already available in the base image or a local cache. See [deploy](../../deploy/README.md) for direct recipe builds and temporary storage options.
+Both recipes build the wheel from source offline using the setuptools already in the pinned base image; no package index is queried. See [deploy](../../deploy/README.md) for direct recipe builds and temporary storage options.
 
 ## CPU smoke checks
 

@@ -14,7 +14,7 @@ From: docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b0
 %post
     set -eu
     VERSION="{{ VERSION }}"
-    python -m pip wheel --no-deps --no-cache-dir --wheel-dir /opt/wheels /opt/build
+    python -m pip wheel --no-build-isolation --no-index --no-deps --no-cache-dir --wheel-dir /opt/wheels /opt/build
     set -- /opt/wheels/vllm_cdna2-"$VERSION"-*.whl
     test -f "$1" && test "$#" -eq 1
     python -m pip install --no-deps --no-cache-dir "$1"
