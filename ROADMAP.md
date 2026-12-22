@@ -56,6 +56,8 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 
 - [x] M2.17 [Map Petit GEMM shapes and arithmetic to Nano TP1](docs/research/2026-12-21-nano-petit-gemm.md). Follow the lossless path in [M2.22](https://github.com/n1024829/vllm-mi250/pull/36).
 
+- [ ] M2.28 Evaluate opt-in FP16 arithmetic for Nano MXFP4 experts on `perf/m2.28-nano-mxfp4-fp16`. Check decoded values, accumulation and output rounding against the ordered W1 and W2 reference. Use the same inputs and routes as the INT8 study and [preserve publisher weights](docs/decisions/0001-preserve-publisher-precision.md).
+
 - [ ] M2.4 [Decode graphs](docs/research/2026-12-20-nano-decode-graphs.md) passed the integrated 4K run. Exercise additional length transitions, slot permutations, eviction and sustained memory use.
 - [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Check the 256/257 boundary, masks, cache and routes on device.
 - [ ] M2.6 [Bounded performance runner](docs/research/2026-12-20-nano-performance-runner.md) ran both launch orders. Standalone fault handling remains open.
