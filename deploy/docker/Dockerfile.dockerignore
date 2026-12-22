@@ -1,7 +1,12 @@
 **
+!pyproject.toml
+!README.md
+!LICENSE
+!NOTICE
+!THIRD_PARTY.md
+!src/
+!src/**
 !configs/
 !configs/*.yaml
-!dist/
-!dist/vllm_cdna2-*.whl
 !scripts/
 !scripts/smoke.py

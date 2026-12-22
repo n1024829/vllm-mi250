@@ -98,7 +98,7 @@ class Tables:
             raise ValueError("Unexpected retention")
         return write(streams, update, self.writer[key])
 
-    def window(self, w, a, x, conv, state):
+    def window(self, w, a, x, conv, state, *, prefill=None):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
 
         if not x.is_cuda or (
@@ -110,6 +110,10 @@ class Tables:
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
         terms = (history.unfold(0, 4, 1).float() * kernel.float()).unbind(-1)
         z = terms[0] + terms[1] + terms[2] + terms[3]
+        if prefill is not None:
+            # The unbound views pin all four FP32 planes through vector SiLU.
+            # History already owns the projected rows needed for the next chunk.
+            del terms, raw
         if self.convolution == "divide":
             # Round exp and the denominator independently before division.
             denom = 1.0 + (-z.double()).exp().float()
@@ -127,20 +131,26 @@ class Tables:
         decay = self.decay[a][_index(w.linear(x, a + "w_decay")), self.head]
         # Only independent projections batch. Advance recurrence in order, keeping
         # just the last state for prefill. Multi-token verification uses window() per row.
-        outputs = []
-        for i in range(len(x)):
-            y, state = ordered.recurrent(
-                state,
-                q[i].view(24, 128),
-                k[i].view(24, 3, 128),
-                v[i].view(24, 3, 64),
-                beta[i],
-                decay[i],
-                divide=self.divide_readout,
-            )
-            outputs.append(y)
+        if prefill is not None:
+            del z
+            outputs, state = prefill(state, q, k, v, beta, decay)
+        else:
+            outputs = []
+            for i in range(len(x)):
+                y, state = ordered.recurrent(
+                    state,
+                    q[i].view(24, 128),
+                    k[i].view(24, 3, 128),
+                    v[i].view(24, 3, 64),
+                    beta[i],
+                    decay[i],
+                    divide=self.divide_readout,
+                )
+                outputs.append(y)
         gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(-1, 24, 64)
-        z = ordered.rms(torch.stack(outputs).float() * gate, w[a + "o_norm.weight"].view(24, 64))
+        if prefill is None:
+            outputs = torch.stack(outputs)
+        z = ordered.rms(outputs.float() * gate, w[a + "o_norm.weight"].view(24, 64))
         return w.linear(z.view(len(x), -1), a + "wo"), history[1:], state[None]
 
 

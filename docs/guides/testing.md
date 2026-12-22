@@ -16,13 +16,15 @@ python -m pip install -e '.[test,draft,mistral5]'
 python -m pytest --tier draft_cpu
 ~~~
 
+[GPU access](../../CONTRIBUTING.md#gpu-access) covers all device tiers. Project AMD Slurm jobs need no per-run approval; other GPU runs need approval for each run.
+
 | Tier | What it exercises | Prerequisites |
 |---|---|---|
 | cpu | Controller, locks, API contracts and profile selection | pytest and jsonschema |
 | draft_cpu | Tensor oracles, packing, Nano replay and draft caches | CPU PyTorch and reference dependencies |
 | runtime_cpu | Renderer, parser, offline compiler and interpreter | Pinned image, no GPU |
-| gpu | Kernels, registration, dummy models and geometry | Authorised gfx90a allocation |
-| model | Checkpoint-backed serving | Verified local weights and approved device access |
+| gpu | Kernels, registration, dummy models and geometry | Allocated gfx90a job |
+| model | Checkpoint-backed serving | Verified local weights and allocated gfx90a job |
 
 ### Coverage from the pinned Inkling repository
 
@@ -32,7 +34,7 @@ The original T0 image and API checks now run during build and compatibility test
 
 Build the [image](deployment.md#cpu-smoke-checks) first. Set `VLLM_CDNA2_TEST_WHEELS` to the absolute path of a directory containing compatible offline pytest and jsonschema wheels and their dependencies. Run from the checkout root.
 
-Set `VLLM_TARGET_DEVICE=cpu` for this container so vLLM can parse all three Mini configurations without a GPU. The [20 December 2026 run](../research/2026-12-20-container-validation.md) passed all 232 tests with the plugin disabled.
+The `runtime_cpu` tier sets `VLLM_TARGET_DEVICE=cpu` and `VLLM_CDNA2_ENABLE=0` before collecting tests. Pass both settings at container startup as well for tools that import vLLM before pytest runs. Keep them local to CPU commands. The [20 December 2026 checks](../research/2026-12-20-container-validation.md) passed the same 232 tests in Docker, Apptainer and Charliecloud.
 
 ~~~sh
 docker run --rm --network none --entrypoint bash \
@@ -41,4 +43,4 @@ docker run --rm --network none --entrypoint bash \
   -c 'python -m pip install --no-index --find-links /wheels pytest jsonschema && python -m pytest -p no:cacheprovider --tier runtime_cpu'
 ~~~
 
-On an explicitly authorised host, run python /opt/cdna2/smoke.py --gpu in a fresh container for each profile before timing. Verify the plugin and model identities, then run the matching gpu and model tests. Keep the previous image available for rollback.
+On allocated GPUs, run `python /opt/cdna2/smoke.py --gpu` in a fresh container for each profile before timing. Verify the plugin and model identities, then run the matching gpu and model tests. Keep the previous image available for rollback.

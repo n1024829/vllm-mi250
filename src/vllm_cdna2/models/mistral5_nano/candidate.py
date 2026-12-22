@@ -1,5 +1,6 @@
 """Per-target ordered TP1 candidate. No global model or kernel replacements."""
 
+import os
 from collections import Counter
 
 import torch
@@ -9,26 +10,47 @@ from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def gather(pages, batch, selection, start, count):
+def prefill_enabled():
+    flag = os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
+    if flag not in ("0", "1"):
+        raise ValueError("Expected VLLM_CDNA2_NANO_PREFILL_4K=0 or 1")
+    if flag == "1" and os.getenv("VLLM_CDNA2_NANO_4K") != "1":
+        raise ValueError("Nano prefill requires VLLM_CDNA2_NANO_4K=1")
+    return flag == "1"
+
+
+def locations(pages, batch, selection, start, count, *, packed=False):
     """Read only this request's logical rows, never unused block-table entries."""
     end = start + len(selection)
     req = batch.requests[start:end].long()
     lengths = batch.ends[start:end]
     chosen = selection[:, :count]
     # A long peer must not change the order for a shorter request.
-    if batch.maximum > TOP:
+    if packed or batch.maximum > TOP:
         positions = torch.arange(count, device=chosen.device, dtype=chosen.dtype)
+    if batch.maximum > TOP:
         causal = torch.where(positions < lengths[:, None], positions, -1)
         chosen = torch.where((lengths <= TOP)[:, None], causal, chosen)
     live = chosen >= 0
     pad = (req == -1) & (lengths == 0)
     ok = ((req >= 0) & (lengths > 0)) | pad
-    ok &= (live.sum(1) == lengths.clamp_max(TOP)) & (chosen < lengths[:, None]).all(1)
+    if packed:
+        # Prefill skips whole suffix tiles. A hole followed by a live key
+        # would silently drop that key even if the count were correct.
+        complete = (lengths.clamp_max(TOP) <= count) & (live == (positions < lengths[:, None])).all(1)
+    else:
+        complete = live.sum(1) == lengths.clamp_max(TOP)
+    ok &= complete & (chosen < lengths[:, None]).all(1)
     torch._assert_async(ok.all(), "Missing causal rows")
     pos = chosen.clamp_min(0).long()
     blocks = batch.table[req.clamp_min(0)[:, None], pos // pages.p].long()
     blocks.masked_fill_(pad[:, None], 0)
-    rows = pages.kv[blocks, pos % pages.p].contiguous()
+    return blocks, pos % pages.p, pad, live
+
+
+def gather(pages, batch, selection, start, count):
+    blocks, offsets, pad, live = locations(pages, batch, selection, start, count)
+    rows = pages.kv[blocks, offsets].contiguous()
     # One zero value gives padding a defined softmax even with stale null-page data.
     rows.masked_fill_(pad[:, None, None], 0)
     live[:, 0] |= pad
@@ -39,7 +61,9 @@ class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
 
-    def __init__(self, bank):
+    def __init__(self, bank, *, prefill):
+        self.prefill = prefill
+        self.prefill_count = 0
         from vllm_cdna2.models.mistral5_nano.ordered_device import rms
         from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
 
@@ -62,6 +86,12 @@ class Ordered(Tables):
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
     def window(self, w, a, x, conv, state):
+        if 16 < len(x) <= 512 and self.prefill and not torch.cuda.is_current_stream_capturing():
+            from vllm_cdna2.models.mistral5_nano.prefill import recurrent_chunk
+
+            result = super().window(w, a, x, conv, state, prefill=recurrent_chunk)
+            self.prefill_count += 1
+            return result
         if len(x) == 1 or 16 < len(x) <= 512:
             return super().window(w, a, x, conv, state)
         if not 1 < len(x) <= 4:
@@ -84,6 +114,17 @@ class Ordered(Tables):
         pages.write(batch, key, kv)
         ids = pages.select(batch, iq, weights)
         count = min(TOP, 1 << (max(16, batch.maximum) - 1).bit_length())
+        if (
+            16 < len(ids) <= 512
+            and count >= 64
+            and self.prefill
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk
+
+            result = attention_chunk(pages, batch, q, ids, count, self.lut)
+            self.prefill_count += 1
+            return result
         outputs = []
         # Bound the expanded FP32 KV scratch even during long chunked prefills.
         for i in range(0, len(ids), 8):

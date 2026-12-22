@@ -4,7 +4,7 @@
 
 Consolidate the controller, Inkling backend and optional Nano integration in vllm-cdna2. The first unified wheel targets Python 3.11+. No release tag has been issued for this migration.
 
-On 20 December 2026, the [unified Docker image](docs/research/2026-12-20-container-validation.md) passed all 232 `runtime_cpu` tests and stock CLI help with `VLLM_TARGET_DEVICE=cpu`. GPU validation remains pending.
+The `--cpu` container helper and `runtime_cpu` tier now set `VLLM_TARGET_DEVICE=cpu` and disable plugin registration. On 20 December 2026, [Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md) passed all 232 runtime tests and stock CLI help with these settings. GPU validation remains pending.
 
 | Version | vLLM | ROCm | Base image |
 |---|---|---|---|
