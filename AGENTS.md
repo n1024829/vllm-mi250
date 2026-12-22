@@ -17,3 +17,9 @@ Commit and push work to its feature branch before GPU testing. Open a draft PR a
 - If GPU testing is irrelevant, briefly explain why in the PR. Documentation, tooling and CPU-only changes normally qualify for this exception when device behaviour is unchanged. Cite the original evidence for any device claims.
 
 If applicability is unclear or evidence is missing, keep the PR in draft and describe the remaining check. Never start a GPU run without separate approval for that run.
+
+## Privacy and anti-doxxing rules
+
+- **No PII:** Never include real names, personal email addresses, physical addresses, phone numbers or IP addresses in source code, tests, logs or documentation.
+- **Sanitize local paths:** Strip local machine usernames and absolute directory paths (for example `/Users/yourname/...`) from error logs, build scripts and config files.
+- **Use dummy data:** Always use RFC-compliant mock data (for example `@example.com`, `555-0100`, `192.0.2.1`) for fixtures, seed scripts and examples.
