@@ -17,7 +17,7 @@ ch-run --set-env=cdna2-root/ch/environment --set-env=VLLM_TARGET_DEVICE=cpu --se
 
 ## GPU serving
 
-Set WEIGHTS to a read-only checkpoint directory and SCRATCH to private writable storage. The [ch-run mount rules](https://charliecloud.io/latest/ch-run) expose host devices through /dev. Confirm that the job can access /dev/kfd and /dev/dri before starting. Use a site-approved device allocation.
+Set WEIGHTS to a read-only checkpoint directory and SCRATCH to private writable storage. The [ch-run mount rules](https://charliecloud.io/latest/ch-run) expose host devices through /dev. Confirm that the job can access /dev/kfd and /dev/dri before starting. Run inside an allocated AMD Slurm job ([GPU access](../../CONTRIBUTING.md#gpu-access)) or another approved device allocation.
 
 ~~~sh
 mkdir -p "$SCRATCH"

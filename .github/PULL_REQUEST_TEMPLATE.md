@@ -8,7 +8,7 @@ List Ruff, build, bare imports, cpu, draft_cpu, API checks and runtime_cpu resul
 
 ## Device evidence
 
-State whether GPU access was authorised. Include hardware, image and wheel, pass criteria, estimated minutes, parity, reversed launch orders, median and spread. Link dated reports and list rejected alternatives.
+Identify the AMD Slurm jobs used, cite approval for other GPU runs, or explain why GPU testing is irrelevant. Include hardware, image and wheel, pass criteria, estimated minutes, parity, reversed launch orders, median and spread. Link dated reports and list rejected alternatives.
 
 ## Release impact
 
