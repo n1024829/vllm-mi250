@@ -1,10 +1,11 @@
 # Roadmap
 
-Claim a task by ID in a PR. Hardware work requires separate approval. The [contribution guide](CONTRIBUTING.md) describes the ready-gpu and review requirements.
+Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no per-run approval ([scope](CONTRIBUTING.md#gpu-access)); other GPU runs require separate approval. The [contribution guide](CONTRIBUTING.md) describes the ready-gpu and review requirements.
 
 ## D1 · Container deployment
 
 - [x] D1.1 Select the CPU for local runtime checks and [verify Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md). GPU qualification remains separate.
+- [x] D1.2 [Validate the R1.7 Docker source build and CPU tiers](docs/research/2026-12-22-docker-source.md).
 
 ## M1 · Finalise Inkling 2 Mini DSpark
 
@@ -22,6 +23,8 @@ Claim a task by ID in a PR. Hardware work requires separate approval. The [contr
 
 ### Nano 4K optimisation
 
+- [x] M2.17 [Map Petit GEMM shapes and arithmetic to Nano TP1](docs/research/2026-12-21-nano-petit-gemm.md). Follow the lossless path in [M2.22](https://github.com/n1024829/vllm-mi250/pull/36).
+
 - [ ] M2.4 [Decode graphs](docs/research/2026-12-20-nano-decode-graphs.md) passed the integrated 4K run. Exercise additional length transitions, slot permutations, eviction and sustained memory use.
 - [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Check the 256/257 boundary, masks, cache and routes on device.
 - [ ] M2.6 [Bounded performance runner](docs/research/2026-12-20-nano-performance-runner.md) ran both launch orders. Standalone fault handling remains open.
@@ -30,6 +33,8 @@ Claim a task by ID in a PR. Hardware work requires separate approval. The [contr
 - [x] M2.14 [Compare refreshed prefill and graph replay on MI210](docs/models/mistral5-nano.md). Keep both opt-in. Long-context quality and deployment rollback remain open.
 
 ### Nano CPU workstreams
+
+- [x] M2.20 [Screen GDP, sparse attention and packed expert projections offline](docs/research/2026-12-21-nano-kernel-search.md). The C1 and C4 shortlists supplied 24 distinct plans for M2.23.
 
 The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Claim each implementation separately. Keep the M2.8 qualification bundle unchanged.
 
@@ -42,7 +47,6 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 - [ ] M2.18 [Build the offline optimisation framework](docs/research/2026-12-21-nano-offline-search.md) with independent C1 and C4 shortlists and opt-in adaptive residual fusion through the plugin (claimed on feat/m2.18-nano-offline-search).
 - [ ] M2.19 Check Nano C4 cache and scratch capacity, slot isolation, mixed batches, refill and drain before adding multi-request graph replay. Keep C2 and C3 controls.
-- [ ] M2.20 Extend the offline screen to GDP, sparse attention and expert projections. Compare up to 24 finalists on MI210 after parity and combined 4K qualification. Measure C1 latency and C4 throughput and tails independently.
 - [ ] M2.21 Qualify the selected adaptive policies in both orders under normal scheduling. Compare one MI250 die with two independent replicas and verify rollback.
 
 ## M3 · Mistral 5 Flash
@@ -68,7 +72,10 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [x] R1.4 Remove obsolete blame exclusions and document how to record mechanical squash commits.
 - [ ] R1.5 After M1.1 passes, remove the shared Inkling backend's dependency on Mini fusion code and consolidate equivalent FP8 and FP4 helpers in kernels/common. Preserve rounding semantics and repeat numerical and GPU parity checks before merge.
 - [ ] R1.6 As M1 through M5 complete, audit probe and study imports, CLI entry points and qualification jobs against the installed wheel. Move test-only helpers to tests/helpers, retire superseded studies and group controller helpers where useful. Preserve active probes and verify the affected workflows.
+- [x] R1.7 Build the Docker and Apptainer images from source inside the container, keep both recipes in parity, and document local checkpoint storage.
+- [x] R1.9 [Make Nano qualification inputs reproducible](docs/research/2026-12-22-qualification-inputs.md) from a clean checkout. The [M2.24 run](https://github.com/n1024829/vllm-mi250/pull/40#issuecomment-7944596930) used the sealed fixtures.
 
 ## P1 · Contribution guidance
 
 - [x] P1.1 Document [when agents must require GPU qualification before merge](AGENTS.md#gpu-qualification-before-merge).
+- [x] P1.2 Document [GPU access](CONTRIBUTING.md#gpu-access) without per-run approval for project jobs on the AMD Slurm cluster.

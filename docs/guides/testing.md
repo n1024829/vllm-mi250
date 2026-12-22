@@ -1,5 +1,7 @@
 # Testing
 
+For Nano 4K fixtures, the Mini diagnostic and paired expert probes, see [reproducing the qualification work](../research/2026-12-22-qualification-inputs.md).
+
 Run from a checkout with Python 3.11 or newer. Always select a tier before collection. Marker filtering alone can import incompatible device modules. The CPU tier needs only the test extra.
 
 ~~~sh
@@ -16,13 +18,15 @@ python -m pip install -e '.[test,draft,mistral5]'
 python -m pytest --tier draft_cpu
 ~~~
 
+[GPU access](../../CONTRIBUTING.md#gpu-access) covers all device tiers. Project AMD Slurm jobs need no per-run approval; other GPU runs need approval for each run.
+
 | Tier | What it exercises | Prerequisites |
 |---|---|---|
 | cpu | Controller, locks, API contracts and profile selection | pytest and jsonschema |
 | draft_cpu | Tensor oracles, packing, Nano replay and draft caches | CPU PyTorch and reference dependencies |
 | runtime_cpu | Renderer, parser, offline compiler and interpreter | Pinned image, no GPU |
-| gpu | Kernels, registration, dummy models and geometry | Authorised gfx90a allocation |
-| model | Checkpoint-backed serving | Verified local weights and approved device access |
+| gpu | Kernels, registration, dummy models and geometry | Allocated gfx90a job |
+| model | Checkpoint-backed serving | Verified local weights and allocated gfx90a job |
 
 ### Coverage from the pinned Inkling repository
 
@@ -41,4 +45,4 @@ docker run --rm --network none --entrypoint bash \
   -c 'python -m pip install --no-index --find-links /wheels pytest jsonschema && python -m pytest -p no:cacheprovider --tier runtime_cpu'
 ~~~
 
-On an explicitly authorised host, run python /opt/cdna2/smoke.py --gpu in a fresh container for each profile before timing. Verify the plugin and model identities, then run the matching gpu and model tests. Keep the previous image available for rollback.
+On allocated GPUs, run `python /opt/cdna2/smoke.py --gpu` in a fresh container for each profile before timing. Verify the plugin and model identities, then run the matching gpu and model tests. Keep the previous image available for rollback.

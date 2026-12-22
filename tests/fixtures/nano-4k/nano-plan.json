@@ -1,0 +1,51 @@
+{
+  "chunk_bytes": 33554432,
+  "config_sha256": "22a2a0baf3b99b9c8b0ef4f7f1e60e59a252b39f43e404a2883cc43eb745a3ba",
+  "evidence_cap_bytes": 8589934592,
+  "execution_authorized": false,
+  "files": {
+    "consolidated-00001-of-00004.safetensors": {
+      "sha256": "f7a6ffbcbe96242076b318ede8d13e9e38564722a32408d8518a8120ba25ba3e",
+      "size": 19998636842
+    },
+    "consolidated-00002-of-00004.safetensors": {
+      "sha256": "6b7d762f3d42c0814af95b8072eeb80cf6fdf84bce5a11872cc76d8d7b5f156e",
+      "size": 19978548978
+    },
+    "consolidated-00003-of-00004.safetensors": {
+      "sha256": "c223213ae9037270e62d21d140c9df7dea0811c7f7cd5586b2cb1eeb59e3e1c5",
+      "size": 19998712196
+    },
+    "consolidated-00004-of-00004.safetensors": {
+      "sha256": "259048d286b6ba23b26c9664336be73976a7d9f296ac975420152c9a26b5bf54",
+      "size": 3314684526
+    },
+    "consolidated.safetensors.index.json": {
+      "sha256": "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c",
+      "size": 5169469
+    },
+    "params.json": {
+      "sha256": "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297",
+      "size": 3908
+    },
+    "tekken.json": {
+      "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c",
+      "size": 33528416
+    }
+  },
+  "min_free_before_bytes": 96636764160,
+  "model": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+  "nano_cap_bytes": 68719476736,
+  "other_cap_bytes": 8589934592,
+  "payload_bytes": 63329284335,
+  "rate_limit_bytes_s": 41943040,
+  "request_allowance_bytes": 65536,
+  "revision": "734979ee6f2e51b194a223139ce58b00f7a6dde2",
+  "shutdown_reserve_s": 4500,
+  "transfer_cap_bytes": 77309411328,
+  "windows": [
+    "untimed-checks",
+    "review",
+    "catch-up"
+  ]
+}

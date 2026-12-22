@@ -1,4 +1,4 @@
-"""CPU smoke by default. Use --gpu only on an explicitly authorised host."""
+"""CPU smoke by default. Use --gpu only inside an allocated GPU job."""
 
 import argparse
 import json
