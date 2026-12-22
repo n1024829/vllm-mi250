@@ -319,27 +319,6 @@ def test_replay_stream_order_and_output_lifetime(monkeypatch):
     assert graph.replay.call_count == replay.calls == 2
 
 
-def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
-    t = engine
-    g = t.decode_graph
-    x = torch.ones(1, 1)
-    for _ in range(2):
-        g.logits(t, g(t, x))
-    assert g.head.calls == g.replay_count == 1
-    hidden = g(t, x)
-    t.lm_head.weight = torch.tensor([[3.0]])
-    assert torch.equal(g.logits(t, hidden), 3 * hidden)
-    assert g.head.calls == 1
-    g(t, x)
-    assert g.head.calls == 0 and g.replay_count == 2
-    monkeypatch.setattr(torch.cuda, "current_stream", lambda device: Mock())
-    g(t, x)
-    assert t.stream.syncs == 2 and not g.body.calls
-    restarted = dg.DecodeGraph()
-    restarted(t, x)
-    assert restarted.replay_count == 0 and restarted.body is not g.body
-
-
 def test_captured_kernel_counts(engine, monkeypatch):
     """Only warmup and capture execute Python. Count a new body separately."""
 
@@ -378,3 +357,24 @@ def test_captured_kernel_counts(engine, monkeypatch):
     assert counts.conv_count == counts.wave64_count == 6 * 32
     assert counts.rms_count == 0
     assert counts.softmax_count == 126 + 2 * 127 + 129 + 2 * 130
+
+
+def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
+    t = engine
+    g = t.decode_graph
+    x = torch.ones(1, 1)
+    for _ in range(2):
+        g.logits(t, g(t, x))
+    assert g.head.calls == g.replay_count == 1
+    hidden = g(t, x)
+    t.lm_head.weight = torch.tensor([[3.0]])
+    assert torch.equal(g.logits(t, hidden), 3 * hidden)
+    assert g.head.calls == 1
+    g(t, x)
+    assert g.head.calls == 0 and g.replay_count == 2
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device: Mock())
+    g(t, x)
+    assert t.stream.syncs == 2 and not g.body.calls
+    restarted = dg.DecodeGraph()
+    restarted(t, x)
+    assert restarted.replay_count == 0 and restarted.body is not g.body

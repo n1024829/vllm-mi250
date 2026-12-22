@@ -1,5 +1,7 @@
 # Testing
 
+For Nano 4K fixtures, the Mini diagnostic and paired expert probes, see [reproducing the qualification work](../research/2026-12-22-qualification-inputs.md).
+
 Run from a checkout with Python 3.11 or newer. Always select a tier before collection. Marker filtering alone can import incompatible device modules. The CPU tier needs only the test extra.
 
 ~~~sh

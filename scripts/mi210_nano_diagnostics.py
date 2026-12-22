@@ -120,7 +120,8 @@ def graph(torch, check, enabled, first, device="cuda"):
         x = x + (table[:, :1] + batch.ends[:, None] % 127).bfloat16()
         pool, meta = lookup(gdp)
         if isinstance(meta, torch.Tensor):
-            return ordered_graph.recurrent_one(bank, "", x, pool, meta)
+            recurrent = getattr(ordered_graph, "recurrent_rows", None) or ordered_graph.recurrent_one
+            return recurrent(bank, "", x, pool, meta)
         return model.gdp(bank, "", x, pool, meta)
 
     ctrl = decode_graph.DecodeGraph()

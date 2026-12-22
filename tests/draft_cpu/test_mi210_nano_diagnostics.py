@@ -39,7 +39,13 @@ def test_graph_fixture(monkeypatch):
     stream = SimpleNamespace(synchronize=lambda: None)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda device: stream)
     monkeypatch.setattr(decode_graph, "Replay", Frozen)
-    monkeypatch.setattr(decode_graph, "single_row", lambda x: x.shape == (1, 3072))
+    # M2.29 generalises the predicate. The original diagnostic stays strictly single-row.
+    if hasattr(decode_graph, "decode_rows"):
+        monkeypatch.setattr(
+            decode_graph, "decode_rows", lambda x, maximum: maximum == 1 and x.shape == (1, 3072)
+        )
+    else:
+        monkeypatch.setattr(decode_graph, "single_row", lambda x: x.shape == (1, 3072))
 
     def check(**kwargs):
         pass

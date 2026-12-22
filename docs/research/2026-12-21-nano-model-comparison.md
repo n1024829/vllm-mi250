@@ -35,3 +35,5 @@ For rollback remove all four kernel flags and start the combined control in a fr
 ## Device follow-up · 22 December 2026
 
 The checkpoint-free synthetic graph and prefill diagnostics and the Mini teacher diagnostic were run on the merged branch wheel; results are in [the Nano diagnostics note](2026-12-21-nano-diagnostics.md#device-follow-up--22-december-2026) and [the Mini diagnostic note](2026-12-21-mini-diagnostic.md#device-follow-up--22-december-2026). The long model-comparison sequences (`qualify-conv`, `qualify-rms`, `qualify-softmax`, `qualify-wave`, `qualify-stack`) were not run: they require the sealed `nano-plan.json`, `original.json` and `reference.json` kit inputs, which are not available in this checkout. Keep those gates open until the kit is supplied and the model comparison can be prepared.
+
+The [22 December handoff](2026-12-22-nano-kernel-handoff.md) now supplies those fixtures and records offline validation. Model comparisons remain open.

@@ -127,22 +127,22 @@ class DecodeGraph:
         self.failed = True
         before = self.body.calls
         if not before:
-            counts = {name: getattr(bank.ordered, name, 0) for name in KERNEL_COUNTS}
+            kernel_counts = {name: getattr(bank.ordered, name, 0) for name in KERNEL_COUNTS}
         output = self.body.run(forward, x)
+        self.replay_count += self.body.calls - before
+        self.pending_head = True
         # Warmup and first submission both run forward in Python. Subsequent
         # replays bypass Python, so credit only the launches seen at capture
         # and only after a successful submission of the same body.
         if not before and self.body.calls:
             self.captured = {
                 name: getattr(bank.ordered, name) - prior
-                for name, prior in counts.items()
+                for name, prior in kernel_counts.items()
                 if getattr(bank.ordered, name, 0) != prior
             }
         elif before and self.body.calls > before:
             for name, delta in self.captured.items():
                 setattr(bank.ordered, name, getattr(bank.ordered, name) + delta)
-        self.replay_count += self.body.calls - before
-        self.pending_head = True
         self.failed = False
         return output
 
