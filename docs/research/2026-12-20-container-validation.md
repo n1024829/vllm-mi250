@@ -1,6 +1,6 @@
 # CPU validation of Docker, Apptainer and Charliecloud
 
-On 20 December 2026, `vllm-cdna2:0.2.0` passed **232 of 232 runtime tests** with zero skips on each of five deployment paths. Two independent builds used [d516372](https://github.com/n1024829/vllm-mi250/commit/d51637210eb3a4bb78c8c34a2f7e90591c1a9e99) on Ubuntu under WSL 2 with Docker 29.1.3. The first Docker-only check passed in 45 seconds with 17 warnings. The table records the separate cross-runtime build.
+On 20 December 2026, `vllm-cdna2:0.2.0` passed **232 of 232 runtime tests** with zero skips on each of five deployment paths. Two independent builds used d516372 (historical commit `d51637210eb3a4bb78c8c34a2f7e90591c1a9e99`) on Ubuntu under WSL 2 with Docker 29.1.3. The first Docker-only check passed in 45 seconds with 17 warnings. The table records the separate cross-runtime build.
 
 | Runtime and input | Stock CLI help | Tests passed | Warnings | Pytest time |
 |---|---|---:|---:|---:|

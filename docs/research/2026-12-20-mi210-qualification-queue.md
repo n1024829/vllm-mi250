@@ -1,14 +1,16 @@
 # M2.13 · MI210 qualification queue · 20 December 2026
 
+PR numbers below refer to the [original repository](2026-12-22-pr-crosswalk.md).
+
 **Planning only.** Require a fresh approval for the specific booking, its jobs and bounded retests. Make no serving, routing or default changes. One remote MI210 runs one GPU job at a time. Keep the repair workspace and CPU tests on another machine.
 
 ## Evidence already available
 
-The [eager 4K run](2026-12-20-nano-4k-mi210.md) passed the synthetic boundary, HTTP and restart. The [short screen](https://github.com/n1024829/vllm-mi250/blob/b2a4e3f9137d005b14558ed2f7f429ee70d1afe5/docs/research/2026-12-20-nano-screen-mi210.md) ran all four settings in both orders. Eight engines passed and all 96 samples were verified. English short decode reached 13.061 and 13.039 tokens/s combined versus 2.720 and 2.736 eager. Loading the engines consumed 41.3 of 80.2 work minutes. Skip that unchanged matrix. The open question is combined performance and correctness at 4K.
+The [eager 4K run](2026-12-20-nano-4k-mi210.md) passed the synthetic boundary, HTTP and restart. The [short screen](2026-12-20-nano-screen-mi210.md) ran all four settings in both orders. Eight engines passed and all 96 samples were verified. English short decode reached 13.061 and 13.039 tokens/s combined versus 2.720 and 2.736 eager. Loading the engines consumed 41.3 of 80.2 work minutes. Skip that unchanged matrix. The open question is combined performance and correctness at 4K.
 
 | PR and revision | Scope of next evidence |
 |---|---|
-| [#25](https://github.com/n1024829/vllm-mi250/pull/25) `41250a8` on #12 `b2a4e3f` | Run the frozen M2.8 protocol first. Preserve the comparability with the M2.7 screen at `03a6a15`. |
+| [historical #25](2026-12-20-nano-4k-combined.md) `41250a8` on #12 `b2a4e3f` | Run the frozen M2.8 protocol first. Preserve the comparability with the M2.7 screen at `03a6a15`. |
 | #8 `dfae312` | Graph replay is included. Check slot reuse, capture, eviction and counter deltas. Isolate graph-only 4K separately for attribution. |
 | #9 `0af751e` | M2.8 integrates `396e2ab`. New masking, shared scratch, live lengths and constructor checks need a fresh integration and retest. |
 | #10 `eef305e` | The M2.7 runner started at `7ece9bd`. Some changes overlap. Compare actual worker, dispatch checks, Mini probe and deadline behaviour on the intended integration. |
@@ -22,7 +24,7 @@ These are snapshot revisions. Reconcile live heads before booking. Credit only t
 ## Prepare on CPU before booking
 
 1. Keep each workstream in a clean checkout. Commit and publish the source, open or update a draft PR and verify the remote SHA and tree before testing. Pin the precise wheel and launcher for each job. Run Ruff, format, wheel and import checks, hygiene, CPU, draft CPU and the pinned runtime CPU suite where available. Resolve CI failures affecting the work.
-2. Keep [M2.8](https://github.com/n1024829/vllm-mi250/blob/41250a8a6ba3ef0b01a2647f37a19e5442c3bb3d/docs/research/2026-12-20-nano-4k-combined.md) unchanged. For a second, separate integration reconcile #8, the revised #9 and #10 with the 4K checks in #25. Preserve both counter contracts, the first-use and warm checks and the 90-minute work floor. Test each flag combination and bad-dispatch cases. Freeze fresh hashes. Never substitute that wheel in the original campaign.
+2. Keep [M2.8](2026-12-20-nano-4k-combined.md) unchanged. For a second, separate integration reconcile #8, the revised #9 and #10 with the 4K checks in #25. Preserve both counter contracts, the first-use and warm checks and the 90-minute work floor. Test each flag combination and bad-dispatch cases. Freeze fresh hashes. Never substitute that wheel in the original campaign.
 3. Prepare isolated synthetic cases, the Mini target-only probe and matched test images for #20 and #21 with offline dependencies. Rehearse failure handoffs, lack of time, stale evidence and stopping with a synthetic clock. Confirm that an eligible Nano job and a Mini job can be started independently of a failed primary.
 4. The stock M2.8 controller accepts **one** replacement and can automatically start Mini after rejection. The original post-success screens require a clean, unrepaired M2.8 receipt. They cannot implement Nano-first recovery as supplied. Leave the automatic Mini option off for the operator-managed queue. Use independent approved jobs with their own real evidence. Where a short screen requires a clean result, reserve it for that path. Prepare independent diagnostic entry points or use the separately rehearsed isolated prefill or graph job below. Never edit a receipt, relax a gate or reuse a closed approval.
 5. Verify the dedicated host, lock, fresh boot, supervisor, absolute stop and shutdown protection. Check an idle gfx90a MI210, retained stock image, CPU AVX2, verified model and tokenizer inventories, disk and evidence space. The Nano kit alone allows 8 GiB of evidence. Keep inputs read-only, workers offline, logs private and experiments opt-in. Stop early on a missing large dependency.
