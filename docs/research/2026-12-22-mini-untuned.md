@@ -85,7 +85,7 @@ The six fresh TP1 eager workers ran default → untuned → unsplit and the reve
 | untuned | 2, 6 | 0.164523 | layer 0 attention, position 2 (36 words) | 16 / 139 / 115 | 17 |
 | unsplit | 6 | 0.044079 | layer 5 attention_conv, position 6 (13 words) | 0 / 0 / 0 | 1 |
 
-Fresh-input CPU FP64 attribution on the untuned layer-0 inputs matched layer 0 in every case: position 2 predicted/observed 16/16 with 16 exact endpoints; position 5 139/139 with 138 exact endpoints; position 6 115/115 with 115 exact endpoints. Removing BF16 probability rounding reduced the FP64 residual to at most 1.110e-16, while the stock split run differed in 36, 139 and 115 gated words at those positions.
+At position 2 the first layer-0 attention difference covered 36 words. The gated output differed in 16 words. On fresh layer-0 inputs the CPU FP64 replay predicted all 16, 139 and 115 changed gated words at positions 2, 5 and 6 respectively. Both rounded endpoints matched for 16, 138 and 115 of those words. Removing BF16 probability rounding reduced the FP64 residual to at most 1.110e-16.
 
 For the forced-unsplit arm, clearing the layer-0 attention split cleared position 2 and reduced the only bad decision to position 6. Layer 5 had 183 changed lag-one words (other lags 0); substituting lag one left 0 changed rounded words while any other single-lag substitution left [13]. The stock-control replay had zero misses and the default profile's outputs and scores are unchanged.
 
