@@ -15,7 +15,11 @@ I reanalysed the historical layer and detail records using [drift.py](../../src/
 
 At each position the recorded layer 0 query, keys, values, relative bias, gate and sinks matched. In [stock attention](../../src/vllm_cdna2/kernels/common/attention/untuned.py), teacher prefill uses a running maximum across 64-key tiles. Split decode can use a separate maximum for each tile. The numerator rounds exponential weights to BF16 before the value product. Combining FP32 partials later cannot restore the discarded precision. Position 2 has 129 visible keys and starts the third tile.
 
-Forcing the stock prefill reader for decode cleared position 2. At position 6 the first remaining difference was layer 5 attention convolution. Its current input, taps and lags zero, two and three matched. Lag one differed in 183 channels, the same count as the previous input at position 5. Thirteen rounded outputs differed. This is consistent with propagation of earlier differences. Check the saved history against each path's own inputs before attributing it to cache corruption. A blanket unsplit change would still fail the strict 0.02 limit.
+I also checked the archived MI210 replay summaries. On 16- and 64-token pages the hardware replay reproduced all captured partials and gated outputs. With matching inputs, the historical FP64 calculation with BF16 probability rounding predicted all changed coordinates at positions 2, 5 and 6. It reproduced both endpoint values for 16/16, 138/139 and 115/115 respectively. Removing that rounding left a maximum absolute gap of 1.11e-16. The one position 5 miss limits the claim to a sensitivity analysis.
+
+Forcing the stock prefill reader for decode cleared position 2. At position 6 the first remaining difference was layer 5 attention convolution. Its current input, taps and lags zero, two and three matched. Lag one differed in 183 channels, the same count as the previous input at position 5. Thirteen rounded outputs differed. In the historical eager and graph replays, each path matched its own cached history. Substituting just lag one removed all 13 differences. Substituting any other single lag left all 13. This points to propagation from position 5. A blanket unsplit change would still fail the strict 0.02 limit.
+
+The private replay summaries have SHA-256 digests `dc26e8209b983baf4a5a2b83875ddca9b411d006ae48c5ce2398664b0300569e` (attention) and `5882b2cd7de32b23b564e34b32456132aa603f0c2e4c60e085119432fafff5e6` (history). The procedure below generates fresh evidence independently.
 
 ## Desktop rounding check
 
@@ -28,11 +32,17 @@ hipcc -std=c++20 -O2 -ffp-contract=off --offload-arch=gfx1201 scripts/mini-round
 /tmp/mini-rx
 ~~~
 
-CPU results for 129, 132 and 133 keys were 282, 289 and 283 changed rounded outputs respectively. The largest FP32 gap was 1.20e-7 or less. The flat control matched in every sample.
+At `eebfdac88e50ca46fd951198d10341b5e2fa05e1` I ran the standalone test on the desktop CPU and AMD Radeon RX 9070 under WSL with HIP 7.14.60850. The HIP executable checked both rounded endpoints against its host calculation. All 3,072 pairs agreed, and the flat control matched throughout. No model or production kernel ran on the RX 9070.
+
+| Keys | CPU changes | gfx1201 changes | Maximum FP32 gap on either |
+|---:|---:|---:|---:|
+| 129 | 282/1024 | 282/1024 | 1.19209e-7 |
+| 132 | 289/1024 | 289/1024 | 9.31323e-8 |
+| 133 | 283/1024 | 283/1024 | 9.31323e-8 |
 
 ## Reproduce on one MI250 die
 
-Use a clean checkout of this PR and the [locked Mini snapshot](../../src/vllm_cdna2/data/models.lock.json). The [Apptainer recipe](../../deploy/apptainer/README.md) builds the installed wheel from this checkout. Record the commit, build log including wheel SHA-256 and SIF digest. Use a fresh SIF path outside Git.
+Use a clean checkout of `feat/m1.1-mini-drift` at the revision recorded in [PR #42](https://github.com/n1024829/vllm-mi250/pull/42) and the [locked Mini snapshot](../../src/vllm_cdna2/data/models.lock.json). The [Apptainer recipe](../../deploy/apptainer/README.md) builds the installed wheel from this checkout. Record the commit, build log including wheel SHA-256 and SIF digest. Use a fresh SIF path outside Git.
 
 ~~~sh
 set -eo pipefail
@@ -58,5 +68,7 @@ apptainer exec --rocm --bind "$WEIGHTS:/models:ro,$SCRATCH:/scratch" \
 ~~~
 
 The runner uses the existing [layer probe](../../src/vllm_cdna2/models/inkling2_mini/layer_probe.py) with prefix caching off and prompt IDs 2 through 129. It runs default, untuned and untuned with forced unsplit attention, then the reverse. A broken control or changed generated IDs stops the experiment. Expected teacher failures remain visible and produce a nonzero exit after collection. Read `trace/drift.json` and each `attribution.json`. An absent final report means incomplete evidence. Compare first differences, split counts, layer 0 inputs and gated outputs, layer 5 history, replay misses and single-lag substitutions. Check for zero cache and replay misses. Keep tensors, prompts and raw logs private.
+
+For each ordinary untuned trace, the runner performs a CPU FP64 sensitivity calculation on the newly captured layer 0 tensors. If inputs differ, `matched_inputs` is false and the rounding attribution is withheld. Otherwise compare measured and predicted changes, coordinate overlap, exact endpoint matches and residual without BF16 probability rounding. Inspect any disagreement before suggesting changes. The unsplit arm tests the separate history mechanism.
 
 A clean numerical result requires repeatable observations, identical IDs and teacher winners, and every gap strictly below 0.02. This diagnostic cannot qualify serving, isolation or performance. No timing is requested. Stop the job on a device failure, release the allocation and restore the prior image and default profile. No model or production settings change.

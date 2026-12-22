@@ -50,6 +50,67 @@ def detail_counts(detail):
     }
 
 
+def rounding(torch, tensors, position):
+    """Vary only the numerator's probability rounding on captured layer 0 inputs."""
+    index = position - 2
+    length = 129 + index
+    heads, dim = 24, 128
+
+    def get(name, side="decode"):
+        x = tensors[name][side][index]
+        if not torch.isfinite(x).all():
+            raise ValueError("Nonfinite Mini attention trace")
+        return x.double()
+
+    if any(not torch.equal(get(name), get(name, "teacher")) for name in INPUTS):
+        return {"matched_inputs": False}
+
+    def history(name):
+        x = get(name).reshape(144, 8, dim)[:length]
+        return x.transpose(0, 1).repeat_interleave(3, dim=0)
+
+    q = get("q").reshape(heads, 1, dim)
+    bias = get("relative_bias").reshape(heads, 144)[:, :length]
+    scores = (q * history("key")).sum(-1) * dim**-0.5 + bias
+    values = history("value")
+    mass = scores.logsumexp(1)
+    gate = get("gate").reshape(heads, dim).sigmoid()
+    gate *= (mass - get("sinks").reshape(heads)).sigmoid()[:, None]
+
+    def simulate(local, rounded):
+        total = torch.zeros_like(gate)
+        for start in range(0, length, 64):
+            end = start + 64
+            peak = scores[:, start if local else 0 : end].amax(1)
+            p = (scores[:, start:end] - peak[:, None]).exp()
+            if rounded:
+                p = p.bfloat16().double()
+            product = (p[:, :, None] * values[:, start:end]).sum(1)
+            total += product * (peak - mass).exp()[:, None]
+        return (total * gate).flatten()
+
+    split, running = (simulate(local, True).bfloat16().double() for local in (True, False))
+    decode, teacher = (get("gated_output", side).flatten() for side in ("decode", "teacher"))
+    observed = decode != teacher
+    predicted = split != running
+    return dict(
+        matched_inputs=True,
+        observed=int(observed.sum()),
+        predicted=int(predicted.sum()),
+        overlap=int((observed & predicted).sum()),
+        exact_endpoints=int((observed & (decode == split) & (teacher == running)).sum()),
+        fp64_max=float((simulate(True, False) - simulate(False, False)).abs().max()),
+    )
+
+
+def replay_rounding(torch, path):
+    tensors = {
+        name: torch.load(path / f"0-0-{name}.pt", weights_only=True, map_location="cpu")
+        for name in (*INPUTS, "gated_output")
+    }
+    return {str(p): rounding(torch, tensors, p) for p in (2, 5, 6)}
+
+
 def analyse(path, arm, torch):
     config = read(path / "config.json")
     if (
@@ -67,6 +128,8 @@ def analyse(path, arm, torch):
         read(path / "result.json"), rows(path / "layers.jsonl"), rows(path / "detail.jsonl")
     )
     result["history"] = parity_check.convolution_history(torch, path)
+    if arm == "untuned":
+        result["rounding"] = replay_rounding(torch, path)
     if arm != "default":
         partial = torch.load(path / "split.pt", weights_only=True, map_location="cpu")["partial"]
         if partial.ndim != 4 or partial.shape[0] != 15 or (partial.shape[1] == 1) != (arm == "unsplit"):
