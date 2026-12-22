@@ -216,6 +216,15 @@ class Nano(nn.Module):
         self.prefill = prefill_enabled()
         if self.prefill and (not self.candidate or cfg.num_speculative_tokens):
             raise ValueError("Nano prefill requires a 4K target without speculation")
+        from vllm_cdna2.models.mistral5_nano.finalist_model import FLAG, select
+
+        self.finalist_plan = select(
+            os.getenv(FLAG, "off"),
+            c4=c4 == "1",
+            graph=graph == "1",
+            prefill=self.prefill,
+            fusion=os.getenv("VLLM_CDNA2_NANO_FUSION", "off"),
+        )
         if graph == "1":
             if not self.candidate or cfg.num_speculative_tokens:
                 raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
@@ -246,7 +255,12 @@ class Nano(nn.Module):
             if self.candidate:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
-                self.model.ordered = Ordered(self.model, prefill=self.prefill)
+                if self.finalist_plan is None:
+                    self.model.ordered = Ordered(self.model, prefill=self.prefill)
+                else:
+                    from vllm_cdna2.models.mistral5_nano.finalist_model import ordered
+
+                    self.model.ordered = ordered(self.model, self.finalist_plan)
                 self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()

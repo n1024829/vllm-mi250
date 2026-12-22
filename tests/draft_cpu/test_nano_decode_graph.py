@@ -156,6 +156,30 @@ def schedule(t, order, lengths):
     t.s.is_prefilling = torch.zeros(n, dtype=torch.bool)
 
 
+def test_finalist_c4_activation_keeps_partial_batches_on_ordered_path(four, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import finalist_model as fm
+
+    dispatch = fm.Dispatch(fm.Plan("c4-wide", *fm.PLANS["c4-wide"]))
+    four.model.ordered = NS(finalist=dispatch)
+    baseline = model.target
+    graph = four.decode_graph
+
+    def wrapped(bank, x, lookup, reduce):
+        assert dispatch.active == (len(x) == 4)
+        if dispatch.active:
+            dispatch.calls.update(gdp=128, score=8, mix=8, w1=112, w2=112)
+        return baseline(bank, x, lookup, reduce)
+
+    monkeypatch.setattr(model, "target", wrapped)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: graph.body.warm)
+    for i, rows in enumerate((4, 4, 1, 1, 3, 3, 4, 4)):
+        schedule(four, list(range(1, rows + 1)), [10 + i] * 4)
+        graph.logits(four, graph(four, torch.ones(rows, 1)))
+        assert not dispatch.active
+    assert dispatch.replays == graph.body_replays[4] == 2
+    assert graph.body_replays[1] == graph.body_replays[3] == 1
+
+
 def test_c4_replay_permutation_drain_and_refill(four):
     t = four
     graph = t.decode_graph

@@ -145,11 +145,17 @@ class DecodeGraph:
         # Once warmup or replay begins, a failure can leave partial KV/GDP
         # writes. Never retry the same input eagerly, even on a clone failure.
         self.failed = True
+        dispatch = getattr(bank.ordered, "finalist", None)
+        selected = dispatch is not None and dispatch.plan.rows == rows
+        if selected:
+            forward = dispatch.bind(forward)
         before = self.body.calls
         output = self.body.run(forward, x)
         self.body_captures += int(before == 0 and self.body.calls > 0)
         self.replay_count += self.body.calls - before
         self.body_replays[rows] += self.body.calls - before
+        if selected:
+            dispatch.replays += self.body.calls - before
         self.pending_head = True
         self.failed = False
         return output
