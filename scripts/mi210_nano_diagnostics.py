@@ -1,4 +1,4 @@
-"""Checkpoint-free MI210 parity checks. Run each case in a fresh, offline container."""
+"""Checkpoint-free gfx90a parity checks. Run each case in a fresh, offline container."""
 
 import argparse
 import hashlib
@@ -197,7 +197,7 @@ def recurrence(torch, check, enabled, n):
     beta, decay = (torch.randn(n, *shape, generator=gen).sigmoid().cuda() for shape in ((24, 3), (24,)))
     original = state.clone()
     if enabled:
-        y, final = prefill.recurrent_chunk(state, q, k, v, beta, decay)
+        y, final = prefill.recurrent_chunk(state, q, k, v.contiguous().view(n, -1), beta, decay)
     else:
         outputs = []
         final = state
@@ -363,7 +363,10 @@ def main():
             "ROCm stack",
         )
         gpu = torch.cuda.get_device_properties(0)
-        require("MI210" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx90a", "Device")
+        require(
+            ("MI210" in gpu.name or "MI250" in gpu.name) and gpu.gcnArchName.split(":")[0] == "gfx90a",
+            "Device",
+        )
         identity = dict(job=args.case, wheel=args.sha256, scope="synthetic")
         emit(
             **identity, arch=gpu.gcnArchName, gpu=gpu.name, torch=torch.__version__, triton=triton.__version__

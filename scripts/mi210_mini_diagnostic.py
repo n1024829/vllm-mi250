@@ -1,4 +1,4 @@
-"""Isolate Mini teacher drift inside an externally supervised offline MI210 container."""
+"""Isolate Mini teacher drift inside an externally supervised offline gfx90a container."""
 
 import argparse
 import os
@@ -78,7 +78,7 @@ def trace(model, path, profile, unsplit, teacher_tile=False):
                 and worker["site_sha256"] == trial["build_sha256"]
                 and worker["mini_fusion"] is None
                 and not worker["fusion_enabled"]
-                and "MI210" in worker["device_name"],
+                and ("MI210" in worker["device_name"] or "MI250" in worker["device_name"]),
                 "Unexpected Mini worker",
             )
             (path / "compare.ready").touch(exist_ok=False)
@@ -216,9 +216,9 @@ def run(model, out, work_end, *, teacher_tile=False):
     torch, devices = gpu()
     require(
         len(devices) == 1
-        and "MI210" in torch.cuda.get_device_name(0)
+        and ("MI210" in torch.cuda.get_device_name(0) or "MI250" in torch.cuda.get_device_name(0))
         and runtime.check_version() == runtime.rocm_build(),
-        "Expected one MI210 and the locked vLLM build",
+        "Expected one MI210 or MI250 GCD and the locked vLLM build",
     )
     identity = mini_4k.check(model)
     for index, (profile, unsplit) in enumerate(schedule):

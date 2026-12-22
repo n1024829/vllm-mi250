@@ -4,7 +4,7 @@ The [diagnostic](../../scripts/mi210_nano_diagnostics.py) tests the graph contro
 
 ## Admission
 
-After separate approval only, verify the published driver and wheel in the private run manifest. Use one supervised, offline, disposable container per case, on one idle MI210 with the pinned ROCm image and no model mount. Keep the driver and wheel read-only. Disable plugin registration and interpreter mode and clear all Nano flags. Set `CASE` to `graph` or `prefill`. Pass the verified wheel digest and the fixed work deadline from the host. Allow up to ten minutes per case plus teardown reserve. The host must enforce the deadline independently, including on a stalled launch.
+After separate approval only, verify the published driver and wheel in the private run manifest. Use one supervised, offline, disposable container per case, on one idle MI210 or one MI250 GCD with the pinned ROCm image and no model mount. Keep the driver and wheel read-only. Disable plugin registration and interpreter mode and clear all Nano flags. Set `CASE` to `graph` or `prefill`. Pass the verified wheel digest and the fixed work deadline from the host. Allow up to ten minutes per case plus teardown reserve. The host must enforce the deadline independently, including on a stalled launch.
 
 ~~~sh
 python -B /probes/mi210_nano_diagnostics.py --approved-synthetic \
@@ -17,3 +17,13 @@ python -B /probes/mi210_nano_diagnostics.py --approved-synthetic \
 Each comparison runs control → candidate → control with the same inputs. Require exact bytes, finite reference outputs, real dispatch and a successful rollback. Require both graph records or all six prefill records, the matching wheel, final completion, healthy release and the original host checks. A classified difference after a clean rollback returns 1. A cooperative yield before another comparison returns 75 and leaves the case incomplete. Validate the matching terminal receipt for either code. Missing evidence, bad control, unexpected exception, capture error or deadline violation must never count as a pass. Discard the container and caches after each case.
 
 CPU tests exercise admission, rollback fault injection, frozen replay with real CPU page writes, sparse cutoff selection and the score boundary through Triton's interpreter. They cannot establish hardware parity. Full checkpoint traces, scheduler eviction, 4,032 + 64, sustained graph residency and end-to-end routing still need model-level evidence.
+
+
+## Device follow-up · 22 December 2026
+
+The branch wheel (`vllm_cdna2-0.2.0-py3-none-any.whl` SHA-256 `bc82050de5e1a898d96b1257cb9469908ad40890f9da5d8cf184423d4cd5e2d4`, built from merged commit `90a5265`; later commits only broaden device gates and fix the runner) was tested in fresh offline Apptainer containers on allocated Slurm jobs.
+
+- **Graph, case `graph`** — MI210 job `11809` on `electra025` (AMD Instinct MI210, gfx90a, PyTorch 2.13.0+rocm10.1.0, Triton 3.8.0). Exit 0; `slot-1` and `slot-2` each reported `difference: null` and `rollback: passed`, final status `complete`. The graph controller matched eager byte-for-byte on both slot orders and rollback passed.
+- **Prefill, case `prefill`** — the first MI210 run (job `11810`, and a repeat job `11839`) exited with `ValueError: Expected one ordered TP1 prefill chunk` before comparing candidate outputs: the driver passed `v` shaped `(n, 24, 3, 64)` to `prefill.recurrent_chunk`, which requires `(n, 4608)`. The driver now flattens `v` for that call. The rerun on one MI250 GCD (`electra018`, job `11841`) exited 0: `gdp-17`, `gdp-504`, `gdp-512`, `scores`, `attention` and `router` all reported `difference: null` and `rollback: passed`; status `complete`.
+
+Raw job logs and the prefill runner output remain outside Git under `runs/pr30/`. The Mini diagnostic is recorded separately in [the Mini diagnostic note](2026-12-21-mini-diagnostic.md#device-follow-up--22-december-2026); the long model-comparison sequences were not run because the sealed session kit inputs (`nano-plan.json`, `original.json`, `reference.json`) are not available.
