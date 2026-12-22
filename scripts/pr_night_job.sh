@@ -3,6 +3,10 @@
 set -euo pipefail
 umask 077
 root="$HOME/.local/share/pr-night"
+if [[ $1 == cpu && -e "$root/gpu-only" ]]; then
+  echo 'CPU repairs disabled. Report failures for desktop review.' >"$3"
+  exit 75
+fi
 if [[ -x "$root/fuse/bin/squashfuse" ]]; then export PATH="$root/fuse/bin:$PATH"; fi
 apptainer=${PR_NIGHT_APPTAINER:-$(command -v apptainer || true)}
 [[ -x $apptainer ]] || { echo "Missing Apptainer" >&2; exit 2; }
@@ -27,7 +31,6 @@ else
   for key in ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
     if [[ -n ${!key:-} ]]; then args+=(--env "$key=${!key}"); fi
   done
-  (( $(date +%s) < $2 ))
 fi
 (cd "$root" && sha256sum -c runtime.sha256 && cat runtime.sha256)
 # Use temporary container storage. Mount just the checkout and offline wheels read-only.

@@ -5,7 +5,6 @@ import argparse
 import base64
 import getpass
 import json
-import math
 import os
 import re
 import secrets
@@ -286,10 +285,8 @@ def publish(pr, name, updated):
     return data["data"]["createCommitOnBranch"]["commit"]["oid"]
 
 
-def slurm_args(path, name, probe, end):
+def slurm_args(path, name, probe):
     partition, minutes, _ = PROBES[probe]
-    if end - time.time() < minutes * 60 + 60:
-        raise ValueError("Insufficient window for full job")
     return [
         "sbatch",
         "--parsable",
@@ -301,13 +298,11 @@ def slurm_args(path, name, probe, end):
         f"--partition={partition}",
         f"--time={minutes}",
         f"--job-name={name}",
-        "--deadline=" + time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(end - 30)),
         "--export=PATH,HOME",
         f"--chdir={path}",
         f"--output={path}/slurm.log",
         str(WORKER),
         probe,
-        str(end - 30),
     ]
 
 
@@ -368,15 +363,15 @@ def dry_run(login, opts):
     """Use real refs and scheduling estimates without commenting, inference or allocation."""
     import tempfile
 
-    if not opts.pr or opts.pr < 1 or not 0 < opts.hours <= 24:
-        raise Stop("Use preview --pr NUMBER with a window up to 24 hours")
+    if not opts.pr or opts.pr < 1:
+        raise Stop("Use preview --pr NUMBER")
     pr = next(queue(login, opts), None)
     if not pr:
         raise Stop("PR is outside the selected queue")
     with tempfile.TemporaryDirectory(dir=ROOT) as folder:
         path = Path(folder)
         checkout(pr, path)
-        args = slurm_args(path, "night-preview", opts.probe, int(time.time() + opts.hours * 3600))
+        args = slurm_args(path, "night-preview", opts.probe)
         if not (path / PROBES[opts.probe][2]).is_file():
             raise Stop("This head lacks the requested probe")
         run("sbatch", "--test-only", *args[1:])
@@ -389,15 +384,14 @@ class Campaign:
     def __init__(self, folder, opts, login):
         self.folder, self.opts, self.login = folder, opts, login
         self.jobs = 0
-        self.end = opts.end
 
     def note(self, message):
         with (self.folder / "report.txt").open("a") as f:
             print(time.strftime("%FT%TZ", time.gmtime()), clean(message)[:1400], file=f)
 
     def guard(self):
-        if (self.folder / "stop").exists() or time.time() >= self.end:
-            raise Stop("Stopped by request or deadline")
+        if (self.folder / "stop").exists():
+            raise Stop("Stopped by request")
 
     def submit(self, pr, probe, path):
         self.guard()
@@ -407,7 +401,7 @@ class Campaign:
         sha = pr["head"]["sha"]
         number = pr["number"]
         name = "night-" + secrets.token_hex(8)
-        args = slurm_args(path, name, probe, self.end)
+        args = slurm_args(path, name, probe)
         # The existing draft must show exactly what was admitted before sbatch.
         api(
             f"issues/{number}/comments",
@@ -418,11 +412,15 @@ class Campaign:
         self.guard()
         check_head(pr, self.login, self.opts)
         self.jobs += 1
+        return self.track(number, sha, probe, path, name, lambda: run(*args, timeout=25).split(";")[0])
+
+    def track(self, number, sha, probe, path, name, start):
+        """Record ownership before starting a job. Explicit stops cancel only that job."""
         active = self.folder / "active.json"
         write(active, dict(name=name))
         job = None
         try:
-            job = run(*args, timeout=25).split(";")[0]
+            job = start()
             if not re.fullmatch(r"[1-9]\d*", job):
                 raise Stop("Ambiguous Slurm response")
             write(active, dict(name=name, job=job))
@@ -495,7 +493,7 @@ class Campaign:
         history = context["history"]
         for turn in range(12):
             self.guard()
-            context.update(sha=pr["head"]["sha"], remaining=int(self.end - time.time()), jobs_used=num)
+            context.update(sha=pr["head"]["sha"], jobs_used=num)
             answer = decision(context)
             self.guard()
             action = answer["action"]
@@ -517,11 +515,10 @@ class Campaign:
                 self.note(f"#{number} attempt limit")
                 return
             if action == "fix":
-                if not failed or self.opts.no_repair or retry:
+                if not failed or self.opts.no_repair or (ROOT / "gpu-only").exists() or retry:
                     self.note(f"#{number} no eligible failed probe for repair")
                     return
                 name = answer["path"]
-                slurm_args(base, "estimate", failed, self.end)
                 updated = repair(repo, changed, answer)
                 self.note(f"#{number} testing proposed edit to {name}")
                 log = base / f"cpu-{turn}.log"
@@ -533,7 +530,6 @@ class Campaign:
                     continue
                 self.guard()
                 check_head(pr, self.login, self.opts)
-                slurm_args(base, "estimate", failed, self.end)
                 sha = publish(pr, name, updated)
                 self.note(f"#{number} published {sha}")
                 pr["head"]["sha"] = sha
@@ -564,16 +560,14 @@ class Campaign:
             retry = None
         self.note(f"#{number} review limit")
 
-    def execute(self):
+    def execute(self, drafts=None):
         def interrupt(*_):
-            raise Stop("Stop requested or deadline reached")
+            raise Stop("Stop requested")
 
         signal.signal(signal.SIGTERM, interrupt)
-        signal.signal(signal.SIGALRM, interrupt)
-        signal.alarm(max(1, math.ceil(self.end - time.time())))
         try:
             self.guard()
-            for pr in queue(self.login, self.opts):
+            for pr in queue(self.login, self.opts) if drafts is None else drafts:
                 self.guard()
                 if self.jobs >= self.opts.max_jobs:
                     raise Stop("Submission limit")
@@ -597,7 +591,6 @@ class Campaign:
         except Exception as exc:
             self.note(f"Stopped {type(exc).__name__}")
         finally:
-            signal.alarm(0)
             self.note(f"Ended after {self.jobs} submission(s)")
             (self.folder / "finished").touch()
 
@@ -638,13 +631,14 @@ def main():
         "--goal",
         default="Check missing GPU parity evidence on my drafts. Repair reproduced failures, retry and report gaps.",
     )
-    parser.add_argument("--hours", type=float, default=6)
     parser.add_argument("--max-jobs", type=int, default=8)
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--authored", action="store_true", help="Also include unassigned drafts I authored")
     parser.add_argument("--pr", type=int, help="Restrict the selected queue to this PR")
     parser.add_argument("--no-repair", action="store_true")
     opts = parser.parse_args()
+    if (ROOT / "gpu-only").exists():
+        opts.no_repair = True
     ROOT.mkdir(parents=True, exist_ok=True)
     pointer = ROOT / "last.json"
     if opts.command == "setup":
@@ -673,13 +667,8 @@ def main():
             parser.error("--probe is for preview only. Specify the desired check in --goal")
         if opts.pr is not None and opts.pr < 1:
             parser.error("PR number must be positive")
-        if not (
-            0 < opts.hours <= 24
-            and 1 <= opts.max_jobs <= 50
-            and 1 <= opts.attempts <= 5
-            and 0 < len(opts.goal) <= 2000
-        ):
-            parser.error("Use up to 24 hours, 50 jobs, 5 attempts per PR and a goal of 1–2000 characters")
+        if not (1 <= opts.max_jobs <= 50 and 1 <= opts.attempts <= 5 and 0 < len(opts.goal) <= 2000):
+            parser.error("Use up to 50 jobs, 5 attempts per PR and a goal of 1–2000 characters")
         if not (ROOT / "runtime.sha256").is_file() or not WORKER.is_file():
             raise Stop("Runtime or worker missing")
         login = setup()
@@ -696,7 +685,6 @@ def main():
             name = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
             folder = ROOT / name
             folder.mkdir()
-            opts.end = int(time.time() + opts.hours * 3600)
             write(folder / "options.json", vars(opts))
             write(pointer, name)
             try:
@@ -716,7 +704,7 @@ def main():
             except Exception:
                 (folder / "finished").touch()
                 raise
-        print("Started", name, "until", time.strftime("%F %T UTC", time.gmtime(opts.end)))
+        print("Started", name, "without a queue deadline. Submission limit", opts.max_jobs)
         return
     if not pointer.exists():
         raise Stop("No campaign yet")
@@ -729,9 +717,10 @@ def main():
             if (folder / "finished").exists():
                 raise Stop("Already finished")
             (folder / "pid").write_text(str(os.getpid()))
-            campaign = Campaign(
-                folder, argparse.Namespace(**json.loads((folder / "options.json").read_text())), None
-            )
+            saved = argparse.Namespace(**json.loads((folder / "options.json").read_text()))
+            if (ROOT / "gpu-only").exists():
+                saved.no_repair = True
+            campaign = Campaign(folder, saved, None)
             try:
                 campaign.login = github("user")["login"]
             except Exception:

@@ -1,6 +1,6 @@
 # Overnight draft checks on Slurm
 
-Use `pr-night` from the AMD controller host. It asks OpenCode to review assigned drafts with GPT-6.3 Astra through the OpenAI API. The controller owns scheduling and enforces the deadline. It runs one GPU job at a time, keeps branches in draft and never merges. Use it only with trusted branches in this repository.
+Use `pr-night` from the AMD controller host. It asks OpenCode to review assigned drafts with GPT-6.3 Astra through the OpenAI API. It runs one GPU job at a time, keeps branches in draft and never merges. Use it only with trusted branches in this repository.
 
 ## First use
 
@@ -12,8 +12,8 @@ The two credentials are separate plaintext files with mode 0600 under `~/.config
 
 ~~~sh
 pr-night list
-pr-night preview --pr 7 --probe boundary --hours 8
-pr-night start --pr 7 --hours 2 --max-jobs 2 --goal "Check missing MI250 boundary parity. Repair a reproduced failure and rerun. Stop when the probe passes."
+pr-night preview --pr 7 --probe boundary
+pr-night start --pr 7 --no-repair --max-jobs 2 --goal "Check missing MI250 boundary parity. Report failures for desktop review. Stop when the probe passes."
 pr-night status
 pr-night stop
 ~~~
@@ -23,13 +23,15 @@ pr-night stop
 For a whole queue, omit `--pr`. Add `--authored` to include your own unassigned drafts. A draft assigned only to another contributor stays outside your queue even if you authored it. Only same-repository, open drafts qualify. The worker reads the queue at launch and finishes after one pass or when a limit applies. A later assignment needs a new campaign. You can disconnect after the start message. A private tmux server on the same host runs the controller. Automatic recovery after a host restart is unsupported.
 
 ~~~sh
-pr-night start --hours 8 --max-jobs 8 --attempts 3 \
-  --goal "Check my assigned drafts. Skip completed checks. Run relevant weight-free parity probes, fix reproduced failures and report remaining blockers."
+pr-night start --no-repair --max-jobs 8 --attempts 3 \
+  --goal "Check my assigned drafts. Skip completed checks. Run relevant weight-free parity probes and report failures for desktop review."
 ~~~
 
-The default is six hours, eight submissions and three attempts per PR. Queue waits and CPU checks count toward elapsed time. Each PR gets up to twelve OpenCode decisions, with no inference while waiting on Slurm. An early success can finish well before the deadline. There is no dollar cap. Use `--no-repair` to disable automatic commits. The controller still records the planned check and full SHA in a PR comment before submitting.
+The controller has no campaign or queue deadline. Omit the retired `--hours` option. A pending job can wait indefinitely. The per-job time limit starts at allocation. Use `pr-night stop` to cancel an active or pending job. The defaults are eight submissions and three attempts per PR. Each PR gets up to twelve OpenCode decisions, with no inference while waiting on Slurm. There is no dollar cap. Use `--no-repair` on login nodes to keep CPU builds and fixes on the desktop. The controller still records the planned check and full SHA in a PR comment before submitting.
 
 ## Checks and repairs
+
+On a GPU-only installation, create the empty marker `~/.local/share/pr-night/gpu-only`. It forces `--no-repair` and blocks the worker's CPU validation path. Keep this marker on the AMD login host. A GPU job still builds its own wheel inside the allocation.
 
 | Probe | Partition | Maximum job minutes | Scope |
 | --- | --- | ---: | --- |

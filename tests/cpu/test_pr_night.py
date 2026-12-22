@@ -2,7 +2,6 @@
 
 import json
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,7 +32,6 @@ def campaign(tmp_path):
         authored=False,
         pr=None,
         no_repair=False,
-        end=int(time.time()) + 3600,
         attempts=3,
         max_jobs=4,
         goal="Check the assigned drafts",
@@ -66,16 +64,37 @@ def test_gate_marks_missing_weights():
 
 
 def test_bounds_and_secrets(tmp_path):
-    with pytest.raises(ValueError):
-        night.slurm_args(tmp_path, "test", "boundary", time.time() + 120)
-    args = night.slurm_args(tmp_path, "test", "boundary", int(time.time()) + 3600)
+    args = night.slurm_args(tmp_path, "test", "boundary")
     assert {"--partition=MI250", "--time=15", "--gres=gpu:1", "--export=PATH,HOME", "--no-requeue"} <= set(
         args
     )
-    assert any(a.startswith("--deadline=") for a in args)
+    assert not any(a.startswith("--deadline") for a in args)
+    assert args[-1] == "boundary"
     assert not set(night.ENV).intersection({"OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"})
     assert night.clean("test@example.com 192.0.2.1") == "<private> <private>"
     assert "github_pat_" not in night.clean("github_pat_" + "x" * 20)
+
+
+def test_long_queue_does_not_cancel_job(campaign, monkeypatch):
+    elapsed = 0
+
+    def wait(seconds):
+        nonlocal elapsed
+        elapsed += 36 * 3600
+
+    def fake(*args, **kw):
+        if args[0] == "squeue":
+            return "321" if not elapsed else ""
+        if args[0] == "sacct":
+            return "321|COMPLETED|0:0"
+        pytest.fail(args[0])
+
+    monkeypatch.setattr(night, "run", fake)
+    monkeypatch.setattr(night.time, "time", lambda: elapsed)
+    monkeypatch.setattr(night.time, "sleep", wait)
+    (campaign.folder / "slurm.log").write_text(f"PR_NIGHT_STARTED boundary\nPR_NIGHT_PASS boundary {HEAD}")
+    assert campaign.track(7, HEAD, "boundary", campaign.folder, "night-test", lambda: "321")["passed"]
+    assert elapsed == 36 * 3600
 
 
 def test_moved(campaign, monkeypatch):
@@ -165,6 +184,7 @@ def test_repair_guard(tmp_path):
 
 
 def test_retry_after_verified_publication(campaign, monkeypatch):
+    monkeypatch.setattr(night, "ROOT", campaign.folder)
     events = []
     next_sha = "b" * 40
     sources = {}

@@ -10,7 +10,9 @@ The cancellation tests model a job that stays visible, an unavailable queue, del
 
 ## Controller verification and rollback
 
-No kernel, profile or model changed. GPU qualification is unnecessary for these controller-only changes. Before unattended use, install the controller and worker together and follow the [operator guide](../guides/pr-night.md). Compare `pr-night list` with `pr-night list --authored` on the intended account. Confirm that drafts assigned exclusively to another contributor stay excluded. For an eligible boundary draft, use `pr-night preview --pr 7 --probe boundary --hours 2` to check checkout and scheduling without allocating a GPU.
+No kernel, profile or model changed. GPU qualification is unnecessary for these controller-only changes. Before unattended use, install the controller and worker together and follow the [operator guide](../guides/pr-night.md). Compare `pr-night list` with `pr-night list --authored` on the intended account. Confirm that drafts assigned exclusively to another contributor stay excluded. For an eligible boundary draft, use `pr-night preview --pr 7 --probe boundary` to check checkout and scheduling without allocating a GPU.
+
+The queue regression test simulates 36 hours waiting for an allocation. It requires the controller to keep tracking the original job through completion. Slurm still limits execution time once the job starts.
 
 If separately exercising the operating path, budget 15 minutes for one MI250 boundary job plus queue time. Use one attempt with repairs disabled. This involves paid inference and a planning comment. Inspect the matching head and worker log, require exact peer isolation in both orders, and verify successful accounting. A missing completion line fails the check. Never treat the probe as full model evidence.
 
