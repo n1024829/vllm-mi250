@@ -38,6 +38,21 @@ ENV = dict(
 )
 
 
+def worker_environment():
+    """Preserve device isolation in the allocated process and all nested workers."""
+    keys = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+    selected = {k: os.environ[k] for k in keys if k in os.environ}
+    if not selected:
+        require(not os.environ.get("SLURM_JOB_ID"), "Missing Slurm device assignment")
+        return ENV.copy()
+    # An empty mask hides devices. Never turn that into access to device zero.
+    require(any(value.strip() for value in selected.values()), "No visible device assigned")
+    env = ENV.copy()
+    del env["ROCR_VISIBLE_DEVICES"]
+    env.update(selected)
+    return env
+
+
 def verify_wheel(wheel):
     package = Path(vllm_cdna2.__file__).resolve().parent
     with ZipFile(wheel) as z:
@@ -238,7 +253,13 @@ def supervise(args):
                 start_new_session=True,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                env={**os.environ, **ENV, **performance.flags(mode), "NANO_RUN_ID": args.approved_run},
+                env={
+                    **os.environ,
+                    **worker_environment(),
+                    **dict.fromkeys(getattr(performance, "KERNEL_FLAGS", ()), "0"),
+                    **performance.flags(mode),
+                    "NANO_RUN_ID": args.approved_run,
+                },
             )
             try:
                 rc = process.wait(timeout=remaining)
@@ -337,7 +358,8 @@ def main():
             print("Verified kit, runtime lock, checkpoint and reference. No device execution.")
             return
         require(
-            os.environ.get("NANO_RUN_ID") == args.out.name and all(os.getenv(k) == v for k, v in ENV.items()),
+            os.environ.get("NANO_RUN_ID") == args.out.name
+            and all(os.getenv(k) == v for k, v in worker_environment().items()),
             "Worker requires the bounded controller",
         )
         flags = performance.flags(args.variant or "eager")
