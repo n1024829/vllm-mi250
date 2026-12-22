@@ -1,0 +1,62 @@
+# M1.1 · Mini untuned score drift, 22 December 2026
+
+The [21 December MI210 comparison](2026-12-21-mi210-followup-results.md#20--profile-selection) reproduced the earlier Mini failure. On the desktop CPU I compared all 16 teacher/decode records from each of four untuned launches (both orders on main and [#20](https://github.com/n1024829/vllm-mi250/pull/20)) with the archived December 12–13 ordinary eager trace. **All 64 records matched exactly**, including scores, winners, tokens and differences. Profile switching is an unlikely cause. Keep the stock control intact.
+
+## Where the paths diverge
+
+I reanalysed the historical layer and detail records using [drift.py](../../src/vllm_cdna2/models/inkling2_mini/drift.py). The December 21 jobs supplied scores only for this comparison. The older traces have a different build and cannot establish a new device verdict. See the [historical review](2026-12-14-review.md) and [readiness report](2026-12-17-readiness.md).
+
+| Incremental vs teacher | Position 2 | Position 5 | Position 6 |
+|---|---:|---:|---:|
+| Ordinary absolute log probability gap | 0.164523 | 0.002213 | 0.054758 |
+| Ordinary layer 0 gated BF16 words changed | 16 | 139 | 115 |
+| Unsplit absolute gap | 0 | 0.001755 | 0.044079 |
+| Unsplit layer 0 gated words changed | 0 | 0 | 0 |
+
+At each position the recorded layer 0 query, keys, values, relative bias, gate and sinks matched. In [stock attention](../../src/vllm_cdna2/kernels/common/attention/untuned.py), teacher prefill uses a running maximum across 64-key tiles. Split decode can use a separate maximum for each tile. The numerator rounds exponential weights to BF16 before the value product. Combining FP32 partials later cannot restore the discarded precision. Position 2 has 129 visible keys and starts the third tile.
+
+Forcing the stock prefill reader for decode cleared position 2. At position 6 the first remaining difference was layer 5 attention convolution. Its current input, taps and lags zero, two and three matched. Lag one differed in 183 channels, the same count as the previous input at position 5. Thirteen rounded outputs differed. This is consistent with propagation of earlier differences. Check the saved history against each path's own inputs before attributing it to cache corruption. A blanket unsplit change would still fail the strict 0.02 limit.
+
+## Desktop rounding check
+
+[mini-rounding.cpp](../../scripts/mini-rounding.cpp) isolates one numerator channel with 1,024 deterministic samples per length. Each tile has a known peak. Both arms use the same FP32 denominator arithmetic within their scale and restore a common scale. The flat-peak control must agree exactly. The FP32 control permits at most 0.000002 absolute difference. The test requires at least one rounded difference per length and identical rounded endpoints on host and device. It omits QK, MFMA, gate, sink, learned values and full-model logits.
+
+~~~sh
+g++ -std=c++20 -O2 -ffp-contract=off scripts/mini-rounding.cpp -o /tmp/mini-cpu
+/tmp/mini-cpu
+hipcc -std=c++20 -O2 -ffp-contract=off --offload-arch=gfx1201 scripts/mini-rounding.cpp -o /tmp/mini-rx
+/tmp/mini-rx
+~~~
+
+CPU results for 129, 132 and 133 keys were 282, 289 and 283 changed rounded outputs respectively. The largest FP32 gap was 1.20e-7 or less. The flat control matched in every sample.
+
+## Reproduce on one MI250 die
+
+Use a clean checkout of this PR and the [locked Mini snapshot](../../src/vllm_cdna2/data/models.lock.json). The [Apptainer recipe](../../deploy/apptainer/README.md) builds the installed wheel from this checkout. Record the commit, build log including wheel SHA-256 and SIF digest. Use a fresh SIF path outside Git.
+
+~~~sh
+set -eo pipefail
+: "${SCRATCH:?private writable directory}" "${WEIGHTS:?locked Mini snapshot}"
+mkdir -p "$SCRATCH"
+git rev-parse HEAD
+export VLLM_CDNA2_SIF="$SCRATCH/mini-drift.sif"
+test ! -e "$VLLM_CDNA2_SIF"
+bash scripts/build-container.sh --apptainer 2>&1 | tee "$SCRATCH/build.log"
+sha256sum "$VLLM_CDNA2_SIF"
+~~~
+
+Run the following inside an allocated single-die gfx90a job with the same paths available. Allow an estimated 45 minutes for six fresh TP1 eager workers, repeated checkpoint verification and teardown. Keep local port 18080 free. Use a new private scratch directory per job and preserve scheduler device visibility.
+
+~~~sh
+set -e
+unset VLLM_CDNA2_FUSION VLLM_CDNA2_DSPARK_FUSION VLLM_TARGET_DEVICE
+export TRITON_CACHE_DIR=/scratch/triton TORCHINDUCTOR_CACHE_DIR=/scratch/inductor
+export VLLM_CACHE_ROOT=/scratch/vllm HF_HOME=/scratch/hf HF_HUB_OFFLINE=1
+apptainer exec --rocm --bind "$WEIGHTS:/models:ro,$SCRATCH:/scratch" \
+  "$SCRATCH/mini-drift.sif" python -m vllm_cdna2.models.inkling2_mini.drift \
+  --checkpoint /models --output /scratch/trace
+~~~
+
+The runner uses the existing [layer probe](../../src/vllm_cdna2/models/inkling2_mini/layer_probe.py) with prefix caching off and prompt IDs 2 through 129. It runs default, untuned and untuned with forced unsplit attention, then the reverse. A broken control or changed generated IDs stops the experiment. Expected teacher failures remain visible and produce a nonzero exit after collection. Read `trace/drift.json` and each `attribution.json`. An absent final report means incomplete evidence. Compare first differences, split counts, layer 0 inputs and gated outputs, layer 5 history, replay misses and single-lag substitutions. Check for zero cache and replay misses. Keep tensors, prompts and raw logs private.
+
+A clean numerical result requires repeatable observations, identical IDs and teacher winners, and every gap strictly below 0.02. This diagnostic cannot qualify serving, isolation or performance. No timing is requested. Stop the job on a device failure, release the allocation and restore the prior image and default profile. No model or production settings change.
