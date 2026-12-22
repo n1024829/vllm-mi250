@@ -27,19 +27,15 @@ Use Python 3.11+. See [testing](docs/guides/testing.md) for PyTorch and runtime 
 
 ## Deployment
 
-Build locally with `bash scripts/build-container.sh`. The `--cpu` helper runs Python with the CPU selected and plugin registration disabled. Pass the same settings to Docker for stock CLI help. [Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md) each passed all 232 runtime tests.
+Build locally with `bash scripts/build-container.sh` (Docker) or `--apptainer` (SIF). Both compile the wheel inside the container from the checkout source. The `--cpu` helper runs Python with the CPU selected and plugin registration disabled. Pass the same settings to Docker or Apptainer for stock CLI help. [Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md) each passed all 232 runtime tests.
 
 ~~~sh
 bash scripts/container-run.sh --cpu /opt/cdna2/smoke.py
 docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu vllm-cdna2:0.2.0 --help
+apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 vllm-cdna2-0.2.0.sif python /opt/cdna2/smoke.py
 ~~~
 
-Omit `VLLM_TARGET_DEVICE=cpu` for GPU serving. With the plugin enabled, set `VLLM_CDNA2_PROFILE=untuned` for the grouped control. For HPC deployments, convert the Docker image with the appropriate tool.
-
-~~~sh
-apptainer build cdna2.sif docker-daemon://vllm-cdna2:0.2.0
-ch-convert -i docker -o dir vllm-cdna2:0.2.0 cdna2-root
-~~~
+Omit `VLLM_TARGET_DEVICE=cpu` for GPU serving. With the plugin enabled, set `VLLM_CDNA2_PROFILE=untuned` for the grouped control. For Charliecloud, unpack the Docker image with `ch-convert -i docker -o dir vllm-cdna2:0.2.0 cdna2-root`.
 
 [Deployment](docs/guides/deployment.md) · [Architecture](docs/guides/architecture.md) · [Upgrades](docs/guides/vllm-upgrades.md) · [Research index](docs/guides/workflow.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Attributions](THIRD_PARTY.md)
 
