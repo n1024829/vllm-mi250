@@ -49,8 +49,9 @@ image-built wheel SHA-256
 installed site hash
 `13f3a8f3ee113ba7d228a57b8a5722fb832861e679987ca000d15b1d25e1c46e`).
 The MI250 partition was occupied by an unrelated six-hour job throughout this
-run, so no MI250 result is claimed. Raw logs, tensors and JSON remain outside
-Git at `runs/pr8/evidence/job-11920/`.
+run, so no MI250 result is claimed. MI210 qualification is accepted for merge;
+the MI250 repeat is deferred to [M1.7](../../ROADMAP.md). Raw logs, tensors
+and JSON remain outside Git at `runs/pr8/evidence/job-11920/`.
 
 The four fresh TP1 eager workers ran default → untuned → untuned → default on
 fixed prompt IDs 2 through 129. Both profiles matched every stream, generated
@@ -89,10 +90,10 @@ under `runs/pr8/evidence/`.
 
 The untuned fix is qualified on this MI210 die, and the default control is
 unchanged after restoring it. In-process profile switching is the separate
-R1.1 change and was not exercised or claimed here. The MI250 repeat remains
-open because that partition was unavailable. No serving default, checkpoint,
-lock or flag changed; rollback is the previous pinned wheel and a fresh default
-worker.
+R1.1 change and was not exercised or claimed here. The MI250 repeat was
+unavailable and is deferred to [M1.7](../../ROADMAP.md); MI210 qualification
+is accepted for merge. No serving default, checkpoint, lock or flag changed;
+rollback is the previous pinned wheel and a fresh default worker.
 
 ## Integrated rerun · 23 December 2026
 
@@ -100,7 +101,8 @@ The [M1.1 launcher](../../scripts/mini-slurm.sh) tests the revised target
 planner together with the call-time dispatch and profile-keyed linear settings
 from [R1.1](https://github.com/n1024829/vllm-mi250/pull/1). The earlier MI210
 jobs used fresh processes and cannot establish switching on this wheel.
-Keep the draft open pending the integrated run and review.
+The integrated run and review passed; the MI250 repeat is deferred to
+[M1.7](../../ROADMAP.md).
 
 Run from a clean checkout of the published PR 8 head on the AMD controller.
 Use the existing pr-night runtime directory with its stock `image`,
@@ -132,7 +134,7 @@ bash scripts/mini-slurm.sh submit full
 | Scope | Limit | Coverage |
 |---|---:|---|
 | switches | 20 min | No model files. Device smoke, attention tests, both in-process switch sequences and return to the starting profile. |
-| target | 60 min | Adds both orders of the six eager traces and four fresh isolation workers. Set `MINI_PARTITION=MI250` for the target repeat. |
+| target | 60 min | Adds both orders of the six eager traces and four fresh isolation workers. Set `MINI_PARTITION=MI250` for the optional MI250 repeat tracked as [M1.7](../../ROADMAP.md). |
 | full | 110 min | Adds paired target and DSpark eager and graph runs with proof v2, then control and fusion A in both orders. |
 
 Only the full run exercises the paired model workload. The shorter scopes
@@ -220,5 +222,7 @@ Raw evidence remains outside Git under
 - Fusion control/A matched outputs and counters in both orders. Median C1
   decode was slower with A in both orders (`46.09` vs `43.83` and `56.65` vs
   `49.75` tokens/s), so fusion remains off and no default changes.
-- Only the MI250 target repeat remains for M1.1. It is queued after the
-  single-GPU MI210 full run and the other MI250 Mini work.
+- MI210 qualification is complete and accepted for M1.1; no GPU work remains
+  for merge. The MI250 target repeat was deferred to
+  [M1.7](../../ROADMAP.md) and its queued job cancelled while that partition
+  is unavailable.
