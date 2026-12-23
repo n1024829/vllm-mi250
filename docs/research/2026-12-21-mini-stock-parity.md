@@ -60,3 +60,28 @@ A passing intervention alone cannot qualify stock. Repeat the ordinary
 profile checks in both orders before merge. No timing or default change.
 Roll back by discarding the diagnostic worker, clearing probe flags and
 restarting the default control. Stop on control drift or missing evidence.
+
+## Integrated profile-switch qualification · 23 December 2026
+
+PR #8 carried the R1.1 implementation while qualifying the revised M1.1
+target planner. Slurm job `11996` ran on one MI210 gfx90a GCD of `electra019`
+at PR #8 head `7d4caa8` in 18m23s with exit `0:0` (wheel SHA-256
+`511820f9b1ab33545a8f2898a91b1b867351a94d7a5f0cfb4354f5cfdbf07028`). Both
+in-process switch sequences exercised all seven attention functions and the
+profile-keyed linear settings through the R1.1 call-time dispatch and returned
+to the starting profile.
+
+The four fresh isolation workers and six drift arms then passed. Default and
+untuned each repeated exactly across the two orders and produced the same
+greedy token streams on all ten probes. Maximum teacher gaps were
+`7.7486e-06` nats default and `7.3761e-07` nats untuned; default layer 0/5
+used 17/26 decode splits with 17/64 logical tiles, and untuned used zero split
+programs with one tile. Raw evidence remains outside Git under
+`runs/pr8/evidence/integrated-target-11996/`.
+
+The later commit `08b47ea` in this PR only replaces `triton.next_power_of_2`
+with an integer helper for the CPU runtime image's Triton placeholder and
+loads the real Triton module in the offline compilation test; device
+arithmetic and dispatch are unchanged. Final local pinned checks passed
+785 `cpu`, 475 `draft_cpu` and 288 `runtime_cpu` tests; PR #8 completed 790
+`cpu`, 477 `draft_cpu` and 287 `runtime_cpu` on the integrated tree.
