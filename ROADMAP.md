@@ -42,6 +42,7 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 - [ ] M2.3 Prepare the opt-in TP1 4K candidate and bounded qualification run (claimed on models/nano/4k-qualification). Includes the local M2.1 reference extension and M2.2 rollback fixtures.
 - [ ] M2.1 Extend independent traces past eight decisions per prompt. Isolate decay and routing differences.
 - [ ] M2.2 [CPU replay is complete](docs/research/2026-12-20-nano-mtp-replay.md). Prove native rollback before depth-one MTP timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
+- [ ] M2.36 n1024829 · [Simulate adaptive MTP depth](docs/research/2026-12-23-nano-mtp-depth.md) with sealed histories and batch costs. Preserve M2.2 depth-one and graph restrictions on hardware.
 
 ### Next Nano GPU checks
 
