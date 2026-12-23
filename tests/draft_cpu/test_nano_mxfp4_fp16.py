@@ -61,7 +61,14 @@ def test_shared_fixture_summary_and_fields():
     actual["w1"][0, 0] = -0.0
     with pytest.raises(ValueError, match="Bit mismatch in w1"):
         shared.compare_outputs(actual, expected)
+    expected["w1"][0, 0] = torch.tensor(1.0, dtype=torch.bfloat16)
+    actual["w1"][0, 0] = torch.tensor(1.0 + 2**-7, dtype=torch.bfloat16)
+    shared.compare_outputs(actual, expected, atol=5e-4, rtol=2**-7)
+    actual["w1"][0, 0] = torch.tensor(1.0 + 2**-6, dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="exceeds the finite rounding bound"):
+        shared.compare_outputs(actual, expected, atol=5e-4, rtol=2**-7)
     actual["w1"][0, 0] = 0.0
+    expected["w1"][0, 0] = 0.0
     actual["dispatch"] = dict(projection_calls=3)
     with pytest.raises(ValueError, match="Dispatch mismatch"):
         shared.compare_outputs(actual, expected)
