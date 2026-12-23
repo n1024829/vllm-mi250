@@ -47,6 +47,19 @@ def test_compile_experts(k, n, repeat, tile, paired, tiled):
     assert stats["vgpr_spill_count"] == stats["sgpr_spill_count"] == "0"
 
 
+def test_projector_switches_conflict():
+    from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
+
+    with pytest.raises(ValueError, match="conflicts with Petit"):
+        projector(experts=True, four=True, tiles=(32, 32), expert_tile=8)
+    with pytest.raises(ValueError, match="conflicts with Petit"):
+        projector(experts=True, four=True, tiles=(32, 32), single=(16, 8), expert_tile=32)
+    with pytest.raises(ValueError, match="four-way"):
+        projector(experts=True, four=False, expert_tile=8)
+    with pytest.raises(ValueError, match="four-way"):
+        projector(experts=True, four=False, reuse=True)
+
+
 def test_expert_interpreter():
     helper = Path(__file__).parents[1] / "helpers" / "nano_experts.py"
     subprocess.run(

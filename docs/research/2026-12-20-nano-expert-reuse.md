@@ -63,8 +63,8 @@ Local environment: Python 3.14.4, CPU PyTorch 2.16.0+cpu, Triton 3.9.0, NumPy 2.
 | Check | Result |
 |---|---|
 | `pytest --tier cpu` | 800 passed |
-| `pytest --tier draft_cpu` | 494 passed (existing read-only-buffer warning) |
-| Focused `runtime_cpu` | 33 passed across `test_nano_experts.py` (15) and `test_nano_petit.py` (18) with `--noconftest` |
+| `pytest --tier draft_cpu` | 493 passed (existing read-only-buffer warning) |
+| Focused `runtime_cpu` | 34 passed across `test_nano_experts.py` (16) and `test_nano_petit.py` (18) with `--noconftest` |
 | Interpreter clean-run checks | Row-major and Petit pairs, all 16 E2M1 codes, both zero signs, repeated/skewed/disjoint routes, zero gains and changed/restored routes passed; tiled pair block matched row-major bit for bit (`sort` 1, `pairs` 2) |
 | Offline gfx90a compilation | 28 wave64 code objects (two shapes × seven four/pair width/layout cases × generic/aligned pointers) all `hsaco`, zero vector/scalar spills, zero private scratch and zero LDS; VGPR 36–83, SGPR 22–56 |
 | Wheel, Ruff, hygiene, whitespace | Wheel built; `ruff check` and format passed; repository hygiene and whitespace checks passed |

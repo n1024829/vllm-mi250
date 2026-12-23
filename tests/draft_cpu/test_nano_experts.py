@@ -27,19 +27,6 @@ def test_switches(monkeypatch):
         expert_options()
 
 
-def test_projector_switches_conflict():
-    from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
-
-    with pytest.raises(ValueError, match="conflicts with Petit"):
-        projector(experts=True, four=True, tiles=(32, 32), expert_tile=8)
-    with pytest.raises(ValueError, match="conflicts with Petit"):
-        projector(experts=True, four=True, tiles=(32, 32), single=(16, 8), expert_tile=32)
-    with pytest.raises(ValueError, match="four-way"):
-        projector(experts=True, four=False, expert_tile=8)
-    with pytest.raises(ValueError, match="four-way"):
-        projector(experts=True, four=False, reuse=True)
-
-
 @pytest.mark.parametrize("rows", [1, 2, 4, 16, 17, 504, 512])
 def test_replay_refreshes_slots(rows):
     target = object.__new__(Ordered)
