@@ -133,35 +133,10 @@ def test_tiled_sparse_index_retains_causal_ties_and_padding(heads):
 
 
 def test_verifier_reuses_storage_and_restores_only_live_prefixes():
-    cfg = dict(
-        norm_eps=1e-5,
-        gdp=dict(
-            n_qk_heads=2,
-            n_v_heads=2,
-            qk_head_dim=8,
-            v_head_dim=4,
-            num_householder=3,
-            conv_kernel_size=4,
-            decay=dict(lower_bound=-20),
-        ),
-    )
+    from tests.helpers.mistral5_gdp import reduced_gdp
+
     rng = torch.Generator().manual_seed(6)
-    t = {
-        key + ".weight": torch.randn(n, d, generator=rng).bfloat16()
-        for key, n, d in (
-            ("wq", 16, 8),
-            ("wk", 48, 8),
-            ("wv", 24, 8),
-            ("w_decay", 2, 8),
-            ("w_beta", 6, 8),
-            ("wo_gate", 8, 8),
-            ("wo", 8, 8),
-            ("q_conv1d", 16, 4),
-            ("k_conv1d", 48, 4),
-            ("v_conv1d", 24, 4),
-        )
-    }
-    t.update({"decay.A_log": torch.zeros(2), "decay.dt_bias": torch.zeros(2), "o_norm.weight": torch.ones(8)})
+    cfg, t = reduced_gdp(rng)
     x = torch.randn(5, 8, generator=rng).bfloat16()
     y, states = cpu.gdp(x, t, cfg)
     ws = fast.Verifier(cfg)

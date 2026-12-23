@@ -123,35 +123,10 @@ def test_three_delta_updates_match_independent_affine_composition():
 
 
 def test_conv_and_recurrent_rollback_no_alias():
+    from tests.helpers.mistral5_gdp import reduced_gdp
+
     g = torch.Generator().manual_seed(12)
-    cfg = dict(
-        norm_eps=1e-5,
-        gdp=dict(
-            n_qk_heads=2,
-            n_v_heads=2,
-            qk_head_dim=8,
-            v_head_dim=4,
-            num_householder=3,
-            conv_kernel_size=4,
-            decay=dict(lower_bound=-20),
-        ),
-    )
-    t = {
-        k + ".weight": torch.randn(n, d, generator=g).bfloat16()
-        for k, n, d in (
-            ("wq", 16, 8),
-            ("wk", 48, 8),
-            ("wv", 24, 8),
-            ("w_decay", 2, 8),
-            ("w_beta", 6, 8),
-            ("wo_gate", 8, 8),
-            ("wo", 8, 8),
-            ("q_conv1d", 16, 4),
-            ("k_conv1d", 48, 4),
-            ("v_conv1d", 24, 4),
-        )
-    }
-    t.update({"decay.A_log": torch.zeros(2), "decay.dt_bias": torch.zeros(2), "o_norm.weight": torch.ones(8)})
+    cfg, t = reduced_gdp(g)
     x = torch.randn(5, 8, generator=g).bfloat16()
     y, states = cpu.gdp(x, t, cfg)
     assert states[0].conv.shape == (3, 88) and states[0].memory.shape == (2, 4, 8)
