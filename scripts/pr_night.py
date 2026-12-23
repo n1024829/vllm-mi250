@@ -191,10 +191,18 @@ def current_passes(comments, login, sha, probes, partition):
             body = row.get("body") or ""
             if not body.startswith(f"Planned {probe} check at {sha} ("):
                 continue
+            parts = body.split("\n\n")
+            if (
+                len(parts) < 4
+                or not re.fullmatch(r"Slurm job `[1-9][0-9]*` · `COMPLETED` · exit `0:0`\.", parts[2])
+                or parts[3]
+                != f"Verified gfx90a device count ({PROBES[probe].gpus}) and matching start and completion markers."
+            ):
+                continue
             if any(
-                re.search(
-                    rf"(?m)^\*\*Passed\*\* · [0-9-]+ [0-9:]+ UTC · {probe} · {target} · GPUs requested {PROBES[probe].gpus}$",
-                    body,
+                re.fullmatch(
+                    rf"\*\*Passed\*\* · [0-9-]+ [0-9:]+ UTC · {probe} · {target} · GPUs requested {PROBES[probe].gpus}",
+                    parts[1],
                 )
                 for target in targets
             ):
@@ -481,7 +489,14 @@ def result_summary(probe, job, result, path):
         state = "UNCONFIRMED"
     code = result.get("exit", "")
     code = code if re.fullmatch(r"[0-9]+:[0-9]+", code) else "unknown"
-    label = "Passed" if result.get("passed") else "Not verified"
+    verified = (
+        result.get("passed") is True
+        and result.get("state") == "COMPLETED"
+        and code == "0:0"
+        and result.get("partition") in PARTITIONS
+        and re.fullmatch("[1-9][0-9]*", job or "")
+    )
+    label = "Passed" if verified else "Not verified"
     if state == "CANCELLED":
         label = "Cancelled"
     elif state not in ("COMPLETED", "UNCONFIRMED"):
@@ -494,7 +509,7 @@ def result_summary(probe, job, result, path):
         lines.append(f"Slurm job `{job}` · `{state}` · exit `{code}`.")
     else:
         lines.append("No confirmed Slurm job ID. Check the private campaign report.")
-    if result.get("passed"):
+    if verified:
         lines.append(f"Verified gfx90a device count ({count}) and matching start and completion markers.")
         if probe == "tp2":
             lines.append("Mini dummy-weight generation passed at TP=2. No checkpoint or parity claim.")
@@ -632,7 +647,9 @@ class Campaign:
             self.note(f"#{number} could not save GitHub result locally")
         for attempt in range(2):
             try:
-                github(f"repos/{REPO}/issues/comments/{comment}", {"body": body}, method="PATCH")
+                response = github(f"repos/{REPO}/issues/comments/{comment}", {"body": body}, method="PATCH")
+                if not isinstance(response, dict) or response.get("id") != comment:
+                    raise ValueError("Unconfirmed GitHub comment")
             except (ValueError, OSError, HTTPException):
                 if not attempt:
                     time.sleep(2)
@@ -650,6 +667,8 @@ class Campaign:
     def track(self, number, sha, probe, path, name, start, requested):
         """Record ownership before starting a job. Explicit stops cancel only that job."""
         active = self.folder / "active.json"
+        if active.exists():
+            raise Stop("Reconcile previous job before submission")
         write(active, dict(name=name))
         job = None
         try:
@@ -922,6 +941,8 @@ class NanoBatch(Campaign):
             self.record.unlink(missing_ok=True)
 
     def enqueue(self, plan):
+        if self.record.exists() or self.jobs:
+            raise Stop("Reconcile previous batch before submission")
         for name, pr in plan.items():
             self.guard()
             stage = nano.STAGES[name]
@@ -956,6 +977,8 @@ class NanoBatch(Campaign):
                 raise
             if not re.fullmatch("[1-9][0-9]*", job):
                 raise Stop("Ambiguous Slurm response")
+            if any(record["job"] == job for record in self.active.values()):
+                raise Stop("Repeated Slurm job ID")
             entry["job"] = job
             self.jobs += 1
             self.persist()
@@ -1085,6 +1108,18 @@ def serial_login():
     os.nice(10)
 
 
+def claim_worker(folder):
+    # The process lock alone vanishes on a hard restart. Never replace the
+    # original worker identity, even when the last Slurm response was lost.
+    if (folder / "finished").exists() or (folder / "active.json").exists():
+        raise Stop("Check previous campaign with pr-night status")
+    try:
+        with (folder / "pid").open("x") as pid:
+            pid.write(str(os.getpid()))
+    except FileExistsError:
+        raise Stop("Interrupted campaign requires manual reconciliation") from None
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1189,23 +1224,21 @@ def main():
             folder.mkdir()
             write(folder / "options.json", vars(opts))
             write(pointer, name)
-            try:
-                run(
-                    "tmux",
-                    "-L",
-                    "pr-night",
-                    "new-session",
-                    "-d",
-                    "-s",
-                    "campaign",
-                    sys.executable,
-                    str(SCRIPT),
-                    "worker",
-                    cwd=ROOT,
-                )
-            except Exception:
-                (folder / "finished").touch()
-                raise
+            # A lost tmux reply does not prove that the worker failed to start.
+            # Only the worker may mark the campaign finished.
+            run(
+                "tmux",
+                "-L",
+                "pr-night",
+                "new-session",
+                "-d",
+                "-s",
+                "campaign",
+                sys.executable,
+                str(SCRIPT),
+                "worker",
+                cwd=ROOT,
+            )
         print("Started", name, "without a queue deadline. Submission limit", opts.max_jobs)
         return
     if not pointer.exists():
@@ -1216,9 +1249,7 @@ def main():
 
         with (folder / "worker.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if (folder / "finished").exists():
-                raise Stop("Already finished")
-            (folder / "pid").write_text(str(os.getpid()))
+            claim_worker(folder)
             saved = argparse.Namespace(**json.loads((folder / "options.json").read_text()))
             if (ROOT / "gpu-only").exists():
                 saved.no_repair = True

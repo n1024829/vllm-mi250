@@ -2,6 +2,25 @@
 
 Use `pr-night` from the AMD controller host. By default it asks OpenCode to review assigned drafts with GPT-6.3 Astra through the OpenAI API and runs one GPU job at a time. The explicit Nano batch below uses Slurm dependencies instead. Both modes keep branches in draft and never merge. Use only trusted branches in this repository.
 
+## Simulate the campaign offline
+
+The [simulator](../../scripts/pr_night_simulate.py) derives both its dependency graph and reservation limits from the pinned planner. No setup, credentials, network, Slurm, checkpoint or GPU is needed. It assumes every pinned draft is eligible unless omitted with `--stale`. It never writes a receipt or submits a job.
+
+~~~sh
+python scripts/pr_night_simulate.py
+python scripts/pr_night_simulate.py --mi250 0
+python scripts/pr_night_simulate.py --stale 19
+python scripts/pr_night_simulate.py --reject nano-ref
+python scripts/pr_night_simulate.py --fail nano-graph --dot
+python -m pytest --tier cpu tests/cpu/test_pr_night*.py
+~~~
+
+Each synthetic stage occupies one slot for its full limit. Ready stages start in submission order. With one available MI210 and four MI250 dies, the thirteen reservations sum to 20 MI210 and 2,030 MI250 GPU minutes and finish in 720 elapsed minutes. With one die of each type they finish in 2,040 minutes. These are deterministic scenarios. Actual runtimes, queue delays, partition availability, placement and scheduling priority are unknown. If no available partition can make progress, remaining jobs stay pending and elapsed time is null.
+
+The JSON contains every dependency and simulated start and end where applicable. Use `--dot` for the same graph in Graphviz format. A rejected submission leaves earlier requests in the simulated queue. A failed job cancels dependent stages. An unavailable draft excludes its descendants before submission. Check the actual eligibility and receipts separately.
+
+In a real campaign an ambiguous launcher reply leaves the campaign unfinished. A stale worker identity or active job record blocks relaunch. Inspect the original process, queue and accounting before manual recovery. An unconfirmed GitHub reply keeps the pending result for reconciliation. Never resubmit a job to repair delivery. Install or roll back the controller only while idle. These checks cost zero GPU minutes and do not change the requested devices, source pins or workload.
+
 ## Submit the assigned Nano batch
 
 ~~~sh

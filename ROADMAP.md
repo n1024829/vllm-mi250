@@ -74,6 +74,8 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 ## R1 · Migration follow-ups
 
+- [ ] R1.13 [Rehearse Nano dependencies, partition limits and interrupted launches offline](docs/guides/pr-night.md#simulate-the-campaign-offline) on `feat/r1.13-offline-campaign`. Derive the dependency graph from the same pinned plan as submission. Never use a simulation as qualification evidence.
+
 - [ ] R1.12 [Bind cross-PR qualification to the producing kit and verified parent results](docs/guides/pr-night.md#verify-the-evidence-chain) on `fix/r1.12-nano-receipts`, stacked on R1.10. Check the controller offline and leave submitted revisions intact.
 
 - [ ] R1.10 Run [draft PR checks](docs/guides/pr-night.md) with OpenCode and Slurm (claimed on feat/r1.10-slurm-controller). [CPU checks](docs/research/2026-12-22-pr-night-controller.md) cover assignment changes, execution evidence and cancellation. [CDNA 2 results](docs/research/2026-12-23-pr-night-scheduling.md) cover single-GPU routing. Verify repair publication and two-rank execution before relying on them.
