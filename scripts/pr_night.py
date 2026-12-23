@@ -18,6 +18,11 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.error import HTTPError
 
+if __package__:
+    from . import pr_night_nano as nano
+else:
+    import pr_night_nano as nano
+
 REPO = "n1024829/vllm-mi250"
 MODEL = "openai/gpt-6.3-astra"
 HOME = Path.home()
@@ -47,6 +52,7 @@ PROBES = {
     "tp2": Probe(2, 15, "tests/gpu/test_tiny_model.py"),
     "sampler": Probe(1, 15, "tests/gpu/test_mini_sampling.py"),
 }
+NANO = {name: Probe(1, stage.minutes, stage.source) for name, stage in nano.STAGES.items()}
 
 
 class Stop(Exception):
@@ -368,6 +374,11 @@ def publish(pr, name, updated):
 def target_partition(probe, partition):
     if partition not in (*PARTITIONS, AUTO):
         raise ValueError("Unsupported CDNA 2 partition")
+    if probe in NANO:
+        target = nano.STAGES[probe].partition
+        if target not in partition.split(","):
+            raise ValueError("Wrong Nano partition")
+        return target
     if probe == "gpu":
         if partition == "MI250":
             raise ValueError("Full GPU tier requires MI210 registration")
@@ -375,15 +386,18 @@ def target_partition(probe, partition):
     return partition
 
 
-def slurm_args(path, name, probe, partition=AUTO):
+def slurm_args(path, name, probe, partition=AUTO, *, needs=()):
     partition = target_partition(probe, partition)
-    spec = PROBES[probe]
+    spec = NANO[probe] if probe in NANO else PROBES[probe]
+    if any(not re.fullmatch("[1-9][0-9]*", job) for job in needs):
+        raise ValueError("Invalid dependency")
     return [
         "sbatch",
         "--parsable",
         "--no-requeue",
         "--nodes=1",
         "--ntasks=1",
+        *(["--dependency=afterok:" + ":".join(needs), "--kill-on-invalid-dep=yes"] if needs else []),
         "--cpus-per-task=2",
         f"--gres=gpu:{spec.gpus}",
         f"--partition={partition}",
@@ -463,7 +477,7 @@ def result_summary(probe, job, result, path):
         label = "Failed"
     date = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
     partition = result.get("partition") or "partition unconfirmed"
-    count = PROBES[probe].gpus
+    count = (NANO[probe] if probe in NANO else PROBES[probe]).gpus
     lines = [f"**{label}** · {date} · {probe} · {partition} · GPUs requested {count}"]
     if job and re.fullmatch("[1-9][0-9]*", job):
         lines.append(f"Slurm job `{job}` · `{state}` · exit `{code}`.")
@@ -473,6 +487,11 @@ def result_summary(probe, job, result, path):
         lines.append(f"Verified gfx90a device count ({count}) and matching start and completion markers.")
         if probe == "tp2":
             lines.append("Mini dummy-weight generation passed at TP=2. No checkpoint or parity claim.")
+        if probe in NANO:
+            lines.append(
+                f"Verified the private {probe} receipt and kit `{nano.PINS[nano.STAGES[probe].pr][1]}`. "
+                "Review the stage evidence before making model or serving claims."
+            )
         if probe == "boundary":
             lines.append(
                 "256/257-key peer isolation passed for A, B, AB and BA with prefill off → on → on → off."
@@ -823,6 +842,190 @@ class Campaign:
             (self.folder / "finished").touch()
 
 
+def nano_plan(drafts, limit):
+    """Only the explicitly staged, assigned heads can enter the checkpoint queue."""
+    eligible = {p["number"]: p for p in drafts if nano.eligible(p)}
+    plan = {}
+    for name, stage in nano.STAGES.items():
+        if stage.pr in eligible and all(key in plan for key in stage.needs):
+            plan[name] = eligible[stage.pr]
+            if len(plan) >= limit:
+                break
+    return plan
+
+
+def nano_preflight(folder, plan):
+    if not plan:
+        raise Stop("No pinned, assigned ready-gpu Nano drafts")
+    model = ROOT / "nano/model"
+    checked = set()
+    for name, pr in plan.items():
+        number = pr["number"]
+        sha = pr["head"]["sha"]
+        repo = folder / f"pr-{number}"
+        if number not in checked:
+            bundle = ROOT / "nano" / sha
+            nano.verify_bundle(bundle, number)
+            if number != 3:
+                nano.check_model(model, nano.read(bundle / "kit/nano-plan.json"))
+            checkout(pr, repo)
+            checked.add(number)
+        if not (repo / NANO[name].source).is_file():
+            raise Stop(f"Missing {name} runner")
+        path = folder / name
+        path.mkdir()
+        (path / "source").symlink_to(repo.resolve(), target_is_directory=True)
+        (path / "commit").write_text(sha + "\n")
+
+
+def nano_preview(login, opts):
+    import tempfile
+
+    plan = nano_plan(queue(login, opts), opts.max_jobs)
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        folder = Path(temp)
+        nano_preflight(folder, plan)
+        for name, pr in plan.items():
+            spec = nano.STAGES[name]
+            args = slurm_args(folder / name, "night-preview", name)
+            run("sbatch", "--test-only", *args[1:])
+            print(
+                f"#{pr['number']} {name} {spec.partition} x1 {spec.minutes}m after {','.join(spec.needs) or '-'}"
+            )
+    print(len(plan), "scheduling estimates accepted. No jobs submitted.")
+
+
+class NanoBatch(Campaign):
+    """Keep the existing campaign lock, but let Slurm enforce dependencies."""
+
+    def __init__(self, folder, opts, login):
+        super().__init__(folder, opts, login)
+        self.active = {}
+        self.record = folder / "active.json"
+
+    def persist(self):
+        if self.active:
+            write(self.record, {"batch": self.active})
+        else:
+            self.record.unlink(missing_ok=True)
+
+    def enqueue(self, plan):
+        for name, pr in plan.items():
+            self.guard()
+            stage = nano.STAGES[name]
+            path = self.folder / name
+            needs = {k: self.active[k]["job"] for k in stage.needs}
+            write(path / "needs.json", needs)
+            token = "night-" + secrets.token_hex(8)
+            args = slurm_args(path, token, name, needs=needs.values())
+            sha = pr["head"]["sha"]
+            message = (
+                f"Planned {name} at {sha} ({stage.partition}, 1 GPU, TP1, up to {stage.minutes} min). "
+                f"Prerequisite jobs {', '.join(needs.values()) or 'none'}. "
+                "Stop on mismatch. Discard the worker and restore the unfused two-slot profile."
+            )
+            if not nano.eligible(check_head(pr, self.login, self.opts)):
+                raise ValueError("Nano qualification label or revision changed")
+            comment = api(f"issues/{stage.pr}/comments", {"body": message})["id"]
+            self.guard()
+            if not nano.eligible(check_head(pr, self.login, self.opts)):
+                raise ValueError("Nano qualification changed before submission")
+            entry = dict(name=token, job=None, comment=comment, message=message)
+            self.active[name] = entry
+            self.persist()
+            try:
+                job = run(*args, timeout=25).split(";")[0]
+            except ValueError:
+                # A definitive non-zero sbatch exit is a rejection. Do not
+                # resubmit or discard jobs Slurm already accepted.
+                del self.active[name]
+                self.persist()
+                self.report_result(stage.pr, comment, message + "\n\nSlurm rejected submission.", path)
+                raise
+            if not re.fullmatch("[1-9][0-9]*", job):
+                raise Stop("Ambiguous Slurm response")
+            entry["job"] = job
+            self.jobs += 1
+            self.persist()
+            self.note(
+                f"#{stage.pr} {name} job {job} {stage.partition} after {','.join(needs.values()) or '-'}"
+            )
+
+    def finish_job(self, name, state, code, partition):
+        stage = nano.STAGES[name]
+        entry = self.active[name]
+        job = entry["job"]
+        sha = nano.PINS[stage.pr][0]
+        path = self.folder / name
+        _, complete = probe_evidence(path / "slurm.log", name, sha)
+        passed = partition == stage.partition and state == "COMPLETED" and code == "0:0" and complete
+        if passed:
+            try:
+                nano.check_receipt(name, path / "evidence", job)
+            except (OSError, ValueError, TypeError, KeyError):
+                passed = False
+        result = dict(state=state, exit=code, partition=partition, passed=passed)
+        self.note(f"#{stage.pr} {name} job {job} {state} {code} verified={passed}")
+        body = entry["message"] + "\n\n" + result_summary(name, job, result, path)
+        self.report_result(stage.pr, entry["comment"], body, path)
+        del self.active[name]
+        self.persist()
+
+    def monitor(self):
+        misses = {}
+        while self.active:
+            self.guard()
+            live = set(run("squeue", "-h", "--me", "-o", "%i", timeout=20).split())
+            for name, entry in list(self.active.items()):
+                self.guard()
+                job = entry["job"]
+                if job in live:
+                    misses.pop(name, None)
+                    continue
+                state, code, partition = account(job)
+                if state in ("UNKNOWN", "PENDING", "RUNNING", "CONFIGURING", "COMPLETING"):
+                    misses[name] = misses.get(name, 0) + 1
+                    if misses[name] >= 6:
+                        raise Stop(f"Verify Slurm accounting for job {job}")
+                    continue
+                self.finish_job(name, state, code, partition)
+            if self.active:
+                time.sleep(20)
+
+    def cancel_batch(self):
+        for name, entry in list(self.active.items()):
+            try:
+                cancel(entry["name"], entry["job"])
+            except (OSError, ValueError, Stop, subprocess.TimeoutExpired):
+                self.note(f"Verify cleanup of {entry['name']}")
+                continue
+            del self.active[name]
+            self.persist()
+
+    def execute(self):
+        def interrupt(*_):
+            raise Stop("Stop requested")
+
+        signal.signal(signal.SIGTERM, interrupt)
+        try:
+            self.guard()
+            plan = nano_plan(queue(self.login, self.opts), self.opts.max_jobs)
+            self.note(f"Checking {len(plan)} Nano stages and private inputs")
+            nano_preflight(self.folder, plan)
+            try:
+                self.enqueue(plan)
+            except ValueError as exc:
+                self.note(f"Stopped submitting. {exc}")
+            self.monitor()
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, (ValueError, Stop)) else type(exc).__name__
+            self.note(f"Nano batch stopped. {reason}")
+            self.cancel_batch()
+        finally:
+            self.note(f"Ended after {self.jobs} submission(s)")
+            (self.folder / "finished").touch()
+
+
 def setup():
     token = key("openai", True)
     key("github", True)
@@ -868,12 +1071,31 @@ def main():
         "--goal",
         default="Check missing GPU parity evidence on my drafts. Repair reproduced failures, retry and report gaps.",
     )
-    parser.add_argument("--max-jobs", type=int, default=8)
+    parser.add_argument(
+        "--nano", action="store_true", help="Submit the pinned Nano batch with Slurm dependencies"
+    )
+    parser.add_argument("--max-jobs", type=int)
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--authored", action="store_true", help="Also include unassigned drafts I authored")
     parser.add_argument("--pr", type=int, help="Restrict the selected queue to this PR")
     parser.add_argument("--no-repair", action="store_true")
     opts = parser.parse_args()
+    if opts.max_jobs is None:
+        opts.max_jobs = len(NANO) if opts.nano else 8
+    if opts.nano:
+        if (
+            opts.command not in ("start", "preview", "list")
+            or opts.pr is not None
+            or opts.probe
+            or opts.authored
+            or opts.partition != AUTO
+        ):
+            parser.error(
+                "Use --nano with list, preview or start on the assigned queue and automatic partitions"
+            )
+        if not 1 <= opts.max_jobs <= 50:
+            parser.error("Use 1–50 jobs")
+        opts.no_repair = True
     serial_login()
     if (ROOT / "gpu-only").exists():
         opts.no_repair = True
@@ -888,6 +1110,15 @@ def main():
         return
     if opts.command in ("list", "preview"):
         login = github("user")["login"] if (KEYS / "github").exists() else REPO.split("/")[0]
+        if opts.nano:
+            if opts.command == "preview":
+                nano_preview(login, opts)
+            else:
+                for name, pr in nano_plan(queue(login, opts), opts.max_jobs).items():
+                    print(
+                        f"#{pr['number']} {name} {nano.STAGES[name].partition} after {nano.STAGES[name].needs}"
+                    )
+            return
         if opts.command == "preview":
             if not opts.probe:
                 parser.error("Supply --probe for preview")
@@ -909,8 +1140,16 @@ def main():
             parser.error("Use up to 50 jobs, 5 attempts per PR and a goal of 1–2000 characters")
         if not (ROOT / "runtime.sha256").is_file() or not WORKER.is_file():
             raise Stop("Runtime or worker missing")
-        login = setup()
-        if not list(queue(login, opts)):
+        if opts.nano:
+            key("github", True)
+            login = github("user")["login"]
+            if not nano_plan(queue(login, opts), opts.max_jobs):
+                raise Stop("No pinned, assigned ready-gpu Nano drafts")
+            if not (ROOT / "nano/model/config.json").is_file():
+                raise Stop("Stage the locked Nano model under pr-night/nano/model first")
+        else:
+            login = setup()
+        if not opts.nano and not list(queue(login, opts)):
             raise Stop("No eligible drafts")
         import fcntl
 
@@ -958,7 +1197,7 @@ def main():
             saved = argparse.Namespace(**json.loads((folder / "options.json").read_text()))
             if (ROOT / "gpu-only").exists():
                 saved.no_repair = True
-            campaign = Campaign(folder, saved, None)
+            campaign = (NanoBatch if getattr(saved, "nano", False) else Campaign)(folder, saved, None)
             try:
                 campaign.login = github("user")["login"]
             except Exception:
@@ -979,6 +1218,12 @@ def main():
         print(tail(folder / "report.txt"))
         if (folder / "active.json").exists():
             info = json.loads((folder / "active.json").read_text())
+            if "batch" in info:
+                for stage, entry in info["batch"].items():
+                    print(stage, entry["job"], entry["name"])
+                names = ",".join(entry["name"] for entry in info["batch"].values())
+                print(run("squeue", "-h", "--me", "--name", names, "-o", "%i %P %T %M %l %R"))
+                return
             print("Check active job", info)
             print(run("squeue", "-h", "--me", "--name", info["name"], "-o", "%i %P %T %M %l"))
 

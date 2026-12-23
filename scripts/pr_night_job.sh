@@ -21,7 +21,7 @@ if [[ $probe == cpu ]]; then
   args+=(--env VLLM_TARGET_DEVICE=cpu)
 else
   [[ -n ${SLURM_JOB_ID:-} && ${SLURM_JOB_PARTITION:-} =~ ^MI(210|250)$ ]]
-  [[ $probe =~ ^(device|gpu|boundary|graph|prefill|tp2|sampler)$ ]]
+  [[ $probe =~ ^(device|gpu|boundary|graph|prefill|tp2|sampler|nano-[a-z0-9-]+)$ ]]
   [[ $probe != gpu || $SLURM_JOB_PARTITION == MI210 ]]
   source_dir=$(realpath source)
   sha=$(cat commit)
@@ -29,6 +29,20 @@ else
   dirty=$(git -C "$source_dir" status --porcelain --untracked-files=all)
   [[ -z $dirty ]]
   echo "commit $sha on $SLURM_JOB_PARTITION job $SLURM_JOB_ID"
+  if [[ $probe == nano-* ]]; then
+    wheel=$(python3 -B "$root/pr_night_nano.py" prepare "$probe" "$sha" "$SLURM_JOB_PARTITION" "$SLURM_JOB_ID")
+    [[ $wheel =~ ^vllm_cdna2-[a-zA-Z0-9_.-]+\.whl$ ]]
+    args+=(-B "$root/pr_night_nano.py:/driver.py:ro,$root/nano/$sha:/bundle:ro"
+           -B "$PWD/inputs:/inputs:ro,$PWD/evidence:/evidence:rw"
+           --env "NANO_WHEEL=$wheel,NANO_HEAD=$sha,SLURM_JOB_ID=$SLURM_JOB_ID"
+           --env "TRITON_CACHE_DIR=/tmp/triton,VLLM_CACHE_ROOT=/tmp/vllm,HF_HOME=/tmp/hf,TORCHINDUCTOR_CACHE_DIR=/tmp/inductor")
+    if [[ $SLURM_JOB_PARTITION == MI250 ]]; then
+      model=$(realpath -e "$root/nano/model")
+      [[ $model != *[,:]* ]]
+      args+=(-B "$model:/models:ro" -B "$model/config.json:/nano-tokenizer/config.json:ro"
+             -B "$model/tekken.json:/nano-tokenizer/tekken.json:ro")
+    fi
+  fi
   args+=(--rocm)
   for key in ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
     if [[ -n ${!key:-} ]]; then args+=(--env "$key=${!key}"); fi
@@ -55,7 +69,12 @@ export PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 mkdir repo
 cd repo
 cp -r /input/{.github,src,tests,scripts,docs,deploy,configs,*.md,LICENSE,NOTICE,pyproject.toml,.gitignore,.gitattributes,.pre-commit-config.yaml,.git-blame-ignore-revs} .
-python -m pip wheel -q --no-deps --no-cache-dir --no-build-isolation -w /tmp/dist .
+if [[ $1 == nano-* ]]; then
+  mkdir /tmp/dist
+  cp "/bundle/kit/$NANO_WHEEL" /tmp/dist/
+else
+  python -m pip wheel -q --no-deps --no-cache-dir --no-build-isolation -w /tmp/dist .
+fi
 wheel=(/tmp/dist/vllm_cdna2-*.whl)
 [[ ${#wheel[@]} == 1 ]]
 sha256sum "$wheel"
@@ -67,7 +86,7 @@ if [[ $1 == cpu ]]; then
   for tier in cpu draft_cpu runtime_cpu; do python -m pytest -q --tier "$tier"; done
   exit 0
 fi
-python - "$1" <<'PY'
+python - "$1" "$2" <<'PY'
 import sys
 import torch
 from vllm_cdna2.runtime import check_version
@@ -80,9 +99,13 @@ for index in range(expected):
     print(gpu.name, gpu.gcnArchName)
     if gpu.gcnArchName.split(":")[0] != "gfx90a":
         raise SystemExit("Expected gfx90a")
+    if sys.argv[1].startswith("nano-") and sys.argv[2] not in gpu.name:
+        raise SystemExit("Wrong Nano device")
 PY
 echo "PR_NIGHT_STARTED $1"
 case $1 in
+  nano-*)
+    python -Bu /driver.py run "$1" "$NANO_HEAD" "$2" "$SLURM_JOB_ID" ;;
   boundary)
     python -u -m vllm_cdna2.models.mistral5_nano.prefill_boundary --gfx90a ;;
   graph|prefill)

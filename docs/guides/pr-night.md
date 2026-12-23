@@ -1,6 +1,32 @@
 # Overnight draft checks on Slurm
 
-Use `pr-night` from the AMD controller host. It asks OpenCode to review assigned drafts with GPT-6.3 Astra through the OpenAI API. It runs one GPU job at a time, keeps branches in draft and never merges. Use it only with trusted branches in this repository.
+Use `pr-night` from the AMD controller host. By default it asks OpenCode to review assigned drafts with GPT-6.3 Astra through the OpenAI API and runs one GPU job at a time. The explicit Nano batch below uses Slurm dependencies instead. Both modes keep branches in draft and never merge. Use only trusted branches in this repository.
+
+## Submit the assigned Nano batch
+
+~~~sh
+pr-night list --nano
+pr-night preview --nano
+pr-night start --nano
+pr-night status
+~~~
+
+Run `start` once. It submits the whole eligible batch in a private tmux session, then monitors it. Slurm decides when jobs can run. Each allocation requests one CDNA 2 GPU at TP1. Only the two standalone writer screens use MI210. The other eleven jobs each need one MI250 die. Four initial jobs can overlap. The default limit here is 13 submissions. `--max-jobs 2` selects the first two eligible jobs. A fresh start repeats eligible stages, even after a previous pass.
+
+| PR | Work | Required evidence |
+| --- | --- | --- |
+| #16 | Four-slot graph | Independent |
+| #20 | C1 finalist | Independent |
+| #19 | Graph, then unfused reference | Its own five-stage graph summary |
+| #3 | Standalone writer probe | #16 and #19 |
+| #20 | C4 wide and narrow | #16 and both summaries from the same #19 build |
+| #21 | Graph, reference, writer screen, C1 and C4 comparisons, extended policy | Repeat graph and reference on #21. Also require #3 before the integrated screen and both comparisons before the extended policy. |
+
+Only assigned, open, same-repository drafts labelled `ready-gpu` at the [pinned revisions](../../scripts/pr_night_nano.py) qualify. Missing or stale drafts also exclude dependent stages. Changing the plan requires reviewing the new head, wheel, input hashes and relevant device procedure. The batch uses GitHub credentials without OpenCode or automatic edits. It ignores no failed prerequisites. Slurm uses `afterok` and cancels unsatisfiable dependencies. Each child checks the private receipt and summary before launching. Review the actual hardware, timings, memory headroom and rollback before accepting device evidence.
+
+Install all three files `pr_night.py`, `pr_night_nano.py` and `pr_night_job.sh` together under `~/.local/share/pr-night` while idle. Preserve the launcher, runtime and credentials. Under that same directory, link `nano/model` to the read-only eight-file Nano checkpoint folder. For each pinned commit put its [sealed kit](../research/2026-12-22-qualification-inputs.md#prepare-nano-4k-offline) in `nano/<commit>/kit`. Put the verified writer screen for #3 and #21 and the refreshed kernel search for #20 in their respective `nano/<commit>/report.json`. Never put credentials, private kits or model files in Git. The controller checks metadata on one login CPU. Full checkpoint hashing and model execution run on compute nodes. The standalone MI210 probes receive no model mount.
+
+Preview validates staging and sends independent scheduling estimates without allocations. Use `pr-night stop` to cancel the batch. Inspect `active.json` and Slurm if cleanup is uncertain. A submission rejection leaves already accepted jobs under monitoring. Per-stage `evidence` directories hold summaries and receipts. [Batch verification](../research/2026-12-23-pr-night-nano.md) describes the remaining hardware checks.
 
 ## First use
 
@@ -81,7 +107,7 @@ Reports and job outputs stay under `~/.local/share/pr-night` outside Git. `statu
 
 ## Deployment
 
-The controller host needs Linux Python 3.10 or newer, tmux, Git, Slurm clients and OpenCode 2.6.7. The job environment uses the project's pinned Python from the runtime image. Install [the controller](../../scripts/pr_night.py) and [the worker](../../scripts/pr_night_job.sh) together in a private directory and link the executable controller as `~/.local/bin/pr-night`. Put Apptainer on the controller and compute PATH. The shared private data directory needs these inputs.
+The controller host needs Linux Python 3.10 or newer, tmux, Git, Slurm clients and OpenCode 2.6.7 for Astra reviews. The job environment uses the project's pinned Python from the runtime image. Install [the controller](../../scripts/pr_night.py), [the Nano planner](../../scripts/pr_night_nano.py) and [the worker](../../scripts/pr_night_job.sh) together in the private data directory and link the executable controller as `~/.local/bin/pr-night`. Put Apptainer on the controller and compute PATH. The shared private data directory needs these inputs.
 
 - `image` contains the exact `stock_image` string in [the runtime lock](../../src/vllm_cdna2/data/runtime.lock.json).
 - `runtime.sif` is the Apptainer conversion of that stock image. Create `runtime.sha256` with `sha256sum runtime.sif > runtime.sha256` in the same directory. The worker builds the PR wheel offline inside that runtime.
