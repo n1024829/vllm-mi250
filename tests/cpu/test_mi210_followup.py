@@ -224,7 +224,7 @@ def test_profile_repeats_require_matching_tokens_not_logprobs():
     }
     assert compare_repeats(same) == []
     different_logprob = {
-        k: arm(3, v["decode"]["logprobs"][0] + 0.2) for k, v in same.items() if k.startswith("1-")
+        k: arm(3, v["decode"]["logprobs"][0] + 0.01) for k, v in same.items() if k.startswith("1-")
     }
     assert compare_repeats({**same, **different_logprob})
     different_token = {

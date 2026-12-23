@@ -97,20 +97,23 @@ def arm_fits(work_end, now):
 
 def compare_repeats(results):
     """Compare per-profile repeats and the shared token streams across profiles."""
-    from vllm_cdna2.models.mistral5_nano import mini_4k
-
     failures = []
-    # Each profile must repeat exactly across both switch orders. Default and
-    # untuned use different arithmetic, so across profiles require the same
-    # greedy token streams and prompt tokens, not matching log probabilities.
+    # Each profile must repeat exactly across both switch orders, including
+    # its log probabilities. Default and untuned use different arithmetic, so
+    # across profiles require the same greedy token streams and prompt tokens,
+    # not matching log probabilities.
     for profile in ("default", "untuned"):
         left, right = results.get(f"0-{profile}"), results.get(f"1-{profile}")
         if left is None or right is None:
             continue
-        try:
-            mini_4k.compare(left, right)
-        except ValueError as exc:
-            failures.append([f"{profile}-order-compare", str(exc)])
+        for name in sorted(left):
+            a, b = left[name], right[name]
+            if (
+                a["prompt_token_ids"] != b["prompt_token_ids"]
+                or a["token_ids"] != b["token_ids"]
+                or a["logprobs"] != b["logprobs"]
+            ):
+                failures.append([f"{profile}-order-{name}", f"Mini {profile} repeat mismatch"])
     if all(f"{i}-{profile}" in results for i in range(2) for profile in ("default", "untuned")):
         reference = results["0-default"]
         for name in sorted(reference):
