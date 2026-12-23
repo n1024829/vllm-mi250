@@ -116,23 +116,43 @@ def drain_refill(engine, expected, names):
 def accounting(target, torch):
     torch.cuda.synchronize()
     free, total = torch.cuda.mem_get_info()
-    cache = 0
+    logical = 0
+    storages = {}
+    views = 0
     for layer in target.cache_layers.values():
         pool = layer.pool()
-        cache += sum(
-            t.numel() * t.element_size() for t in ((pool.cache,) if hasattr(pool, "cache") else pool)
-        )
+        for t in (pool.cache,) if hasattr(pool, "cache") else pool:
+            # vLLM overlays sparse and recurrent groups in the same BLHNC
+            # allocation. Tensor pointers can differ by a layer offset.
+            storage = t.untyped_storage()
+            key = (storage.device, storage.data_ptr())
+            size = storage.nbytes()
+            require(t.numel() > 0 and size > 0 and key[1] != 0, "Empty Nano cache storage")
+            require(storages.setdefault(key, size) == size, "Inconsistent Nano cache storage")
+            logical += t.numel() * t.element_size()
+            views += 1
+    require(len(target.cache_layers) == 40 and views == 72, "Incomplete Nano cache accounting")
+    backing = sum(storages.values())
+    allocated = torch.cuda.memory_allocated()
+    current_reserved = torch.cuda.memory_reserved()
     peak = torch.cuda.max_memory_allocated()
     reserved = torch.cuda.max_memory_reserved()
-    require(0 < cache <= peak <= reserved <= total and free > 0, "Invalid memory accounting")
+    require(
+        0 < backing <= allocated <= peak <= reserved <= total
+        and allocated <= current_reserved <= reserved
+        and 0 < free <= total,
+        "Invalid memory accounting",
+    )
     return dict(
-        cache_bytes=cache,
+        cache_bytes=logical,
+        cache_storage_bytes=backing,
+        cache_allocations=len(storages),
         peak_bytes=peak,
         peak_reserved=reserved,
         free_bytes=free,
         total_bytes=total,
-        allocator_slack=torch.cuda.memory_reserved() - torch.cuda.memory_allocated(),
-        transient_high_water=max(0, peak - torch.cuda.memory_allocated()),
+        allocator_slack=current_reserved - allocated,
+        transient_high_water=peak - allocated,
     )
 
 

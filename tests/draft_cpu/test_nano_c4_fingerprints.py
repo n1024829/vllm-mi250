@@ -75,7 +75,46 @@ def test_accounting_counts_mixed_pools_once_per_layer():
     )
     report = accounting(target, NS(cuda=cuda))
     assert report["cache_bytes"] == 8 * 12 + 32 * 6 * (2 + 4)
+    assert report["cache_storage_bytes"] == report["cache_bytes"]
+    assert report["cache_allocations"] == 72
     assert report["transient_high_water"] == 500 and report["allocator_slack"] == 1000
     cuda.mem_get_info = lambda: (0, 8000)
     with pytest.raises(ValueError, match="Invalid memory"):
+        accounting(target, NS(cuda=cuda))
+
+
+def test_accounting_overlaid_hybrid_groups_and_padded_storage():
+    # Two 2048-byte blocks and an allocation tail. Each of the four
+    # recurrent groups overlays the eight sparse layers' block layout.
+    backing = torch.zeros(4352, dtype=torch.uint8)
+    layers = backing[:4096].view(2, 8, 256).unbind(1)
+    pools = [NS(cache=layer) for layer in layers]
+    for _ in range(4):
+        for layer in layers:
+            pools.append((layer[:, :64].view(torch.bfloat16), layer[:, 64:].view(torch.float32)))
+    target = NS(cache_layers={i: NS(pool=lambda p=v: p) for i, v in enumerate(pools)})
+    cuda = NS(
+        synchronize=lambda: None,
+        mem_get_info=lambda: (300, 8000),
+        max_memory_allocated=lambda: 6000,
+        max_memory_reserved=lambda: 7000,
+        memory_allocated=lambda: 5500,
+        memory_reserved=lambda: 6500,
+    )
+    report = accounting(target, NS(cuda=cuda))
+    assert report["cache_bytes"] == 5 * 4096 > report["peak_bytes"]
+    assert report["cache_storage_bytes"] == 4352
+    assert report["cache_allocations"] == 1
+    for field, wrong in (
+        ("memory_allocated", 4351),
+        ("memory_allocated", 6001),
+        ("memory_reserved", 5400),
+        ("max_memory_reserved", 6400),
+    ):
+        broken = NS(**vars(cuda))
+        setattr(broken, field, lambda: wrong)
+        with pytest.raises(ValueError, match="Invalid memory"):
+            accounting(target, NS(cuda=broken))
+    del target.cache_layers[39]
+    with pytest.raises(ValueError, match="Incomplete Nano"):
         accounting(target, NS(cuda=cuda))
