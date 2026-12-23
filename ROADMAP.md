@@ -113,3 +113,4 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [x] P1.3 Document [privacy and anti-doxxing rules](AGENTS.md#privacy-and-anti-doxxing-rules).
 - [x] P1.4 Reconcile the GPU results with the open workload checks and record the order of follow-up work.
 - [x] P1.5 Record [Mini and Mistral 5 ownership](#mini-and-mistral-5-ownership) and the handoff from expert kernels to full-model qualification.
+- [x] P1.6 Review the [historical PR crosswalk](docs/research/2026-12-22-pr-crosswalk.md) and repaired reproduction links.

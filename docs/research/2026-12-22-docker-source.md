@@ -1,6 +1,6 @@
 # D1.2 · Docker source build on 22 December 2026
 
-The [R1.7 source build](https://github.com/n1024829/vllm-mi250/pull/37) worked on Ubuntu under WSL 2 with Docker Engine 29.1.3. This closes the Docker build gap in the Apptainer report. The [earlier check](2026-12-20-container-validation.md) used a host-built wheel.
+The [R1.7 source build](https://github.com/n1024829/vllm-mi250/commit/0f12a6130d2663e6a59254768aaa08475bc6ebcb) worked on Ubuntu under WSL 2 with Docker Engine 29.1.3. This closes the Docker build gap in the Apptainer report. The [earlier check](2026-12-20-container-validation.md) used a host-built wheel.
 
 ## What ran
 
