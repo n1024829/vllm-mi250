@@ -34,6 +34,8 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 - [x] M1.4 [Retire the Mini tiled reader experiment](https://github.com/n1024829/vllm-mi250/pull/39#issuecomment-7943792835). All 112 comparisons matched, but width 16 ran at 0.50–0.75× control speed. Leave the loader and DSpark unchanged.
 - [ ] M1.7 Repeat the Mini M1.1, M1.2, M1.5 and M1.6 device qualification on one MI250 die when the MI250 partition returns. MI210 qualification was accepted for merge; record MI250 performance and partition-specific behavior before claiming them.
 
+- [ ] M1.5 [Compare greedy and probabilistic Mini DSpark](docs/research/2026-12-23-mini-sampler.md) with frozen-prefix replay, rejection recovery and matched C1/C4 inputs. Sampler follow-up to M1.3 on `perf/m1.5-mini-sampler`.
+
 ## M2 · Mistral 5 Nano
 
 - [x] M2.13 [Plan the staged MI210 qualification queue and bounded repair handoffs](docs/research/2026-12-20-mi210-qualification-queue.md).
