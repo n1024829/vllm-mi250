@@ -15,6 +15,7 @@ OPS = (
     "rel_attention",
     "rel_decode_attention",
     "plan_decode_attention",
+    "plan_target_decode_attention",
     "gated_rel_attention",
     "gate_sink",
     "block_decode_attention",
@@ -23,7 +24,7 @@ OPS = (
 ORDERS = (("default", "untuned"), ("untuned", "default"))
 
 
-def exercise(torch, calls):
+def exercise(torch, calls, tuned):
     def zeros(*shape):
         return torch.zeros(shape, device="cuda", dtype=torch.bfloat16)
 
@@ -47,6 +48,8 @@ def exercise(torch, calls):
     torch.testing.assert_close(lse, torch.zeros_like(lse))
     splits = calls["plan_decode_attention"](False, 1, 1, 24, 8, 1024)
     require(splits > 0, "No decode plan")
+    target = calls["plan_target_decode_attention"](False, 1, 1, 24, 8, 1024)
+    require(target == (splits if tuned else 0), "Stale target attention plan")
     for name in ("gate_sink", "gated_rel_attention", "rel_decode_attention", "block_decode_attention"):
         y = torch.full_like(gate, torch.nan)
         if name == "gate_sink":
@@ -80,7 +83,7 @@ def switches(torch, attention, runtime):
             reader = attention.attention
             require(reader.__name__.split(".")[-1] == ("parity" if tuned else "untuned"), "Stale reader")
             with patch.multiple(reader, **{name: Mock(wraps=getattr(reader, name)) for name in OPS}):
-                exercise(torch, calls)
+                exercise(torch, calls, tuned)
                 require(all(getattr(reader, name).called for name in OPS), "Dispatch mismatch")
             print("Verified", profile, reader.__name__, len(calls), flush=True)
 

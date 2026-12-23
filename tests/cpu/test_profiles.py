@@ -28,6 +28,7 @@ def test_switch_profiles_without_reset(monkeypatch, first, second):
         "rel_attention",
         "rel_decode_attention",
         "plan_decode_attention",
+        "plan_target_decode_attention",
         "gated_rel_attention",
         "gate_sink",
         "block_decode_attention",

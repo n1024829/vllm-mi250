@@ -93,3 +93,69 @@ R1.1 change and was not exercised or claimed here. The MI250 repeat remains
 open because that partition was unavailable. No serving default, checkpoint,
 lock or flag changed; rollback is the previous pinned wheel and a fresh default
 worker.
+
+## Integrated rerun · 23 December 2026
+
+The [M1.1 launcher](../../scripts/mini-slurm.sh) tests the revised target
+planner together with the call-time dispatch and profile-keyed linear settings
+from [R1.1](https://github.com/n1024829/vllm-mi250/pull/1). The earlier MI210
+jobs used fresh processes and cannot establish switching on this wheel.
+Keep the draft open pending the integrated run and review.
+
+Run from a clean checkout of the published PR 8 head on the AMD controller.
+Use the existing pr-night runtime directory with its stock `image`,
+`runtime.sif`, `runtime.sha256` and offline `wheels/`. Set `MINI_RUNTIME` to
+override the default `$HOME/.local/share/pr-night`. Keep snapshots and run
+directories on shared storage outside Git. Allow space for the runtime,
+private traces and about 20.2 GB for a new snapshot.
+
+If the locked publisher snapshot already exists, set `MINI_MODEL` to its
+absolute directory. Set `MINI_MTP` only for a separate config and draft.
+Otherwise the optional preparation command downloads the locked Mini and
+DSpark files into a fresh directory under the runtime root. It verifies the
+files before publishing the directory. Run it once on a transfer-capable
+host with access to that storage.
+
+~~~sh
+bash scripts/mini-slurm.sh prepare
+~~~
+
+The following command verifies the PR revision, model hashes and runtime,
+selects a single-GPU MI210 node for the HBM sampler, checks scheduling with
+`sbatch --test-only`, then submits one job. Use `check` in place of
+`submit` to stop before allocation. No API credentials are needed for the job.
+
+~~~sh
+bash scripts/mini-slurm.sh submit full
+~~~
+
+| Scope | Limit | Coverage |
+|---|---:|---|
+| switches | 20 min | No model files. Device smoke, attention tests, both in-process switch sequences and return to the starting profile. |
+| target | 60 min | Adds both orders of the six eager traces and four fresh isolation workers. Set `MINI_PARTITION=MI250` for the target repeat. |
+| full | 110 min | Adds paired target and DSpark eager and graph runs with proof v2, then control and fusion A in both orders. |
+
+Only the full run exercises the paired model workload. The shorter scopes
+are independent checks. Scheduling, model startup time, HBM visibility and
+real-device parity remain unverified until the run finishes.
+
+The `unsplit` diagnostic now forces the **default** target through prefill.
+Ordinary untuned already takes that path. For layers 0 and 5 check the actual
+singleton launch separately from the logical tiles in the saved tensor.
+Default uses multiple physical splits. Forced default uses one physical
+split and retains the logical tiles. Untuned uses direct output buffers
+with zero split programs and a single output per token. The draft planner
+is unchanged. Historical traces use the old diagnostic and require their
+original wheel.
+
+Require all 16 winners and gaps strictly below 0.02 nat, matching streams,
+stable layer comparisons, zero convolution cache and replay misses, passing
+isolation and rejection recovery, correct dispatch and unchanged DSpark
+counters across fusion arms. The last fusion run restores the control.
+Roll back by discarding the isolated worker, clearing diagnostic and fusion
+flags and restarting the default profile on the previous pinned wheel.
+
+Verify Slurm state `COMPLETED` and exit `0:0`, the matching completion line
+in `slurm.log` and `evidence/summary.json` in the printed private run directory.
+Report the commit, job, wheel, runtime, GPU and per-order decode medians and
+ranges in the PR. Keep raw evidence outside Git.

@@ -66,12 +66,13 @@ def test_hook_rows_across_page_boundary(monkeypatch, tmp_path, page):
     assert record["rounded"].dtype == torch.bfloat16
 
 
-def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path):
+@pytest.mark.parametrize("unsplit", [False, True])
+def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path, unsplit):
     from vllm_cdna2.io import read
 
     state = {}
 
-    def launch(q, *args):
+    def launch(q, *args, num_splits):
         length = len(q)
         parts = torch.full((2 * length, 1, 1), float(state["layer"]))
         lse = torch.zeros(1, 2 * length)
@@ -81,18 +82,29 @@ def test_parity_split_differences_do_not_mix_layers(monkeypatch, tmp_path):
         return parts, lse
 
     ops = SimpleNamespace(_launch=launch, MINI_PARITY=True)
-    attention = SimpleNamespace(rel_decode_attention=None, gated_rel_attention=None)
+    attention = SimpleNamespace(
+        rel_decode_attention=None,
+        gated_rel_attention=None,
+        plan_target_decode_attention=lambda: 26,
+        plan_decode_attention=lambda: 26,
+    )
     conv = SimpleNamespace(short_conv=None)
     monkeypatch.setitem(
         sys.modules, "vllm_cdna2.models.inkling2.backend", SimpleNamespace(attention=attention, sconv=conv)
     )
     monkeypatch.setitem(sys.modules, "vllm_cdna2.kernels.common.attention", SimpleNamespace(attention=ops))
-    install(state, lambda *args, **kwargs: None, tmp_path)
+    install(state, lambda *args, **kwargs: None, tmp_path, unsplit=unsplit)
+    assert attention.plan_decode_attention() == 26
+    assert attention.plan_target_decode_attention() == (0 if unsplit else 26)
     (tmp_path / "compare.ready").touch()
     for positions in [*[torch.tensor([i]) for i in range(128, 143)], torch.arange(144)]:
         for layer in (0, 5):
             state.update(layer=layer, positions=positions)
-            ops._launch(positions, None, None, None, None, None)
+            splits = attention.plan_target_decode_attention() if len(positions) == 1 else 0
+            ops._launch(positions, None, None, None, None, None, num_splits=splits or 1)
+    for name in ("split.pt", "split5.pt"):
+        captured = torch.load(tmp_path / name, weights_only=True)
+        assert captured["decode_splits"] == (1 if unsplit else 26)
     a = read(tmp_path / "split-differences.json")
     b = read(tmp_path / "split5-differences.json")
     assert a["partial"] == a["log2_lse"] == b["log2_lse"] == [0] * 15
