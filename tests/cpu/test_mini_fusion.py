@@ -21,13 +21,30 @@ def results():
     ]
 
 
-def test_withhold_entire_load_on_unmatched_verification():
+def test_c4_history_variation_is_recorded_without_withholding_timing():
     a, b = results(), results()
     b[-1]["history"] = {"a": [7, 4]}
     report = study.compare(a, b)
     assert report["1"]["fusion"]["ttft_s"]["n"] == 24
     assert report["2"]["control"]["aggregate_tps"]["n"] == 12
-    assert report["4"] == dict(unmatched=["4-5"], matched_groups=5)
+    assert report["4"]["unmatched"] == ["4-5"]
+    assert report["4"]["matched_groups"] == 5
+    assert report["4"]["control"]["aggregate_tps"]["n"] == 6
+    assert report["4"]["fusion"]["aggregate_tps"]["n"] == 6
+    assert study.assess(report)["blocking"] == []
+    assert study.assess(report)["history_variation"] == {"4": ["4-5"]}
+
+
+def test_c1_history_mismatch_withholds_and_blocks():
+    a, b = results(), results()
+    b[0]["history"] = {"a": [7, 4]}
+    report = study.compare(a, b)
+    assert report["1"]["unmatched"] == ["1-0"]
+    assert report["1"]["withheld"] is True
+    assert "control" not in report["1"] and "fusion" not in report["1"]
+    assessed = study.assess(report)
+    assert not assessed["candidate"]
+    assert "C1: unmatched verifier work" in assessed["blocking"]
 
 
 def test_wrong_stop_or_missing_group_fails():
