@@ -11,6 +11,7 @@ from scripts import pr_night as night
 
 HEAD = "a" * 40
 FILE = night.PROBES["boundary"][2]
+DIAGNOSTIC = dict(filename="scripts/mi210_nano_diagnostics.py", status="added")
 
 
 def draft(sha=HEAD):
@@ -72,9 +73,54 @@ def test_select():
 
 
 def test_gate_marks_missing_weights():
-    assert night.blocked(draft(), ["ROADMAP.md"]) == "no device changes"
-    assert "blocked" in night.blocked(draft() | {"body": "Run this with a sealed kit"}, [FILE])
-    assert not night.blocked(draft(), [FILE])
+    assert night.probe_plan(draft(), [dict(filename="ROADMAP.md")]) == ((), "no device changes")
+    assert night.probe_plan(draft(), [dict(filename=FILE)])[0] == tuple(night.PROBES)
+    mixed = draft() | {"body": "Run this with a sealed kit"}
+    for files in (
+        [dict(filename=FILE)],
+        [DIAGNOSTIC | dict(status="removed")],
+        [DIAGNOSTIC, dict(filename="tests/model/test_weights.py")],
+        [DIAGNOSTIC | dict(filename="other/" + DIAGNOSTIC["filename"]), dict(filename="src/model.py")],
+    ):
+        allowed, reason = night.probe_plan(mixed, files)
+        assert not allowed and "blocked" in reason
+    assert not night.probe_plan(mixed, [DIAGNOSTIC] * 100)[0]
+
+
+def test_mixed_preview_rejects_generic_probe(monkeypatch):
+    mixed = draft() | {"title": "Requires weights"}
+    monkeypatch.setattr(night, "queue", lambda *args: iter([mixed]))
+    monkeypatch.setattr(night, "api", lambda route: [DIAGNOSTIC])
+    with pytest.raises(night.Stop, match="synthetic graph and prefill only"):
+        night.dry_run("tester", SimpleNamespace(pr=7, probe="device"))
+
+
+def test_mixed_draft_enforces_synthetic_scope(campaign, monkeypatch, sources):
+    mixed = draft() | {"body": "Check a sealed kit and independent diagnostics"}
+    submitted = []
+    answers = iter(("graph", "prefill", "gpu"))
+
+    def checkout(pr, repo):
+        for _, _, name in night.PROBES.values():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).touch()
+
+    def decide(context):
+        assert context["available"] == ["graph", "prefill"]
+        assert "Full model blocked" in context["scope"]
+        return dict(action="run", probe=next(answers))
+
+    def submit(pr, probe, path):
+        submitted.append(probe)
+        return dict(passed=True, probe=probe)
+
+    monkeypatch.setattr(night, "api", lambda route: [DIAGNOSTIC] if "/files" in route else [])
+    monkeypatch.setattr(night, "checkout", checkout)
+    monkeypatch.setattr(night, "decision", decide)
+    monkeypatch.setattr(campaign, "submit", submit)
+    with pytest.raises(ValueError, match="Unsupported probe"):
+        campaign.process(mixed)
+    assert submitted == ["graph", "prefill"]
 
 
 def test_bounds_and_secrets(tmp_path):
@@ -210,10 +256,8 @@ def test_repair_guard(tmp_path):
         night.repair(tmp_path, [], dict(path=FILE, old="x", new="y"))
 
 
-def test_retry_after_verified_publication(campaign, monkeypatch):
-    monkeypatch.setattr(night, "ROOT", campaign.folder)
-    events = []
-    next_sha = "b" * 40
+@pytest.fixture
+def sources(monkeypatch):
     sources = {}
 
     if sys.platform == "win32":
@@ -224,7 +268,13 @@ def test_retry_after_verified_publication(campaign, monkeypatch):
             sources[path] = target
 
         monkeypatch.setattr(Path, "symlink_to", link)
+    return sources
 
+
+def test_retry_after_verified_publication(campaign, monkeypatch, sources):
+    monkeypatch.setattr(night, "ROOT", campaign.folder)
+    events = []
+    next_sha = "b" * 40
     repo_heads = {}
 
     def checkout(pr, repo):

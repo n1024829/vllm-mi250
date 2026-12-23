@@ -117,18 +117,30 @@ def queue(login, opts):
             break
 
 
-def blocked(pr, changed):
+def probe_plan(pr, files):
+    """Limit mixed checkpoint drafts to the independent synthetic cases they change."""
+    if len(files) >= 100:
+        return (), "review large change manually"
+    changed = [f["filename"] for f in files]
     if not any(
         p.startswith(("src/", "scripts/", "tests/gpu/", "tests/model/", "deploy/", "configs/"))
         for p in changed
     ):
-        return "no device changes"
+        return (), "no device changes"
+    blocked = "blocked pending authorised checkpoint or kit"
+    if any(p.startswith("tests/model/") for p in changed):
+        return (), blocked
     if re.search(
         r"(?i)sealed kit|staged checkpoint|requires? (?:a |the )?(?:checkpoint|weights)|real target histories",
         pr["title"] + " " + (pr["body"] or ""),
-    ) or any(p.startswith("tests/model/") for p in changed):
-        return "blocked pending authorised checkpoint or kit"
-    return None
+    ):
+        if any(
+            f["filename"] == PROBES["graph"][2] and f.get("status") in ("added", "modified", "renamed")
+            for f in files
+        ):
+            return ("graph", "prefill"), f"synthetic graph and prefill only. Full model {blocked}"
+        return (), blocked
+    return tuple(PROBES), "review for weight-free checks"
 
 
 def check_head(pr, login, opts):
@@ -198,8 +210,9 @@ include path, old, new for ONE unique literal replacement in a changed implement
 finish (no more work on this PR). After a failure diagnose it. Retry transient failures only.
 Never weaken checks, numerical bounds, rollback, provenance or validation. Preserve publisher precision.
 No timing or full-model claims. Generic device or gpu pytest cannot qualify model changes.
-Only weight-free checks are available. For any checkpoint, MTP or serving workload, skip and report
-the blocker. Do not substitute an unrelated smoke test or change tests to get a passing verdict.
+Choose only from available. Skip and report checkpoint, MTP and serving workloads. If the same
+draft includes independent synthetic diagnostics, assess each separately for missing evidence.
+Do not substitute an unrelated smoke test or change tests to get a passing verdict.
 boundary tests 256/257 peer isolation on MI250. graph and prefill are separate Nano synthetic checks.
 Decide whether evidence is missing for the actual goal. If no suitable check exists, explain the gap.
 """ + json.dumps(context)
@@ -419,6 +432,9 @@ def dry_run(login, opts):
     pr = next(queue(login, opts), None)
     if not pr:
         raise Stop("PR is outside the selected queue")
+    allowed, reason = probe_plan(pr, api(f"pulls/{opts.pr}/files?per_page=100"))
+    if opts.probe not in allowed:
+        raise Stop(reason)
     with tempfile.TemporaryDirectory(dir=ROOT) as folder:
         path = Path(folder)
         checkout(pr, path)
@@ -563,17 +579,19 @@ class Campaign:
         base = self.folder / f"pr-{number}"
         base.mkdir()
         files = api(f"pulls/{number}/files?per_page=100")
-        if len(files) >= 100:
-            raise ValueError("Review large change manually")
-        changed = [f["filename"] for f in files]
-        reason = blocked(pr, changed)
-        if reason:
+        allowed, reason = probe_plan(pr, files)
+        if not allowed:
             self.note(f"#{number} {reason}")
             return
+        changed = [f["filename"] for f in files]
         repo = base / "src"
         checkout(pr, repo)
+        probes = [k for k in allowed if (repo / PROBES[k][2]).is_file()]
+        if not probes:
+            self.note(f"#{number} no eligible probe on this head")
+            return
+        self.note(f"#{number} {reason}")
         comments = api(f"issues/{number}/comments?per_page=100")
-        probes = [k for k, (_, _, p) in PROBES.items() if (repo / p).is_file()]
         context = dict(
             goal=self.opts.goal,
             number=number,
@@ -584,6 +602,7 @@ class Campaign:
             files=changed,
             patches=clean("\n".join(f.get("patch", "") for f in files))[:10500],
             available=probes,
+            scope=reason,
             history=[],
             attempts=self.opts.attempts,
         )
@@ -759,7 +778,7 @@ def main():
         print(len(rows), "eligible draft(s)")
         for pr in rows:
             files = api(f"pulls/{pr['number']}/files?per_page=100")
-            reason = blocked(pr, [f["filename"] for f in files]) or "review for weight-free checks"
+            _, reason = probe_plan(pr, files)
             print(f"#{pr['number']} {pr['head']['sha'][:12]} {clean(pr['title'])} [{reason}]")
         return
     if opts.command == "start":

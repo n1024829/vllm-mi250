@@ -20,6 +20,19 @@ pr-night stop
 
 `list` and `preview` work before setup using the public repository owner's assignments. Preview checks out the current head and asks Slurm for a scheduling estimate. It makes no allocation, model request or GitHub write. Queue availability can change. Pick a current PR number and a probe that exists on its head.
 
+When a draft mentions a sealed kit or checkpoint and also adds or updates
+`scripts/mi210_nano_diagnostics.py`, the controller can review the independent
+`graph` and `prefill` cases. It excludes generic GPU checks and keeps full-model
+qualification blocked. Changes under `tests/model/` still block the whole draft.
+For [#2](https://github.com/n1024829/vllm-mi250/pull/2), check the scope and
+request up to two single-GPU jobs on MI210 with a 15-minute limit each.
+
+~~~sh
+pr-night list --pr 2
+pr-night start --pr 2 --no-repair --max-jobs 2 --attempts 2 \
+  --goal "Run each missing synthetic Nano probe once, graph then prefill. Skip checkpoint work and report any failure."
+~~~
+
 For a whole queue, omit `--pr`. Add `--authored` to include your own unassigned drafts. A draft assigned only to another contributor stays outside your queue even if you authored it. Only same-repository, open drafts qualify. The worker reads the queue at launch and finishes after one pass or when a limit applies. A later assignment needs a new campaign. You can disconnect after the start message. A private tmux server on the same host runs the controller. Automatic recovery after a host restart is unsupported.
 
 ~~~sh
