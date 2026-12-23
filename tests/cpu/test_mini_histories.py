@@ -69,3 +69,59 @@ def test_isolation_and_cli(monkeypatch):
         assert cmd[cmd.index("--config") + 1] == f"configs/{config}.yaml"
         with pytest.raises(ValueError):
             study.live.command("greedy", config)
+
+
+def test_missing_sampled_recall_retries_same_prompt(monkeypatch):
+    calls = []
+    first = dict(output_token_ids=[1])
+    second = dict(output_token_ids=[2])
+
+    def cohort(directory, start, phase, items, seed, *, hits):
+        calls.append((phase, items, seed, hits))
+        return [second], {}
+
+    def recall(row, index):
+        if row is first:
+            raise study.RecallMiss("Failed retrieval")
+
+    monkeypatch.setattr(study, "recall", recall)
+    monkeypatch.setattr(study.live, "cohort", cohort)
+    prompt = [0] * study.BASE + [1] * 32
+    passed, record = study.checked_recall(None, None, "branch", 1500, 2, first, prompt, 256)
+    assert passed is second
+    assert record == dict(phase="branch", index=2, attempt=2)
+    assert calls == [("branch-recall-1", [study.item(prompt, 256)], 11500, study.retry_prefix)]
+
+
+def test_foreign_code_is_never_retried(monkeypatch):
+    monkeypatch.setattr(study.live, "cohort", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError()))
+    monkeypatch.setattr(study.serve, "call", lambda *args: dict(prompt=study.CODES[0] + " " + study.CODES[1]))
+    with pytest.raises(ValueError, match="conversation"):
+        study.checked_recall(
+            None, None, "branch", 1500, 0, dict(output_token_ids=[1, 2]), [0] * study.BASE, 256
+        )
+
+
+def test_missing_recall_exhausts_bounded_attempts(monkeypatch):
+    calls = []
+    monkeypatch.setattr(study, "recall", lambda *args: (_ for _ in ()).throw(study.RecallMiss("no code")))
+
+    def cohort(directory, start, phase, items, seed, *, hits):
+        calls.append(phase)
+        return [dict(output_token_ids=[len(calls)])], {}
+
+    monkeypatch.setattr(study.live, "cohort", cohort)
+    with pytest.raises(study.RecallMiss):
+        study.checked_recall(None, None, "branch", 1500, 0, dict(output_token_ids=[0]), [0] * study.BASE, 256)
+    assert len(calls) == study.RECALL_ATTEMPTS - 1
+
+
+def test_retry_prefix_accepts_only_cached_blocks():
+    row = dict(prompt_token_ids=[0] * study.BASE + [1] * 32, cached_tokens=study.BASE)
+    assert study.retry_prefix([row]) == {study.digest(row["prompt_token_ids"]): study.BASE}
+    row["cached_tokens"] = study.BASE + 32
+    assert list(study.retry_prefix([row]).values()) == [study.BASE + 32]
+    for invalid in (0, study.BASE - 32, study.BASE + 31, study.BASE + 64):
+        row["cached_tokens"] = invalid
+        with pytest.raises(ValueError, match="prefix"):
+            study.retry_prefix([row])
