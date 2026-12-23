@@ -200,3 +200,34 @@ def test_independent_proof(job):
             check({**proof, **change})
     with pytest.raises(ValueError):
         check(proof, cutoff - f.RESERVE - 30)
+
+
+def test_profile_repeats_require_matching_tokens_not_logprobs():
+    from scripts.mi210_profiles import compare_repeats
+
+    def arm(token, logprob):
+        names = {"decode", "left", "right", *(f"chunk-{i}" for i in range(7))}
+        return {
+            name: {
+                "prompt_token_ids": [1, 2],
+                "token_ids": [token] * (1 if name.startswith("chunk-") else 16),
+                "logprobs": [logprob] * (1 if name.startswith("chunk-") else 16),
+            }
+            for name in names
+        }
+
+    same = {
+        "0-default": arm(3, 0.1),
+        "1-default": arm(3, 0.1),
+        "0-untuned": arm(3, 0.2),
+        "1-untuned": arm(3, 0.2),
+    }
+    assert compare_repeats(same) == []
+    different_logprob = {
+        k: arm(3, v["decode"]["logprobs"][0] + 0.2) for k, v in same.items() if k.startswith("1-")
+    }
+    assert compare_repeats({**same, **different_logprob})
+    different_token = {
+        k: arm(4, v["decode"]["logprobs"][0]) if k == "1-untuned" else v for k, v in same.items()
+    }
+    assert compare_repeats(different_token)

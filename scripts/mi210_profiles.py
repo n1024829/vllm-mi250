@@ -95,6 +95,34 @@ def arm_fits(work_end, now):
     return work_end - now >= 420
 
 
+def compare_repeats(results):
+    """Compare per-profile repeats and the shared token streams across profiles."""
+    from vllm_cdna2.models.mistral5_nano import mini_4k
+
+    failures = []
+    # Each profile must repeat exactly across both switch orders. Default and
+    # untuned use different arithmetic, so across profiles require the same
+    # greedy token streams and prompt tokens, not matching log probabilities.
+    for profile in ("default", "untuned"):
+        left, right = results.get(f"0-{profile}"), results.get(f"1-{profile}")
+        if left is None or right is None:
+            continue
+        try:
+            mini_4k.compare(left, right)
+        except ValueError as exc:
+            failures.append([f"{profile}-order-compare", str(exc)])
+    if all(f"{i}-{profile}" in results for i in range(2) for profile in ("default", "untuned")):
+        reference = results["0-default"]
+        for name in sorted(reference):
+            tokens = reference[name]["token_ids"]
+            prompts = reference[name]["prompt_token_ids"]
+            for other in ("0-untuned", "1-untuned", "1-default"):
+                observed = results[other][name]
+                if observed["prompt_token_ids"] != prompts or observed["token_ids"] != tokens:
+                    failures.append([f"stream-{other}-{name}", "Mini default/untuned stream mismatch"])
+    return failures
+
+
 def workers(model, out, work_end=None):
     from vllm_cdna2 import catalog, runtime
     from vllm_cdna2.io import save
@@ -102,7 +130,7 @@ def workers(model, out, work_end=None):
 
     out.mkdir()
     identity = mini_4k.check(model)
-    results = []
+    results = {}
     failures = []
     for i, order in enumerate(ORDERS):
         for name in order:
@@ -127,16 +155,11 @@ def workers(model, out, work_end=None):
                     raise
                 failures.append([path.name, str(exc)])
             else:
-                results.append(result)
+                results[path.name] = result
             require(catalog.checkpoint_identity(model) == identity, "Changed checkpoint")
             save(out / "progress.json", dict(arm=path.name, failures=failures))
-    for index, result in enumerate(results[1:], 1):
-        try:
-            mini_4k.compare(results[0], result)
-        except ValueError as exc:
-            if str(exc) != "Mini default/untuned drift":
-                raise
-            failures.append([f"comparison-{index}", str(exc)])
+    failures.extend(compare_repeats(results))
+
     save(
         out / "result.json",
         dict(stage="rejected" if failures else "complete", failures=failures, identity=identity),
