@@ -83,6 +83,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [ ] M2.10 Fuse masked softmax for sparse attention. Preserve the ordered exponential, short-row sums and eight-lane reduction.
 - [ ] M2.11 Fuse four-tap convolution and SiLU. Evaluate gated RMS normalisation separately, retaining the intermediate rounding points.
 - [ ] M2.12 Test wave64 MXFP4 expert projection tiles and reuse packed weights across prefill rows routed to the same expert. Preserve route order and four-way accumulation. (claimed on perf/m2.12-nano-expert-reuse)
+  - Pending post-rebase GPU qualification. A clean MI210 run is accepted for merge; repeat the component qualification on one MI250 die when the MI250 partition returns. The pre-rebase `aa19d09` MI210 screen retained tile-16 ([results](docs/research/2026-12-21-mi210-followup-results.md)).
 - [x] M2.24 [Separate Nano W1/W2 execution widths from 32-column storage](docs/research/2026-12-22-nano-adaptive.md) after M2.22. Adaptive 32/8 passed paired 4K qualification and rollback in both orders while retaining the fixed-layout prefill gain; opt-in unchanged.
 
 ## M3 · Mistral 5 Flash

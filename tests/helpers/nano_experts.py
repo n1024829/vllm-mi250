@@ -118,6 +118,14 @@ def check_routes(ids):
     expected = sum((down.reshape(len(ids), 10, 16).float() * gains[..., None]).unbind(1))
     assert torch.equal(out, truncate(expected))
     assert torch.equal(ids, before) and torch.equal(gains, original)
+    # Real changed and restored routes through the interpreter kernels.
+    changed = torch.roll(before, 1, dims=1)
+    assert not torch.equal(changed, before)
+    project(changed, 10, 16, 32, True)
+    project(changed, 1, 16, 32, True)
+    project(before, 10, 16, 32, True)
+    project(before, 1, 16, 32, True)
+    assert torch.equal(ids, before)
 
 
 def check_block(ids):
@@ -127,8 +135,11 @@ def check_block(ids):
         bank.values[f"experts.{part}.weight_scale"] = torch.randint(121, 128, (512, 32, 1), dtype=torch.uint8)
     x = torch.randn(len(ids), 32).bfloat16()
     gains = torch.rand(ids.shape)
-    outputs = []
-    for reuse in (False, True):
+    before = ids.clone()
+    changed = torch.roll(before, 1, dims=1)
+    assert not torch.equal(changed, before)
+
+    def run(routes, reuse):
         target = object.__new__(Ordered)
         target.expert_dispatch = Counter()
         target.expert_reuse = reuse
@@ -137,9 +148,19 @@ def check_block(ids):
         )
         bank.ordered = target
         with patch.object(torch.Tensor, "is_cuda", True):
-            outputs.append(bank.partial(x, ids, gains, ""))
+            out = bank.partial(x, routes, gains, "")
         assert target.expert_dispatch == ({"sort": 1, "pairs": 2} if reuse else {"tile16": 2})
-    assert outputs[0].any() and torch.equal(*outputs)
+        return out
+
+    original = [run(before, reuse) for reuse in (False, True)]
+    assert original[0].any() and torch.equal(*original)
+    changed_out = [run(changed, reuse) for reuse in (False, True)]
+    assert changed_out[0].any() and torch.equal(*changed_out)
+    assert not torch.equal(original[0], changed_out[0])
+    restored = [run(before, reuse) for reuse in (False, True)]
+    assert torch.equal(*restored)
+    assert torch.equal(original[0].view(torch.int16), restored[0].view(torch.int16))
+    assert torch.equal(ids, before)
 
 
 def check_tiled_block():
@@ -154,7 +175,7 @@ def check_tiled_block():
     raw_down = torch.randint(0, 256, (512, latent, hidden // 2), dtype=torch.uint8)
     scale_down = torch.randint(121, 128, (512, latent, hidden // 32), dtype=torch.uint8)
     outputs = []
-    for tiles in ((0, 0), (32, 32)):
+    for tiles in ((0, 0), (32, 32), (8, 32)):
         bank = Bank("cpu", 0, 1, False, tiles)
         for part, raw, scale in (("w1", raw_up, scale_up), ("w2", raw_down, scale_down)):
             if any(tiles):
@@ -181,9 +202,11 @@ def check_tiled_block():
             result = bank.partial(x, ids, gains, "")
         outputs.append(result)
         assert target.expert_dispatch == {"sort": 1, "pairs": 2}
-        assert target.petit_dispatch == ({("w1", 32): 1, ("w2", 32): 1} if any(tiles) else {})
+        expected_petit = {("w1", tiles[0]): 1, ("w2", tiles[1]): 1} if any(tiles) else {}
+        assert target.petit_dispatch == expected_petit
     assert outputs[0].isfinite().all() and outputs[0].any()
-    assert torch.equal(outputs[0].view(torch.int16), outputs[1].view(torch.int16))
+    for output in outputs[1:]:
+        assert torch.equal(outputs[0].view(torch.int16), output.view(torch.int16))
 
 
 torch.manual_seed(12)

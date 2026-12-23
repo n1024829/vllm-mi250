@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from unittest.mock import patch
 
+import torch
 import triton
 import triton.language as tl
 
@@ -233,8 +234,6 @@ def projector(
         packed = mode == "packed"
         tile = tiles[0 if repeat == 10 else 1] if packed else 0
         if tile:
-            import torch
-
             groups = (512, n // tile, k // 32, tile)
             valid = (
                 w.shape == (*groups, 16)
@@ -277,10 +276,22 @@ def projector(
                 raise ValueError("Expected complete expert tiles")
             options = dict(num_warps=1, num_stages=1, enable_fp_fusion=False)
             if routing is not None:
-                owners, slots = routing
-                if any(
-                    t.shape != (len(out),) or t.device != ids.device or not t.is_contiguous()
-                    for t in (owners, slots)
+                # Route invariants (sorted owners, permutation slots, bounds)
+                # come from Ordered.expert_routes() via torch.sort. Validate
+                # metadata only here so the hot path has no host readback/sync.
+                try:
+                    owners, slots = routing
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Invalid sorted expert routes") from exc
+                if (
+                    not isinstance(owners, torch.Tensor)
+                    or not isinstance(slots, torch.Tensor)
+                    or owners.dtype != torch.int32
+                    or slots.dtype != torch.int64
+                    or any(
+                        t.shape != (len(out),) or t.device != ids.device or not t.is_contiguous()
+                        for t in (owners, slots)
+                    )
                 ):
                     raise ValueError("Invalid sorted expert routes")
                 _expert_pairs[(len(out), n // width)](
