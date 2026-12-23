@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import time
 from http.client import HTTPConnection
@@ -26,7 +27,13 @@ def post(path, *, expected_status=200, timeout=120, **fields):
         client.close()
 
 
-def exercise(baseline, chat, boundary):
+def length_rejection(reason):
+    return isinstance(reason, str) and bool(
+        re.search(r"\b(?:maximum (?:model |context )?|context )length\b[^\n]{0,32}\b4096\b", reason, re.I)
+    )
+
+
+def completions(baseline):
     names = ("english", "code")
     result = post("completions", prompt=[CASES[n][0] for n in names], max_tokens=8)
     choices = sorted(result["choices"], key=lambda c: c["index"])
@@ -39,6 +46,11 @@ def exercise(baseline, chat, boundary):
             and choice["text"].strip(),
             "HTTP completion mismatch: " + name,
         )
+    return choices
+
+
+def exercise(baseline, chat, boundary):
+    choices = completions(baseline)
     response = post("chat/completions", messages=[{"role": "user", "content": "What is 2+2?"}], max_tokens=32)
     (choice,) = response["choices"]
     require(
@@ -66,9 +78,16 @@ def exercise(baseline, chat, boundary):
         "completions", prompt=prompt + [1] * 9, max_tokens=1, add_special_tokens=False, expected_status=400
     )
     reason = str(rejected.get("error", rejected).get("message", ""))
-    require("4096" in reason or "4097" in reason, "Unexpected over-limit rejection")
+    require(length_rejection(reason), "Unexpected over-limit rejection")
+    # Reuse the same server after the 400. A healthy process can still serve stale slots.
+    completions(baseline)
     return dict(
-        completions=choices, chat=choice, boundary=long["token_ids"], seconds_4k=elapsed, over_limit=reason
+        completions=choices,
+        chat=choice,
+        boundary=long["token_ids"],
+        seconds_4k=elapsed,
+        over_limit=reason,
+        recovered=True,
     )
 
 

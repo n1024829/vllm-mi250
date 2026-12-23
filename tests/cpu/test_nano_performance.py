@@ -36,7 +36,13 @@ def mock_launch(name, limit, mode, level):
     if name == "verify":
         return row
     if name == "http":
-        return dict(**row, boundary=BOUNDARY, over_limit="4097", seconds_4k=140)
+        return dict(
+            **row,
+            boundary=BOUNDARY,
+            over_limit="Maximum context length is 4096 tokens",
+            recovered=True,
+            seconds_4k=140,
+        )
     graph, prefill = perf.MODES[mode]
     trials = {}
     for case in perf.CASES:
@@ -261,6 +267,34 @@ def test_exhaustion_before_launch(tmp_path):
     assert result["attempted_order"] == ["verify"] and result["status"] == "incomplete"
 
 
+@pytest.mark.parametrize(
+    "stage,mutate",
+    [
+        ("http", lambda r: r.update(over_limit="storage failure 140960 bytes")),
+        ("http", lambda r: r.update(over_limit="internal error 4097")),
+        ("http", lambda r: r.update(recovered=False)),
+        ("combined-1", lambda r: r["isolation"].update(recovered="false")),
+        ("eager-1", lambda r: r["isolation"].update(overlap=1)),
+        ("eager-1", lambda r: r["passes"][0]["errors"].update(code=False)),
+        ("combined-1", lambda r: r["boundary_perf"]["first"].update(max_error=False)),
+        ("combined-2", lambda r: r["trials"]["code"][0].update(ttft=True)),
+        ("eager-2", lambda r: r["trials"]["code"][0].update(elapsed=0.5)),
+    ],
+)
+def test_malformed_success_cannot_qualify(tmp_path, stage, mutate):
+    def launch(name, *args):
+        row = mock_launch(name, *args)
+        if name == stage:
+            mutate(row)
+        return row
+
+    with pytest.raises(ValueError):
+        campaign(tmp_path, launch=launch)
+    state = read(tmp_path / "status.json")
+    assert state["stage"] == stage and state["status"] == "stopped"
+    assert state["target_checks"] == "pending" and "boundary_stats" not in state
+
+
 def test_last_control_requires_twenty_minutes(tmp_path):
     remaining = [5400]
 
@@ -441,6 +475,8 @@ def test_mini_grid(monkeypatch, tmp_path):
     "broken,full,launch", [(False, False, 1), (True, False, 1), (False, True, 1), (False, True, 2)]
 )
 def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monkeypatch, broken, full, launch):
+    # Synthetic loads can complete inside one Windows monotonic clock tick.
+    monkeypatch.setattr(worker, "time", NS(monotonic=iter(range(100)).__next__))
     arm = f"combined-{launch}"
     (tmp_path / arm).mkdir()
     target = NS(

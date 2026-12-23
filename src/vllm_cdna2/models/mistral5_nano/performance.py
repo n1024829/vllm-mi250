@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 from vllm_cdna2.io import digest, save
 from vllm_cdna2.models.mistral5_nano import qualification as q
+from vllm_cdna2.models.mistral5_nano.http_4k import length_rejection
 from vllm_cdna2.models.mistral5_nano.nano_full import require
 from vllm_cdna2.models.mistral5_nano.session import PACKAGE
 
@@ -78,6 +79,10 @@ def positive(value):
     return type(value) in (float, int) and math.isfinite(value) and value > 0
 
 
+def valid_gap(value):
+    return type(value) in (float, int) and 0 <= value <= q.nf.ATOL
+
+
 def check_boundary(mode, phase, sample):
     graph, prefill = MODES[mode]
     delta = dispatch(mode, *sample["dispatch"])
@@ -91,7 +96,7 @@ def check_boundary(mode, phase, sample):
         f"Wrong {phase} 4K dispatch or capture",
     )
     require(
-        sample["digest"] == BOUNDARY_OUTPUT and 0 <= sample["max_error"] <= q.nf.ATOL,
+        sample["digest"] == BOUNDARY_OUTPUT and valid_gap(sample["max_error"]),
         "4K output drift",
     )
     require(
@@ -151,7 +156,7 @@ def summary(row, mode, full, expected, control):
     require(len(passes) == (2 if full else 1) and len({p["digest"] for p in passes}) == 1, "Dirty passes")
     for p in passes:
         require(
-            p["errors"].keys() == expected.keys() and all(0 <= x <= q.nf.ATOL for x in p["errors"].values()),
+            p["errors"].keys() == expected.keys() and all(valid_gap(x) for x in p["errors"].values()),
             "Incomplete parity",
         )
     for phase in ("parity", "timing"):
@@ -163,8 +168,8 @@ def summary(row, mode, full, expected, control):
             dispatch(mode, *row["dispatch"]["mixed"])
             require(row["mixed"] == BOUNDARY_OUTPUT, "Mixed 4K drift")
         require(
-            row["isolation"]["overlap"]
-            and row["isolation"]["recovered"]
+            row["isolation"]["overlap"] is True
+            and row["isolation"]["recovered"] is True
             and row["boundary"] == control["boundary"] == BOUNDARY_OUTPUT
             and row["chat"] == control["chat"],
             "Boundary, isolation or chat drift",
@@ -176,6 +181,10 @@ def summary(row, mode, full, expected, control):
         tokens = ref["tokens"][-q.nf.CAP :] if case != name else ref["tokens"]
         trials = row["trials"][case]
         for trial in trials:
+            require(
+                all(positive(trial[k]) for k in METRICS) and trial["elapsed"] > trial["ttft"],
+                "Invalid trial timing",
+            )
             trial_dispatch(mode, case, len(tokens), *trial["dispatch"])
         require(
             all(
@@ -260,8 +269,8 @@ def schedule(launch, root, left, campaign, features, manifest, references):
             if name == "http":
                 require(
                     digest(row["boundary"]) == first[mode]["boundary"]
-                    and isinstance(row["over_limit"], str)
-                    and any(n in row["over_limit"] for n in ("4096", "4097"))
+                    and length_rejection(row["over_limit"])
+                    and row.get("recovered") is True
                     and positive(row["seconds_4k"])
                     and row["flags"] == flags(mode),
                     "Invalid HTTP evidence",
