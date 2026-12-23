@@ -22,13 +22,20 @@ def test_explicit_only(patch):
         select("c4")
 
 
+def test_model_screen_pins_report_and_search_tooling(monkeypatch):
+    report = {"sources": {"models/mistral5_nano/search_compile.py": "0" * 64}}
+    with pytest.raises(ValueError, match="model screen"):
+        runner.model_schedule(report)
+    monkeypatch.setattr(runner, "MODEL_SCREEN", runner.digest(report))
+    with pytest.raises(ValueError, match="Screened source changed"):
+        runner.model_schedule(report)
+
+
 @pytest.mark.parametrize("name", fm.PLANS)
 def test_frozen_plan_and_evidence(name, monkeypatch):
     plan = select(name)
     settings = {k: vars(plan.choice(k)).copy() for k in runner.finalists.OPS}
-    monkeypatch.setattr(
-        runner.finalists, "schedule", lambda _: dict(plans={plan.key: dict(settings=settings)})
-    )
+    monkeypatch.setattr(runner, "model_schedule", lambda _: dict(plans={plan.key: dict(settings=settings)}))
     receipt = dict(manifest="a" * 64, wheel="b" * 64, passed=True, rollback=True)
     capacity = dict(receipt, orders=[["serial", "concurrent"], ["concurrent", "serial"]])
     graph = dict(receipt, stages=["first", "reverse", "http-four", "restore", "http-two"])
@@ -38,6 +45,8 @@ def test_frozen_plan_and_evidence(name, monkeypatch):
             dict(receipt, passed=False),
             dict(receipt, wheel=""),
             dict(receipt, rollback=False),
+            dict(graph, wheel="c" * 64),
+            dict(graph, manifest="d" * 64),
         ):
             with pytest.raises(ValueError):
                 runner.admission(name, {}, capacity, bad)

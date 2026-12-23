@@ -13,18 +13,18 @@ The [instance policy](../../src/vllm_cdna2/models/mistral5_nano/finalist_model.p
 
 ## Desktop preparation
 
-The original verified M2.20 report matched the frozen canonical digest `294ecd351f4067440d66961d4582cb6aca0f1a0ed5aee30630058acd5394acd2`. Both choices are present. The shared kernel source hashes still match. No new compile report is needed until these change. The CPU contracts cover configuration, schedule and evidence rejection, mixed dispatch, exact launch geometry, sparse expansion with poisoned tails and a synthetic 64-step timing loop. They cannot establish live compilation, graph safety, memory fit, token parity or throughput.
+The original verified M2.20 report matched the frozen canonical digest `294ecd351f4067440d66961d4582cb6aca0f1a0ed5aee30630058acd5394acd2`. Both choices are present. The [23 December refresh](2026-12-23-nano-finalist-screen.md) replaces the model input after the layout changes. The CPU contracts cover configuration, schedule and evidence rejection, mixed dispatch, exact launch geometry, sparse expansion with poisoned tails and a synthetic 64-step timing loop. They cannot establish live compilation, graph safety, memory fit, token parity or throughput.
 
 The desktop build at `1a856c87d37e6663138ecd651c46a027fe3f9b5f` passed Ruff, formatting, static vLLM 0.35.0 API checks, wheel notices, bare imports and repository hygiene. The installed wheel SHA256 was `cdc802a683a420c340ad4cf3e311aec43e5e3edf645d7bf6e08692031c5ce178`. The complete locked Nano checkpoint and four archived digest groups passed offline preparation. The installed wheel rechecked kit manifest `6974472b8fd72fbaebaea02942b0ba3d18c812a0ad986b5b6380e5ad723a763b` and admitted the C1 screen. Rebuild and record the actual device wheel and manifest.
 
 Focused C4 and finalist checks passed 53 CPU and 40 draft CPU tests. A temporary integration with the M2.30 writer branch also passed 53 focused CPU and 43 focused draft CPU tests. The writer and finalist options remain mutually exclusive. The full Windows CPU suite passed 806, skipped six Linux checks and failed the Bash container-context test because its Linux executable was unavailable. Draft CPU passed 481 and skipped the glibc-only test. Both tiers need a clean Linux rerun. The pinned container and runtime CPU suite were unavailable locally.
 
-Use the [sealed kit procedure](2026-12-22-qualification-inputs.md#prepare-nano-4k-offline) with this exact checkout, one installed wheel, a new private kit and the pinned runtime. Record the tested commit with `git rev-parse HEAD`. Use the original verified JSON as `REPORT`. If rebuilding it in the pinned offline CPU environment, use a fresh filename and the following command. Stop for separate review if a source or report hash changes.
+Use the [sealed kit procedure](2026-12-22-qualification-inputs.md#prepare-nano-4k-offline) with this exact checkout, one installed wheel, a new private kit and the pinned runtime. Record the tested commit with `git rev-parse HEAD`. Generate the [refreshed report](2026-12-23-nano-finalist-screen.md) in the pinned offline CPU environment. Set `REPORT` to a new private filename. Stop for separate review if a source or report hash changes.
 
 ~~~sh
 M=vllm_cdna2.models.mistral5_nano
 VLLM_TARGET_DEVICE=cpu VLLM_CDNA2_ENABLE=0 ATEN_CPU_CAPABILITY=avx2 \
-    python -m "$M.kernel_search" --verify --radeon --limit 12 > "$NEW_REPORT"
+    python -m "$M.kernel_search" --verify --radeon --limit 12 > "$REPORT"
 python -m "$M.run_finalist_model" c1 "$REPORT" check
 ~~~
 

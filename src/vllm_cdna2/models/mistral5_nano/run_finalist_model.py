@@ -17,11 +17,21 @@ from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
 from vllm_cdna2.models.mistral5_nano.nano_full import require
 
 FOUR = ("english", "code", "french", "maths")
+# M2.26 uses the refreshed row-major screen. Keep the original component pin independent.
+MODEL_SCREEN = "040a6a9b4600e60014fa189afac2ad5563f8e901332a975aa6a424911e129c7d"
+
+
+def model_schedule(report):
+    require(digest(report) == MODEL_SCREEN, "Expected the verified M2.26 model screen")
+    root = Path(__file__).resolve().parents[2]
+    for source, expected in report["sources"].items():
+        require(sha(root / source) == expected, f"Screened source changed: {source}")
+    return finalists.design(report)
 
 
 def admission(name, report, capacity, graph):
     rows, key = fm.PLANS[name]
-    screened = finalists.schedule(report)["plans"][key]["settings"]
+    screened = model_schedule(report)["plans"][key]["settings"]
     plan = fm.select(name, c4=rows == 4, graph=True, prefill=True, fusion="off")
     for op in finalists.OPS:
         choice = plan.choice(op)
@@ -38,6 +48,7 @@ def admission(name, report, capacity, graph):
         require(
             capacity.get("orders") == [["serial", "concurrent"], ["concurrent", "serial"]]
             and graph.get("stages") == ["first", "reverse", "http-four", "restore", "http-two"]
+            and all(capacity[k] == graph[k] for k in ("manifest", "wheel"))
             and digest(capacity) != digest(graph),
             "Expected independent C4 evidence",
         )
@@ -342,7 +353,7 @@ def main():
     )
     status = dict(
         plan=vars(plan),
-        screen=finalists.SCREEN,
+        screen=MODEL_SCREEN,
         manifest=args.manifest,
         wheel=sha(args.kit / read(args.kit / "manifest.json")["wheel"]),
         checkpoint=identity["revision"],
