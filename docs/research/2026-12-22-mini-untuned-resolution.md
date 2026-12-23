@@ -159,3 +159,37 @@ Verify Slurm state `COMPLETED` and exit `0:0`, the matching completion line
 in `slurm.log` and `evidence/summary.json` in the printed private run directory.
 Report the commit, job, wheel, runtime, GPU and per-order decode medians and
 ranges in the PR. Keep raw evidence outside Git.
+
+### Integrated target check · job 11996
+
+The first integrated attempt, job `11995` at `29b5011`, passed profile
+switching, drift and every individual isolation arm but failed the final
+comparison. The script compared default and untuned continuations with the
+0.10 nat same-arithmetic bound; those profiles legitimately use different
+arithmetic and differed by up to 0.557 nat on chunk prompts while preserving
+the same greedy tokens. Commit `7d4caa8` makes the comparison follow the
+contract: each profile must repeat exactly across the two switch orders, and
+default versus untuned must match prompt tokens and greedy token streams.
+
+Job `11996` then passed the `target` scope at commit
+`7d4caa882b59e4fdcb68816b0cdb7d6e93ea7509` on one MI210 gfx90a GCD of
+`electra019` in 18m23s with exit `0:0` (wheel SHA-256
+`511820f9b1ab33545a8f2898a91b1b867351a94d7a5f0cfb4354f5cfdbf07028`;
+pinned runtime SIF `848cf45f…`; site hash
+`6ceb17831c676459da587e124116d49ecf4c5f3e16e79f4486e487ce93cfa0fe`).
+
+- Both in-process switch sequences returned to the starting profile.
+- All six drift arms passed with the maximum teacher gaps unchanged: default
+  and forced-default `7.7486e-06` nats, untuned `7.3761e-07` nats. Default
+  layer 0/5 decode splits were 17/26 with 17/64 logical tiles; untuned used
+  zero split programs and one tile; forced default used one physical split
+  with the default logical tiles.
+- The four fresh isolation arms completed with no failures. Default repeated
+  exactly across orders, untuned repeated exactly across orders, and both
+  profiles produced the same greedy token stream on all ten probes.
+- Raw evidence remains outside Git under
+  `runs/pr8/evidence/integrated-target-11996/`.
+
+The MI250 target repeat and the `full` run (paired DSpark eager/graph and
+fusion control/A in both orders) remain open. The full run needs the
+single-GPU MI210 `electra025` node.
