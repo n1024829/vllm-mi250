@@ -2,7 +2,7 @@
 
 **Pending GPU evidence.** [Runner](../../scripts/mini_sampler.py) · [Slurm job](../../scripts/mini-sampler.sh) · [Desktop contracts](../../tests/cpu/test_mini_sampler.py)
 
-The [previous sampled screen](2026-12-19-mi210-results.md#mini-with-sampling-at-4k) gained four-client throughput but added 6.6% to first-token latency and lost a natural completion. [PR #8](https://github.com/n1024829/vllm-mi250/pull/8) reports MI210 greedy parity and recovery. This run tests a sampled target at temperature 1, top-p 1, top-k disabled with seven proposals, standard rejection, cache off and no fusion.
+The [previous sampled screen](2026-12-19-mi210-results.md#mini-with-sampling-at-4k) gained four-client throughput but added 6.6% to first-token latency and lost a natural completion. [PR #8](https://github.com/n1024829/vllm-mi250/pull/8) reports MI210 greedy parity and recovery. This run tests a sampled target at temperature 1, top-p 1, top-k disabled with seven proposals, standard rejection, cache off and no fusion. Qualification accepts one gfx90a die on either the MI210 or MI250 partition; MI250 performance remains unqualified and is tracked as [M1.7](../../ROADMAP.md).
 
 1. Run the [sampling law tests](../../tests/gpu/test_mini_sampling.py) on equal, disjoint, overlapping and near-equal distributions plus draft arithmetic and paged attention. The MI210 registration assertion runs only on MI210.
 2. For each fresh worker, generate twice on the same four fixed prefixes around a separate shrinking batch. Require identical IDs and stops across the replay, a nonterminal rejection, correct computed positions, no stale ownership and draft graph replay at four, three, two and one clients. This verifies rollback of speculative positions with BF16 KV. Frozen-prefix weight or cache compression is outside this run.
@@ -36,7 +36,7 @@ apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0,HF_HU
 Submit from the checkout root with Apptainer on PATH. Keep port 18080 free on the compute node.
 
 ~~~bash
-sbatch --partition=MI250 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
+sbatch --partition=MI210 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
   --time=01:30:00 --no-requeue --output="$SCRATCH/sampler-%j.log" \
   --export=PATH,HOME,HEAD_SHA,SIF,WEIGHTS,SCRATCH,APPLICATIONS,TEST_WHEELS scripts/mini-sampler.sh
 ~~~

@@ -3,7 +3,8 @@
 set -euo pipefail
 umask 077
 : "${SLURM_JOB_ID:?}" "${HEAD_SHA:?}" "${WEIGHTS:?}" "${SIF:?}" "${SCRATCH:?}"
-[[ ${SLURM_JOB_PARTITION:-} == MI250 && $(git rev-parse HEAD) == "$HEAD_SHA" ]]
+[[ ${SLURM_JOB_PARTITION:-} == MI210 || ${SLURM_JOB_PARTITION:-} == MI250 ]]
+[[ $(git rev-parse HEAD) == "$HEAD_SHA" ]]
 dirty=$(git status --porcelain)
 [[ -z $dirty ]]
 work="$SCRATCH/sampler-$SLURM_JOB_ID"
