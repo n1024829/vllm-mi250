@@ -28,6 +28,20 @@ Install all three files `pr_night.py`, `pr_night_nano.py` and `pr_night_job.sh` 
 
 Preview validates staging and sends independent scheduling estimates without allocations. Use `pr-night stop` to cancel the batch. Inspect `active.json` and Slurm if cleanup is uncertain. A submission rejection leaves already accepted jobs under monitoring. Per-stage `evidence` directories hold summaries and receipts. [Batch verification](../research/2026-12-23-pr-night-nano.md) describes the remaining hardware checks.
 
+### Verify the evidence chain
+
+R1.12 is a follow-up to [#17](https://github.com/n1024829/vllm-mi250/pull/17). Do not install over a running campaign or use the new checks to rewrite historical results. Test with synthetic data first.
+
+~~~sh
+python -m pytest --tier cpu tests/cpu/test_pr_night.py tests/cpu/test_pr_night_nano.py
+~~~
+
+Previously, the receipt reader compared the summary's wheel to itself. A matching receipt and summary could both name a different wheel. The worker now verifies the producer's pinned bundle before copying the validated summary bytes. The controller independently verifies each result against that bundle and expects one matching allocation header, start and completion. Keep the private bundles available through final reporting.
+
+Slurm still controls launch via `afterok`. Reporting waits for verified parents, matching job IDs and byte-identical mounted summaries. A child cannot earn a pass from a missing or failed parent. The C4 finalists must also name the exact reference and graph summary digests in the runner's order. Check paired statistics, dispatch, hardware, route parity and rollback against the individual reports. A receipt checks consistency within a trusted private workspace. It cannot authenticate a fabricated workload or replace a review of the device evidence.
+
+Controller checks cost zero GPU minutes. When idle, install or restore the controller, Nano planner and worker together. Before the next independently scheduled qualification, run `pr-night preview --nano`, compare the reviewed pins and dependencies and reconcile any outstanding jobs. Never retry just because reporting failed. Preserve incomplete evidence and inspect Slurm accounting privately.
+
 ## First use
 
 Run `pr-night setup` in an interactive terminal. Enter the OpenAI API key and then a fine-grained GitHub token for this repository when prompted. Grant Contents and Pull requests read and write access for branch commits and PR comments. Use an expiring token, check the [GitHub permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens) and limit the OpenAI project to the intended usage. Setup checks the GitHub identity and model catalogue. A successful check does not guarantee write permission, quota or inference.

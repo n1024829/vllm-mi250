@@ -77,8 +77,20 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def parse(raw):
+    def unique(pairs):
+        data = dict(pairs)
+        require(len(pairs) == len(data), "Duplicate Nano field")
+        return data
+
+    value = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(value, dict), "Expected Nano object")
+    json.dumps(value, allow_nan=False)
+    return value
+
+
 def read(path):
-    return json.loads(path.read_bytes())
+    return parse(path.read_bytes())
 
 
 def digest(path):
@@ -98,8 +110,9 @@ def verify_bundle(bundle, number):
     _, seal = PINS[number]
     kit = bundle / "kit"
     path = kit / "manifest.json"
-    require(digest(path) == seal, "Nano kit manifest changed")
-    manifest = read(path)
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == seal, "Nano kit manifest changed")
+    manifest = parse(raw)
     wheel = manifest["wheel"]
     require(re.fullmatch(r"vllm_cdna2-[\w.-]+\.whl", wheel), "Unexpected Nano wheel")
     for name, expected in manifest["files"].items():
@@ -121,10 +134,71 @@ def check_model(model, plan):
         require(f.is_file() and not f.is_symlink() and f.stat().st_size == info["size"], "Wrong Nano shard")
 
 
+def check_timing(row):
+    values = [row[key] for key in ("minimum", "median", "maximum")]
+    require(
+        all(type(x) in (float, int) for x in values) and 0 < values[0] <= values[1] <= values[2],
+        "Invalid Nano timing range",
+    )
+
+
+def validate_finalist(option, summary):
+    rows = 1 if option == "c1" else 4
+    reports = summary["reports"]
+    require(
+        summary["plan"]["name"] == option
+        and summary["plan"]["rows"] == rows
+        and isinstance(reports, dict)
+        and set(reports) == {f"{phase}-{arm}" for phase in ("parity", "AB", "BA") for arm in ("off", option)},
+        "Incomplete finalist comparison",
+    )
+    base = reports["parity-off"]
+    require(re.fullmatch("[a-f0-9]{64}", base["routes"]), "Missing Nano routes")
+    for label, report in reports.items():
+        phase, arm = label.split("-", 1)
+        require(
+            report["name"] == arm
+            and report["hardware"] == base["hardware"]
+            and "MI250" in report["hardware"]
+            and report["compiler"] == base["compiler"]
+            and report["compiler"]
+            and report["dispatch"],
+            "Changed finalist runtime or missing dispatch",
+        )
+        if phase == "parity":
+            require(report["decisions"] == 640 and report["routes"] == base["routes"], "Route drift")
+            cold = [True] * (10 if rows == 1 else 2)
+        else:
+            batches = {"english", "code"} if rows == 1 else {"english-code-french-maths"}
+            require(set(report["timing"]) == batches, "Missing finalist timing")
+            cold = [True] + [False] * (4 * len(batches) - 1)
+            for batch, timings in report["timing"].items():
+                for key in ("batch_tps", "elapsed"):
+                    check_timing(timings[key])
+                for user in batch.split("-"):
+                    for metric in ("ttft", "decode_tps", "p95_s"):
+                        check_timing(timings[f"{user}_{metric}"])
+        for first, observed in zip(cold, report["dispatch"], strict=True):
+            steps = 63 - int(first)
+            selected = arm == option
+            require(
+                observed
+                == dict(
+                    body=steps,
+                    head=steps,
+                    finalist=steps if selected else 0,
+                    captures=int(first and selected),
+                )
+                and all(type(x) is int for x in observed.values()),
+                "Wrong finalist dispatch",
+            )
+
+
 def validate_summary(stage, summary, wheel):
     seal = PINS[stage.pr][1]
     require(summary.get("wheel") == wheel and summary.get("manifest") == seal, "Wrong Nano build")
     require(summary.get("rollback") is True, "Missing Nano rollback")
+    require(summary.get("passed", True) is True, "Failed Nano stage")
     if stage.source == GRAPH:
         require(
             summary.get("passed") is True
@@ -135,36 +209,50 @@ def validate_summary(stage, summary, wheel):
     elif stage.source == REFERENCE:
         require(
             summary.get("passed") is True
-            and summary.get("orders") == [["serial", "concurrent"], ["concurrent", "serial"]],
+            and summary.get("orders") == [["serial", "concurrent"], ["concurrent", "serial"]]
+            and set(summary["results"]) == {"serial-1", "concurrent-1", "concurrent-2", "serial-2"}
+            and all(row["statistics"] and row["memory"] for row in summary["results"].values()),
             "Incomplete reference",
         )
+        for result in summary["results"].values():
+            require(result["memory"]["free_bytes"] > 0, "Missing memory headroom")
+            stats = result["statistics"]
+            for key in ("aggregate_tps", "seconds"):
+                check_timing(stats[key])
+            for user in ("english", "code", "french", "maths"):
+                for key in ("ttft", "elapsed", "decode_tps"):
+                    check_timing(stats["users"][user][key])
     elif stage.source == MODEL:
-        require(
-            summary["plan"]["name"] == stage.option and len(summary["reports"]) == 6,
-            "Incomplete finalist comparison",
-        )
+        validate_finalist(stage.option, summary)
     elif stage.source == COMPARE:
         require(
-            summary["order"] == ["off", stage.option, stage.option, "off"] and summary["exact_steps"] == 14,
+            summary["order"] == ["off", stage.option, stage.option, "off"]
+            and summary["exact_steps"] == 14
+            and summary["rows"] == (1 if stage.option == "b64w1" else 4),
             "Incomplete writer comparison",
         )
     else:
         require(summary.get("status") == "complete", "Incomplete writer screen")
 
 
-def receipt(name, evidence, job):
+def receipt(name, raw, job, wheel):
     stage = STAGES[name]
     sha, seal = PINS[stage.pr]
-    path = evidence / "results/summary.json"
-    summary = read(path)
-    validate_summary(stage, summary, summary["wheel"])
-    return dict(stage=name, job=job, sha=sha, manifest=seal, wheel=summary["wheel"], summary=digest(path))
+    require(re.fullmatch("[1-9][0-9]*", job), "Invalid Nano job")
+    validate_summary(stage, parse(raw), wheel)
+    return dict(
+        stage=name, job=job, sha=sha, manifest=seal, wheel=wheel, summary=hashlib.sha256(raw).hexdigest()
+    )
 
 
-def check_receipt(name, evidence, job):
+def check_receipt(name, evidence, job, root):
+    # Verify against the producer's pinned kit, never a self-declared wheel or the child's kit.
+    pr = STAGES[name].pr
+    _, wheel = verify_bundle(root / "nano" / PINS[pr][0], pr)
+    raw = (evidence / "results/summary.json").read_bytes()
     record = read(evidence / "receipt.json")
-    require(record == receipt(name, evidence, job), "Changed Nano prerequisite")
-    return evidence / "results/summary.json"
+    require(record == receipt(name, raw, job, wheel), "Changed Nano prerequisite")
+    return raw
 
 
 def invoke(module, *args, capture=False):
@@ -213,8 +301,11 @@ def execute(name, bundle, out, model, previous, job):
             capture=True,
         )
         (dest / "screen.log").write_text(text)
-        last = json.loads(text.strip().splitlines()[-1])
-        require(last["status"] == "complete" and last["rollback"] == "passed", "Writer screen failed")
+        last = parse(text.strip().splitlines()[-1])
+        require(
+            last["status"] == "complete" and last["rollback"] == "passed" and last["wheel"] == wheel_hash,
+            "Writer screen failed",
+        )
         (dest / "summary.json").write_text(json.dumps(dict(**common, status=last["status"])))
     elif stage.source == COMPARE:
         dest.mkdir()
@@ -223,10 +314,10 @@ def execute(name, bundle, out, model, previous, job):
         for i, writer in enumerate(("off", stage.option, stage.option, "off")):
             paths.append(dest / f"arm-{i}.json")
             invoke(module, "run", *args, rows, writer, paths[-1])
-        comparison = json.loads(invoke(module, "compare", *paths, capture=True).strip().splitlines()[-1])
+        comparison = parse(invoke(module, "compare", *paths, capture=True).strip().splitlines()[-1])
         (dest / "summary.json").write_text(json.dumps(dict(**common, **comparison)))
-    validate_summary(stage, read(dest / "summary.json"), wheel_hash)
-    (out / "receipt.json").write_text(json.dumps(receipt(name, out, job)))
+    record = receipt(name, (dest / "summary.json").read_bytes(), job, wheel_hash)
+    (out / "receipt.json").write_text(json.dumps(record))
 
 
 def prepare(name, sha, partition, root, work):
@@ -236,12 +327,12 @@ def prepare(name, sha, partition, root, work):
     wheel, _ = verify_bundle(bundle, stage.pr)
     jobs = read(work / "needs.json")
     require(set(jobs) == set(stage.needs), "Missing Nano dependencies")
+    require(len(set(jobs.values())) == len(jobs), "Repeated Nano dependency")
     inputs = work / "inputs"
     inputs.mkdir()
     for key, job in jobs.items():
         source = work.parent / key / "evidence"
-        summary = check_receipt(key, source, job)
-        (inputs / key).write_bytes(summary.read_bytes())
+        (inputs / key).write_bytes(check_receipt(key, source, job, root))
     (work / "evidence").mkdir()
     print(wheel)
 

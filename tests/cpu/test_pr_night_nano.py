@@ -117,22 +117,26 @@ def graph_summary(n):
     )
 
 
-def test_receipt_cannot_move_between_jobs_or_wheels(tmp_path):
+def test_receipt_cannot_move_between_jobs_or_wheels(tmp_path, monkeypatch):
+    wheel = "b" * 64
+    monkeypatch.setattr(nano, "verify_bundle", lambda *_: ("example.whl", wheel))
     name = "nano-ref-graph"
     dest = tmp_path / "results"
     dest.mkdir()
     summary = graph_summary(19)
     night.write(dest / "summary.json", summary)
-    night.write(tmp_path / "receipt.json", nano.receipt(name, tmp_path, "123"))
-    assert nano.check_receipt(name, tmp_path, "123") == dest / "summary.json"
+    night.write(
+        tmp_path / "receipt.json", nano.receipt(name, (dest / "summary.json").read_bytes(), "123", wheel)
+    )
+    assert nano.check_receipt(name, tmp_path, "123", tmp_path) == (dest / "summary.json").read_bytes()
     with pytest.raises(ValueError):
-        nano.check_receipt(name, tmp_path, "124")
+        nano.check_receipt(name, tmp_path, "124", tmp_path)
     with pytest.raises(ValueError):
-        nano.check_receipt("nano-integrated-graph", tmp_path, "123")
+        nano.check_receipt("nano-integrated-graph", tmp_path, "123", tmp_path)
     for patch in (dict(rollback=False), dict(stages=[]), dict(writer_policy="on"), dict(wheel="c" * 64)):
         night.write(dest / "summary.json", dict(summary, **patch))
         with pytest.raises(ValueError):
-            nano.check_receipt(name, tmp_path, "123")
+            nano.check_receipt(name, tmp_path, "123", tmp_path)
 
 
 def test_model_check_does_not_read_shards(tmp_path):
@@ -164,6 +168,64 @@ def test_reject_changed_report_and_wheel(tmp_path, monkeypatch):
         nano.verify_bundle(tmp_path, 3)
 
 
+def timing():
+    return dict(minimum=1.0, median=2.0, maximum=3.0)
+
+
+def reference_results():
+    return dict(
+        orders=[["serial", "concurrent"], ["concurrent", "serial"]],
+        results={
+            arm: dict(
+                memory={"free_bytes": 1000},
+                statistics=dict(
+                    seconds=timing(),
+                    aggregate_tps=timing(),
+                    users={
+                        name: dict(ttft=timing(), elapsed=timing(), decode_tps=timing())
+                        for name in ("english", "code", "french", "maths")
+                    },
+                ),
+            )
+            for arm in ("serial-1", "serial-2", "concurrent-1", "concurrent-2")
+        },
+    )
+
+
+def finalist_results(option):
+    rows = 1 if option == "c1" else 4
+    batches = ("english", "code") if rows == 1 else ("english-code-french-maths",)
+
+    def dispatch(phase, arm):
+        count = (10 if rows == 1 else 2) if phase == "parity" else (8 if rows == 1 else 4)
+        first = dict(body=62, head=62, finalist=62 if arm == option else 0, captures=int(arm == option))
+        warm = dict(body=63, head=63, finalist=63 if arm == option else 0, captures=0)
+        return [first] * count if phase == "parity" else [first] + [warm] * (count - 1)
+
+    def measurements(batch):
+        metrics = dict(batch_tps=timing(), elapsed=timing())
+        for user in batch.split("-"):
+            metrics.update({user + suffix: timing() for suffix in ("_ttft", "_decode_tps", "_p95_s")})
+        return metrics
+
+    return dict(
+        plan=dict(name=option, rows=rows),
+        reports={
+            f"{phase}-{arm}": dict(
+                name=arm,
+                compiler={"triton": "test"},
+                hardware="MI250",
+                dispatch=dispatch(phase, arm),
+                decisions=640,
+                routes="e" * 64,
+                timing={batch: measurements(batch) for batch in batches},
+            )
+            for phase in ("parity", "AB", "BA")
+            for arm in ("off", option)
+        },
+    )
+
+
 @pytest.mark.parametrize("name", nano.STAGES)
 def test_dispatch(name, tmp_path, monkeypatch):
     stage = nano.STAGES[name]
@@ -181,12 +243,18 @@ def test_dispatch(name, tmp_path, monkeypatch):
             return json.dumps(dict(status="complete", rollback="passed", wheel=wheel))
         if stage.source == nano.COMPARE:
             if args[0] == "compare":
-                return json.dumps(dict(order=["off", stage.option, stage.option, "off"], exact_steps=14))
+                return json.dumps(
+                    dict(
+                        order=["off", stage.option, stage.option, "off"],
+                        exact_steps=14,
+                        rows=1 if stage.option == "b64w1" else 4,
+                    )
+                )
             return
         summary = graph_summary(stage.pr)
         if stage.source == nano.REFERENCE:
             assert args[-1] == previous[stage.needs[0]]
-            summary["orders"] = [["serial", "concurrent"], ["concurrent", "serial"]]
+            summary.update(reference_results())
         elif stage.source == nano.MODEL:
             assert module == "vllm_cdna2.models.mistral5_nano.run_finalist_model"
             assert args[0] == stage.option and "run" in args
@@ -197,7 +265,7 @@ def test_dispatch(name, tmp_path, monkeypatch):
                     "--graph",
                     previous["nano-ref-graph"],
                 )
-            summary.update(plan=dict(name=stage.option), reports=list(range(6)))
+            summary.update(finalist_results(stage.option))
         elif stage.option:
             assert args[-2:] == ("--writers", stage.option)
             summary["writer_policy"] = stage.option
@@ -206,9 +274,115 @@ def test_dispatch(name, tmp_path, monkeypatch):
 
     monkeypatch.setattr(nano, "invoke", invoke)
     nano.execute(name, tmp_path, out, tmp_path / "model", previous, "456")
-    nano.check_receipt(name, out, "456")
+    nano.check_receipt(name, out, "456", tmp_path)
     if stage.source == nano.COMPARE:
         assert [args[-2] for _, args in calls[:-1]] == ["off", stage.option, stage.option, "off"]
         assert calls[-1][1][0] == "compare"
     else:
         assert len(calls) == 1
+
+
+def test_self_consistent_wrong_wheel_cannot_qualify(tmp_path):
+    # Use a real sealed synthetic bundle rather than a mocked digest comparison.
+    sha = "a" * 40
+    kit = tmp_path / "nano" / sha / "kit"
+    kit.mkdir(parents=True)
+    wheel = kit / "vllm_cdna2-example.whl"
+    wheel.write_bytes(b"expected")
+    night.write(kit / "manifest.json", dict(wheel=wheel.name, files={wheel.name: nano.digest(wheel)}))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(nano.PINS, 19, (sha, nano.digest(kit / "manifest.json")))
+        (tmp_path / "results").mkdir()
+        raw = json.dumps(graph_summary(19)).encode()
+        (tmp_path / "results/summary.json").write_bytes(raw)
+        night.write(tmp_path / "receipt.json", nano.receipt("nano-ref-graph", raw, "12", "b" * 64))
+        with pytest.raises(ValueError, match="Wrong Nano build"):
+            nano.check_receipt("nano-ref-graph", tmp_path, "12", tmp_path)
+
+
+@pytest.mark.parametrize("raw", [b"[]", b'{"job":"1","job":"2"}', b'{"x":NaN}', b'{"x":1e309}', b"{"])
+def test_ambiguous_evidence(raw):
+    with pytest.raises(ValueError):
+        nano.parse(raw)
+
+
+@pytest.mark.parametrize("bad", ["labels", "reports", "device", "dispatch", "timing", "routes", "parity"])
+def test_six_arms_alone_are_insufficient(bad):
+    summary = {**graph_summary(20), **finalist_results("c4-wide")}
+    reports = summary["reports"]
+    if bad == "labels":
+        reports["BA-other"] = reports.pop("BA-off")
+    if bad == "reports":
+        summary["reports"] = [0] * 6
+    if bad == "device":
+        reports["AB-off"]["hardware"] = "MI210"
+    if bad == "dispatch":
+        reports["BA-c4-wide"]["dispatch"][0]["finalist"] = 0
+    if bad == "timing":
+        reports["AB-off"]["timing"]["english-code-french-maths"]["batch_tps"]["median"] = 0
+    if bad == "routes":
+        reports["parity-c4-wide"]["routes"] = "f" * 64
+    if bad == "parity":
+        summary["passed"] = False
+    with pytest.raises(ValueError):
+        nano.validate_summary(nano.STAGES["nano-wide"], summary, "b" * 64)
+
+
+@pytest.mark.parametrize("fault", [None, "account", "marker", "receipt", "job", "copy", "needs"])
+def test_child_reporting_requires_verified_parent(batch, monkeypatch, fault):
+    messages = []
+    monkeypatch.setattr(batch, "report_result", lambda *args: messages.append(args[2]))
+    monkeypatch.setattr(nano, "verify_bundle", lambda *_: ("example.whl", "b" * 64))
+    parent, child = "nano-ref-graph", "nano-ref"
+
+    def stage(name, job, summary):
+        path = batch.folder / name
+        sha = nano.PINS[19][0]
+        log = f"commit {sha} on MI250 job {job}\nPR_NIGHT_STARTED {name}\nPR_NIGHT_PASS {name} {sha}\n"
+        (path / "slurm.log").write_text(log)
+        evidence = path / "evidence"
+        (evidence / "results").mkdir(parents=True)
+        raw = json.dumps(summary).encode()
+        (evidence / "results/summary.json").write_bytes(raw)
+        night.write(evidence / "receipt.json", nano.receipt(name, raw, job, "b" * 64))
+        batch.active[name] = dict(job=job, message="Plan", comment=1)
+        return raw
+
+    raw = stage(parent, "12", graph_summary(19))
+    stage(child, "13", {**graph_summary(19), **reference_results()})
+    first, second = batch.folder / parent, batch.folder / child
+    night.write(first / "needs.json", {})
+    night.write(second / "needs.json", {parent: "14" if fault == "needs" else "12"})
+    (second / "inputs").mkdir()
+    (second / "inputs" / parent).write_bytes(raw + (b" " if fault == "copy" else b""))
+    if fault == "receipt":
+        (first / "evidence/receipt.json").write_bytes(b"{")
+    if fault == "marker":
+        with (first / "slurm.log").open("a") as f:
+            f.write("PR_NIGHT_STARTED nano-ref-graph\n")
+    if fault == "job":
+        log = first / "slurm.log"
+        log.write_text(log.read_text().replace("job 12", "job 14"))
+    # Child accounting arrives first. It must wait for the parent.
+    queues = iter(["12", ""])
+    monkeypatch.setattr(night, "run", lambda *a, **k: next(queues))
+    monkeypatch.setattr(night.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(
+        night,
+        "account",
+        lambda job: (
+            ("FAILED", "1:0", "MI250")
+            if job == "12" and fault == "account"
+            else ("COMPLETED", "0:0", "MI250")
+        ),
+    )
+    batch.monitor()
+    assert len(messages) == 2
+    assert ("**Passed**" in messages[0]) == (fault in (None, "copy", "needs"))
+    assert ("**Passed**" in messages[1]) == (fault is None)
+    assert (child in batch.verified) == (fault is None)
+
+
+def test_conflicting_accounting_rows(monkeypatch):
+    monkeypatch.setattr(night, "run", lambda *a, **k: "12|COMPLETED|0:0|MI250\n12|FAILED|1:0|MI250")
+    assert night.account("12") == ("UNKNOWN", "", None)

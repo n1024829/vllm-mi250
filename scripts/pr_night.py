@@ -4,6 +4,7 @@
 import argparse
 import base64
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -413,10 +414,10 @@ def slurm_args(path, name, probe, partition=AUTO, *, needs=()):
 
 def account(job):
     out = run("sacct", "-X", "-n", "-P", "-j", job, "-o", "JobIDRaw,State,ExitCode,Partition", timeout=15)
-    for line in out.splitlines():
-        fields = line.split("|")
-        if fields[0] == job and len(fields) >= 4:
-            return fields[1], fields[2], fields[3] if fields[3] in PARTITIONS else None
+    rows = [line.split("|") for line in out.splitlines() if line.startswith(job + "|")]
+    if len(rows) == 1 and len(rows[0]) >= 4:
+        fields = rows[0]
+        return fields[1], fields[2], fields[3] if fields[3] in PARTITIONS else None
     return "UNKNOWN", "", None
 
 
@@ -428,13 +429,14 @@ def tail(path):
         return clean(f.read().decode(errors="replace"))
 
 
-def probe_evidence(path, probe, sha):
+def probe_evidence(path, probe, sha, *, allocation=None):
     """Read exact worker lines even when verbose output displaced them from the report tail."""
     if not path.is_file():
         return False, False
     start = f"PR_NIGHT_STARTED {probe}".encode()
     done = f"PR_NIGHT_PASS {probe} {sha}".encode()
-    ran = False
+    ran = complete = invalid = False
+    identified = allocation is None
     with path.open("rb") as stream:
         while chunk := stream.readline(512):
             # Skip a long line as one unit without buffering it all or
@@ -444,11 +446,20 @@ def probe_evidence(path, probe, sha):
                     chunk = stream.readline(512)
                 continue
             line = chunk.rstrip(b"\r\n")
+            if allocation and line.startswith(b"commit "):
+                invalid |= (
+                    identified or line != f"commit {sha} on {allocation[0]} job {allocation[1]}".encode()
+                )
+                identified = True
             if line == start:
+                invalid |= ran or not identified
                 ran = True
-            elif ran and line == done:
-                return True, True
-    return ran, False
+            elif line == done:
+                invalid |= not ran or complete
+                complete = True
+            elif line.startswith((b"PR_NIGHT_STARTED ", b"PR_NIGHT_PASS ")):
+                invalid = True
+    return ran, complete and not invalid
 
 
 def result_summary(probe, job, result, path):
@@ -901,6 +912,7 @@ class NanoBatch(Campaign):
     def __init__(self, folder, opts, login):
         super().__init__(folder, opts, login)
         self.active = {}
+        self.verified = {}
         self.record = folder / "active.json"
 
     def persist(self):
@@ -957,12 +969,25 @@ class NanoBatch(Campaign):
         job = entry["job"]
         sha = nano.PINS[stage.pr][0]
         path = self.folder / name
-        _, complete = probe_evidence(path / "slurm.log", name, sha)
+        _, complete = probe_evidence(path / "slurm.log", name, sha, allocation=(partition, job))
         passed = partition == stage.partition and state == "COMPLETED" and code == "0:0" and complete
         if passed:
             try:
-                nano.check_receipt(name, path / "evidence", job)
-            except (OSError, ValueError, TypeError, KeyError):
+                # afterok alone cannot establish verification. Compare the exact
+                # parent summaries mounted for this worker with the accepted ones.
+                needs = nano.read(path / "needs.json")
+                if set(needs) != set(stage.needs) or any(
+                    self.verified[key] != (needs[key], nano.digest(path / "inputs" / key))
+                    for key in stage.needs
+                ):
+                    raise ValueError("Inconsistent Nano dependencies")
+                raw = nano.check_receipt(name, path / "evidence", job, ROOT)
+                if stage.source == nano.MODEL:
+                    receipts = [self.verified[k][1] for k in ("nano-ref", "nano-ref-graph")] if needs else []
+                    if nano.parse(raw)["receipts"] != receipts:
+                        raise ValueError("Finalist consumed different inputs")
+                self.verified[name] = job, hashlib.sha256(raw).hexdigest()
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 passed = False
         result = dict(state=state, exit=code, partition=partition, passed=passed)
         self.note(f"#{stage.pr} {name} job {job} {state} {code} verified={passed}")
@@ -979,7 +1004,7 @@ class NanoBatch(Campaign):
             for name, entry in list(self.active.items()):
                 self.guard()
                 job = entry["job"]
-                if job in live:
+                if job in live or any(key in self.active for key in nano.STAGES[name].needs):
                     misses.pop(name, None)
                     continue
                 state, code, partition = account(job)

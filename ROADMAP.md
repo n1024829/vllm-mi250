@@ -74,6 +74,8 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 ## R1 · Migration follow-ups
 
+- [ ] R1.12 [Bind cross-PR qualification to the producing kit and verified parent results](docs/guides/pr-night.md#verify-the-evidence-chain) on `fix/r1.12-nano-receipts`, stacked on R1.10. Check the controller offline and leave submitted revisions intact.
+
 - [ ] R1.10 Run [draft PR checks](docs/guides/pr-night.md) with OpenCode and Slurm (claimed on feat/r1.10-slurm-controller). [CPU checks](docs/research/2026-12-22-pr-night-controller.md) cover assignment changes, execution evidence and cancellation. [CDNA 2 results](docs/research/2026-12-23-pr-night-scheduling.md) cover single-GPU routing. Verify repair publication and two-rank execution before relying on them.
 - [ ] R1.1 Fix stale linear settings and attention selection when switching profiles. Check both orders on CPU and qualify both paths on gfx90a before merge.
 - [x] R1.2 Support weight-free GPU smoke checks and Python diagnostics in the container wrapper. Both modes passed the [MI210 follow-up](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md).
