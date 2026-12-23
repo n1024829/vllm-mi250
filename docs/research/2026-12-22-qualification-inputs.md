@@ -1,12 +1,14 @@
 # Reproducing the open qualification work · 22 December 2026
 
+This is a 22 December snapshot. Several code PRs listed below have since merged; for new work use the merged commits or current `main`. The historical pins remain here to reproduce the original qualification.
+
 The [CPU fixtures](../../tests/fixtures/nano-4k) supply the inputs that previously lived under `runs/overnight1218` and `runs/nano4k`. They cover the five public prompts in [nano_full.py](../../src/vllm_cdna2/models/mistral5_nano/nano_full.py). The original 40 decisions and extended 320 decisions are separate checks. The 4,088 + 8 boundary still needs its own device checks. Keep checkpoints, raw traces, private controllers, wheels and generated reports outside Git.
 
 ## Select the code under test
 
-Use separate clean checkouts for the selected PR and this guide. In the PR checkout fetch the required refs with `git fetch origin refs/pull/2/head` and inspect `git rev-parse FETCH_HEAD` (replace 2 with the current PR number). Use the full recorded commit for a run. If a head has moved, review changes before reusing any input. The links below pin the versions checked here. Use the [crosswalk](2026-12-22-pr-crosswalk.md) to interpret earlier reports. Fetch the linked commit for merged work.
+Use separate clean checkouts for the selected work and this guide. The table below pins the historical versions checked here, not current PR heads. #1, #4, #5 and #6 have since merged as `f022e01`, `97461da`, `5e1a8f8` and `93c9ea1`; new runs should use the merged commits or current `main`. For an open PR, fetch `refs/pull/$PR/head` and review any move before reusing an input. Use the [crosswalk](2026-12-22-pr-crosswalk.md) to interpret earlier reports.
 
-| Work | Published code | Additional input or limitation |
+| Work | Historical code snapshot | Additional input or limitation |
 | --- | --- | --- |
 | [#1](https://github.com/n1024829/vllm-mi250/tree/83e2893ba86bc2c11aadec604d26162409b9d909) | Mini profile selection and teacher tile | Use the diagnostic script from #2 with the #1 wheel and locked Mini target. No draft weights. |
 | [#2](https://github.com/n1024829/vllm-mi250/tree/cd1f0f3a754d14cae91eeb1a535efadb54e18daf) | Nano convolution/SiLU, gated RMS, softmax and wave64 | All four paths are in this checkout. Use its own wheel and the Nano fixtures below. |
@@ -104,4 +106,4 @@ python -m scripts.expert_screen "$MODEL_NAME" --mode compile
 python -m scripts.expert_screen "$MODEL_NAME" --mode bench
 ~~~
 
-These component tests cannot establish full serving parity. For #3, #4 and #6 a full-model comparison must explicitly enable and verify the experiment. A default 4K run alone gives a control. Keep the PRs in draft pending the workload checks, both launch orders and rollback.
+These component tests cannot establish full serving parity. A default 4K run alone gives a control. #1, #4, #5 and #6 have since merged; for any remaining open work, require the workload checks, both launch orders and rollback before review.

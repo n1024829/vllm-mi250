@@ -1,19 +1,22 @@
 # AMD Codex prompt for Nano qualification | 22 December 2026
 
-Work in n1024829/vllm-mi250 on the AMD Slurm cluster. Follow AGENTS.md, CONTRIBUTING.md and the [historical PR crosswalk](2026-12-22-pr-crosswalk.md). Qualify these **draft** branches independently. Preserve other contributors' work, published precision, all locks and the standard two-slot profile. Keep Flash serving disabled. Do not merge, self-approve, promote defaults or modify unrelated branches.
+Work in n1024829/vllm-mi250 on the AMD Slurm cluster. Follow AGENTS.md, CONTRIBUTING.md and the [historical PR crosswalk](2026-12-22-pr-crosswalk.md). Qualify the open branches as they stood on 22 December independently; the IDs below are historical pins, not current heads. #1, #4, #5, #6, #9, #11 and #15 have since merged. Preserve other contributors' work, published precision, all locks and the standard two-slot profile. Keep Flash serving disabled. Do not merge, self-approve, promote defaults or modify unrelated branches.
 
 ## Check out the exact revisions
 
-Use a clean worktree for each PR. Compare the result of the fetch with the full head below. If a branch moved, review the difference and repeat affected checks before using newer code. Keep the original evidence tied to the original revision. Use the linked runbook at each revision.
+Use a clean worktree for each work item. The heads below are the 22 December revisions. If a PR head has moved, review the difference and repeat affected checks before using newer code; otherwise fetch the pinned commit for the historical reproduction. Keep the original evidence tied to the original revision and use the linked runbook at that revision.
 
 ~~~sh
 set -eu
 git fetch origin "refs/pull/$PR/head"
+if test "$(git rev-parse FETCH_HEAD)" != "$EXPECTED_HEAD"; then
+  git fetch origin "$EXPECTED_HEAD"
+fi
 test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_HEAD"
 git worktree add --detach "$NEW_WORKTREE" "$EXPECTED_HEAD"
 ~~~
 
-| PR and procedure | Published head | Estimated device minutes | Dependency and check |
+| PR and procedure | 22 Dec pinned head | Estimated device minutes | Dependency and check |
 |---|---|---|---|
 | [#7 M2.5](https://github.com/n1024829/vllm-mi250/blob/47d0dfd3b1de1db0e9a22cc5bc227726cb7de1ea/docs/research/2026-12-22-nano-prefill-boundary.md) | `47d0dfd3b1de1db0e9a22cc5bc227726cb7de1ea` | 10 | Run first. Four cases and 16 exact comparisons, no checkpoint. |
 | [#16 M2.29](https://github.com/n1024829/vllm-mi250/blob/4b2a0f765152c95727c2c08adf9e45a4c1b9c0a9/docs/research/2026-12-22-nano-c4-campaign.md) | `4b2a0f765152c95727c2c08adf9e45a4c1b9c0a9` | 120-180 | Five stages including both HTTP profiles. No timing. |

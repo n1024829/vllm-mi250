@@ -1,6 +1,6 @@
 # P1.6 · PR references after repository recreation · 22 December 2026
 
-See the [AMD Codex prompt and qualification order](2026-12-22-amd-qualification.md) for the published draft heads. Use the roadmap ID, linked source and full commit when reproducing a run. Git history and dated reports retain old PR numbers. Current numbers can refer to unrelated work, including the new drafts for Mini and the two Nano arithmetic experiments. The [ownership proposal](https://github.com/n1024829/vllm-mi250/pull/15) separates expert and Mini work from Nano scheduling, attention, Flash and speculation.
+See the [AMD Codex prompt and qualification order](2026-12-22-amd-qualification.md) for the 22 December pinned heads. Those pins are historical: several items have since merged, including #1, #4, #5, #6, #9, #11 and #15. Use the roadmap ID, linked source and full commit when reproducing a run. Git history and dated reports retain old PR numbers; current numbers can refer to unrelated work. [P1.5](https://github.com/n1024829/vllm-mi250/pull/15) records the current expert/Mini ownership split.
 
 | Historical PR | Scope | Current source or work |
 | --- | --- | --- |
@@ -14,8 +14,8 @@ See the [AMD Codex prompt and qualification order](2026-12-22-amd-qualification.
 | 37, 39, 42 | Docker, retired Mini reader and Mini drift | Main `0f12a61`, reader branch `3482013`, main `0c4c8f7` |
 | 43, 45, 46 | Fixtures, isolation probe and roadmap | Main `66f7dc6`, [7](https://github.com/n1024829/vllm-mi250/pull/7), main `880f8dd` |
 
-Old comment IDs preserved for archive lookup are 7943792835 (39), 7932423552 (36), 7944596930 (40), 7942669498 (30) and 7943916306 (38). The [roadmap](../../ROADMAP.md) links tracked results where available. Those reports do not recover missing samples. Original test hashes in dated notes refer to the original runs, even when only a rewritten commit or local copy of the report remains available. Do not substitute a replacement SHA in a test record.
+Old comment IDs preserved for archive lookup are 7943792835 (39), 7932423552 (36), 7944596930 (40), 7942669498 (30) and 7943916306 (38). The [roadmap](../../ROADMAP.md) is updated as work merges and may still contain older links; this crosswalk is the mapping for historical PR numbers. Those reports do not recover missing samples. Original test hashes in dated notes refer to the original runs, even when only a rewritten commit or local copy of the report remains available. Do not substitute a replacement SHA in a test record.
 
-The [fixture guide](2026-12-22-qualification-inputs.md) retains its pinned source commits. Validate a new build against the current draft head before reuse. M2.3 preparation is covered by its merged implementation and [results](2026-12-20-nano-4k-mi210.md). Keep numerical follow-ups open. M2.9 through M2.12 describe components already assigned under the current split.
+The [fixture guide](2026-12-22-qualification-inputs.md) retains its historical pinned source commits. Validate a new build against the corresponding current PR or merged commit before reuse. M2.3 preparation is covered by its merged implementation and [results](2026-12-20-nano-4k-mi210.md). Keep numerical follow-ups open. M2.9 through M2.12 describe components already assigned under the current split.
 
 This change edits documentation only. Review the link targets and revert this patch to roll back. No GPU run is needed.
