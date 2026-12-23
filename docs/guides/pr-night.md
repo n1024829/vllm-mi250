@@ -29,6 +29,12 @@ pr-night start --no-repair --max-jobs 8 --attempts 3 \
 
 The controller has no campaign or queue deadline. Omit the retired `--hours` option. A pending job can wait indefinitely. The per-job time limit starts at allocation. Use `pr-night stop` to cancel an active or pending job. The defaults are eight submissions and three attempts per PR. Each PR gets up to twelve OpenCode decisions, with no inference while waiting on Slurm. There is no dollar cap. Use `--no-repair` on login nodes to keep CPU builds and fixes on the desktop. The controller still records the planned check and full SHA in a PR comment before submitting.
 
+## Automatic results
+
+After each submission the controller updates its own planning comment with a dated outcome for the tested SHA. The comment includes the job ID, requested GPU partition, Slurm state, exit code and available SIF and wheel digests. A verified boundary pass records both request orders. The result applies only to the recorded revision and probe. Review any later changes before using it for qualification.
+
+Failed jobs, cancellations and unverified attempts also update the comment. The controller publishes only selected fields. It keeps raw output, provider responses and skip decisions private. A failed GitHub update retries once on the same comment without resubmitting the job. If delivery remains uncertain, check `pr-night status` and compare the comment with the attempt's private `github-result.json` before updating it manually. A hard process or host failure can still interrupt reporting.
+
 ## Checks and repairs
 
 On a GPU-only installation, create the empty marker `~/.local/share/pr-night/gpu-only`. It forces `--no-repair` and blocks the worker's CPU validation path. Keep this marker on the AMD login host. A GPU job still builds its own wheel inside the allocation.

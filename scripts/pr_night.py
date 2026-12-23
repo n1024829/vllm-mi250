@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -74,12 +75,12 @@ def key(name, prompt=False):
     return path.read_text().strip()
 
 
-def github(route, data=None):
+def github(route, data=None, *, method=None):
     url = "https://api.github.com/" + route
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "cdna2-pr-night"}
     if (KEYS / "github").exists():
         headers["Authorization"] = "Bearer " + key("github")
-    req = urllib.request.Request(url, json.dumps(data).encode() if data else None, headers)
+    req = urllib.request.Request(url, json.dumps(data).encode() if data else None, headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=25) as response:
             return json.load(response)
@@ -346,6 +347,56 @@ def probe_evidence(path, probe, sha):
     return ran, False
 
 
+def result_summary(probe, job, result, path):
+    """Only publish fixed descriptions and validated identifiers, never a log excerpt."""
+    state = result.get("state", "UNCONFIRMED").split(" ", 1)[0]
+    if state not in {
+        "COMPLETED",
+        "FAILED",
+        "TIMEOUT",
+        "CANCELLED",
+        "OUT_OF_MEMORY",
+        "PREEMPTED",
+        "NODE_FAIL",
+        "BOOT_FAIL",
+        "DEADLINE",
+        "REVOKED",
+        "SPECIAL_EXIT",
+    }:
+        state = "UNCONFIRMED"
+    code = result.get("exit", "")
+    code = code if re.fullmatch(r"[0-9]+:[0-9]+", code) else "unknown"
+    label = "Passed" if result.get("passed") else "Not verified"
+    if state == "CANCELLED":
+        label = "Cancelled"
+    elif state not in ("COMPLETED", "UNCONFIRMED"):
+        label = "Failed"
+    date = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    lines = [f"**{label}** · {date} · {probe} on {PROBES[probe][0]} (one GPU requested)"]
+    if job and re.fullmatch("[1-9][0-9]*", job):
+        lines.append(f"Slurm job `{job}` · `{state}` · exit `{code}`.")
+    else:
+        lines.append("No confirmed Slurm job ID. Check the private campaign report.")
+    if result.get("passed"):
+        lines.append("Verified one gfx90a device and matching start and completion markers.")
+        if probe == "boundary":
+            lines.append(
+                "256/257-key peer isolation passed for A, B, AB and BA with prefill off → on → on → off."
+            )
+    elif state != "CANCELLED":
+        lines.append("Check the private job output before retrying.")
+    try:
+        with (path / "slurm.log").open(encoding="utf-8", errors="replace") as stream:
+            header = stream.read(65536).split("PR_NIGHT_STARTED", 1)[0]
+    except OSError:
+        header = ""
+    for title, pattern in (("SIF", r"runtime\.sif"), ("Wheel", r"/tmp/dist/vllm_cdna2-[\w.\-]+\.whl")):
+        match = re.search(rf"(?m)^([a-f0-9]{{64}})  {pattern}$", header)
+        if match:
+            lines.append(f"{title} SHA-256 `{match[1]}`")
+    return "\n\n".join(lines)
+
+
 def cancel(name, job):
     """scancel acknowledges a request. Retain the recovery pointer until release."""
     run("scancel", "--user", getpass.getuser(), "--name", name, timeout=20)
@@ -403,16 +454,65 @@ class Campaign:
         name = "night-" + secrets.token_hex(8)
         args = slurm_args(path, name, probe)
         # The existing draft must show exactly what was admitted before sbatch.
-        api(
-            f"issues/{number}/comments",
-            {
-                "body": f"Planned {probe} parity check on {PROBES[probe][0]} at {sha} (up to {PROBES[probe][1]} min). Stop on mismatch. Discard the isolated process and cache for rollback. No full workload claim."
-            },
+        plan = (
+            f"Planned {probe} parity check on {PROBES[probe][0]} at {sha} (up to {PROBES[probe][1]} min). "
+            "Stop on mismatch. Discard the isolated process and cache for rollback. No full workload claim."
         )
-        self.guard()
-        check_head(pr, self.login, self.opts)
-        self.jobs += 1
-        return self.track(number, sha, probe, path, name, lambda: run(*args, timeout=25).split(";")[0])
+        comment = api(f"issues/{number}/comments", {"body": plan})["id"]
+        job = None
+        result = {}
+
+        def start():
+            nonlocal job
+            job = run(*args, timeout=25).split(";")[0]
+            return job
+
+        try:
+            self.guard()
+            check_head(pr, self.login, self.opts)
+            self.jobs += 1
+            result = self.track(number, sha, probe, path, name, start)
+            return result
+        finally:
+            # track has already finished or attempted cleanup. Never turn a delivery
+            # failure into a new allocation or hide an interrupted campaign.
+            if (
+                not result
+                and job
+                and re.fullmatch("[1-9][0-9]*", job)
+                and not (self.folder / "active.json").exists()
+            ):
+                try:
+                    state, code = account(job)
+                    result = dict(state=state, exit=code)
+                except (ValueError, OSError, subprocess.TimeoutExpired):
+                    pass
+            body = plan + "\n\n" + result_summary(probe, job, result, path)
+            self.report_result(number, comment, body, path)
+
+    def report_result(self, number, comment, body, path):
+        """Editing this attempt's planning comment makes a retry idempotent."""
+        pending = path / "github-result.json"
+        try:
+            write(pending, dict(comment=comment, body=body))
+        except OSError:
+            self.note(f"#{number} could not save GitHub result locally")
+        for attempt in range(2):
+            try:
+                github(f"repos/{REPO}/issues/comments/{comment}", {"body": body}, method="PATCH")
+            except (ValueError, OSError, HTTPException):
+                if not attempt:
+                    time.sleep(2)
+                continue
+            self.note(f"#{number} GitHub result posted on comment {comment}")
+            try:
+                pending.unlink(missing_ok=True)
+            except OSError:
+                self.note(f"#{number} could not clear the local copy of the posted result")
+            return
+        self.note(
+            f"#{number} GitHub result delivery unconfirmed. Check comment {comment} and github-result.json"
+        )
 
     def track(self, number, sha, probe, path, name, start):
         """Record ownership before starting a job. Explicit stops cancel only that job."""

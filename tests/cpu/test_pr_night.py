@@ -15,6 +15,7 @@ FILE = night.PROBES["boundary"][2]
 
 def draft(sha=HEAD):
     return dict(
+        id=543,
         number=7,
         draft=True,
         state="open",
@@ -24,6 +25,19 @@ def draft(sha=HEAD):
         user=dict(login="tester"),
         head=dict(repo=dict(full_name=night.REPO), ref="feat/example", sha=sha),
     )
+
+
+@pytest.fixture
+def updates(monkeypatch):
+    sent = []
+
+    def patch(route, data, *, method):
+        assert method == "PATCH" and route == f"repos/{night.REPO}/issues/comments/543"
+        sent.append(data["body"])
+        return dict(id=543)
+
+    monkeypatch.setattr(night, "github", patch)
+    return sent
 
 
 @pytest.fixture
@@ -113,7 +127,7 @@ def test_moved(campaign, monkeypatch):
         ("COMPLETED", "0:9", True, False),
     ],
 )
-def test_accounting(campaign, monkeypatch, state, code, marker, passed):
+def test_accounting(campaign, monkeypatch, state, code, marker, passed, updates):
     calls = []
 
     def fake(*args, **kw):
@@ -130,29 +144,42 @@ def test_accounting(campaign, monkeypatch, state, code, marker, passed):
     monkeypatch.setattr(night, "api", api)
     if marker:
         (campaign.folder / "slurm.log").write_text(
-            f"PR_NIGHT_STARTED boundary\nPR_NIGHT_PASS boundary {HEAD}"
+            f"{'1' * 64}  runtime.sif\n{'2' * 64}  /tmp/dist/vllm_cdna2-0.2.0-py3-none-any.whl\n"
+            f"PR_NIGHT_STARTED boundary\nprivate detail\nPR_NIGHT_PASS boundary {HEAD}"
         )
     assert campaign.submit(draft(), "boundary", campaign.folder)["passed"] == passed
     assert calls == ["comment", "sbatch", "squeue", "sacct"]
+    assert len(updates) == 1
+    body = updates[0]
+    assert HEAD in body and "MI250" in body and "321" in body and state in body and code in body
+    assert ("**Passed**" in body) == passed
+    assert ("AB and BA" in body) == passed
+    assert "private detail" not in body and "/tmp/" not in body
+    if marker:
+        assert "1" * 64 in body and "2" * 64 in body
+    assert not (campaign.folder / "github-result.json").exists()
     assert not (campaign.folder / "active.json").exists()
 
 
-def test_pending_cancel(campaign, monkeypatch):
+def test_pending_cancel(campaign, monkeypatch, updates):
     calls = []
 
     def fake(*args, **kw):
         calls.append(args)
         if args[0] == "sbatch":
             (campaign.folder / "stop").touch()
+        if args[0] == "sacct":
+            return "123|CANCELLED by 45678|0:0"
         return "" if args[0] == "squeue" else "123"
 
     monkeypatch.setattr(night, "run", fake)
     monkeypatch.setattr(night, "api", lambda *a: draft())
     with pytest.raises(night.Stop):
         campaign.submit(draft(), "boundary", campaign.folder)
-    assert calls[-2][0] == "scancel" and calls[-1][0] == "squeue"
-    assert "--job-name=" + calls[-2][-1] in calls[0]
-    assert "--user" in calls[-2] and "--name" in calls[-2]
+    assert [c[0] for c in calls] == ["sbatch", "scancel", "squeue", "sacct"]
+    assert "--job-name=" + calls[1][-1] in calls[0]
+    assert "--user" in calls[1] and "--name" in calls[1]
+    assert len(updates) == 1 and "**Cancelled**" in updates[0] and "45678" not in updates[0]
     assert not (campaign.folder / "active.json").exists()
 
 
@@ -277,7 +304,7 @@ def test_log_markers_independent_of_tail(tmp_path, before, after, expected):
 
 
 @pytest.mark.parametrize("state", ["busy", "unknown", "delayed", "ambiguous"])
-def test_cancel_confirmation(campaign, monkeypatch, state):
+def test_cancel_confirmation(campaign, monkeypatch, state, updates):
     pending = []
 
     def fake(*args, **kw):
@@ -293,8 +320,42 @@ def test_cancel_confirmation(campaign, monkeypatch, state):
         return "" if state == "delayed" and len(pending) == 2 else "321"
 
     monkeypatch.setattr(night.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(night, "account", lambda job: ("UNKNOWN", ""))
     monkeypatch.setattr(night, "run", fake)
     monkeypatch.setattr(night, "api", lambda *args: draft())
     with pytest.raises(night.Stop, match="Stopped" if state == "delayed" else "Verify cleanup"):
         campaign.submit(draft(), "boundary", campaign.folder)
     assert (campaign.folder / "active.json").exists() == (state != "delayed")
+    assert len(updates) == 1 and "Not verified" in updates[0] and "ambiguous" not in updates[0]
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_result_delivery_failure_does_not_resubmit(campaign, monkeypatch, recover):
+    commands = []
+    delivery = []
+
+    def run(*args, **kwargs):
+        commands.append(args[0])
+        return {"sbatch": "123", "squeue": "", "sacct": "123|TIMEOUT|0:9"}[args[0]]
+
+    def patch(route, data, *, method):
+        delivery.append((route, data, method))
+        if not recover or len(delivery) == 1:
+            raise OSError("private provider detail")
+        return dict(id=543)
+
+    monkeypatch.setattr(night, "github", patch)
+    monkeypatch.setattr(night, "api", lambda *args: draft())
+    monkeypatch.setattr(night, "run", run)
+    monkeypatch.setattr(night.time, "sleep", lambda seconds: None)
+    result = campaign.submit(draft(), "boundary", campaign.folder)
+    assert not result["passed"] and result["state"] == "TIMEOUT"
+    assert commands == ["sbatch", "squeue", "sacct"]
+    assert len(delivery) == 2 and delivery[0] == delivery[1]
+    pending = campaign.folder / "github-result.json"
+    assert pending.exists() != recover
+    if not recover:
+        assert json.loads(pending.read_text()) == dict(comment=543, body=delivery[0][1]["body"])
+    report = (campaign.folder / "report.txt").read_text()
+    assert ("delivery unconfirmed" in report) != recover
+    assert "private provider detail" not in report
