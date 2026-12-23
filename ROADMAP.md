@@ -33,6 +33,7 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 - [ ] M1.3 Recheck probabilistic drafting and frozen-prefix rollback with identical C4 work. Investigate the 768-token prefill boundary and local/full attention spills. Keep mixed INT8 KV on hold.
 - [x] M1.4 [Retire the Mini tiled reader experiment](https://github.com/n1024829/vllm-mi250/pull/39#issuecomment-7943792835). All 112 comparisons matched, but width 16 ran at 0.50–0.75× control speed. Leave the loader and DSpark unchanged.
 - [ ] M1.7 Repeat the Mini M1.1, M1.2, M1.5 and M1.6 device qualification on one MI250 die when the MI250 partition returns. MI210 qualification was accepted for merge; record MI250 performance and partition-specific behavior before claiming them.
+- [x] M1.8 [Audit Mini paired cohorts, memory samples and history continuations offline](docs/research/2026-12-23-mini-evidence.md). Keep serving decisions and device qualification with the originating studies.
 
 ## M2 · Mistral 5 Nano
 
