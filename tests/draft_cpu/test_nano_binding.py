@@ -165,6 +165,22 @@ def test_shared_embedding_precedes_mtp_and_full_logits(binding):
     assert torch.equal(logits, hidden.float() @ w.flip(1).float().T)
 
 
+def test_target_freezes_petit_layout_before_loading(binding, monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PETIT_W1", "8")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PETIT_W2", "32")
+    c = cfg(1)
+    c.model_config.max_model_len = 4096
+    c.scheduler_config = NS(max_num_batched_tokens=512, max_num_seqs=2)
+    target = binding.CDNA2NanoForCausalLM(vllm_config=c)
+    assert binding.CDNA2NanoMTP(vllm_config=c).model.tiles == (0, 0)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PETIT_W1", "0")
+    assert target.model.tiles == (8, 32)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "0")
+    with pytest.raises(ValueError, match="ordered Nano"):
+        binding.CDNA2NanoForCausalLM(vllm_config=cfg(0))
+
+
 def test_4k_candidate_scope(binding, monkeypatch):
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
     c = cfg(1)
@@ -278,6 +294,14 @@ def test_nano_fusion_rechecks_each_forward(binding, monkeypatch):
             assert torch.equal(target(None, None, inputs_embeds=x), expected)
     assert seen == ["b128w2", "b64w1", "b128w2"]
     assert target.fusion_calls == {1: 1, 4: 2}
+
+
+@pytest.mark.parametrize("part", ["W1", "W2"])
+def test_writer_excludes_tiled_experts(binding, monkeypatch, part):
+    c = fusion_config(monkeypatch)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PETIT_" + part, "32")
+    with pytest.raises(ValueError, match="row-major"):
+        binding.CDNA2NanoForCausalLM(vllm_config=c)
 
 
 def test_reject_unverified_modes(binding):
