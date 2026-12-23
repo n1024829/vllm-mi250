@@ -31,7 +31,7 @@ from vllm.v1.kv_cache_layout import KVCacheLayout
 from vllm.v1.worker.gpu.spec_decode.mtp.config import MTPSpeculatorConfig
 
 from vllm_cdna2.models.mistral5_nano import model
-from vllm_cdna2.models.mistral5_nano.layout import hf_config, layers
+from vllm_cdna2.models.mistral5_nano.layout import hf_config, layers, petit_tiles
 from vllm_cdna2.models.mistral5_nano.sparse import Batch, Paged, page_bytes
 from vllm_cdna2.models.mistral5_nano.weights import Bank
 
@@ -209,7 +209,8 @@ class Nano(nn.Module):
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
             self.decode_graph = DecodeGraph()
-        self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft)
+        tiles = petit_tiles(candidate=self.candidate, draft=self.draft)
+        self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         self.model.embed_tokens = None
         self.lm_head = None
         self.cache_layers = nn.ModuleDict()

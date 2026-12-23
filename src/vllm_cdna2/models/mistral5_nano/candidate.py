@@ -1,6 +1,7 @@
 """Per-target ordered TP1 candidate. No global model or kernel replacements."""
 
 import os
+from collections import Counter
 
 import torch
 
@@ -73,7 +74,15 @@ class Ordered(Tables):
             raise ValueError("Incomplete ordered target")
         self.divide_readout = True
         self.rms = rms
-        self.project = projector(experts=True, panels=True, four=True, max_rows=512)
+        self.petit_dispatch = Counter()
+        self.project = projector(
+            experts=True,
+            panels=True,
+            four=True,
+            max_rows=512,
+            tiles=bank.tiles,
+            dispatch=self.petit_dispatch if any(bank.tiles) else None,
+        )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
     def window(self, w, a, x, conv, state):

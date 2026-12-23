@@ -1,5 +1,6 @@
 """Exact text inventory of the pinned Nano preview. No device imports."""
 
+import os
 from functools import cache
 
 from vllm_cdna2.models.mistral5.mistral5 import fixture
@@ -7,6 +8,22 @@ from vllm_cdna2.models.mistral5.mistral5 import fixture
 VISION = ("vision_encoder.", "vision_language_adapter.", "pre_mm_projector_norm.", "patch_merger.")
 TARGET = "CDNA2NanoForCausalLM"
 DRAFT = "CDNA2NanoMTP"
+
+
+def petit_tiles(*, candidate, draft):
+    """Read once per target, before allocating the expert banks."""
+    if draft:
+        return (0, 0)
+    widths = []
+    for part in ("W1", "W2"):
+        name = f"VLLM_CDNA2_NANO_PETIT_{part}"
+        value = os.getenv(name, "0")
+        if value not in ("0", "8", "16", "32"):
+            raise ValueError(f"Expected {name}=0, 8, 16 or 32")
+        widths.append(int(value))
+    if any(widths) and not candidate:
+        raise ValueError("Petit tiles require the ordered Nano 4K target")
+    return tuple(widths)
 
 
 @cache
