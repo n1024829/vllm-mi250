@@ -83,6 +83,11 @@ def linear(x, weight, scales, out, mode, *, scratch=None, activation=None, proje
     (projector or project)(x, weight, scales, scales, out, mode)
 
 
+def expert_width(weight):
+    """Logical output width of a row-major or group-major packed expert bank."""
+    return weight.size(1) * weight.size(3) if weight.ndim == 5 else weight.size(1)
+
+
 def expert_block(x, ids, gains, up, down, table, scratch, out, *, routing=None, projector=None):
     """Four reusable BF16 buffers. For padded prefill, initialize y1 to
     zero before first use and set inactive gains to zero on every replay.
@@ -93,7 +98,8 @@ def expert_block(x, ids, gains, up, down, table, scratch, out, *, routing=None, 
         tuple(gains.size()) != (rows, 10)
         or tuple(out.size()) != (rows, latent)
         or tuple(y2.size()) != (rows * 10, latent)
-        or tuple(y1.size()) != (rows * 10, up[0].size()[1])
+        or tuple(y1.size()) != (rows * 10, expert_width(up[0]))
+        or (projector is None and (up[0].ndim != 3 or down[0].ndim != 3))
         or up[0].size()[0] != down[0].size()[0]
     ):
         raise ValueError("Incompatible expert bank or route shapes")

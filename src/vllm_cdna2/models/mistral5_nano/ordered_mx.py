@@ -46,16 +46,39 @@ def _projection(
 
 
 @triton.jit
-def _expert_four(X, W, S, Ids, Y, K: tl.constexpr, N: tl.constexpr, REPEAT: tl.constexpr, B: tl.constexpr):
+def _expert_sums(
+    X,
+    W,
+    S,
+    Ids,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    REPEAT: tl.constexpr,
+    B: tl.constexpr,
+    TILED: tl.constexpr,
+    STORAGE: tl.constexpr = 0,
+):
     """BF16 bmm in the pinned CPU build uses four ordered partial sums."""
     token = tl.program_id(0).to(tl.int64)
     rows = tl.program_id(1) * B + tl.arange(0, B)
     expert = tl.load(Ids + token).to(tl.int64)
-    names = expert * N + rows[:, None]
+    if TILED:
+        # One wave can read a subrange of a physical tile. K still advances
+        # by the full stored stride, including the other waves' columns.
+        stride: tl.constexpr = STORAGE if STORAGE else B
+        tl.static_assert(stride % B == 0 and N % stride == 0)
+        first = tl.program_id(1) * B
+        base = (expert * N + first // stride * stride) * (K // 32)
+        names = base + first % stride + tl.arange(0, B)[:, None]
+    else:
+        names = expert * N + rows[:, None]
     sums = tl.full((B, 4), 0.0, tl.float32)
     for start in range(0, K, 32):
         a = tl.load(X + token // REPEAT * K + start + tl.arange(0, 32))
-        w = _weights(W, S, names, start, K, B, 32, "packed")
+        if TILED:
+            w = _weights(W, S, names + (start // 32) * stride, 0, 32, B, 32, "packed")
+        else:
+            w = _weights(W, S, names, start, K, B, 32, "packed")
         vals = w.to(tl.float32) * a[None, :].to(tl.float32)
         lo, hi = tl.split(tl.permute(tl.reshape(vals, (B, 2, 16)), (0, 2, 1)))
         v1, v2 = tl.split(tl.permute(tl.reshape(lo, (B, 2, 8)), (0, 2, 1)))
@@ -65,15 +88,43 @@ def _expert_four(X, W, S, Ids, Y, K: tl.constexpr, N: tl.constexpr, REPEAT: tl.c
         x5, x6 = tl.split(tl.permute(tl.reshape(v3, (B, 2, 4)), (0, 2, 1)))
         x7, x8 = tl.split(tl.permute(tl.reshape(v4, (B, 2, 4)), (0, 2, 1)))
         sums = sums + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8
+    return sums
+
+
+@triton.jit
+def _expert_four(
+    X,
+    W,
+    S,
+    Ids,
+    Y,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    REPEAT: tl.constexpr,
+    B: tl.constexpr,
+    TILED: tl.constexpr = False,
+    STORAGE: tl.constexpr = 0,
+):
+    token = tl.program_id(0).to(tl.int64)
+    rows = tl.program_id(1) * B + tl.arange(0, B)
+    sums = _expert_sums(X, W, S, Ids, K, N, REPEAT, B, TILED, STORAGE)
     left, right = tl.split(tl.permute(tl.reshape(sums, (B, 2, 2)), (0, 2, 1)))
     a0, a1 = tl.split(left)
     a2, a3 = tl.split(right)
     tl.store(Y + token * N + rows, (a0 + a1 + a2 + a3).to(tl.bfloat16))
 
 
-def projector(*, experts=False, panels=False, four=False, max_rows=1):
+def projector(
+    *, experts=False, panels=False, four=False, max_rows=1, tiles=(0, 0), dispatch=None, single=None
+):
     if four and not experts:
         raise ValueError("Four-lane accumulation is specific to the expert bmm")
+    if len(tiles) != 2 or any(b not in (0, 8, 16, 32) for b in tiles) or (any(tiles) and not four):
+        raise ValueError("Expected ordered W1 and W2 tile widths")
+    if single is not None and (
+        tiles != (32, 32) or len(single) != 2 or any(w not in (8, 16, 32) for w in single)
+    ):
+        raise ValueError("Single-row widths require two 32-column banks")
     base = launch.project
 
     def project(x, w, s, ids, out, mode, *, repeat=1, routing=None):
@@ -81,6 +132,23 @@ def projector(*, experts=False, panels=False, four=False, max_rows=1):
             return base(x, w, s, ids, out, mode, repeat=repeat, routing=routing)
         n, k = out.shape[1], x.shape[1]
         packed = mode == "packed"
+        tile = tiles[0 if repeat == 10 else 1] if packed else 0
+        if tile:
+            import torch
+
+            groups = (512, n // tile, k // 32, tile)
+            valid = (
+                w.shape == (*groups, 16)
+                and s.shape == groups
+                and w.dtype == s.dtype == torch.uint8
+                and x.dtype == out.dtype == torch.bfloat16
+                and ids.dtype == torch.int32
+                and all(t.device == x.device for t in (w, s, ids, out))
+            )
+        elif packed:
+            valid = w.shape == (512, n, k // 2) and s.shape == (512, n, k // 32)
+        else:
+            valid = w.shape[-2:] == (n, k) and s.shape[-2:] == (n, k // 32)
         if (
             routing is not None
             or not 1 <= len(out) <= max_rows * (10 if packed else 1)
@@ -88,20 +156,37 @@ def projector(*, experts=False, panels=False, four=False, max_rows=1):
             or n % 8
             or len(x) * repeat != len(out)
             or mode not in ("trunc_signed", "lookup", "packed")
-            or w.shape[-2:] != (n, k // 2 if packed else k)
-            or s.shape[-2:] != (n, k // 32)
+            or not valid
             or (
-                packed and (w.shape[0] != 512 or ids.shape != (len(out) // 10, 10) or ids.numel() != len(out))
+                packed
+                and (repeat not in (1, 10) or ids.shape != (len(out) // 10, 10) or ids.numel() != len(out))
             )
             or not all(v.is_contiguous() and v.is_cuda for v in (x, w, s, ids, out))
         ):
             raise ValueError("Invalid ordered TP1 projection")
         if packed and four:
-            if n % 16:
+            adaptive = single is not None and len(out) == 10
+            width = single[0 if repeat == 10 else 1] if adaptive else (tile or 16)
+            if n % width:
                 raise ValueError("Expected complete expert tiles")
-            _expert_four[(len(out), n // 16)](
-                x, w, s, ids, out, k, n, repeat, 16, num_warps=1, num_stages=1, enable_fp_fusion=False
+            _expert_four[(len(out), n // width)](
+                x,
+                w,
+                s,
+                ids,
+                out,
+                k,
+                n,
+                repeat,
+                width,
+                bool(tile),
+                STORAGE=tile if adaptive else 0,
+                num_warps=1,
+                num_stages=1,
+                enable_fp_fusion=False,
             )
+            if dispatch is not None:
+                dispatch[("w1" if repeat == 10 else "w2", width if adaptive else tile)] += 1
             return
         if panels:
             from vllm_cdna2.models.mistral5_nano.ordered_panel import project as run
