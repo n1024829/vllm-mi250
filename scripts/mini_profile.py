@@ -110,6 +110,22 @@ def check_worker(directory, references, *, batches):
     save(directory / "continuations.json", evidence)
 
 
+def trace_evidence(directory, phase, size, budget):
+    paths = list((directory / "traces").glob(f"{phase}{size}_*.pt.trace.json*"))
+    if len(paths) != 1:
+        raise ValueError("Expected one worker trace")
+    prefill = phase == "prefill"
+    summary = profile.trace_summary(paths[0], phase, size if prefill else 7)
+    chunks = [min(budget, size - start) for start in range(0, size, budget)] if prefill else [1] * 7
+    if (
+        [s["tokens"] for s in summary["scheduled_steps"]] != chunks
+        or summary["graph_launches"]
+        or "kernel_span_ms" not in summary
+    ):
+        raise ValueError("Missing or unexpected eager scheduler work")
+    return summary
+
+
 def capture(directory, budget, references):
     results = {}
     for phase, size in [("prefill", n) for n in LENGTHS] + [("decode", 512), ("decode", 768)]:
@@ -127,20 +143,7 @@ def capture(directory, budget, references):
                 raise ValueError("Profiled stream drift")
         finally:
             serve.call("/stop_profile", {}, timeout=300)
-        paths = list((directory / "traces").glob(f"{prefix}_*.pt.trace.json*"))
-        if len(paths) != 1:
-            raise ValueError("Expected one worker trace")
-        summary = profile.trace_summary(paths[0], phase, size if prefill else length - 1)
-        chunks = (
-            [min(budget, size - start) for start in range(0, size, budget)] if prefill else [1] * (length - 1)
-        )
-        if (
-            [s["tokens"] for s in summary["scheduled_steps"]] != chunks
-            or summary["graph_launches"]
-            or "kernel_span_ms" not in summary
-        ):
-            raise ValueError("Missing or unexpected eager scheduler work")
-        results[prefix] = summary
+        results[prefix] = trace_evidence(directory, phase, size, budget)
         save(directory / "kernels.json", results)
 
 
@@ -191,9 +194,72 @@ def experiment(model, out, identity):
     save(out / "complete.json", dict(timings=timings, trace_budgets=BUDGETS))
 
 
+def review(out):
+    """Audit a completed study offline. Never infer job success from timing evidence."""
+    complete = read(out / "complete.json")
+    refs = read(out / "references.json")
+    expected = {}
+    for key, prompt in cases("up"):
+        if refs[key]["prompt_token_ids"] != prompt:
+            raise ValueError("Changed reference prompt")
+        expected[key] = refs[key]["token_ids"]
+    results = []
+    warnings = []
+    changes = {}
+    for stage, order in (("forward", BUDGETS), ("reverse", BUDGETS[::-1])):
+        rows = read(out / f"{stage}.json")
+        for row in rows:
+            if any(type(row[m + "_s"]) not in (float, int) for m in METRICS) or (
+                row["ttft_s"] + 7 * row["tpot_s"] > row["elapsed_s"] + 1e-9
+            ):
+                raise ValueError("Inconsistent client clock")
+        result = paired(rows, order, expected)
+        if result != read(out / f"{stage}-summary.json"):
+            raise ValueError("Stale timing report")
+        results.append(result)
+        for size, stats in result["milliseconds"].items():
+            for metric in ("ttft", "tpot", "elapsed"):
+                delta = stats[metric]["delta"]["median"]
+                key = f"{size}/{metric}"
+                if key in changes and changes[key] * delta < 0:
+                    warnings.append(f"order reversal {key}")
+                changes[key] = delta
+                if metric != "ttft" and delta > 0:
+                    warnings.append(f"{stage} regression {key}")
+                if metric == "ttft" and size == "768" and delta >= 0:
+                    warnings.append(f"{stage} no improvement {key}")
+    if complete != dict(timings=results, trace_budgets=list(BUDGETS)):
+        raise ValueError("Incomplete or mismatched study")
+    spans = {}
+    for budget in BUDGETS:
+        directory = out / f"trace-{budget}"
+        rebuilt = {}
+        for phase, sizes in (("prefill", LENGTHS), ("decode", (512, 768))):
+            for size in sizes:
+                key = f"{phase}{size}"
+                sample = read(directory / f"{key}.json")
+                ids = expected[f"{size}-0"]
+                if sample["status"] != "pass" or sample["output_token_ids"] != (
+                    ids[:1] if phase == "prefill" else ids
+                ):
+                    raise ValueError("Trace stream mismatch")
+                rebuilt[key] = trace_evidence(directory, phase, size, budget)
+        if rebuilt != read(directory / "kernels.json"):
+            raise ValueError("Stale trace summary")
+        spans[budget] = {k: v["kernel_span_ms"] for k, v in rebuilt.items()}
+    return dict(
+        action="retain default" if warnings else "review follow-up",
+        warnings=warnings,
+        orders=results,
+        kernel_span_ms=spans,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
+    audit = sub.add_parser("review")
+    audit.add_argument("directory", type=Path)
     replay = sub.add_parser("report")
     replay.add_argument("streams", type=Path)
     replay.add_argument("--reverse", action="store_true")
@@ -201,6 +267,9 @@ def main():
     run.add_argument("--checkpoint", type=Path, required=True)
     run.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.mode == "review":
+        print(json.dumps(review(args.directory), indent=2, allow_nan=False))
+        return
     if args.mode == "report":
         print(json.dumps(paired(read(args.streams), BUDGETS[::-1] if args.reverse else BUDGETS), indent=2))
         return

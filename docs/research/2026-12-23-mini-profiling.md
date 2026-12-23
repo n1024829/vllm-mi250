@@ -57,6 +57,8 @@ Leave scheduler device visibility intact and keep port 18080 free on the compute
 
 ## Other unfinished tests
 
+For R1.14, run `python -m scripts.mini_profile review "$STUDY"` on the original private directory. This reconstructs both orders from the 144 streams, verifies references, re-parses 16 worker traces and checks the saved summaries. The command reports paired medians and ranges, order reversals and boundary regressions without copying prompts or generated IDs. Seven output intervals must fit inside the client clock after the first token. A favourable result only identifies a follow-up for review. Check successful Slurm accounting and inventory independently before attributing a change. Six pairs per length do not support a tail-latency claim. This analysis takes zero GPU minutes. To roll back, keep the original per-order reports and default budget.
+
 | Separate experiment | Evidence still needed |
 |---|---|
 | [4K fusion under normal scheduling](2026-12-19-mi210-results.md#4k-optimisation-results--19-december-2026) | Compare packed BF16 control and fused W13 in both launch orders at one, two and four clients. Keep the 12 application prompts separate from fixed outputs. Record first token, decode, total, peak memory and graph replay. Check IDs, stops, accepted positions and verifier steps per request. Unequal four-client work disqualifies a speed comparison. |

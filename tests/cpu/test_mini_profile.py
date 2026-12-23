@@ -157,6 +157,55 @@ def test_no_timing_after_failed_parity(tmp_path, rehearsal, monkeypatch):
     assert not (tmp_path / "forward.json").exists()
 
 
+@pytest.mark.parametrize("direction", ["both", "forward", "neither", "decode"])
+def test_offline_review_rechecks_both_orders(tmp_path, rehearsal, monkeypatch, direction):
+    def timed(prompt, ref, tag):
+        row = sample(prompt, ref, tag)
+        if tag.startswith("1024-") and len(prompt) == 768:
+            if direction != "neither" and (direction != "forward" or len(rehearsal) == 4):
+                row["ttft_s"] -= 0.1
+            else:
+                row["ttft_s"] += 0.1
+            row["elapsed_s"] = row["ttft_s"] + 0.7
+            if direction == "decode":
+                row["tpot_s"] += 0.001
+                row["elapsed_s"] += 0.007
+        return row
+
+    monkeypatch.setattr(study.mini_4k, "stream", timed)
+    study.experiment(None, tmp_path, "locked")
+    report = study.review(tmp_path)
+    assert (report["action"] == "review follow-up") == (direction == "both")
+    if direction == "forward":
+        assert "order reversal 768/ttft" in report["warnings"]
+    if direction == "decode":
+        assert "reverse regression 768/tpot" in report["warnings"]
+
+
+@pytest.mark.parametrize("bad", ["clock", "order", "trace", "stream", "summary", "token", "missing"])
+def test_inconsistent_evidence(tmp_path, rehearsal, bad):
+    study.experiment(None, tmp_path, "locked")
+    path = tmp_path / "reverse.json"
+    rows = read(path)
+    if bad == "clock":
+        rows[-1]["tpot_s"] = True
+    if bad == "order":
+        rows.reverse()
+    if bad == "trace":
+        save(tmp_path / "trace-512/kernels.json", {})
+    if bad == "stream":
+        save(tmp_path / "trace-1024/decode768.json", dict(status="pass", output_token_ids=[9]))
+    if bad == "summary":
+        save(tmp_path / "reverse-summary.json", {})
+    if bad == "token":
+        rows[-1]["output_token_ids"][0] += 1
+    if bad == "missing":
+        (tmp_path / "complete.json").unlink()
+    save(path, rows)
+    with pytest.raises((ValueError, FileNotFoundError)):
+        study.review(tmp_path)
+
+
 def test_reject_changed_worker_build(tmp_path, rehearsal, monkeypatch):
     monkeypatch.setattr(study.runtime, "site_hash", lambda: "different")
     with pytest.raises(ValueError, match="dispatch"):
