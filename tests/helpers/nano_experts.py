@@ -9,6 +9,7 @@ import triton.language as tl
 
 from vllm_cdna2.models.mistral5 import mistral5_fast as fast
 from vllm_cdna2.models.mistral5 import mistral5_ops as ops
+from vllm_cdna2.models.mistral5_nano import weights
 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 from vllm_cdna2.models.mistral5_nano.ordered_mx import _accumulate, _weights, projector
 from vllm_cdna2.models.mistral5_nano.weights import Bank
@@ -85,7 +86,12 @@ def project(ids, repeat, n, tile, reuse):
     target.expert_reuse = reuse
     routes = target.expert_routes(ids)
     run = projector(
-        experts=True, four=True, max_rows=512, expert_tile=tile, reuse=reuse, dispatch=target.expert_dispatch
+        experts=True,
+        four=True,
+        max_rows=512,
+        expert_tile=tile,
+        reuse=reuse,
+        expert_dispatch=target.expert_dispatch,
     )
     # Exercise the actual dispatch and grid. Only the device check is stubbed.
     with patch.object(torch.Tensor, "is_cuda", True):
@@ -127,13 +133,57 @@ def check_block(ids):
         target.expert_dispatch = Counter()
         target.expert_reuse = reuse
         target.project = projector(
-            experts=True, four=True, max_rows=512, reuse=reuse, dispatch=target.expert_dispatch
+            experts=True, four=True, max_rows=512, reuse=reuse, expert_dispatch=target.expert_dispatch
         )
         bank.ordered = target
         with patch.object(torch.Tensor, "is_cuda", True):
             outputs.append(bank.partial(x, ids, gains, ""))
         assert target.expert_dispatch == ({"sort": 1, "pairs": 2} if reuse else {"tile16": 2})
     assert outputs[0].any() and torch.equal(*outputs)
+
+
+def check_tiled_block():
+    # Reuse sorted owners across a Petit 32-column storage layout.
+    hidden, latent = 64, 32
+    ids = torch.arange(10, dtype=torch.int32).repeat(17, 1)
+    ids[1:] = ids[1:].roll(1, 1)
+    gains = torch.rand(17, 10)
+    x = torch.randn(17, latent).bfloat16()
+    raw_up = torch.randint(0, 256, (512, hidden, latent // 2), dtype=torch.uint8)
+    scale_up = torch.randint(121, 128, (512, hidden, latent // 32), dtype=torch.uint8)
+    raw_down = torch.randint(0, 256, (512, latent, hidden // 2), dtype=torch.uint8)
+    scale_down = torch.randint(121, 128, (512, latent, hidden // 32), dtype=torch.uint8)
+    outputs = []
+    for tiles in ((0, 0), (32, 32)):
+        bank = Bank("cpu", 0, 1, False, tiles)
+        for part, raw, scale in (("w1", raw_up, scale_up), ("w2", raw_down, scale_down)):
+            if any(tiles):
+                width = tiles[0 if part == "w1" else 1]
+                raw = torch.stack([weights.tile_expert(t, width, scales=False) for t in raw])
+                scale = torch.stack([weights.tile_expert(t, width, scales=True) for t in scale])
+            bank.values[f"experts.{part}.weight"] = raw
+            bank.values[f"experts.{part}.weight_scale"] = scale
+        target = object.__new__(Ordered)
+        target.expert_dispatch = Counter()
+        target.petit_dispatch = Counter()
+        target.expert_reuse = True
+        target.project = projector(
+            experts=True,
+            four=True,
+            max_rows=512,
+            tiles=tiles,
+            dispatch=target.petit_dispatch if any(tiles) else None,
+            reuse=True,
+            expert_dispatch=target.expert_dispatch,
+        )
+        bank.ordered = target
+        with patch.object(torch.Tensor, "is_cuda", True):
+            result = bank.partial(x, ids, gains, "")
+        outputs.append(result)
+        assert target.expert_dispatch == {"sort": 1, "pairs": 2}
+        assert target.petit_dispatch == ({("w1", 32): 1, ("w2", 32): 1} if any(tiles) else {})
+    assert outputs[0].isfinite().all() and outputs[0].any()
+    assert torch.equal(outputs[0].view(torch.int16), outputs[1].view(torch.int16))
 
 
 torch.manual_seed(12)
@@ -153,3 +203,4 @@ check_routes(skew)
 check_block(skew)
 check_routes(torch.randperm(512, dtype=torch.int32)[:170].reshape(17, 10))
 check_routes(torch.randint(0, 7, (17, 10), dtype=torch.int32))
+check_tiled_block()

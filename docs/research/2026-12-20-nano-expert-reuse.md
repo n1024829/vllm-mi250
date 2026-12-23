@@ -46,4 +46,35 @@ The pinned offline image passed 588 CPU, 431 draft CPU and 246 runtime CPU tests
 
 ## Decision and rollback
 
-Keep both switches off. No GPU run authorised. Estimate 12 GPU minutes for the two decode widths and 15 for prefill on one gfx90a die, subject to separate approval. First require two clean passes with exact routes, gains, partials, BF16 slots, combined output and greedy IDs, including changed IDs on graph replay, plus the existing 0.10 nat score bound. Reject any mismatch. Only then time matched inputs with fresh off → on and on → off launches. Record each order's median and range separately, including sort cost, disjoint routes and 504-row tails. Require a lower median in both orders for the intended workload and check end-to-end regressions before considering promotion. Unset both switches, restart with clean caches and graphs, verify tile16-only dispatch and replay known outputs to roll back.
+Keep both switches off. Estimate 12 GPU minutes for the two decode widths and 15 for prefill on one gfx90a die. The [GPU access policy](../../CONTRIBUTING.md#gpu-access) allows project GPU jobs on the AMD Slurm cluster without per-run approval; other clusters still need approval. First require two clean passes with exact routes, gains, partials, BF16 slots, combined output and greedy IDs, including changed IDs on graph replay, plus the existing 0.10 nat score bound. Reject any mismatch. Only then time matched inputs with fresh off → on and on → off launches. Record each order's median and range separately, including sort cost, disjoint routes and 504-row tails. Require a lower median in both orders for the intended workload and check end-to-end regressions before considering promotion. Unset both switches, restart with clean caches and graphs, verify tile16-only dispatch and replay known outputs to roll back.
+
+## Rebase onto merged Nano layouts · 23 December 2026
+
+The branch was ported from `23d00c9` across merged M2.22/Petit storage, M2.24 adaptive widths and later main changes (`a6161d9`). All behavior remains opt-in and defaults are unchanged.
+
+- The sorted-owner reuse path now reads both the original row-major bank and the Petit tiled bank. `_expert_pairs` accepts the same tile width and `TILED`/`STORAGE` storage controls as `_expert_four`; row-major prefill uses width 16, while tiled pairing uses the W1/W2 storage width. Pair output remains in the original route slots, with the same four ordered FP32 partial sums and BF16 cast.
+- `VLLM_CDNA2_NANO_EXPERT_REUSE=1` works with row-major or Petit storage. `VLLM_CDNA2_NANO_EXPERT_TILE` still selects the single-row width on the row-major bank; it fails closed when combined with non-default Petit or single-row widths, which have their own M2.22/M2.24 switches.
+- `Ordered.expert_dispatch` records `tile8`/`tile16`/`tile32`/`pairs` and `sort`. Petit layout dispatch remains in `Ordered.petit_dispatch` as `("w1"/"w2", width)`. Default dispatch and tensor layout are unchanged when both M2.12 switches are unset.
+
+### Local CPU and compilation evidence
+
+Local environment: Python 3.14.4, CPU PyTorch 2.16.0+cpu, Triton 3.9.0, NumPy 2.5.5, Transformers 5.25.1. vLLM is not installed in this checkout, so the pinned `runtime_cpu` environment is still required for the complete tier; the focused interpreter/compiler tests ran with `--noconftest`.
+
+| Check | Result |
+|---|---|
+| `pytest --tier cpu` | 800 passed |
+| `pytest --tier draft_cpu` | 494 passed (existing read-only-buffer warning) |
+| Focused `runtime_cpu` | 33 passed across `test_nano_experts.py` (15) and `test_nano_petit.py` (18) with `--noconftest` |
+| Interpreter clean-run checks | Row-major and Petit pairs, all 16 E2M1 codes, both zero signs, repeated/skewed/disjoint routes, zero gains and changed/restored routes passed; tiled pair block matched row-major bit for bit (`sort` 1, `pairs` 2) |
+| Offline gfx90a compilation | 28 wave64 code objects (two shapes × seven four/pair width/layout cases × generic/aligned pointers) all `hsaco`, zero vector/scalar spills, zero private scratch and zero LDS; VGPR 36–83, SGPR 22–56 |
+| Wheel, Ruff, hygiene, whitespace | Wheel built; `ruff check` and format passed; repository hygiene and whitespace checks passed |
+
+The pinned interpreter truncates BF16 stores and promotes the three synthetic subnormal magnitudes described above; those adaptations are limited to interpreter checks. Device acceptance still requires the original CPU oracle and round-to-nearest-even stores.
+
+### Ready for GPU validation · not yet run
+
+The branch is ready for a component parity and timing screen after a pinned-runtime CPU repeat. **Estimated budget: 30 GPU minutes on one gfx90a GCD** (about 12 minutes for the two decode widths, 15 for prefill and 3 minutes margin), with two fresh passes and both launch orders. Raw logs belong outside Git.
+
+- **Uncertainties:** hardware BF16 rounding, actual sort and index-read cost, locality across sorted weights, register pressure after sorting, graph capture/replay, and sustained memory or throughput remain unmeasured. No default or production profile changes.
+- **Success criteria:** two clean passes with exact route/slot preservation, gains, four-way FP32 partials, BF16 outputs and combined block, changed and restored routes, and the CPU oracle including subnormals. Confirm dispatch counters and tile fallback, then measure matched inputs in both launch orders with medians and ranges, including sort cost, disjoint routes and 504-row tails. Require a lower median in both orders for the intended workload and check end-to-end latency/quality before promotion; keep any conflicting or invalid switch combination fail-closed.
+- **Rollback:** unset `VLLM_CDNA2_NANO_EXPERT_TILE` and `VLLM_CDNA2_NANO_EXPERT_REUSE`, restore any previous Petit/single settings, restart the engine with clean caches/graphs, reload locked weights if storage changed and verify restored row-major tile16 dispatch and known outputs.

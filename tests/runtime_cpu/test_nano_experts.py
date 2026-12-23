@@ -1,6 +1,7 @@
 """Offline wave64 compilation and ordered MXFP4 interpreter checks."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -9,8 +10,19 @@ import pytest
 
 
 @pytest.mark.parametrize("k,n,repeat", [(768, 4096, 10), (4096, 768, 1)])
-@pytest.mark.parametrize("tile,paired", [(8, False), (16, False), (32, False), (16, True)])
-def test_compile_experts(k, n, repeat, tile, paired):
+@pytest.mark.parametrize(
+    "tile,paired,tiled",
+    [
+        (8, False, False),
+        (16, False, False),
+        (32, False, False),
+        (16, True, False),
+        (8, True, True),
+        (16, True, True),
+        (32, True, True),
+    ],
+)
+def test_compile_experts(k, n, repeat, tile, paired, tiled):
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
@@ -22,12 +34,17 @@ def test_compile_experts(k, n, repeat, tile, paired):
         ASTSource(
             fn=_expert_pairs if paired else _expert_four,
             signature=dict(X="*bf16", W="*u8", S="*u8", **routes, Y="*bf16"),
-            constexprs=dict(K=k, N=n, REPEAT=repeat, B=tile),
+            constexprs=dict(K=k, N=n, REPEAT=repeat, B=tile, TILED=tiled, STORAGE=32 if tiled else 0),
         ),
         target=GPUTarget("hip", "gfx90a", 64),
         options=dict(num_warps=1, num_stages=1, enable_fp_fusion=False),
     )
     assert compiled.asm["hsaco"]
+    asm = compiled.asm["amdgcn"]
+    stats = dict(re.findall(r"\.(\w+_count):\s+(\d+)", asm))
+    assert ".amdhsa_private_segment_fixed_size 0" in asm
+    assert ".amdhsa_group_segment_fixed_size 0" in asm
+    assert stats["vgpr_spill_count"] == stats["sgpr_spill_count"] == "0"
 
 
 def test_expert_interpreter():
