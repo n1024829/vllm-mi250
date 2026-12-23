@@ -198,8 +198,27 @@ same gaps and split counts, and bit-identical per-profile repeats (raw
 evidence under `runs/pr8/evidence/integrated-target-11999/`). The follow-up
 commit `f6036f0` tightens the repeat comparison to exact log probabilities
 and updates the R1.1 offline launch-geometry expectation for the fixed
-128-row target; the full run on that final head remains pending.
+128-row target.
 
-The MI250 target repeat and the `full` run (paired DSpark eager/graph and
-fusion control/A in both orders) remain open. The full run needs the
-single-GPU MI210 `electra025` node and is queued as job `12000`.
+### Integrated full check · job 12000
+
+Job `12000` passed the complete `full` scope at head
+`a0f109729e902bd30f87b719e6c1b947722030df` on one MI210 gfx90a GCD of
+`electra025` in 49m06s with exit `0:0` (wheel SHA-256
+`e37ee7929184958c687496030a939219bfadfd2c3d9aac4c3b56218820a68b90`,
+pinned runtime SIF `848cf45f…`, site hash
+`2eb225eeea596061955428f91d71b46d5097b87cf0634c09afb766762dc73576`).
+Raw evidence remains outside Git under
+`runs/pr8/evidence/integrated-full-12000/`.
+
+- Both switch sequences, all six drift arms and the four fresh isolation
+  workers passed with the same gaps and split counts recorded above.
+- Paired target and DSpark eager and decode-graph runs matched greedy parity,
+  rejection recovery, counters, isolation and proof v2 in both orders. Median
+  decode tokens/s: eager none `8.67`/`9.17`, DSpark `42.63`/`50.44`; decode
+  graph none `35.21`/`35.23`, DSpark `104.45`/`119.11`.
+- Fusion control/A matched outputs and counters in both orders. Median C1
+  decode was slower with A in both orders (`46.09` vs `43.83` and `56.65` vs
+  `49.75` tokens/s), so fusion remains off and no default changes.
+- Only the MI250 target repeat remains for M1.1. It is queued after the
+  single-GPU MI210 full run and the other MI250 Mini work.
