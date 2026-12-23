@@ -110,3 +110,24 @@ Timing rotated matched weight sets between the two launch orders: order AB used 
 | 512 | 32/8 | 56.63 (56.54–56.66) | 56.61 (56.59–56.65) | 15.42 (15.42–15.43) | 41.00 (40.97–41.03) | 15.42 (15.42–15.47) | 41.02 (40.94–41.05) |
 
 At the 512-row full-block workload, the 32/32 layout reduced the median from 76.69 ms (control, AB) and 76.81 ms (control, BA) to 31.69 ms and 31.71 ms, about 2.42x in both orders. 16/16 gave 41.90–41.92 ms (about 1.83x) and 0/32 gave 39.15–39.22 ms (about 1.96x). The 8/0 setting regressed (about 0.91x full block and 0.75x W1 at 512 rows), and 8/8 only partly offset that with its W2 gain (about 1.07x full block), so width 8 is not a standalone W1 speed win on this die. At one row the 32/32 layout was slower than control (about 0.84x) while 0/8 was neutral to slightly faster (0.98–1.02x); short-row latency therefore trades against full-block throughput. These are batching-component rates, not generated tokens per second, and do not establish a default: the full 4K model gates, peak memory with multiple layers, sustained load and rollback remain open. Keep both flags at zero pending model-level qualification.
+
+## Paired M2.25 qualification · 23 December 2026
+
+Slurm job `11900` completed all 20 stages of [M2.25 #11](https://github.com/n1024829/vllm-mi250/pull/11) on one gfx90a GCD of `electra018` (AMD Instinct MI250X / MI250, 104 CUs) in 1h43m46s with exit 0, `status: complete`, `rollback: passed` and `http: passed`. The qualification tested this branch at `83e5db97d0331c3ec211d9659305c30dbe423d77`, wheel SHA-256 `df849e545c992b34fc74b17ee1fa5422b98443cc7fe82aba332bc1c0872e73d4` and manifest `0cbc23a9606c76edc8a62c01f7df26b16bcf1b8ecd9c51b6cf96fee1de90b04f`, using SIF `6ea02b47…` and bundle `b7e27e62…`. Raw evidence remains outside Git under `runs/pr11/scratch/layout-11900/`; the [complete tables](https://github.com/n1024829/vllm-mi250/pull/11) include both wheels and both launch orders.
+
+On this wheel, row-major and fixed 32/32 ran with identical graph and prefill flags. All full-block parity and control-rollback checks passed for both seeds, changed routes and both orders. Median (minimum–maximum) block time in milliseconds across both seeds:
+
+| Rows | Layout | Forward order | Reverse order |
+|---:|---|---:|---:|
+| 1 | row | 0.2593 (0.2515–0.2969) | 0.2531 (0.2503–0.2667) |
+| 1 | fixed 32/32 | 0.3082 (0.2867–0.3147) | 0.2934 (0.2775–0.3136) |
+| 17 | row | 2.3242 (2.2856–2.3582) | 2.3169 (2.2955–2.3465) |
+| 17 | fixed 32/32 | 1.2020 (1.1980–1.2074) | 1.1984 (1.1961–1.2035) |
+| 504 | row | 77.9105 (77.8267–78.0588) | 77.9529 (77.8342–78.0096) |
+| 504 | fixed 32/32 | 31.0521 (31.0019–31.0975) | 31.0485 (30.9936–31.1007) |
+| 512 | row | 79.0426 (78.9173–79.2157) | 79.0677 (78.9566–79.1975) |
+| 512 | fixed 32/32 | 31.5430 (31.4659–31.5922) | 31.5298 (31.4833–31.5826) |
+
+Fixed 32/32 was about 1.93x faster at 17 rows and 2.51x at 504/512 rows, while one row was about 0.84x of row-major, in both orders. Both combined arms passed the original two clean 320-decision passes with shared digest `064e92b8…`, maximum score error 0.000284 nats, shared route digest `8b2e2481…`, exact dispatch and HTTP checks, and mixed-length overlap. Warm 4K boundary medians (min–max over forward/reverse launches): TTFT improved from 47.532 s (47.499–47.565) to 38.773 s (38.700–38.845), prompt rate from 86.01 to 105.44 tok/s, and elapsed time from 48.162 s to 39.411 s; decode rate moved from 11.109 to 10.971 tok/s. Peak allocated memory was 58,238,894,592 bytes for both combined arms (58,154,992,128 bytes for the eager reference), with no memory pressure. The reverse reload removed the single-row override and then both tile flags on fresh engines and verified restored dispatch and answers.
+
+This isolates the fixed-layout effect from the adaptive change in #6 and qualifies the opt-in fixed layout on the full 4K workload. Both tile flags remain at their default zero; no serving profile is enabled.
