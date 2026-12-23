@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 : "${SLURM_JOB_ID:?}" "${HEAD_SHA:?}" "${WEIGHTS:?}" "${SIF:?}" "${SCRATCH:?}"
-[[ ${SLURM_JOB_PARTITION:-} =~ ^MI(210|250)$ && $(git rev-parse HEAD) == "$HEAD_SHA" ]]
+[[ ${SLURM_JOB_PARTITION:-} == MI250 && $(git rev-parse HEAD) == "$HEAD_SHA" ]]
 dirty=$(git status --porcelain)
 [[ -z $dirty ]]
 work="$SCRATCH/sampler-$SLURM_JOB_ID"
@@ -38,6 +38,7 @@ tests=(tests/gpu/test_mini_sampling.py tests/gpu/test_dspark.py::test_mini_draft
 if [[ $SLURM_JOB_PARTITION == MI210 ]]; then
     tests+=(tests/gpu/test_dspark.py::test_mi210_draft_registration)
 fi
+python -c 'import sys; from pathlib import Path; from tests.helpers.mini_live_4k import applications; applications(Path(sys.argv[1]))' "$1"
 python -m pytest --tier gpu -q -p no:cacheprovider "${tests[@]}"
 python -m scripts.mini_sampler "$1" /scratch/evidence
 RUN

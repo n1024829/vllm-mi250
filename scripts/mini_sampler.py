@@ -7,7 +7,7 @@ from tests.helpers import mini_dspark_bench
 from tests.helpers import mini_live as live
 from tests.helpers.dspark_pair import require
 from tests.helpers.mini_live_4k import applications, groups, work
-from vllm_cdna2.io import rows, save
+from vllm_cdna2.io import read, rows, save
 from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
 from vllm_cdna2.models.inkling2_mini import dspark_proof
 
@@ -91,6 +91,7 @@ def launch(directory, identity, arm, items, seed, reverse):
         for phase, group, fixed in cases(items, reverse):
             _, proof = live.cohort(directory, start, phase, group, seed, fixed=fixed)
             proof["history"] = work(directory, proof)
+            save(directory / f"{phase}.json", proof)
             measured[phase] = proof
     return measured
 
@@ -138,6 +139,38 @@ def compare(control, candidate):
     return report
 
 
+def assess(summary):
+    """Evaluate the runbook's automatic gates; answer quality remains manual."""
+    blocking = []
+    reasons = []
+    for key, row in summary.items():
+        if row["lost_completions"]:
+            blocking.append(f"{key}: lost completions")
+        if row["ttft_ratio"] > 1.05:
+            blocking.append(f"{key}: first-token ratio above 1.05")
+    c1 = summary.get("natural-1")
+    joint = c1["joint_elapsed_ratio"] if c1 else None
+    if not joint or joint["median"] > 1.05:
+        blocking.append("natural-1: C1 loss or no joint completion")
+    c4 = summary.get("natural-4")
+    gain = (
+        c4["probabilistic"]["aggregate_tps"]["median"] / c4["greedy"]["aggregate_tps"]["median"]
+        if c4 and c4["greedy"]["aggregate_tps"]["median"] > 0
+        else 0.0
+    )
+    if gain < 1.05:
+        reasons.append("natural-4: C4 throughput gain below 5%")
+    reasons.extend(blocking)
+    return dict(
+        blocking=blocking,
+        c4_gain=gain,
+        candidate=not blocking and gain >= 1.05,
+        reasons=reasons,
+        quality_review="pending",
+        merge_eligible=False,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("applications", type=Path)
@@ -150,15 +183,19 @@ def main():
         runs = {
             arm: launch(args.output / f"{index}-{arm}", identity, arm, items, seed, index) for arm in order
         }
+        summary = compare(runs["greedy"], runs["probabilistic"])
         save(
             args.output / f"order-{index}.json",
             dict(
                 order=order,
                 seed=seed,
-                summary=compare(runs["greedy"], runs["probabilistic"]),
+                summary=summary,
+                assessment=assess(summary),
                 quality_review="pending",
             ),
         )
+    if any(read(args.output / f"order-{i}.json")["assessment"]["blocking"] for i in range(2)):
+        raise ValueError("Sampling gate failed; retain greedy")
 
 
 if __name__ == "__main__":

@@ -48,3 +48,25 @@ def test_rollback_requires_rejection_and_replay():
 def test_missing_returns_fail(tmp_path):
     with pytest.raises(ValueError, match="returns"):
         study.check_positions(tmp_path, "before")
+
+
+def test_assessment_blocks_lost_or_slow_and_requires_gain():
+    base = {
+        "natural-4": {
+            "lost_completions": False,
+            "ttft_ratio": 1.0,
+            "greedy": {"aggregate_tps": {"median": 20}},
+            "probabilistic": {"aggregate_tps": {"median": 21}},
+        },
+        "natural-1": {
+            "lost_completions": False,
+            "ttft_ratio": 1.0,
+            "joint_elapsed_ratio": {"median": 1.0},
+        },
+    }
+    good = study.assess(base)
+    assert good["blocking"] == [] and good["candidate"]
+    bad = {**base, "natural-4": {**base["natural-4"], "lost_completions": True}}
+    assert study.assess(bad)["blocking"]
+    slow = {**base, "natural-1": {**base["natural-1"], "ttft_ratio": 1.06}}
+    assert study.assess(slow)["blocking"]
