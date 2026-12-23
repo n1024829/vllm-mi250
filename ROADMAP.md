@@ -11,7 +11,7 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 
 - [ ] M1.1 Resolve the [reproduced Mini drift](docs/research/2026-12-22-mini-untuned.md). Isolate BF16 probability rounding at layer 0 and the previous token's convolution history at layer 5. Forced unsplit still misses decision 6. Keep default unchanged. Require matching winners and gaps strictly below 0.02 nat at all 16 decisions, then repeat isolation and [in-process switching](https://github.com/n1024829/vllm-mi250/pull/20) in both orders. Repeat BF16 control and fusion in reverse order under normal scheduling.
 - [ ] M1.2 Test sustained multi-turn 256K histories, long answers and independent references. Separate shared-prefix traffic. Verify one MI250 die before measuring both.
-- [ ] M1.3 Recheck probabilistic drafting and frozen-prefix rollback with identical C4 work. Investigate the 768-token prefill boundary and local/full attention spills. Keep mixed INT8 KV on hold.
+- [ ] M1.3 Recheck probabilistic drafting and frozen-prefix rollback with identical C4 work. Investigate the [768-token prefill boundary](docs/research/2026-12-23-mini-profiling.md) (profiling claimed on `perf/m1.3-mini-profiling`) and local/full attention spills. Keep mixed INT8 KV on hold.
 - [x] M1.4 [Retire the Mini tiled reader experiment](https://github.com/n1024829/vllm-mi250/pull/39#issuecomment-7943792835). All 112 comparisons matched, but width 16 ran at 0.50–0.75× control speed. Leave the loader and DSpark unchanged.
 
 ## M2 · Mistral 5 Nano
