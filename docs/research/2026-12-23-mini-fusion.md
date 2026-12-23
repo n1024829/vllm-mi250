@@ -2,7 +2,7 @@
 
 **Pending GPU evidence.** [Runner](../../scripts/mini_fusion.py) · [Slurm job](../../scripts/mini-fusion.sh) · [Desktop contracts](../../tests/cpu/test_mini_fusion.py)
 
-The [older 4K comparison](2026-12-19-mi210-results.md#4k-optimisation-results--19-december-2026) controlled request order to match verifier work. [PR #8](https://github.com/n1024829/vllm-mi250/pull/8) reports a short MI210 comparison. This run uses ordinary scheduler admission and fresh starts. It compares the current wheel's unfused BF16-KV control with [fusion A](../../src/vllm_cdna2/models/inkling2/backend/moe.py), which combines activation and W2 input preparation. The historical packed W13 epilogue is a different implementation. Do not transfer its throughput claim.
+The [older 4K comparison](2026-12-19-mi210-results.md#4k-optimisation-results--19-december-2026) controlled request order to match verifier work. [PR #8](https://github.com/n1024829/vllm-mi250/pull/8) reports a short MI210 comparison. This run uses ordinary scheduler admission and fresh starts. It compares the current wheel's unfused BF16-KV control with [fusion A](../../src/vllm_cdna2/models/inkling2/backend/moe.py), which combines activation and W2 input preparation. The historical packed W13 epilogue is a different implementation. Do not transfer its throughput claim. Qualification accepts one gfx90a die on either the MI210 or MI250 partition; MI250 performance remains unqualified and is tracked as [M1.7](../../ROADMAP.md).
 
 1. Keep TP1, greedy target and draft, seven proposals, standard rejection, cache off and the same original Mini snapshot. Set both fusion flags to A only in candidate workers. First use two dedicated profiled workers to check a warmed four-request batch. Require equal outputs, stops and per-owner verification histories and timed `_mini_prepare` kernel events only on A.
 2. Run unfused → A, then A → unfused in four fresh unprofiled workers. Reverse the application list for the second order. Each start has a separate fixed warmup at each load plus two passes over all 12 native application prompts at C1, C2 and C4. This gives 24 requests per load and 288 measured requests overall. Clients launch together without forcing a scheduler order.
@@ -34,7 +34,7 @@ apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0,HF_HU
 Submit from the checkout root with Apptainer on PATH. Keep port 18080 free on the compute node.
 
 ~~~bash
-sbatch --partition=MI250 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
+sbatch --partition=MI210 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
   --time=02:00:00 --no-requeue --output="$SCRATCH/fusion-%j.log" \
   --export=PATH,HOME,HEAD_SHA,SIF,WEIGHTS,SCRATCH,APPLICATIONS scripts/mini-fusion.sh
 ~~~
