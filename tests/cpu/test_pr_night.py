@@ -48,6 +48,7 @@ def campaign(tmp_path):
         pr=None,
         no_repair=False,
         partition=night.AUTO,
+        probe=None,
         attempts=3,
         max_jobs=4,
         goal="Check the assigned drafts",
@@ -75,7 +76,7 @@ def test_select():
 
 def test_gate_marks_missing_weights():
     assert night.probe_plan(draft(), [dict(filename="ROADMAP.md")]) == ((), "no device changes")
-    assert night.probe_plan(draft(), [dict(filename=FILE)])[0] == tuple(night.PROBES)
+    assert set(night.probe_plan(draft(), [dict(filename=FILE)])[0]) == set(night.PROBES) - {"sampler"}
     mixed = draft() | {"body": "Run this with a sealed kit"}
     for files in (
         [dict(filename=FILE)],
@@ -143,14 +144,55 @@ def test_bounds_and_secrets(tmp_path):
 @pytest.mark.parametrize("probe", night.PROBES)
 def test_slurm_resources(tmp_path, probe):
     for partition in ("MI210", "MI250", "MI210,MI250"):
+        if probe == "gpu" and partition == "MI250":
+            with pytest.raises(ValueError, match="MI210 registration"):
+                night.slurm_args(tmp_path, "test", probe, partition)
+            continue
         args = night.slurm_args(tmp_path, "test", probe, partition)
-        assert [a for a in args if a.startswith("--partition")] == [f"--partition={partition}"]
+        target = "MI210" if probe == "gpu" else partition
+        assert [a for a in args if a.startswith("--partition")] == [f"--partition={target}"]
         count = 2 if probe == "tp2" else 1
         assert [a for a in args if a.startswith("--gres")] == [f"--gres=gpu:{count}"]
         assert "--nodes=1" in args and "--exclusive" not in args
         assert args[-1] == probe
     with pytest.raises(ValueError, match="partition"):
         night.slurm_args(tmp_path, "test", probe, "MI210,MI300X")
+
+
+def test_sampler_revalidation(campaign, monkeypatch, sources):
+    files = [dict(filename="scripts/mini_sampler.py", status="added")]
+    assert night.probe_plan(draft() | dict(body="requires weights"), files)[0] == ("sampler",)
+    campaign.opts.probe = "sampler"
+    campaign.opts.no_repair = True
+    calls = []
+
+    def checkout(pr, repo):
+        (repo / "tests/gpu").mkdir(parents=True)
+        (repo / "tests/gpu/test_mini_sampling.py").touch()
+        assert not night.available(repo, "sampler")
+        (repo / "tests/gpu/test_dspark.py").touch()
+
+    def submit(pr, probe, path, partition):
+        calls.append(probe)
+        return dict(passed=True, probe=probe)
+
+    monkeypatch.setattr(night, "checkout", checkout)
+    monkeypatch.setattr(night, "api", lambda route: files if "/files" in route else [])
+    monkeypatch.setattr(night, "decision", lambda context: pytest.fail("unexpected inference"))
+    monkeypatch.setattr(campaign, "submit", submit)
+    campaign.process(draft())
+    assert calls == ["sampler"]
+
+
+def test_evidence_belongs_to_head_and_hardware(tmp_path):
+    result = dict(passed=True, state="COMPLETED", exit="0:0", partition="MI210")
+    summary = night.result_summary("graph", "123", result, tmp_path)
+    comment = dict(user=dict(login="tester"), body=f"Planned graph check at {HEAD} (MI210)\n\n{summary}")
+    probes = ["graph", "prefill"]
+    assert night.current_passes([comment], "tester", HEAD, probes, night.AUTO) == ["graph"]
+    assert not night.current_passes([comment], "tester", "b" * 40, probes, night.AUTO)
+    assert not night.current_passes([comment], "other", HEAD, probes, night.AUTO)
+    assert not night.current_passes([comment], "tester", HEAD, probes, "MI250")
 
 
 def test_tp2_requires_selected_tp_case(tmp_path):

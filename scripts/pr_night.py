@@ -45,6 +45,7 @@ PROBES = {
     "device": Probe(1, 15, "tests/gpu/test_device.py"),
     "gpu": Probe(1, 45, "tests/gpu/conftest.py"),
     "tp2": Probe(2, 15, "tests/gpu/test_tiny_model.py"),
+    "sampler": Probe(1, 15, "tests/gpu/test_mini_sampling.py"),
 }
 
 
@@ -142,6 +143,11 @@ def probe_plan(pr, files):
     blocked = "blocked pending authorised checkpoint or kit"
     if any(p.startswith("tests/model/") for p in changed):
         return (), blocked
+    if any(
+        f["filename"] == "scripts/mini_sampler.py" and f.get("status") in ("added", "modified", "renamed")
+        for f in files
+    ):
+        return ("sampler",), f"Mini sampler kernel checks only. Full model {blocked}"
     if re.search(
         r"(?i)sealed kit|staged checkpoint|requires? (?:a |the )?(?:checkpoint|weights)|real target histories",
         pr["title"] + " " + (pr["body"] or ""),
@@ -152,17 +158,42 @@ def probe_plan(pr, files):
         ):
             return ("graph", "prefill"), f"synthetic graph and prefill only. Full model {blocked}"
         return (), blocked
-    return tuple(PROBES), "review for weight-free checks"
+    return tuple(k for k in PROBES if k != "sampler"), "review for weight-free checks"
 
 
 def available(repo, probe):
     path = repo / PROBES[probe].source
     if not path.is_file():
         return False
+    if probe == "sampler":
+        return (repo / "tests/gpu/test_dspark.py").is_file()
     if probe != "tp2":
         return True
     _, found, body = path.read_text().partition("def test_tiny_looped_model_selected_tp_generates(")
     return bool(found and 'tensor_parallel_size=pytestconfig.getoption("--tp")' in body.split("\ndef ")[0])
+
+
+def current_passes(comments, login, sha, probes, partition):
+    """Recognise only the controller's dated successful results for this revision."""
+    passed = []
+    for probe in probes:
+        targets = target_partition(probe, partition).split(",")
+        for row in comments:
+            if row.get("user", {}).get("login") != login:
+                continue
+            body = row.get("body") or ""
+            if not body.startswith(f"Planned {probe} check at {sha} ("):
+                continue
+            if any(
+                re.search(
+                    rf"(?m)^\*\*Passed\*\* · [0-9-]+ [0-9:]+ UTC · {probe} · {target} · GPUs requested {PROBES[probe].gpus}$",
+                    body,
+                )
+                for target in targets
+            ):
+                passed.append(probe)
+                break
+    return passed
 
 
 def check_head(pr, login, opts):
@@ -235,6 +266,11 @@ No timing or full-model claims. Generic device or gpu pytest cannot qualify mode
 Choose only from available. Skip and report checkpoint, MTP and serving workloads. If the same
 draft includes independent synthetic diagnostics, assess each separately for missing evidence.
 Do not substitute an unrelated smoke test or change tests to get a passing verdict.
+When deciding if evidence exists, compare its tested commit to sha. An older wheel or
+documented result cannot cover changed code. Check current_head_passes for each probe.
+If a relevant independent check lacks current evidence, run it even if an older version passed.
+sampler is the independent Mini sampling-law, draft math and paged attention prerequisite.
+gpu includes MI210-specific registration. The controller pins that suite to MI210.
 boundary tests 256/257 peer isolation. graph and prefill are separate Nano synthetic checks.
 Consider TP=2 for each test. Only tp2 runs two ranks. Choose it solely for relevant Mini
 tensor-parallel generation, sharding or communication changes. It uses dummy weights and
@@ -329,9 +365,18 @@ def publish(pr, name, updated):
     return data["data"]["createCommitOnBranch"]["commit"]["oid"]
 
 
-def slurm_args(path, name, probe, partition=AUTO):
+def target_partition(probe, partition):
     if partition not in (*PARTITIONS, AUTO):
         raise ValueError("Unsupported CDNA 2 partition")
+    if probe == "gpu":
+        if partition == "MI250":
+            raise ValueError("Full GPU tier requires MI210 registration")
+        return "MI210"
+    return partition
+
+
+def slurm_args(path, name, probe, partition=AUTO):
+    partition = target_partition(probe, partition)
     spec = PROBES[probe]
     return [
         "sbatch",
@@ -474,12 +519,13 @@ def dry_run(login, opts):
     with tempfile.TemporaryDirectory(dir=ROOT) as folder:
         path = Path(folder)
         checkout(pr, path)
-        args = slurm_args(path, "night-preview", opts.probe, opts.partition)
+        partition = target_partition(opts.probe, opts.partition)
+        args = slurm_args(path, "night-preview", opts.probe, partition)
         if not available(path, opts.probe):
             raise Stop("This head lacks the requested probe")
         run("sbatch", "--test-only", *args[1:])
         print(
-            f"#{opts.pr} {pr['head']['sha']} {opts.probe} {opts.partition} GPUs={PROBES[opts.probe].gpus} "
+            f"#{opts.pr} {pr['head']['sha']} {opts.probe} {partition} GPUs={PROBES[opts.probe].gpus} "
             "scheduling estimate accepted. No job submitted."
         )
 
@@ -505,7 +551,7 @@ class Campaign:
         sha = pr["head"]["sha"]
         number = pr["number"]
         name = "night-" + secrets.token_hex(8)
-        partition = partition or self.opts.partition
+        partition = target_partition(probe, partition or self.opts.partition)
         if partition != self.opts.partition and partition not in self.opts.partition.split(","):
             raise ValueError("Retry outside requested partition")
         args = slurm_args(path, name, probe, partition)
@@ -629,7 +675,13 @@ class Campaign:
         changed = [f["filename"] for f in files]
         repo = base / "src"
         checkout(pr, repo)
-        probes = [k for k in allowed if available(repo, k)]
+        probes = [
+            k for k in allowed if available(repo, k) and not (k == "gpu" and self.opts.partition == "MI250")
+        ]
+        if self.opts.probe:
+            if self.opts.probe not in probes:
+                raise ValueError("Requested probe unavailable on this draft or partition")
+            probes = [self.opts.probe]
         if not probes:
             self.note(f"#{number} no eligible probe on this head")
             return
@@ -656,8 +708,18 @@ class Campaign:
         history = context["history"]
         for turn in range(12):
             self.guard()
-            context.update(sha=pr["head"]["sha"], jobs_used=num)
-            answer = decision(context)
+            sha = pr["head"]["sha"]
+            context.update(
+                sha=sha,
+                jobs_used=num,
+                current_head_passes=current_passes(comments, self.login, sha, probes, self.opts.partition),
+            )
+            if self.opts.probe and not num:
+                answer = dict(action="run", probe=self.opts.probe, reason="Operator requested revalidation")
+            elif self.opts.probe and (not failed or self.opts.no_repair or not context["repairs_enabled"]):
+                return
+            else:
+                answer = decision(context)
             self.guard()
             action = answer["action"]
             reason = clean(str(answer.get("reason", "")))[:600]
@@ -799,7 +861,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["setup", "list", "preview", "start", "status", "stop", "worker"])
-    parser.add_argument("--probe", choices=PROBES, help="Probe for a scheduling preview")
+    parser.add_argument("--probe", choices=PROBES, help="Preview or revalidate one probe with --pr")
     parser.add_argument("--partition", choices=PARTITIONS, default=AUTO, help="Pin a hardware-specific check")
     parser.add_argument("--replace", choices=["openai", "github"], help="Replace one saved key during setup")
     parser.add_argument(
@@ -839,8 +901,8 @@ def main():
             print(f"#{pr['number']} {pr['head']['sha'][:12]} {clean(pr['title'])} [{reason}]")
         return
     if opts.command == "start":
-        if opts.probe:
-            parser.error("--probe is for preview only. Specify the desired check in --goal")
+        if opts.probe and not opts.pr:
+            parser.error("Use --pr with --probe to revalidate one draft")
         if opts.pr is not None and opts.pr < 1:
             parser.error("PR number must be positive")
         if not (1 <= opts.max_jobs <= 50 and 1 <= opts.attempts <= 5 and 0 < len(opts.goal) <= 2000):

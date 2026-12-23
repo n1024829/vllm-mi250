@@ -13,7 +13,7 @@ The two credentials are separate plaintext files with mode 0600 under `~/.config
 ~~~sh
 pr-night list
 pr-night preview --pr 7 --probe boundary
-pr-night start --pr 7 --no-repair --max-jobs 2 --goal "Check missing MI250 boundary parity. Report failures for desktop review. Stop when the probe passes."
+pr-night start --pr 7 --partition MI250 --no-repair --max-jobs 2 --goal "Check missing MI250 boundary parity. Report failures for desktop review. Stop when the probe passes."
 pr-night status
 pr-night stop
 ~~~
@@ -25,7 +25,7 @@ When a draft mentions a sealed kit or checkpoint and also adds or updates
 `graph` and `prefill` cases. It excludes generic GPU checks and keeps full-model
 qualification blocked. Changes under `tests/model/` still block the whole draft.
 For [#2](https://github.com/n1024829/vllm-mi250/pull/2), check the scope and
-request up to two single-GPU jobs on MI210 with a 15-minute limit each.
+request up to two single-GPU jobs with a 15-minute limit each.
 
 ~~~sh
 pr-night list --pr 2
@@ -34,6 +34,13 @@ pr-night start --pr 2 --no-repair --max-jobs 2 --attempts 2 \
 ~~~
 
 For a whole queue, omit `--pr`. Add `--authored` to include your own unassigned drafts. A draft assigned only to another contributor stays outside your queue even if you authored it. Only same-repository, open drafts qualify. The worker reads the queue at launch and finishes after one pass or when a limit applies. A later assignment needs a new campaign. You can disconnect after the start message. A private tmux server on the same host runs the controller. Automatic recovery after a host restart is unsupported.
+
+To repeat a specific check, give `start` both `--pr` and `--probe`. This schedules the selected check directly after verifying the draft and its allowed scope, even when earlier results exist. With `--no-repair` it stops after one attempt. For example, the first command below checks eligibility and the second submits a single independent Mini sampler job.
+
+~~~sh
+pr-night preview --pr 23 --probe sampler
+pr-night start --pr 23 --probe sampler --no-repair --max-jobs 1
+~~~
 
 ~~~sh
 pr-night start --no-repair --max-jobs 8 --attempts 3 \
@@ -44,23 +51,27 @@ The controller has no campaign or queue deadline. Omit the retired `--hours` opt
 
 ## Automatic results
 
-After each submission the controller updates its own planning comment with a dated outcome for the tested SHA. The comment includes the job ID, requested GPU partition, Slurm state, exit code and available SIF and wheel digests. A verified boundary pass records both request orders. The result applies only to the recorded revision and probe. Review any later changes before using it for qualification.
+After each submission the controller updates its planning comment with a dated outcome for the tested SHA. It includes the requested partitions, GPU count, allocated partition from Slurm accounting when known, job ID, state, exit code and available SIF and wheel digests. A verified boundary pass records both request orders. The reviewer gets a list of matching passes from the account's controller comments on the current commit. Older evidence still needs review after code changes. Use explicit revalidation for a required rerun.
 
 Failed jobs, cancellations and unverified attempts also update the comment. The controller publishes only selected fields. It keeps raw output, provider responses and skip decisions private. A failed GitHub update retries once on the same comment without resubmitting the job. If delivery remains uncertain, check `pr-night status` and compare the comment with the attempt's private `github-result.json` before updating it manually. A hard process or host failure can still interrupt reporting.
 
 ## Checks and repairs
 
-On a GPU-only installation, create the empty marker `~/.local/share/pr-night/gpu-only`. It forces `--no-repair` and blocks the worker's CPU validation path. Keep this marker on the AMD login host. A GPU job still builds its own wheel inside the allocation.
+Slurm receives one job for one node. With [multiple eligible partitions](https://slurm.schedmd.com/sbatch.html#OPT_partition), the scheduler selects the earliest start subject to site priorities. Both MI210 nodes share the partition name `MI210`. Use `--partition MI210` or `--partition MI250` on preview or start to pin hardware. Each MI250 GCD counts as one GPU. The worker checks the exact visible device count and gfx90a on every device before running the probe.
 
-| Probe | Partition | Maximum job minutes | Scope |
-| --- | --- | ---: | --- |
-| boundary | MI250 | 15 | Nano 256/257-key peer isolation |
-| graph | MI210 | 15 | Nano synthetic graph check |
-| prefill | MI210 | 15 | Nano synthetic prefill check |
-| device | MI210 | 15 | Device arithmetic and plugin smoke |
-| gpu | MI210 | 45 | Single-device GPU pytest tier |
+| Probe | Eligible partitions | GPUs | Maximum minutes | Scope |
+| --- | --- | ---: | ---: | --- |
+| boundary | MI210, MI250 | 1 | 15 | Nano 256/257-key peer isolation |
+| graph | MI210, MI250 | 1 | 15 | Nano synthetic graph check |
+| prefill | MI210, MI250 | 1 | 15 | Nano synthetic prefill check |
+| device | MI210, MI250 | 1 | 15 | Device arithmetic and plugin smoke |
+| gpu | MI210 | 1 | 45 | GPU tier including MI210 registration |
+| tp2 | MI210, MI250 | 2 | 15 | Mini selected-TP generation with dummy weights |
+| sampler | MI210, MI250 | 1 | 15 | Mini sampling law, draft math and paged attention, plus registration on MI210 |
 
-The controller skips documentation-only changes and reports missing checkpoint work. It has no serving, timing or multi-GPU recipe. A probe pass requires successful Slurm accounting and the worker's exact start and matching completion lines in order. Both are checked across the log, separately from the short filtered excerpt. It covers only that probe. Use the [qualification guide](../research/2026-12-22-qualification-inputs.md) for the remaining evidence. Keep production defaults unchanged.
+Use `tp2` for changes affecting Mini tensor-parallel generation or communication. It runs only the test that passes `--tp 2` to the engine. It establishes generation on two ranks and makes no parity claim. The sampler prerequisite is available on drafts changing the Mini sampler driver. It cannot qualify live sampling. Serving, checkpoint runs and timing require separate jobs. A pass requires successful Slurm accounting in an eligible partition and matching worker markers in order. See the [qualification guide](../research/2026-12-22-qualification-inputs.md).
+
+Login commands inherit one allowed logical CPU at low priority. The repair worker checks affinity outside and inside Apptainer and sets build and numerical library parallelism to one. One validation attempt per draft has a ten-minute wall limit. Each side of the unique replacement is limited to 12 lines and 1,000 characters. A published fix is retried on the original partition. To disable repairs for all campaigns create the empty marker `~/.local/share/pr-night/gpu-only`. For a single campaign pass `--no-repair`. A GPU job builds its own wheel inside its allocation.
 
 OpenCode receives the goal, PR text, selected public code, comments, previous decisions and filtered output excerpts. Keep private information out of those inputs. Tool use is denied in the review session. The controller validates structured proposals. Only a failed job that reached the probe enables an edit to an existing changed Python implementation file. The controller runs Ruff, builds the wheel, runs all three CPU tiers and rechecks the assignment and head. GitHub accepts the commit only at the expected parent SHA. The controller fetches that published revision before retrying. Inspect any generated commit and evidence before approval. CPU tests alone cannot validate a model.
 

@@ -21,7 +21,8 @@ if [[ $probe == cpu ]]; then
   args+=(--env VLLM_TARGET_DEVICE=cpu)
 else
   [[ -n ${SLURM_JOB_ID:-} && ${SLURM_JOB_PARTITION:-} =~ ^MI(210|250)$ ]]
-  [[ $probe =~ ^(device|gpu|boundary|graph|prefill|tp2)$ ]]
+  [[ $probe =~ ^(device|gpu|boundary|graph|prefill|tp2|sampler)$ ]]
+  [[ $probe != gpu || $SLURM_JOB_PARTITION == MI210 ]]
   source_dir=$(realpath source)
   sha=$(cat commit)
   [[ $sha =~ ^[a-f0-9]{40}$ && $(git -C "$source_dir" rev-parse HEAD) == "$sha" ]]
@@ -38,7 +39,7 @@ fi
 (
   cd "$root"
   "$apptainer" exec "${args[@]}" -B "$source_dir:/input:ro,$root/wheels:/wheels:ro" \
-    --pwd /tmp "$root/runtime.sif" bash -seu -- "$probe" <<'INNER'
+    --pwd /tmp "$root/runtime.sif" bash -seu -- "$probe" "${SLURM_JOB_PARTITION:-}" <<'INNER'
 set -o pipefail
 export VLLM_USE_RUST_FRONTEND=0 VLLM_ROCM_USE_AITER=0 VLLM_NO_USAGE_STATS=1
 export VLLM_CDNA2_ENABLE=0 VLLM_CDNA2_PROFILE=default HF_HUB_OFFLINE=1
@@ -88,12 +89,17 @@ case $1 in
     python -u scripts/mi210_nano_diagnostics.py --approved-synthetic --case "$1" \
       --wheel "$wheel" --sha256 "$(sha256sum "$wheel" | cut -d' ' -f1)" \
       --stop-epoch "$(($(date +%s)+595))" ;;
-  device|gpu|tp2)
+  device|gpu|tp2|sampler)
     export VLLM_CDNA2_ENABLE=1 VLLM_PLUGINS=vllm_cdna2
     tests=()
     if [[ $1 == device ]]; then tests=(tests/gpu/test_device.py); fi
     if [[ $1 == tp2 ]]; then
       tests=(--tp 2 tests/gpu/test_tiny_model.py::test_tiny_looped_model_selected_tp_generates)
+    fi
+    if [[ $1 == sampler ]]; then
+      tests=(tests/gpu/test_mini_sampling.py tests/gpu/test_dspark.py::test_mini_draft_math
+             tests/gpu/test_dspark.py::test_paged_context_and_noncause_block)
+      if [[ $2 == MI210 ]]; then tests+=(tests/gpu/test_dspark.py::test_mi210_draft_registration); fi
     fi
     python -m pytest -q --tier gpu "${tests[@]}" ;;
   *) exit 2 ;;
