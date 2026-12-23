@@ -34,8 +34,8 @@ def spread(values):
 
 def preflight(out):
     require(
-        os.getenv("SLURM_JOB_ID") and os.getenv("SLURM_JOB_PARTITION") in ("MI250", "MI210"),
-        "Run in an AMD Slurm allocation",
+        os.getenv("SLURM_JOB_ID") and os.getenv("SLURM_JOB_PARTITION") == "MI250",
+        "Run on one MI250 Slurm allocation",
     )
     require(
         runtime.profile() == (True, None) and not os.getenv("VLLM_CDNA2_DSPARK_FUSION"),
@@ -47,8 +47,11 @@ def preflight(out):
 
     devices = capability(torch)
     require(
-        len(devices) == 1 and devices[0]["supported"] and runtime.check_version() == runtime.rocm_build(),
-        "Expected one pinned gfx90a",
+        len(devices) == 1
+        and devices[0]["supported"]
+        and "MI250" in devices[0]["name"]
+        and runtime.check_version() == runtime.rocm_build(),
+        "Expected one pinned MI250 gfx90a",
     )
     out.mkdir(parents=True)
     identity = mini_4k.check(MODEL)
@@ -92,6 +95,7 @@ def command(sampler, config=None):
 @contextmanager
 def process(directory, argv, env):
     with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", 18080))
     log = directory / "server.log"
     with log.open("x", encoding="utf8") as stream:
@@ -184,14 +188,30 @@ def server(directory, identity, *, sampler="greedy", fusion=None, config=None, p
                 and "Mini DSpark verified BF16 cache bindings" in text,
                 "Missing live probabilistic worker",
             )
-        expected = {
-            str(8 * len(r["slots"]))
-            for r in rows(directory / obs.WORKER)
-            if r["phase"] != "startup" and r["slots"] and all(s["incoming"] == 7 for s in r["slots"])
-        }
+        needed = {}
+        for row in rows(directory / obs.WORKER):
+            if row["phase"] != "startup" and row["slots"] and all(s["incoming"] == 7 for s in row["slots"]):
+                width = str(8 * len(row["slots"]))
+                needed[width] = needed.get(width, 0) + 1
         save(directory / "graphs.json", counts)
-        require(expected and expected <= counts.keys(), "Missing target FULL replay widths")
-    save(directory / "memory.json", telemetry.summarize(rows(directory / "hbm.jsonl")))
+        require(
+            needed and all(counts.get(width, 0) >= count for width, count in needed.items()),
+            "Missing target FULL replay counts",
+        )
+    hbm = rows(directory / "hbm.jsonl")
+    memory = telemetry.summarize(hbm)
+    require(
+        hbm
+        and memory
+        and all(
+            row["samples"] > 0
+            and isinstance(row["sampled_peak_bytes"], int)
+            and row["sampled_peak_bytes"] > 0
+            for row in memory
+        ),
+        "Incomplete memory telemetry",
+    )
+    save(directory / "memory.json", memory)
     require(catalog.checkpoint_identity(MODEL) == identity, "Changed Mini snapshot")
 
 
