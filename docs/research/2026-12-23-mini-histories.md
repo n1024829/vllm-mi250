@@ -1,8 +1,8 @@
-# M1.2 · Exercise sustained Mini 256K chats and shared-prefix readers on MI250 · 23 December 2026
+# M1.2 · Exercise sustained Mini 256K chats and shared-prefix readers on one gfx90a die · 23 December 2026
 
 **Pending GPU evidence.** [Runner](../../scripts/mini_histories.py) · [Slurm job](../../scripts/mini-histories.sh) · [Desktop contracts](../../tests/cpu/test_mini_histories.py)
 
-The [previous MI210 study](2026-12-19-mi210-results.md#inkling-2-mini) measured one short burst. Run these as two separate jobs on one MI250 die. Use the current [independent](../../configs/mini-256k.yaml) and [shared](../../configs/mini-shared-256k.yaml) profiles without overrides. Both use probabilistic DSpark, temperature 1, seven proposals and standard rejection. The historical shared run used greedy proposals. Compare only within a profile.
+The [previous MI210 study](2026-12-19-mi210-results.md#inkling-2-mini) measured one short burst. Run these as two separate jobs on one MI210 or MI250 gfx90a die. MI250 performance remains unqualified and is tracked as [M1.7](../../ROADMAP.md). Use the current [independent](../../configs/mini-256k.yaml) and [shared](../../configs/mini-shared-256k.yaml) profiles without overrides. Both use probabilistic DSpark, temperature 1, seven proposals and standard rejection. The historical shared run used greedy proposals. Compare only within a profile.
 
 - **Independent chats**. Fill two different 262,144-token histories serially. Require zero cold hits and each history's own planted six-digit answer. Feed the actual output IDs back into each conversation for three overlapping two-client turns with 32 input tokens and 64, 64 and 512 forced outputs respectively. Require each cached prefix to include at least its prior prompt and match its own scheduler admission. Reverse conversation order in a fresh server. The final request uses 262,912 positions with 16 spare for in-flight verification.
 - **Shared readers**. Fill a separate 262,144-token document plus the required 512-token producer suffix. Check retrieval, then run three solo groups and three groups of four with distinct 32-token suffixes and 256 forced outputs. Require exactly 262,144 cached tokens on every branch, correct recall, overlap and at most 168 scheduled rows for multi-reader calls. Reverse the load order in a fresh server.
@@ -24,10 +24,10 @@ mkdir -m 700 "$SCRATCH"
 Submit from the checkout root with Apptainer on PATH. Keep port 18080 free on the compute node. Run the second command after checking the first allocation has released.
 
 ~~~bash
-sbatch --partition=MI250 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
+sbatch --partition=MI210 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
   --time=02:30:00 --no-requeue --output="$SCRATCH/histories-%j.log" \
   --export=PATH,HOME,HEAD_SHA,SIF,WEIGHTS,SCRATCH scripts/mini-histories.sh chats
-sbatch --partition=MI250 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
+sbatch --partition=MI210 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
   --time=02:00:00 --no-requeue --output="$SCRATCH/histories-%j.log" \
   --export=PATH,HOME,HEAD_SHA,SIF,WEIGHTS,SCRATCH scripts/mini-histories.sh shared
 ~~~

@@ -34,8 +34,8 @@ def spread(values):
 
 def preflight(out):
     require(
-        os.getenv("SLURM_JOB_ID") and os.getenv("SLURM_JOB_PARTITION") == "MI250",
-        "Run on one MI250 Slurm allocation",
+        os.getenv("SLURM_JOB_ID") and os.getenv("SLURM_JOB_PARTITION") in ("MI210", "MI250"),
+        "Run on one MI210 or MI250 Slurm allocation",
     )
     require(
         runtime.profile() == (True, None) and not os.getenv("VLLM_CDNA2_DSPARK_FUSION"),
@@ -49,9 +49,9 @@ def preflight(out):
     require(
         len(devices) == 1
         and devices[0]["supported"]
-        and "MI250" in devices[0]["name"]
+        and ("MI210" in devices[0]["name"] or "MI250" in devices[0]["name"])
         and runtime.check_version() == runtime.rocm_build(),
-        "Expected one pinned MI250 gfx90a",
+        "Expected one pinned MI210 or MI250 gfx90a",
     )
     out.mkdir(parents=True)
     identity = mini_4k.check(MODEL)
