@@ -5,45 +5,21 @@
 import torch
 from vllm.triton_utils import tl, triton
 
-from vllm_cdna2.models.inkling2.backend.ops.cdna2 import (
-    _grouped_mm,
-    _rn_div,
-    _round_e2m1,
-    _round_e4m3,
+from vllm_cdna2.kernels.common.inkling import (
+    _gated_activation,
+    _quantize_finite,
 )
-
-
-def activation_table(device):
-    """One shared 512 KiB table per model, built before capture.
-
-    BF16 has only 65536 bit patterns. Use the *same* device PyTorch
-    primitives as the unfused forward, including on rare rounding ties.
-    The two factors are FP32, and never enter the checkpoint.
-    """
-    raw = torch.arange(65536, device=device, dtype=torch.int32).to(torch.int16).view(torch.bfloat16).float()
-    sigmoid = raw.sigmoid()
-    gate = 4 * (raw / 4).tanh()
-    up = 25 * (raw / 25).tanh()
-    return torch.stack((gate * sigmoid, up))
-
-
-@triton.jit
-def _small_activation(Pairs, Gamma, Table, row, K: tl.constexpr, B: tl.constexpr):
-    # Little-endian gfx90a. One aligned i32 load per interleaved BF16
-    # pair avoids the cross-wave split and masks inactive table reads.
-    col = tl.arange(0, B)
-    bits = tl.load(Pairs + row * K + col, col < K, other=0)
-    gate_sigmoid = tl.load(Table + (bits & 65535), col < K, other=0.0)
-    up = tl.load(Table + 65536 + ((bits >> 16) & 65535), col < K, other=0.0)
-    gamma = tl.load(Gamma + row)
-    return ((gate_sigmoid * up) * gamma).to(tl.bfloat16)
+from vllm_cdna2.kernels.common.inkling import (
+    activation_table as activation_table,
+)
+from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _grouped_mm
 
 
 @triton.jit
 def _small_activate(Pairs, Gamma, Table, Out, K: tl.constexpr, B: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     col = tl.arange(0, B)
-    x = _small_activation(Pairs, Gamma, Table, row, K, B)
+    x = _gated_activation(Pairs, Gamma, Table, row, K, B)
     tl.store(Out + row * K + col, x, col < K)
 
 
@@ -74,45 +50,14 @@ def _small_prepare(
     expert = tl.load(Ids + row)
     if (expert < First) | (expert >= First + 48) | tl.load(Padding + row // 8):
         return
-    x = _small_activation(Pairs, Gamma, Table, row, K, B).to(tl.float32)
+    x = _gated_activation(Pairs, Gamma, Table, row, K, B).to(tl.float32)
     nonfinite = (x != x) | (tl.abs(x) == float("inf"))
     if tl.sum(nonfinite.to(tl.int32), 0) != 0:
         nan = tl.full((B,), float("nan"), tl.float32)
         tl.store(Out + row * K + cols, nan, cols < K)
         tl.store(RowMax + row, float("nan"))
         return
-    if NV:
-        amax = tl.max(tl.abs(x), 0)
-        tl.store(RowMax + row, amax)
-        enc = tl.minimum(_rn_div(tl.full((), 1536.0, tl.float32), amax), 3.4028234663852886e38)
-        dec = _rn_div(tl.full((), 1.0, tl.float32), enc)
-        outer = amax * (1.0 / 1536.0)
-        groups = tl.reshape(x, (B // 16, 16))
-        peak = tl.max(tl.abs(groups), 1)
-        s6 = _round_e4m3(peak * (enc * (1.0 / 6.0)))
-        s4 = _round_e4m3(peak * (enc * 0.25))
-        inv6 = tl.minimum(_rn_div(tl.full((), 1.0, tl.float32), s6 * dec), 3.4028234663852886e38)
-        inv4 = tl.minimum(_rn_div(tl.full((), 1.0, tl.float32), s4 * dec), 3.4028234663852886e38)
-        r6 = _round_e2m1(groups * inv6[:, None]) * s6[:, None]
-        r4 = _round_e2m1(groups * inv4[:, None]) * s4[:, None]
-        err6 = tl.abs(r6 * outer - groups)
-        err4 = tl.abs(r4 * outer - groups)
-        # Same adjacent-pair MAE reduction and tie rule as the checkpoint.
-        for width in tl.static_range(3, -1, -1):
-            a, b = tl.split(tl.reshape(err6, (B // 16, 1 << width, 2)))
-            err6 = a + b
-            a, b = tl.split(tl.reshape(err4, (B // 16, 1 << width, 2)))
-            err4 = a + b
-        result = tl.where(tl.reshape(err4 < err6, (B // 16, 1)), r4, r6)
-    else:
-        groups = tl.reshape(x, (B // 32, 32))
-        peak = tl.max(tl.abs(groups), 1)
-        raw = peak * (1.0 / 448.0)
-        e = (raw.to(tl.int32, bitcast=True) + 0x007FFFFF) >> 23
-        e = tl.where(raw <= tl.full((), 2.0**-127, tl.float32), 0, tl.minimum(e, 254))
-        scale = tl.maximum((e << 23).to(tl.float32, bitcast=True), tl.full((), 2.0**-127, tl.float32))
-        inv = tl.where(e == 0, tl.full((), 2.0**127, tl.float32), tl.div_rn(1.0, scale))
-        result = _round_e4m3(groups * inv[:, None]) * scale[:, None]
+    result = _quantize_finite(x, RowMax, row, B, NV)
     tl.store(Out + row * K + cols, tl.reshape(result, (B,)), cols < K)
 
 

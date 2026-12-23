@@ -237,7 +237,7 @@ def inkling_project(
             maxima = maxima.flatten()
     else:
         # Reuse the plugin's exact four-over-six MAE / MX rounding rules.
-        from vllm_cdna2.models.inkling2.backend.ops.cdna2 import _quantize_rows
+        from vllm_cdna2.kernels.common.inkling import _quantize_rows
 
         act = torch.empty_like(x, dtype=torch.float16 if nv else torch.bfloat16)
         maxima = x.new_empty(len(x), dtype=torch.float32)

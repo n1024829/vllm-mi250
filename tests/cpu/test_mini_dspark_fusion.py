@@ -28,11 +28,13 @@ def mini_worker(monkeypatch, tmp_path):
             self.text_config = vllm_config.model_config.hf_config.text_config
 
     table = Mock(return_value=object())
-    ops = NS(__file__=__file__, fusion=NS(activation_table=table))
+    ops = NS(__file__=__file__)
+    install = Mock()
     modules = {
         "vllm_cdna2.models.inkling2.backend.loop": NS(Inkling2LoopForConditionalGeneration=Target),
         "vllm_cdna2.models.inkling2.backend.moe": NS(Cdna2MoE=Expert),
         "vllm_cdna2.models.inkling2.backend.ops": NS(cdna2=ops),
+        "vllm_cdna2.models.inkling2_mini.fusion_ops": NS(activation_table=table, MiniFusion=install),
         "vllm.distributed": NS(get_tensor_model_parallel_rank=lambda: 0),
         "torch": NS(cuda=NS(get_device_name=lambda: "synthetic MI210")),
         "vllm_cdna2.models.inkling2.quant": NS(Inkling2QuantConfig=NS),
@@ -51,6 +53,8 @@ def mini_worker(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "check_version", lambda: "0.35.0+synthetic")
     monkeypatch.setattr("vllm_cdna2.runtime.site_hash", lambda _: "synthetic")
     monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path))
+    monkeypatch.setenv("VLLM_CDNA2_PROFILE", "default")
+    monkeypatch.delenv("VLLM_CDNA2_FUSION", raising=False)
     monkeypatch.delenv("VLLM_CDNA2_DSPARK_FUSION", raising=False)
     target = NS(
         dtype="bfloat16",
@@ -93,13 +97,23 @@ def mini_worker(monkeypatch, tmp_path):
 
     def start(arm, request):
         if arm is not None:
-            ops.MINI_FUSION = arm
+            monkeypatch.setenv("VLLM_CDNA2_FUSION", arm)
         if request is not None:
             monkeypatch.setenv("VLLM_CDNA2_DSPARK_FUSION", request)
         module.Inkling2LoopForConditionalGeneration(vllm_config=config)
         return read(tmp_path / "worker-0.json")
 
-    return NS(start=start, config=config, layers=layers, table=table)
+    return NS(start=start, config=config, layers=layers, table=table, install=install)
+
+
+def test_shared_expert_modules_are_independent_of_mini():
+    for path in (
+        "models/inkling2/backend/moe.py",
+        "models/inkling2/backend/ops/cdna2.py",
+        "kernels/common/inkling.py",
+    ):
+        source = (DATA.parent / path).read_text(encoding="utf8")
+        assert "inkling2_mini" not in source and "MINI_FUSION" not in source
 
 
 @pytest.mark.parametrize("arm", ["A", "B"])
@@ -115,6 +129,16 @@ def test_opt_in(mini_worker, arm, mode):
     enabled = mode != "dspark"
     assert worker["fusion_enabled"] is enabled
     assert all(layer.mlp._mini_fusion is enabled for layer in mini_worker.layers)
+    if enabled:
+        mini_worker.install.assert_called_once_with(
+            arm, mini_worker.table.return_value if arm == "A" else None
+        )
+        assert all(
+            layer.mlp.expert_fusion is mini_worker.install.return_value for layer in mini_worker.layers
+        )
+    else:
+        mini_worker.install.assert_not_called()
+        assert all(layer.mlp.expert_fusion is None for layer in mini_worker.layers)
     if arm == "A" and enabled:
         mini_worker.table.assert_called_once_with("cuda:0")
         assert all(layer.mlp._mini_table is mini_worker.table.return_value for layer in mini_worker.layers)
@@ -126,6 +150,7 @@ def test_dspark_control(mini_worker):
     worker = mini_worker.start(None, None)
     assert worker["method"] == "dspark" and worker["mini_fusion"] is None
     assert worker["fusion_enabled"] is False and "dspark_fusion" not in worker
+    mini_worker.install.assert_not_called()
 
 
 @pytest.mark.parametrize(

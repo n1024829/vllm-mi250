@@ -1,11 +1,43 @@
 """Rehearse the M1.1 qualification driver without starting an engine."""
 
 import os
+import shutil
+import subprocess
 
 import pytest
 
 from scripts import mini_qualification as qualification
 from vllm_cdna2.io import append, save
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="Linux Slurm launcher requires Bash")
+@pytest.mark.parametrize("pr", ["", "123", "0", "8/head", "-1"])
+def test_exact_draft_pin(pr):
+    # Stop at the deliberately mismatched head. No real Git, model, Slurm or runtime access.
+    script = """
+    git() {
+        case $1 in
+            rev-parse) echo checkout ;;
+            status) return 0 ;;
+            ls-remote) echo "$*" >&2; echo changed ;;
+            *) exit 99 ;;
+        esac
+    }
+    apptainer() { exit 99; }
+    sbatch() { exit 99; }
+    sinfo() { exit 99; }
+    python3() { exit 99; }
+    source scripts/mini-slurm.sh check quantize
+    """
+    result = subprocess.run(
+        ["bash", "-c", script], env={**os.environ, "MINI_PR": pr}, text=True, capture_output=True
+    )
+    assert result.returncode == 2
+    if pr in ("", "123"):
+        assert f"ls-remote --exit-code origin refs/pull/{pr or '8'}/head" in result.stderr
+        assert "before submission" in result.stderr
+    else:
+        assert "positive numeric MINI_PR" in result.stderr and "ls-remote" not in result.stderr
 
 
 @pytest.mark.parametrize("index,expected", [(0, [None, "A"]), (1, ["A", None])])

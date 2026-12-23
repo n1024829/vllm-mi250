@@ -1,40 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Device helpers for opt-in Mini TP1 fusion variants."""
 
 import torch
 from vllm.triton_utils import tl, triton
 
-
-def activation_table(device):
-    """One shared 512 KiB table per model, built before capture.
-
-    BF16 has only 65536 bit patterns. Use the *same* device PyTorch
-    primitives as the unfused forward, including on rare rounding ties.
-    The two factors are FP32, and never enter the checkpoint.
-    """
-    raw = torch.arange(65536, device=device, dtype=torch.int32).to(torch.int16).view(torch.bfloat16).float()
-    sigmoid = raw.sigmoid()
-    gate = 4 * (raw / 4).tanh()
-    up = 25 * (raw / 25).tanh()
-    return torch.stack((gate * sigmoid, up))
-
-
-@triton.jit
-def _mini_activation(Pairs, Gamma, Table, row, K: tl.constexpr, B: tl.constexpr):
-    # Little-endian gfx90a. One aligned i32 load per interleaved BF16
-    # pair avoids the cross-wave split and masks inactive table reads.
-    col = tl.arange(0, B)
-    bits = tl.load(Pairs + row * K + col, col < K, other=0)
-    gate_sigmoid = tl.load(Table + (bits & 65535), col < K, other=0.0)
-    up = tl.load(Table + 65536 + ((bits >> 16) & 65535), col < K, other=0.0)
-    gamma = tl.load(Gamma + row)
-    return ((gate_sigmoid * up) * gamma).to(tl.bfloat16)
+from vllm_cdna2.kernels.common.inkling import (
+    _gated_activation,
+    _quantize_finite,
+)
+from vllm_cdna2.kernels.common.inkling import (
+    activation_table as activation_table,
+)
 
 
 @triton.jit
 def _mini_activate(Pairs, Gamma, Table, Out, K: tl.constexpr, B: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     col = tl.arange(0, B)
-    x = _mini_activation(Pairs, Gamma, Table, row, K, B)
+    x = _gated_activation(Pairs, Gamma, Table, row, K, B)
     tl.store(Out + row * K + col, x, col < K)
 
 
@@ -125,3 +109,75 @@ def combine(down, x):
     out = torch.empty_like(x)
     _mini_sum8[(x.shape[0], 9)](down, out, 2304, 256, num_warps=1, num_stages=1, enable_fp_fusion=False)
     return out
+
+
+@triton.jit
+def _mini_prepare(Pairs, Gamma, Table, Out, RowMax, K: tl.constexpr, B: tl.constexpr, NV: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.arange(0, B)
+    x = _gated_activation(Pairs, Gamma, Table, row, K, B).to(tl.float32)
+    nonfinite = (x != x) | (tl.abs(x) == float("inf"))
+    if tl.sum(nonfinite.to(tl.int32), 0) != 0:
+        nan = tl.full((B,), float("nan"), tl.float32)
+        tl.store(Out + row * K + cols, nan, cols < K)
+        tl.store(RowMax + row, float("nan"))
+        return
+    result = _quantize_finite(x, RowMax, row, B, NV)
+    tl.store(Out + row * K + cols, tl.reshape(result, (B,)), cols < K)
+
+
+def prepare(pairs, gamma, table, nv):
+    m = pairs.shape[0]
+    act = pairs.new_empty((m, 1152), dtype=torch.float16 if nv else torch.bfloat16)
+    maxima = pairs.new_empty(m, dtype=torch.float32)
+    _mini_prepare[(m,)](
+        pairs.view(torch.int32),
+        gamma,
+        table,
+        act,
+        maxima,
+        1152,
+        2048,
+        nv,
+        num_warps=4,
+        num_stages=1,
+        enable_fp_fusion=False,
+    )
+    return act, maxima
+
+
+class MiniFusion:
+    """Per-model opt-in operations. Return None to use the shared unfused path."""
+
+    supports = staticmethod(supports)
+
+    def __init__(self, variant, table):
+        self.variant = variant
+        self.table = table
+
+    def activation(self, pairs, gamma, nv):
+        table = self.table
+        if (
+            table is None
+            or table.device != pairs.device
+            or table.dtype != torch.float32
+            or table.shape != (2, 65536)
+            or not table.is_contiguous()
+        ):
+            return None
+        if self.variant == "activation":
+            return activate(pairs, gamma, table), None
+        if self.variant == "A":
+            return prepare(pairs, gamma, table, nv)
+        return None
+
+    def reduce(self, down, x):
+        if (
+            self.variant == "B"
+            and down.is_contiguous()
+            and down.dtype == torch.bfloat16
+            and down.shape == (8 * x.shape[0], 2304)
+            and down.device == x.device
+        ):
+            return combine(down, x)
+        return None

@@ -218,7 +218,7 @@ class Cdna2MoE(Inkling2MoE):
             ignore_invalid_experts=True,
         )
 
-        def project(a, name, repeat):
+        def project(a, name, repeat, prepared=None):
             return cdna2.project(
                 a,
                 getattr(exp, name + "_weight"),
@@ -228,42 +228,20 @@ class Cdna2MoE(Inkling2MoE):
                 routing,
                 ids.numel(),
                 repeat,
+                prepared=prepared,
             )
 
         pairs = project(x, "w13", gate.topk)
-        combine = (
-            cdna2.MINI_FUSION == "B"
-            and getattr(self, "_mini_fusion", False)
-            and cdna2.fusion.supports(x, gate, exp, pairs, gamma)
-        )
-        fuse = (
-            getattr(self, "_mini_fusion", False)
-            and cdna2.fusion.supports(x, gate, exp, pairs, gamma)
-            and getattr(self, "_mini_table", None) is not None
-            and self._mini_table.device == x.device
-            and self._mini_table.dtype == torch.float32
-            and self._mini_table.shape == (2, 65536)
-            and self._mini_table.is_contiguous()
-        )
-        if fuse and cdna2.MINI_FUSION == "activation":
-            activated = cdna2.fusion.activate(pairs, gamma, self._mini_table)
+        fusion = getattr(self, "expert_fusion", None)
+        if fusion is not None and not fusion.supports(x, gate, exp, pairs, gamma):
+            fusion = None
+        fused = None
+        if fusion is not None:
+            fused = fusion.activation(pairs, gamma, getattr(exp, "w2_weight_amax", None) is not None)
+        if fused is not None:
+            act, maxima = fused
             del pairs
-            down = project(activated, "w2", 1)
-        elif fuse:
-            nv = getattr(exp, "w2_weight_amax", None) is not None
-            act, maxima = cdna2.prepare(pairs, gamma, self._mini_table, nv)
-            del pairs
-            down = cdna2.project(
-                act,
-                exp.w2_weight,
-                exp.w2_weight_scale,
-                getattr(exp, "w2_weight_amax", None),
-                getattr(exp, "w2_weight_outer_scale_denominator", None),
-                routing,
-                ids.numel(),
-                1,
-                prepared=maxima,
-            )
+            down = project(act, "w2", 1, prepared=maxima)
         else:
             g, u = pairs[:, 0::2].float(), pairs[:, 1::2].float()
             sigmoid = g.sigmoid()
@@ -274,15 +252,8 @@ class Cdna2MoE(Inkling2MoE):
             activated = (((g * sigmoid) * u) * gamma.reshape(-1, 1)).bfloat16()
             del pairs, g, u, sigmoid
             down = project(activated, "w2", 1)
-        if (
-            combine
-            and down.is_contiguous()
-            and down.dtype == torch.bfloat16
-            and down.shape == (ids.numel(), 2304)
-            and down.device == x.device
-        ):
-            out = cdna2.fusion.combine(down, x)
-        else:
+        out = fusion.reduce(down, x) if fusion is not None else None
+        if out is None:
             out = down.view(x.shape[0], gate.topk, x.shape[1]).sum(1, dtype=torch.float32).to(x.dtype)
         if envs.VLLM_MOE_SKIP_PADDING and is_forward_context_available():
             padding = get_forward_context().is_padding
