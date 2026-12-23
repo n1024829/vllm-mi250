@@ -38,6 +38,8 @@ def main(argv=None):
 
         return bench.main(["compare", *rest] if cmd == "report" else rest)
     opts = parser.parse_args(args)
+    if opts.verify_sha and opts.checkpoint is None:
+        doctor.error("--verify-sha requires --checkpoint")
     errors = checkpoint_check(opts.checkpoint, hash_weights=opts.verify_sha) if opts.checkpoint else []
     print(
         json.dumps(dict(runtime=runtime(), profile=profile()._asdict(), checkpoint_errors=errors), indent=2)
