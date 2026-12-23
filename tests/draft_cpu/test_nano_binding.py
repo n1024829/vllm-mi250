@@ -122,6 +122,8 @@ def test_opt_in_and_hf_round_trip(binding, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("depth,block", [(0, 1408), (1, 1152), (2, 1216), (3, 1280)])
 def test_hybrid_cache_plan(binding, depth, block):
+    from scripts.nano_cache_budget import plan
+
     c = cfg(depth)
     t = binding.CDNA2NanoForCausalLM(vllm_config=c)
     ctx = c.compilation_config.static_forward_context
@@ -129,6 +131,9 @@ def test_hybrid_cache_plan(binding, depth, block):
     assert t.get_mamba_state_shape_from_config(c) == ((depth + 3, 16896), (24, 64, 128))
     mbytes = (depth + 3) * 16896 * 2 + 24 * 64 * 128 * 4
     assert t.get_packed_hybrid_block_size(c, 1024, mbytes, 16) == block
+    demand = plan([4096], depth=depth)
+    assert demand["block_tokens"] == block
+    assert demand["recurrent_bytes"] == 32 * (depth + 1) * mbytes
     assert sum(isinstance(layer, binding.RecurrentLayer) for layer in ctx.values()) == 32
     if depth:
         binding.CDNA2NanoMTP(vllm_config=c)
@@ -141,6 +146,11 @@ def test_hybrid_cache_plan(binding, depth, block):
             assert spec.state_content_bytes == size
             layer.kv_cache = torch.zeros(2, 1, block, size, dtype=spec.dtype)
             assert layer.pool().p == block
+    assert demand["block_bytes"] == sum(
+        layer.get_kv_cache_config(c).state_content_bytes * block
+        for layer in ctx.values()
+        if isinstance(layer, binding.SparseLayer)
+    )
 
 
 def test_shared_embedding_precedes_mtp_and_full_logits(binding):
