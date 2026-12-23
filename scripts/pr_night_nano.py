@@ -34,6 +34,9 @@ PINS = {
 }
 WRITERS = "f3cfdff0f976e2608907209e74882195ecaa8225e123b364deabee99fa6a3d78"
 FINALISTS = "1f0be52d6e767bed36ac137e6ed5c7e479b97d08dfdf8edeb20be57fa37b8ffa"
+# #20 reports its canonical JSON digest, distinct from the sealed file digest above.
+MODEL_SCREEN = "040a6a9b4600e60014fa189afac2ad5563f8e901332a975aa6a424911e129c7d"
+CHECKPOINT = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
 GRAPH = "scripts/nano_c4_campaign.py"
 REFERENCE = "scripts/nano_c4_reference.py"
 SCREEN = "scripts/mi210_nano_writers.py"
@@ -144,9 +147,14 @@ def check_timing(row):
 
 def validate_finalist(option, summary):
     rows = 1 if option == "c1" else 4
+    tile = "w1-w1-b16" if option == "c4-narrow" else "w1-w2-b32"
     reports = summary["reports"]
     require(
-        summary["plan"]["name"] == option
+        summary.get("screen") == MODEL_SCREEN
+        and summary.get("checkpoint") == CHECKPOINT
+        and summary["plan"]["key"] == f"gdp-w1/score-w8/mix-w4/{tile}/w2-w2-b8"
+        and summary["plan"]["name"] == option
+        and type(summary["plan"]["rows"]) is int
         and summary["plan"]["rows"] == rows
         and isinstance(reports, dict)
         and set(reports) == {f"{phase}-{arm}" for phase in ("parity", "AB", "BA") for arm in ("off", option)},
@@ -198,7 +206,10 @@ def validate_summary(stage, summary, wheel):
     seal = PINS[stage.pr][1]
     require(summary.get("wheel") == wheel and summary.get("manifest") == seal, "Wrong Nano build")
     require(summary.get("rollback") is True, "Missing Nano rollback")
-    require(summary.get("passed", True) is True, "Failed Nano stage")
+    require(
+        summary.get("passed", True) is True and summary.get("status", "complete") == "complete",
+        "Failed Nano stage",
+    )
     if stage.source == GRAPH:
         require(
             summary.get("passed") is True
@@ -215,7 +226,8 @@ def validate_summary(stage, summary, wheel):
             "Incomplete reference",
         )
         for result in summary["results"].values():
-            require(result["memory"]["free_bytes"] > 0, "Missing memory headroom")
+            free = result["memory"]["free_bytes"]
+            require(type(free) is int and free > 0, "Missing memory headroom")
             stats = result["statistics"]
             for key in ("aggregate_tps", "seconds"):
                 check_timing(stats[key])
@@ -227,6 +239,8 @@ def validate_summary(stage, summary, wheel):
     elif stage.source == COMPARE:
         require(
             summary["order"] == ["off", stage.option, stage.option, "off"]
+            and type(summary["exact_steps"]) is int
+            and type(summary["rows"]) is int
             and summary["exact_steps"] == 14
             and summary["rows"] == (1 if stage.option == "b64w1" else 4),
             "Incomplete writer comparison",

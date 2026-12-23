@@ -209,7 +209,15 @@ def finalist_results(option):
         return metrics
 
     return dict(
-        plan=dict(name=option, rows=rows),
+        plan=dict(
+            name=option,
+            rows=rows,
+            key="gdp-w1/score-w8/mix-w4/"
+            + ("w1-w1-b16" if option == "c4-narrow" else "w1-w2-b32")
+            + "/w2-w2-b8",
+        ),
+        screen="040a6a9b4600e60014fa189afac2ad5563f8e901332a975aa6a424911e129c7d",
+        checkpoint="734979ee6f2e51b194a223139ce58b00f7a6dde2",
         reports={
             f"{phase}-{arm}": dict(
                 name=arm,
@@ -326,6 +334,29 @@ def test_six_arms_alone_are_insufficient(bad):
         summary["passed"] = False
     with pytest.raises(ValueError):
         nano.validate_summary(nano.STAGES["nano-wide"], summary, "b" * 64)
+
+
+@pytest.mark.parametrize("bad", ["checkpoint", "screen", "key", "width", "failure"])
+def test_reject_unrelated_or_failed_finalist(bad):
+    summary = {**graph_summary(20), **finalist_results("c1")}
+    if bad in ("checkpoint", "screen"):
+        summary[bad] = "0" * len(summary[bad])
+    elif bad == "key":
+        summary["plan"]["key"] = finalist_results("c4-narrow")["plan"]["key"]
+    elif bad == "width":
+        summary["plan"]["rows"] = True
+    else:
+        summary["status"] = "failed"
+    with pytest.raises(ValueError):
+        nano.validate_summary(nano.STAGES["nano-c1"], summary, "b" * 64)
+
+
+@pytest.mark.parametrize("free", [True, 0.5, -1])
+def test_reference_demands_positive_byte_count(free):
+    summary = {**graph_summary(19), **reference_results()}
+    summary["results"]["serial-2"]["memory"]["free_bytes"] = free
+    with pytest.raises(ValueError):
+        nano.validate_summary(nano.STAGES["nano-ref"], summary, "b" * 64)
 
 
 @pytest.mark.parametrize("fault", [None, "account", "marker", "receipt", "job", "copy", "needs"])
