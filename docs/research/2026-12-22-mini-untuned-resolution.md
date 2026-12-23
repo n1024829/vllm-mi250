@@ -36,14 +36,60 @@ and teacher launches use a 128-row tile. Existing drift contracts remain on the
 branch. Full lint, CPU, draft CPU, wheel and runtime CPU checks must be repeated
 on the tested commit.
 
-## Pending GPU qualification
+## Device qualification on one MI210 gfx90a die · 23 December 2026
 
-No device result is claimed yet. On one MI250 gfx90a die, compare default and
-untuned in both launch orders and repeat in-process profile switching. Require
-identical generated IDs, all 16 teacher winners, every gap strictly below
-0.02 nat, matching layer 0 and layer 5 records and zero convolution history or
-replay misses. Then compare target-only and DSpark on identical prefixes and
-verify rejection recovery, isolation and reverse-order control/fusion checks.
-Budget 30 minutes for the parity and switching run and 45 minutes for the
-target-only/DSpark and fusion repeats. Stop on any changed control, missing
-output or failed gate; keep raw tensors and logs private.
+Slurm job `11920` ran the parity check on one gfx90a die of `electra025` (AMD
+Instinct MI210, 104 CUs, 64 GiB visible memory; Python 3.14.10, PyTorch
+2.13.0+rocm10.1.0, HIP 7.16.26385, vLLM 0.35.0) in 8m53s. The SIF was built
+from branch commit `439c22d12c693462cf0b9dbf05df6f111ec6c27e`
+(`vllm-cdna2-0.2.0.sif` SHA-256
+`848cf45f7e20363e4809a7fdf942480ba5ea637713050eaeeca134729c512c15`;
+image-built wheel SHA-256
+`95e184aa01d99efcbd907d6ce7691e746e8c05926459ea332605762d10bc2219`;
+installed site hash
+`13f3a8f3ee113ba7d228a57b8a5722fb832861e679987ca000d15b1d25e1c46e`).
+The MI250 partition was occupied by an unrelated six-hour job throughout this
+run, so no MI250 result is claimed. Raw logs, tensors and JSON remain outside
+Git at `runs/pr8/evidence/job-11920/`.
+
+The four fresh TP1 eager workers ran default → untuned → untuned → default on
+fixed prompt IDs 2 through 129. Both profiles matched every stream, generated
+the same token IDs (`d2b256136093bf6c6e87ddc0e6cd4ca16e880dccc2514d630d49715e82608465`)
+and matched all 16 teacher winners with finite gaps below 0.02 nat. Every one
+of the 288 layer records and all computational fields in the 32 detail records
+matched exactly; only the non-computational slot metadata differed. All lag
+history cache and replay misses were zero.
+
+| Profile (both orders) | Max gap (nats) | Target splits at layer 0 / 5 | Stable/control | Result |
+|---|---:|---|---|---|
+| default | 7.7486e-06 | 17 / 64 | Identical before and after untuned | Passed |
+| untuned | 7.3761e-07 | 1 / 1 | Identical in both orders | Passed |
+
+That untuned split count and fixed 128-row tile verify the new target path.
+The initial wrapper run `11903` rejected the non-computational slot field;
+`11905` then passed parity but had a smoke-log path typo. The clean rerun
+`11920` passed parity and the weight-free GPU smoke. An earlier target-only and
+DSpark job (`11908`, 23m12s) passed both eager and decode-graph paired checks
+with `--proof-v2`: two prompts, five measured blocks plus three warmups each at
+1024 input and 128 output tokens, both launch orders, greedy parity, rejection
+recovery, isolation, counters and dispatch evidence all passed. Both modes
+recorded 215 steps, 1,505 proposed and verified tokens, 1,065 accepted tokens
+and acceptance positions 215/195/140/135/130/125/125. Its later fusion step
+stopped before running because tokenization was called without a server.
+
+Slurm job `11919` then ran the BF16 DSpark control and fusion A in both launch
+orders on `electra025` in 10m53s. Each pair matched greedy streams, recovery,
+isolation and all DSpark counters (order 0: 115 steps, 525 accepted, 805
+proposed/verified; order 1: 100 steps, 540 accepted, 700 proposed/verified);
+worker evidence recorded `mini_fusion=A`, `fusion_enabled=true` and
+`dspark_fusion=A` only on the fusion arms. An earlier attempt (`11918`) on the
+two-GPU `electra019` host was stopped by the one-die telemetry assertion and
+is not used. Raw evidence for `11908`, `11919` and the superseded runs remains
+under `runs/pr8/evidence/`.
+
+The untuned fix is qualified on this MI210 die, and the default control is
+unchanged after restoring it. In-process profile switching is the separate
+R1.1 change and was not exercised or claimed here. The MI250 repeat remains
+open because that partition was unavailable. No serving default, checkpoint,
+lock or flag changed; rollback is the previous pinned wheel and a fresh default
+worker.
