@@ -49,14 +49,15 @@ def _grouped_fp16(
 ):
     tl.static_assert(BM == 16 and BN == 32 and K % 32 == 0)
     block = tl.program_id(0).to(tl.int64)
-    if block * BM >= tl.load(End):
+    end = tl.load(End).to(tl.int64)
+    if block * BM >= end:
         return
     expert = tl.load(Owners + block).to(tl.int64)
     if (expert < 0) | (expert >= E):
         return
     r = block * BM + tl.arange(0, BM)
     slot = tl.load(Slots + r).to(tl.int64)
-    valid = (slot >= 0) & (slot < R)
+    valid = (slot >= 0) & (slot < R) & (r < end)
     src = slot // REPEAT
     n = tl.program_id(1).to(tl.int64) * BN + tl.arange(0, BN)
     row = expert * N + n

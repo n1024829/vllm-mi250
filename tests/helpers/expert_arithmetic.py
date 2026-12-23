@@ -12,6 +12,8 @@ import torch
 FIELDS = ("w1", "w2", "combined", "dispatch")
 TOP = 10
 SEED = 223
+REAL_SCALE_ATOL = 5e-4
+REAL_SCALE_RTOL = 2**-7
 
 
 def alignment(tokens, experts, block=16):
@@ -172,10 +174,10 @@ def compare_outputs(actual, expected, *, atol=0.0, rtol=0.0):
     """Compare shared output fields exactly, or within an absolute/relative bound.
 
     The default ``atol=rtol=0`` is the exact Mini-style contract used by
-    synthetic fixtures. A positive bound is reserved for real-scale inputs
-    where the documented FP16 activation cast or hardware MFMA reduction order
-    can round differently. The bound is applied only to finite outputs;
-    nonfinite outputs always require bit equality, including NaN positions.
+    synthetic fixtures. ``REAL_SCALE_ATOL`` and ``REAL_SCALE_RTOL`` define the
+    documented real-scale envelope where the FP16 activation cast, FP32 scale
+    association or hardware MFMA reduction order can round differently.
+    Nonfinite positions always require bit equality, including NaN payloads.
     """
     if tuple(actual.keys()) != FIELDS or tuple(expected.keys()) != FIELDS:
         raise ValueError("Incomplete shared output fields")
@@ -187,25 +189,36 @@ def compare_outputs(actual, expected, *, atol=0.0, rtol=0.0):
             continue
         if a.shape != b.shape or a.dtype != b.dtype:
             raise ValueError(f"Mismatched {field} output shape or dtype")
-        if torch.equal(a.view(torch.uint8), b.view(torch.uint8)):
+        bits_equal = a.view(torch.int16) == b.view(torch.int16)
+        if bool(bits_equal.all()):
             continue
         finite = torch.isfinite(a) & torch.isfinite(b)
-        if (atol > 0 or rtol > 0) and finite.all():
+        nonfinite = ~finite
+        if nonfinite.any() and not bool(bits_equal[nonfinite].all()):
+            index = int((nonfinite & ~bits_equal).flatten().nonzero()[0])
+            raise ValueError(
+                f"Nonfinite mismatch in {field}: index {index}, "
+                f"expected {b.flatten()[index].item()}, got {a.flatten()[index].item()}"
+            )
+        if (atol > 0 or rtol > 0) and finite.any():
             diff = (a.float() - b.float()).abs()
             bound = atol + rtol * b.float().abs()
-            ratio = diff / bound
+            ratio = torch.where(finite, diff / bound, torch.zeros_like(diff))
             worst = int(ratio.argmax())
             if float(ratio.flatten()[worst]) <= 1.0:
                 continue
+            mismatched = int((finite & (diff > bound)).sum())
             raise ValueError(
-                f"{field} exceeds the finite rounding bound: {int((diff > bound).sum())} words, "
-                f"worst index {worst}, expected {b.flatten()[worst].item()}, got {a.flatten()[worst].item()}"
+                f"{field} exceeds the finite rounding bound: {mismatched} words, "
+                f"worst index {worst}, expected {b.flatten()[worst].item()}, "
+                f"got {a.flatten()[worst].item()}, bound ratio {float(ratio.flatten()[worst]):.6g}"
             )
+        mismatched = int((~bits_equal).sum())
         if torch.isfinite(b).all() and torch.isfinite(a).all():
             diff = (a.float() - b.float()).abs()
             worst = int(diff.argmax())
             raise ValueError(
-                f"Bit mismatch in {field}: {int((a != b).sum())} words, worst index {worst}, "
+                f"Bit mismatch in {field}: {mismatched} words, worst index {worst}, "
                 f"expected {b.flatten()[worst].item()}, got {a.flatten()[worst].item()}"
             )
         raise ValueError(f"Nonfinite or mismatched {field} output")

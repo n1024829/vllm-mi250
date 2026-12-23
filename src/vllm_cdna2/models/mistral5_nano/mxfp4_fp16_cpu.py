@@ -48,8 +48,8 @@ def decode_weights(raw, scales):
 
 
 def validate(x, w, s, out, repeat, routing):
-    if not isinstance(x, torch.Tensor) or x.ndim != 2 or x.dtype != torch.bfloat16:
-        raise ValueError("Expected a BF16 activation matrix")
+    if not isinstance(x, torch.Tensor) or x.ndim != 2 or x.dtype != torch.bfloat16 or not x.is_contiguous():
+        raise ValueError("Expected a contiguous BF16 activation matrix")
     device = x.device
     if not isinstance(out, torch.Tensor) or out.ndim != 2 or out.dtype != torch.bfloat16:
         raise ValueError("Expected a BF16 output matrix")
@@ -96,6 +96,10 @@ def validate(x, w, s, out, repeat, routing):
         or not owners.numel()
     ):
         raise ValueError("Mismatched routing buffers")
+    if end.device.type == "cpu":
+        end_value = int(end.item())
+        if not 0 <= end_value <= slots.numel() or end_value % BM:
+            raise ValueError("Invalid routing end")
     return rows, k, n, e, out_rows
 
 

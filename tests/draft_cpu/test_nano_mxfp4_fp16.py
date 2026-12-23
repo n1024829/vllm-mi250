@@ -61,14 +61,35 @@ def test_shared_fixture_summary_and_fields():
     actual["w1"][0, 0] = -0.0
     with pytest.raises(ValueError, match="Bit mismatch in w1"):
         shared.compare_outputs(actual, expected)
+    assert shared.REAL_SCALE_ATOL == 5e-4 and shared.REAL_SCALE_RTOL == 2**-7
     expected["w1"][0, 0] = torch.tensor(1.0, dtype=torch.bfloat16)
     actual["w1"][0, 0] = torch.tensor(1.0 + 2**-7, dtype=torch.bfloat16)
-    shared.compare_outputs(actual, expected, atol=5e-4, rtol=2**-7)
+    shared.compare_outputs(actual, expected, atol=shared.REAL_SCALE_ATOL, rtol=shared.REAL_SCALE_RTOL)
     actual["w1"][0, 0] = torch.tensor(1.0 + 2**-6, dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="bound ratio"):
+        shared.compare_outputs(actual, expected, atol=shared.REAL_SCALE_ATOL, rtol=shared.REAL_SCALE_RTOL)
+    # The absolute floor covers near-zero cancellation residuals.
+    expected["w1"][0, 0] = torch.tensor(0.0, dtype=torch.bfloat16)
+    actual["w1"][0, 0] = torch.tensor(4e-4, dtype=torch.bfloat16)
+    shared.compare_outputs(actual, expected, atol=shared.REAL_SCALE_ATOL, rtol=shared.REAL_SCALE_RTOL)
+    actual["w1"][0, 0] = torch.tensor(6e-4, dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="exceeds the finite rounding bound"):
-        shared.compare_outputs(actual, expected, atol=5e-4, rtol=2**-7)
+        shared.compare_outputs(actual, expected, atol=shared.REAL_SCALE_ATOL, rtol=shared.REAL_SCALE_RTOL)
+    # Matching nonfinite positions pass even when finite values use the bound.
+    expected["w1"][0, 1] = torch.tensor(float("nan"), dtype=torch.bfloat16)
+    actual["w1"][0, 1] = torch.tensor(float("nan"), dtype=torch.bfloat16)
+    expected["w1"][0, 0] = torch.tensor(2.0, dtype=torch.bfloat16)
+    actual["w1"][0, 0] = torch.tensor(2.0 + 2**-6, dtype=torch.bfloat16)
+    shared.compare_outputs(actual, expected, atol=shared.REAL_SCALE_ATOL, rtol=shared.REAL_SCALE_RTOL)
+    # A different NaN payload must still fail closed.
+    actual["w1"][0, 1] = torch.tensor(0x7FC0, dtype=torch.int16).view(torch.bfloat16)
+    expected["w1"][0, 1] = torch.tensor(0x7FC1, dtype=torch.int16).view(torch.bfloat16)
+    with pytest.raises(ValueError, match="Nonfinite mismatch"):
+        shared.compare_outputs(actual, expected, atol=shared.REAL_SCALE_ATOL, rtol=shared.REAL_SCALE_RTOL)
     actual["w1"][0, 0] = 0.0
+    actual["w1"][0, 1] = 0.0
     expected["w1"][0, 0] = 0.0
+    expected["w1"][0, 1] = 0.0
     actual["dispatch"] = dict(projection_calls=3)
     with pytest.raises(ValueError, match="Dispatch mismatch"):
         shared.compare_outputs(actual, expected)
@@ -136,3 +157,8 @@ def test_validation_and_boundary_scales():
         fp.reference(x, raw, scale, out, (routing[0][:-1], routing[1], routing[2]), 10)
     with pytest.raises(ValueError, match="complete scale groups"):
         fp.decode_weights(torch.zeros((1, 15), dtype=torch.uint8), torch.zeros((1, 1), dtype=torch.uint8))
+    with pytest.raises(ValueError, match="contiguous BF16 activation"):
+        fp.reference(torch.zeros((1, 64), dtype=torch.bfloat16)[:, ::2], raw, scale, out, routing, 10)
+    bad_end = (routing[0], routing[1], torch.tensor([15], dtype=torch.int32))
+    with pytest.raises(ValueError, match="Invalid routing end"):
+        fp.reference(x, raw, scale, out, bad_end, 10)
