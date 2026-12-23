@@ -190,6 +190,16 @@ pinned runtime SIF `848cf45f…`; site hash
 - Raw evidence remains outside Git under
   `runs/pr8/evidence/integrated-target-11996/`.
 
+A repeat on the tree rebased onto merged #1/#9, job `11999` at
+`aca583f13234693240705fcf148154109065e796`, passed the same `target` scope
+on MI210 in 19m37s with wheel
+`622ce68d30b17f4efcbe6c34e3bb9a85ebba81fe40b81fce5c231e17c3d8f76f`, the
+same gaps and split counts, and bit-identical per-profile repeats (raw
+evidence under `runs/pr8/evidence/integrated-target-11999/`). The follow-up
+commit `f6036f0` tightens the repeat comparison to exact log probabilities
+and updates the R1.1 offline launch-geometry expectation for the fixed
+128-row target; the full run on that final head remains pending.
+
 The MI250 target repeat and the `full` run (paired DSpark eager/graph and
 fusion control/A in both orders) remain open. The full run needs the
-single-GPU MI210 `electra025` node.
+single-GPU MI210 `electra025` node and is queued as job `12000`.
