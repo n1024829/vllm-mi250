@@ -83,3 +83,30 @@ Boundary 4K statistics (median and min–max over the two independent launches, 
 For the short timing cases, combined mode reached about 13.19–13.26 decode tok/s versus 5.43–6.44 for eager (English/code medians; suffix prompts included), with first-token medians near 0.64–0.84 s versus 0.96–1.20 s and elapsed medians 5.55–5.74 s versus 12.10–12.71 s. Eager loads took 107–136 s and combined loads 106–129 s on this warm node.
 
 This qualification verifies the adaptive experiment enabled, against the sealed references, at the 4K boundary including generation and prefill. It did not isolate a paired M2.22-disabled control in the same run, and the unset-flag rollback path remains CPU-tested; keep the flags off by default and review the remaining paired control before promoting anything.
+
+## Paired M2.25 qualification · 23 December 2026
+
+Slurm job `11900` completed all 20 stages of [M2.25 #11](https://github.com/n1024829/vllm-mi250/pull/11) on one gfx90a GCD of `electra018` (AMD Instinct MI250X / MI250, 104 CUs) in 1h43m46s with exit 0, `status: complete`, `rollback: passed` and `http: passed`. This branch was tested at `a9fbd8203a8fe212420f03f57cf8de3de2c9bbc1`, wheel SHA-256 `3b34e8e36561a06de2ef2a9d11fab9807012cd0c89f6684bb46816ad3cb625` and manifest `e842e0394e36b202c02abf715eece009feaa9cb546f310f64276d61c0b04a999`, using SIF `6ea02b47…` and bundle `b7e27e62…`. Raw evidence remains outside Git under `runs/pr11/scratch/layout-11900/`; the [complete tables](https://github.com/n1024829/vllm-mi250/pull/11) include both wheels and both launch orders.
+
+Row-major, fixed 32/32 and adaptive 32/8 ran on this wheel with identical graph and prefill flags. All full-block parity and control-rollback checks passed for both seeds, changed routes and both orders. Median (minimum–maximum) block time in milliseconds across both seeds:
+
+| Rows | Layout | Forward order | Reverse order |
+|---:|---|---:|---:|
+| 1 | row | 0.2552 (0.2497–0.2897) | 0.2534 (0.2495–0.2623) |
+| 1 | fixed 32/32 | 0.2858 (0.2782–0.3087) | 0.2893 (0.2760–0.3051) |
+| 1 | adaptive 32/8 | 0.2673 (0.2617–0.2825) | 0.2642 (0.2617–0.2767) |
+| 17 | row | 2.3414 (2.3150–2.3583) | 2.3304 (2.3075–2.3592) |
+| 17 | fixed 32/32 | 1.1961 (1.1938–1.2046) | 1.1953 (1.1933–1.2019) |
+| 17 | adaptive 32/8 | 1.1969 (1.1949–1.2042) | 1.1974 (1.1945–1.2058) |
+| 504 | row | 77.8793 (77.7697–78.0371) | 77.9077 (77.7344–78.0188) |
+| 504 | fixed 32/32 | 31.0718 (31.0126–31.1457) | 31.0871 (31.0142–31.1570) |
+| 504 | adaptive 32/8 | 31.0710 (31.0409–31.1028) | 31.0602 (31.0293–31.1234) |
+| 512 | row | 79.0082 (78.9101–79.0418) | 79.0007 (78.9320–79.0552) |
+| 512 | fixed 32/32 | 31.5413 (31.5120–31.5654) | 31.5615 (31.5241–31.6117) |
+| 512 | adaptive 32/8 | 31.5351 (31.4947–31.5799) | 31.5052 (31.4804–31.5471) |
+
+At one row adaptive reduced fixed-layout block time from 0.286–0.289 ms to 0.264–0.267 ms (about 1.08–1.09x) while staying close to row-major; at 17/504/512 it matched fixed 32/32 and both remained about 2.5x faster than row-major at full block. All five combined arms passed the original two clean 320-decision passes with shared digest `064e92b8…`, maximum score error 0.000284 nats, shared route digest `8b2e2481…`, exact dispatch and HTTP checks, and mixed-length overlap.
+
+Warm 4K boundary medians (min–max over forward/reverse launches): row-major TTFT 47.546 s (47.540–47.553), decode 11.159 tok/s, elapsed 48.173 s; fixed TTFT 38.757 s (38.721–38.793), decode 10.969 tok/s, elapsed 39.395 s; adaptive TTFT 38.742 s (38.656–38.829), decode 11.149 tok/s (11.109–11.189), elapsed 39.370 s. Prompt rates were 85.98, 105.48 and 105.52 tok/s. Adaptive therefore retained the fixed-layout prefill gain in both orders and recovered single-row decode rate. Short code/English trials reached 13.20–13.30 tok/s adaptive versus 12.96–13.06 fixed and 13.19–13.32 row-major, with TTFT 0.641–0.960 s versus 0.641–0.963 s fixed. Peak allocated memory was 58,238,894,592 bytes for every combined arm (58,154,992,128 bytes for eager), with no memory pressure. The reverse reload removed the single-row override and then both tile flags on fresh engines and verified restored dispatch and answers.
+
+This qualifies the adaptive option on the full 4K workload, including generation, prefill, both orders and rollback, with both layout flags still opt-in. No serving default is enabled.
