@@ -26,6 +26,17 @@ def petit_tiles(*, candidate, draft):
     return tuple(widths)
 
 
+def single_widths(tiles):
+    """Read once before capture. No setting preserves the M2.22 launches."""
+    value = os.getenv("VLLM_CDNA2_NANO_SINGLE")
+    if value is None:
+        return None
+    parts = value.split("/")
+    if tiles != (32, 32) or len(parts) != 2 or any(w not in ("8", "16", "32") for w in parts):
+        raise ValueError("VLLM_CDNA2_NANO_SINGLE requires W1/W2 widths and Petit 32/32 storage")
+    return tuple(map(int, parts))
+
+
 @cache
 def config():
     return fixture("nano")[0]["config"]
