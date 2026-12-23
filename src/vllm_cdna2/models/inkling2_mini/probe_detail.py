@@ -35,14 +35,19 @@ def verify_teacher_tile(details):
         raise ValueError("Incomplete teacher tile evidence")
 
 
-def install(current, observe, directory):
+def install(current, observe, directory, *, unsplit=False):
     import torch
 
     from vllm_cdna2.kernels.common.attention import attention as ops
     from vllm_cdna2.models.inkling2.backend import attention, sconv
 
     teacher_tile = teacher_tile_enabled()
+    if unsplit:
+        # Only the target in this diagnostic worker. DSpark retains its own planner.
+        attention.plan_target_decode_attention = lambda *args, **kwargs: 0
+
     by_layer = {}
+    decode_splits = {}
     launch = ops._launch
 
     def trace_launch(*args, **kwargs):
@@ -58,12 +63,18 @@ def install(current, observe, directory):
                 detail=True,
             )
         if layer in (0, 5) and current["positions"].numel() in (1, 144):
-            partials = by_layer.setdefault((layer, current.get("pass", 0)), {})
+            key = layer, current.get("pass", 0)
+            partials = by_layer.setdefault(key, {})
             n = len(current["positions"])
             count = len(out) // n
             o = out.reshape(count, n, *out.shape[1:]).transpose(0, 1)
             masses = lse.T.reshape(count, n, -1).transpose(0, 1)
             if n == 1:
+                # The parity reader emits logical tiles even with one physical split.
+                # The stock prefill entry point supplies output buffers directly.
+                splits = kwargs.get("num_splits", 0)
+                if decode_splits.setdefault(key, splits) != splits:
+                    raise ValueError("Mini decode split count changed during capture")
                 # Copy before the fused combine. Save the raw partials, including empty splits.
                 for name, tensor in (("partial", o), ("log2_lse", masses)):
                     if name not in partials:
@@ -72,7 +83,7 @@ def install(current, observe, directory):
             elif (directory / "compare.ready").exists():
                 prefix = "split" if layer == 0 else "split5"
                 captured = {k: v[:15].cpu() for k, v in partials.items()}
-                torch.save(captured, directory / f"{prefix}.pt")
+                torch.save(dict(captured, decode_splits=decode_splits[key]), directory / f"{prefix}.pt")
                 if getattr(ops, "MINI_PARITY", False):
                     from vllm_cdna2.io import save
 

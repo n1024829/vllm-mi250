@@ -112,4 +112,4 @@ def test_unsplit_teacher_geometry(monkeypatch, tmp_path):
     current["positions"] = idx(list(range(144)))
     call(attention.gated_rel_attention, 144)
     assert seen == [[144], [144] * 144]
-    assert grids == [(1, (1, 8, 1), 16, 4), (1, (5, 8, 1), 128, 8), (144, (5, 8, 1), 128, 8)]
+    assert grids == [(1, (1, 8, 1), 128, 8), (1, (5, 8, 1), 128, 8), (144, (5, 8, 1), 128, 8)]

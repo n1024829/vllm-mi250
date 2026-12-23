@@ -460,6 +460,18 @@ def plan_decode_attention(
     return max(1, min(max_splits, _SPLIT_PROGRAMS_PER_CU * num_cus // work))
 
 
+def plan_target_decode_attention(
+    is_local: bool,
+    num_reqs: int,
+    max_query_len: int,
+    num_heads: int,
+    num_kv_heads: int,
+    rel_extent: int,
+) -> int:
+    """Target decode uses the shared logical-tile split plan."""
+    return plan_decode_attention(is_local, num_reqs, max_query_len, num_heads, num_kv_heads, rel_extent)
+
+
 def rel_decode_attention(
     q: torch.Tensor,
     key_cache: torch.Tensor,

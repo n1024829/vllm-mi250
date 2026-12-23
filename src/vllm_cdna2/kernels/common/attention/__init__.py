@@ -34,6 +34,10 @@ def plan_decode_attention(*args, **kwargs):
     return _reader().plan_decode_attention(*args, **kwargs)
 
 
+def plan_target_decode_attention(*args, **kwargs):
+    return _reader().plan_target_decode_attention(*args, **kwargs)
+
+
 def gated_rel_attention(*args, **kwargs):
     return _reader().gated_rel_attention(*args, **kwargs)
 

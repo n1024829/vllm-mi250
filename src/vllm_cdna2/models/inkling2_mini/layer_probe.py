@@ -10,7 +10,7 @@ from vllm_cdna2.io import append, rows, save
 from vllm_cdna2.runtime import build_identity
 
 
-def install(layers, directory):
+def install(layers, directory, *, unsplit=False):
     import torch
 
     buffers = {}
@@ -72,7 +72,7 @@ def install(layers, directory):
 
     from vllm_cdna2.models.inkling2_mini import probe_detail
 
-    probe_detail.install(current, observe, directory)
+    probe_detail.install(current, observe, directory, unsplit=unsplit)
 
     def attention(index):
         def pre(module, args, kwargs):

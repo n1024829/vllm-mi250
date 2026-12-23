@@ -112,13 +112,11 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             if os.environ.get("VLLM_CDNA2_LAYER_DIAGNOSTIC") == "1":
                 from vllm_cdna2.models.inkling2_mini.layer_probe import install
 
-                if os.environ.get("VLLM_CDNA2_UNSPLIT_DIAGNOSTIC") == "1":
-                    # Isolated diagnostic worker only. Use the existing prefill
-                    # implementation for decode and verification as well.
-                    from vllm_cdna2.models.inkling2.backend import attention
-
-                    attention.plan_decode_attention = lambda *args, **kwargs: 0
-                install(self.model.layers, Path(directory))
+                install(
+                    self.model.layers,
+                    Path(directory),
+                    unsplit=os.environ.get("VLLM_CDNA2_UNSPLIT_DIAGNOSTIC") == "1",
+                )
             from vllm_cdna2.runtime import site_hash
 
             selection = {
