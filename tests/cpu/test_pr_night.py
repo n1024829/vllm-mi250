@@ -10,7 +10,7 @@ import pytest
 from scripts import pr_night as night
 
 HEAD = "a" * 40
-FILE = night.PROBES["boundary"][2]
+FILE = night.PROBES["boundary"].source
 DIAGNOSTIC = dict(filename="scripts/mi210_nano_diagnostics.py", status="added")
 
 
@@ -47,6 +47,7 @@ def campaign(tmp_path):
         authored=False,
         pr=None,
         no_repair=False,
+        partition=night.AUTO,
         attempts=3,
         max_jobs=4,
         goal="Check the assigned drafts",
@@ -110,7 +111,7 @@ def test_mixed_draft_enforces_synthetic_scope(campaign, monkeypatch, sources):
         assert "Full model blocked" in context["scope"]
         return dict(action="run", probe=next(answers))
 
-    def submit(pr, probe, path):
+    def submit(pr, probe, path, partition):
         submitted.append(probe)
         return dict(passed=True, probe=probe)
 
@@ -125,14 +126,55 @@ def test_mixed_draft_enforces_synthetic_scope(campaign, monkeypatch, sources):
 
 def test_bounds_and_secrets(tmp_path):
     args = night.slurm_args(tmp_path, "test", "boundary")
-    assert {"--partition=MI250", "--time=15", "--gres=gpu:1", "--export=PATH,HOME", "--no-requeue"} <= set(
-        args
-    )
+    assert {
+        "--partition=MI210,MI250",
+        "--time=15",
+        "--gres=gpu:1",
+        "--export=PATH,HOME",
+        "--no-requeue",
+    } <= set(args)
     assert not any(a.startswith("--deadline") for a in args)
     assert args[-1] == "boundary"
     assert not set(night.ENV).intersection({"OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"})
     assert night.clean("test@example.com 192.0.2.1") == "<private> <private>"
     assert "github_pat_" not in night.clean("github_pat_" + "x" * 20)
+
+
+@pytest.mark.parametrize("probe", night.PROBES)
+def test_slurm_resources(tmp_path, probe):
+    for partition in ("MI210", "MI250", "MI210,MI250"):
+        args = night.slurm_args(tmp_path, "test", probe, partition)
+        assert [a for a in args if a.startswith("--partition")] == [f"--partition={partition}"]
+        count = 2 if probe == "tp2" else 1
+        assert [a for a in args if a.startswith("--gres")] == [f"--gres=gpu:{count}"]
+        assert "--nodes=1" in args and "--exclusive" not in args
+        assert args[-1] == probe
+    with pytest.raises(ValueError, match="partition"):
+        night.slurm_args(tmp_path, "test", probe, "MI210,MI300X")
+
+
+def test_tp2_requires_selected_tp_case(tmp_path):
+    tiny = tmp_path / night.PROBES["tp2"].source
+    tiny.parent.mkdir(parents=True)
+    tiny.write_text("def test_other(): pass")
+    assert not night.available(tmp_path, "tp2")
+    tiny.write_text(
+        "def test_tiny_looped_model_selected_tp_generates(pytestconfig):\n"
+        '    model(tensor_parallel_size=pytestconfig.getoption("--tp"))\n'
+    )
+    assert night.available(tmp_path, "tp2")
+    assert "--tp 2 tests/gpu/test_tiny_model.py::test_tiny_looped_model_selected_tp_generates" in (
+        night.WORKER.read_text()
+    )
+
+
+def test_login_affinity(monkeypatch):
+    calls = []
+    monkeypatch.setattr(night.os, "sched_getaffinity", lambda pid: {4, 7}, raising=False)
+    monkeypatch.setattr(night.os, "sched_setaffinity", lambda pid, mask: calls.append(mask), raising=False)
+    monkeypatch.setattr(night.os, "nice", calls.append, raising=False)
+    night.serial_login()
+    assert calls[0] in ({4}, {7}) and calls[1] > 0
 
 
 def test_long_queue_does_not_cancel_job(campaign, monkeypatch):
@@ -146,14 +188,16 @@ def test_long_queue_does_not_cancel_job(campaign, monkeypatch):
         if args[0] == "squeue":
             return "321" if not elapsed else ""
         if args[0] == "sacct":
-            return "321|COMPLETED|0:0"
+            return "321|COMPLETED|0:0|MI210"
         pytest.fail(args[0])
 
     monkeypatch.setattr(night, "run", fake)
     monkeypatch.setattr(night.time, "time", lambda: elapsed)
     monkeypatch.setattr(night.time, "sleep", wait)
     (campaign.folder / "slurm.log").write_text(f"PR_NIGHT_STARTED boundary\nPR_NIGHT_PASS boundary {HEAD}")
-    assert campaign.track(7, HEAD, "boundary", campaign.folder, "night-test", lambda: "321")["passed"]
+    assert campaign.track(7, HEAD, "boundary", campaign.folder, "night-test", lambda: "321", night.AUTO)[
+        "passed"
+    ]
     assert elapsed == 36 * 3600
 
 
@@ -178,7 +222,7 @@ def test_accounting(campaign, monkeypatch, state, code, marker, passed, updates)
 
     def fake(*args, **kw):
         calls.append(args[0])
-        return {"sbatch": "321;site", "squeue": "", "sacct": f"321|{state}|{code}"}[args[0]]
+        return {"sbatch": "321;site", "squeue": "", "sacct": f"321|{state}|{code}|MI250"}[args[0]]
 
     def api(route, data=None):
         if data:
@@ -197,7 +241,7 @@ def test_accounting(campaign, monkeypatch, state, code, marker, passed, updates)
     assert calls == ["comment", "sbatch", "squeue", "sacct"]
     assert len(updates) == 1
     body = updates[0]
-    assert HEAD in body and "MI250" in body and "321" in body and state in body and code in body
+    assert HEAD in body and "· MI250 ·" in body and "321" in body and state in body and code in body
     assert ("**Passed**" in body) == passed
     assert ("AB and BA" in body) == passed
     assert "private detail" not in body and "/tmp/" not in body
@@ -215,7 +259,7 @@ def test_pending_cancel(campaign, monkeypatch, updates):
         if args[0] == "sbatch":
             (campaign.folder / "stop").touch()
         if args[0] == "sacct":
-            return "123|CANCELLED by 45678|0:0"
+            return "123|CANCELLED by 45678|0:0|MI210,MI250"
         return "" if args[0] == "squeue" else "123"
 
     monkeypatch.setattr(night, "run", fake)
@@ -254,6 +298,9 @@ def test_repair_guard(tmp_path):
     item.write_text("x = 1\n")
     with pytest.raises(ValueError):
         night.repair(tmp_path, [], dict(path=FILE, old="x", new="y"))
+    for new in ("2\n" * 13, "2" * 1001):
+        with pytest.raises(ValueError, match="Large edit"):
+            night.repair(tmp_path, [FILE], dict(path=FILE, old="1", new=new))
 
 
 @pytest.fixture
@@ -283,12 +330,15 @@ def test_retry_after_verified_publication(campaign, monkeypatch, sources):
         item.parent.mkdir(parents=True)
         item.write_text("x = 1\n" if pr["head"]["sha"] == HEAD else "x = 2\n")
 
-    def submit(pr, probe, path):
+    def submit(pr, probe, path, partition):
+        assert partition == ("MI210" if pr["head"]["sha"] == next_sha else None)
         link = path / "source"
         assert sources.get(link, link.resolve()) == repo_heads[pr["head"]["sha"]]
         assert (path / "commit").read_text().strip() == pr["head"]["sha"]
         events.append((probe, pr["head"]["sha"]))
-        return {"passed": pr["head"]["sha"] == next_sha, "state": "FAILED", "ran": True}
+        return dict(
+            passed=pr["head"]["sha"] == next_sha, state="FAILED", ran=True, probe=probe, partition="MI210"
+        )
 
     def api(route):
         if "/files" in route:
@@ -370,7 +420,7 @@ def test_cancel_confirmation(campaign, monkeypatch, state, updates):
         return "" if state == "delayed" and len(pending) == 2 else "321"
 
     monkeypatch.setattr(night.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(night, "account", lambda job: ("UNKNOWN", ""))
+    monkeypatch.setattr(night, "account", lambda job: ("UNKNOWN", "", None))
     monkeypatch.setattr(night, "run", fake)
     monkeypatch.setattr(night, "api", lambda *args: draft())
     with pytest.raises(night.Stop, match="Stopped" if state == "delayed" else "Verify cleanup"):
@@ -386,7 +436,7 @@ def test_result_delivery_failure_does_not_resubmit(campaign, monkeypatch, recove
 
     def run(*args, **kwargs):
         commands.append(args[0])
-        return {"sbatch": "123", "squeue": "", "sacct": "123|TIMEOUT|0:9"}[args[0]]
+        return {"sbatch": "123", "squeue": "", "sacct": "123|TIMEOUT|0:9|MI210"}[args[0]]
 
     def patch(route, data, *, method):
         delivery.append((route, data, method))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded OpenCode reviews and single-die Slurm checks for assigned draft PRs."""
+"""Bounded OpenCode reviews and CDNA 2 Slurm checks for assigned draft PRs."""
 
 import argparse
 import base64
@@ -15,6 +15,7 @@ import time
 import urllib.request
 from http.client import HTTPException
 from pathlib import Path
+from typing import NamedTuple
 from urllib.error import HTTPError
 
 REPO = "n1024829/vllm-mi250"
@@ -26,13 +27,24 @@ SCRIPT = Path(__file__).resolve()
 WORKER = SCRIPT.with_name("pr_night_job.sh")
 PATH = f"{HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
 ENV = dict(HOME=str(HOME), PATH=PATH, LANG="C.UTF-8", GIT_TERMINAL_PROMPT="0")
-# Only the controller chooses commands. The model can request one of these checks.
+PARTITIONS = ("MI210", "MI250")
+AUTO = ",".join(PARTITIONS)
+
+
+class Probe(NamedTuple):
+    gpus: int
+    minutes: int
+    source: str
+
+
+# The model chooses a test. Its command and resource request stay coupled.
 PROBES = {
-    "boundary": ("MI250", 15, "src/vllm_cdna2/models/mistral5_nano/prefill_boundary.py"),
-    "graph": ("MI210", 15, "scripts/mi210_nano_diagnostics.py"),
-    "prefill": ("MI210", 15, "scripts/mi210_nano_diagnostics.py"),
-    "device": ("MI210", 15, "tests/gpu/test_device.py"),
-    "gpu": ("MI210", 45, "tests/gpu/conftest.py"),
+    "boundary": Probe(1, 15, "src/vllm_cdna2/models/mistral5_nano/prefill_boundary.py"),
+    "graph": Probe(1, 15, "scripts/mi210_nano_diagnostics.py"),
+    "prefill": Probe(1, 15, "scripts/mi210_nano_diagnostics.py"),
+    "device": Probe(1, 15, "tests/gpu/test_device.py"),
+    "gpu": Probe(1, 45, "tests/gpu/conftest.py"),
+    "tp2": Probe(2, 15, "tests/gpu/test_tiny_model.py"),
 }
 
 
@@ -135,12 +147,22 @@ def probe_plan(pr, files):
         pr["title"] + " " + (pr["body"] or ""),
     ):
         if any(
-            f["filename"] == PROBES["graph"][2] and f.get("status") in ("added", "modified", "renamed")
+            f["filename"] == PROBES["graph"].source and f.get("status") in ("added", "modified", "renamed")
             for f in files
         ):
             return ("graph", "prefill"), f"synthetic graph and prefill only. Full model {blocked}"
         return (), blocked
     return tuple(PROBES), "review for weight-free checks"
+
+
+def available(repo, probe):
+    path = repo / PROBES[probe].source
+    if not path.is_file():
+        return False
+    if probe != "tp2":
+        return True
+    _, found, body = path.read_text().partition("def test_tiny_looped_model_selected_tp_generates(")
+    return bool(found and 'tensor_parallel_size=pytestconfig.getoption("--tp")' in body.split("\ndef ")[0])
 
 
 def check_head(pr, login, opts):
@@ -213,7 +235,13 @@ No timing or full-model claims. Generic device or gpu pytest cannot qualify mode
 Choose only from available. Skip and report checkpoint, MTP and serving workloads. If the same
 draft includes independent synthetic diagnostics, assess each separately for missing evidence.
 Do not substitute an unrelated smoke test or change tests to get a passing verdict.
-boundary tests 256/257 peer isolation on MI250. graph and prefill are separate Nano synthetic checks.
+boundary tests 256/257 peer isolation. graph and prefill are separate Nano synthetic checks.
+Consider TP=2 for each test. Only tp2 runs two ranks. Choose it solely for relevant Mini
+tensor-parallel generation, sharding or communication changes. It uses dummy weights and
+checks generation only. Never use it to fit a checkpoint or accelerate a single-device probe.
+All other probes need one GPU. Slurm selects the earliest eligible partition. If the goal
+requires specific hardware outside the guaranteed scope, skip and explain the required pin.
+Propose a fix only when repairs_enabled is true. Limit each side to 12 lines and 1000 characters.
 Decide whether evidence is missing for the actual goal. If no suitable check exists, explain the gap.
 """ + json.dumps(context)
     out = run(
@@ -260,7 +288,9 @@ def repair(repo, changed, action):
         raise ValueError("Repairs require a changed Python implementation")
     old, new = action["old"], action["new"]
     text = path.read_text()
-    if not old or not new or old == new or max(len(old), len(new)) > 5000 or text.count(old) != 1:
+    if any(len(part) > 1000 or len(part.splitlines()) > 12 for part in (old, new)):
+        raise ValueError("Large edit needs manual review")
+    if not old or not new or old == new or text.count(old) != 1:
         raise ValueError("Ambiguous or empty edit")
     if clean(new) != new or re.search(r"(?im)^\s*#.*(?:copyright|license|SPDX)", old):
         raise ValueError("Check privacy and notices")
@@ -299,8 +329,10 @@ def publish(pr, name, updated):
     return data["data"]["createCommitOnBranch"]["commit"]["oid"]
 
 
-def slurm_args(path, name, probe):
-    partition, minutes, _ = PROBES[probe]
+def slurm_args(path, name, probe, partition=AUTO):
+    if partition not in (*PARTITIONS, AUTO):
+        raise ValueError("Unsupported CDNA 2 partition")
+    spec = PROBES[probe]
     return [
         "sbatch",
         "--parsable",
@@ -308,9 +340,9 @@ def slurm_args(path, name, probe):
         "--nodes=1",
         "--ntasks=1",
         "--cpus-per-task=2",
-        "--gres=gpu:1",
+        f"--gres=gpu:{spec.gpus}",
         f"--partition={partition}",
-        f"--time={minutes}",
+        f"--time={spec.minutes}",
         f"--job-name={name}",
         "--export=PATH,HOME",
         f"--chdir={path}",
@@ -321,12 +353,12 @@ def slurm_args(path, name, probe):
 
 
 def account(job):
-    out = run("sacct", "-X", "-n", "-P", "-j", job, "-o", "JobIDRaw,State,ExitCode", timeout=15)
+    out = run("sacct", "-X", "-n", "-P", "-j", job, "-o", "JobIDRaw,State,ExitCode,Partition", timeout=15)
     for line in out.splitlines():
         fields = line.split("|")
-        if fields[0] == job and len(fields) >= 3:
-            return fields[1], fields[2]
-    return "UNKNOWN", ""
+        if fields[0] == job and len(fields) >= 4:
+            return fields[1], fields[2], fields[3] if fields[3] in PARTITIONS else None
+    return "UNKNOWN", "", None
 
 
 def tail(path):
@@ -385,13 +417,17 @@ def result_summary(probe, job, result, path):
     elif state not in ("COMPLETED", "UNCONFIRMED"):
         label = "Failed"
     date = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
-    lines = [f"**{label}** · {date} · {probe} on {PROBES[probe][0]} (one GPU requested)"]
+    partition = result.get("partition") or "partition unconfirmed"
+    count = PROBES[probe].gpus
+    lines = [f"**{label}** · {date} · {probe} · {partition} · GPUs requested {count}"]
     if job and re.fullmatch("[1-9][0-9]*", job):
         lines.append(f"Slurm job `{job}` · `{state}` · exit `{code}`.")
     else:
         lines.append("No confirmed Slurm job ID. Check the private campaign report.")
     if result.get("passed"):
-        lines.append("Verified one gfx90a device and matching start and completion markers.")
+        lines.append(f"Verified gfx90a device count ({count}) and matching start and completion markers.")
+        if probe == "tp2":
+            lines.append("Mini dummy-weight generation passed at TP=2. No checkpoint or parity claim.")
         if probe == "boundary":
             lines.append(
                 "256/257-key peer isolation passed for A, B, AB and BA with prefill off → on → on → off."
@@ -438,12 +474,13 @@ def dry_run(login, opts):
     with tempfile.TemporaryDirectory(dir=ROOT) as folder:
         path = Path(folder)
         checkout(pr, path)
-        args = slurm_args(path, "night-preview", opts.probe)
-        if not (path / PROBES[opts.probe][2]).is_file():
+        args = slurm_args(path, "night-preview", opts.probe, opts.partition)
+        if not available(path, opts.probe):
             raise Stop("This head lacks the requested probe")
         run("sbatch", "--test-only", *args[1:])
         print(
-            f"#{opts.pr} {pr['head']['sha']} {opts.probe} {PROBES[opts.probe][0]} scheduling estimate accepted. No job submitted."
+            f"#{opts.pr} {pr['head']['sha']} {opts.probe} {opts.partition} GPUs={PROBES[opts.probe].gpus} "
+            "scheduling estimate accepted. No job submitted."
         )
 
 
@@ -460,7 +497,7 @@ class Campaign:
         if (self.folder / "stop").exists():
             raise Stop("Stopped by request")
 
-    def submit(self, pr, probe, path):
+    def submit(self, pr, probe, path, partition=None):
         self.guard()
         if self.jobs >= self.opts.max_jobs:
             raise Stop("Submission limit")
@@ -468,10 +505,14 @@ class Campaign:
         sha = pr["head"]["sha"]
         number = pr["number"]
         name = "night-" + secrets.token_hex(8)
-        args = slurm_args(path, name, probe)
+        partition = partition or self.opts.partition
+        if partition != self.opts.partition and partition not in self.opts.partition.split(","):
+            raise ValueError("Retry outside requested partition")
+        args = slurm_args(path, name, probe, partition)
+        spec = PROBES[probe]
         # The existing draft must show exactly what was admitted before sbatch.
         plan = (
-            f"Planned {probe} parity check on {PROBES[probe][0]} at {sha} (up to {PROBES[probe][1]} min). "
+            f"Planned {probe} check at {sha} ({partition}, {spec.gpus} GPU(s), up to {spec.minutes} min). "
             "Stop on mismatch. Discard the isolated process and cache for rollback. No full workload claim."
         )
         comment = api(f"issues/{number}/comments", {"body": plan})["id"]
@@ -487,7 +528,7 @@ class Campaign:
             self.guard()
             check_head(pr, self.login, self.opts)
             self.jobs += 1
-            result = self.track(number, sha, probe, path, name, start)
+            result = self.track(number, sha, probe, path, name, start, partition)
             return result
         finally:
             # track has already finished or attempted cleanup. Never turn a delivery
@@ -499,8 +540,8 @@ class Campaign:
                 and not (self.folder / "active.json").exists()
             ):
                 try:
-                    state, code = account(job)
-                    result = dict(state=state, exit=code)
+                    state, code, partition = account(job)
+                    result = dict(state=state, exit=code, partition=partition)
                 except (ValueError, OSError, subprocess.TimeoutExpired):
                     pass
             body = plan + "\n\n" + result_summary(probe, job, result, path)
@@ -530,7 +571,7 @@ class Campaign:
             f"#{number} GitHub result delivery unconfirmed. Check comment {comment} and github-result.json"
         )
 
-    def track(self, number, sha, probe, path, name, start):
+    def track(self, number, sha, probe, path, name, start, requested):
         """Record ownership before starting a job. Explicit stops cancel only that job."""
         active = self.folder / "active.json"
         write(active, dict(name=name))
@@ -545,7 +586,7 @@ class Campaign:
             while True:
                 self.guard()
                 if not run("squeue", "-h", "--me", "--name", name, "-o", "%i", timeout=20):
-                    state, code = account(job)
+                    state, code, partition = account(job)
                     if state not in ("UNKNOWN", "PENDING", "RUNNING", "CONFIGURING", "COMPLETING"):
                         break
                     misses += 1
@@ -562,16 +603,18 @@ class Campaign:
                     raise Stop(f"Verify cleanup of job {name}") from None
         ran, complete = probe_evidence(path / "slurm.log", probe, sha)
         log = tail(path / "slurm.log")
-        passed = state == "COMPLETED" and code == "0:0" and complete
-        self.note(f"#{number} job {job} {state} {code} verified={passed}")
+        eligible = partition in requested.split(",")
+        passed = eligible and state == "COMPLETED" and code == "0:0" and complete
+        self.note(f"#{number} job {job} {partition} {state} {code} verified={passed}")
         return dict(
             job=job,
+            partition=partition,
             state=state,
             exit=code,
             probe=probe,
             passed=passed,
             tail=log,
-            ran=ran,
+            ran=ran and eligible,
         )
 
     def process(self, pr):
@@ -586,7 +629,7 @@ class Campaign:
         changed = [f["filename"] for f in files]
         repo = base / "src"
         checkout(pr, repo)
-        probes = [k for k in allowed if (repo / PROBES[k][2]).is_file()]
+        probes = [k for k in allowed if available(repo, k)]
         if not probes:
             self.note(f"#{number} no eligible probe on this head")
             return
@@ -602,6 +645,7 @@ class Campaign:
             files=changed,
             patches=clean("\n".join(f.get("patch", "") for f in files))[:10500],
             available=probes,
+            partitions=self.opts.partition.split(","),
             scope=reason,
             history=[],
             attempts=self.opts.attempts,
@@ -634,20 +678,23 @@ class Campaign:
                 self.note(f"#{number} attempt limit")
                 return
             if action == "fix":
-                if not failed or self.opts.no_repair or (ROOT / "gpu-only").exists() or retry:
+                if not failed or not context["repairs_enabled"] or (ROOT / "gpu-only").exists():
                     self.note(f"#{number} no eligible failed probe for repair")
                     return
                 name = answer["path"]
                 updated = repair(repo, changed, answer)
+                context["repairs_enabled"] = False
                 self.note(f"#{number} testing proposed edit to {name}")
                 log = base / f"cpu-{turn}.log"
                 try:
-                    run("bash", str(WORKER), "cpu", str(repo), str(log), cwd=base, timeout=1800)
+                    run("bash", str(WORKER), "cpu", str(repo), str(log), cwd=base, timeout=600)
                 except ValueError:
                     history.append(dict(cpu_failure=tail(log)))
                     run("git", "restore", "--", name, cwd=repo)
                     continue
                 self.guard()
+                if (ROOT / "gpu-only").exists():
+                    raise Stop("Repairs disabled during validation")
                 check_head(pr, self.login, self.opts)
                 sha = publish(pr, name, updated)
                 self.note(f"#{number} published {sha}")
@@ -660,7 +707,7 @@ class Campaign:
                 retry = failed
                 context.pop("source", None)
                 context["patches"] = "New revision. Read the updated source before editing."
-            probe = retry or answer.get("probe")
+            probe = retry["probe"] if retry else answer.get("probe")
             if probe not in probes:
                 raise ValueError("Unsupported probe")
             if any(
@@ -673,9 +720,9 @@ class Campaign:
             attempt.mkdir()
             (attempt / "source").symlink_to(repo.resolve(), target_is_directory=True)
             (attempt / "commit").write_text(pr["head"]["sha"] + "\n")
-            result = self.submit(pr, probe, attempt)
+            result = self.submit(pr, probe, attempt, retry["partition"] if retry else None)
             history.append(dict(result, sha=pr["head"]["sha"]))
-            failed = probe if result.get("ran") and result.get("state") == "FAILED" else None
+            failed = result if result.get("ran") and result.get("state") == "FAILED" else None
             retry = None
         self.note(f"#{number} review limit")
 
@@ -740,11 +787,20 @@ def setup():
     return login
 
 
+def serial_login():
+    # Processes spawned by the controller inherit this mask. Batch jobs start
+    # independently under slurmd with their own Slurm CPU allocation.
+    allowed = sorted(os.sched_getaffinity(0))
+    os.sched_setaffinity(0, {allowed[os.getpid() % len(allowed)]})
+    os.nice(10)
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["setup", "list", "preview", "start", "status", "stop", "worker"])
     parser.add_argument("--probe", choices=PROBES, help="Probe for a scheduling preview")
+    parser.add_argument("--partition", choices=PARTITIONS, default=AUTO, help="Pin a hardware-specific check")
     parser.add_argument("--replace", choices=["openai", "github"], help="Replace one saved key during setup")
     parser.add_argument(
         "--goal",
@@ -756,6 +812,7 @@ def main():
     parser.add_argument("--pr", type=int, help="Restrict the selected queue to this PR")
     parser.add_argument("--no-repair", action="store_true")
     opts = parser.parse_args()
+    serial_login()
     if (ROOT / "gpu-only").exists():
         opts.no_repair = True
     ROOT.mkdir(parents=True, exist_ok=True)
