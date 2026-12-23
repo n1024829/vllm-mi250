@@ -47,3 +47,29 @@ def test_requires_actual_prepare_kernel(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="kernel"):
         study.trace(tmp_path, "start", "A")
+
+
+def test_assessment_requires_improvement_without_regressions():
+    report = {
+        "1": {
+            "unmatched": [],
+            "control": {"ttft_s": {"median": 1.0}, "decode_tps": {"median": 20}},
+            "fusion": {"ttft_s": {"median": 1.0}, "decode_tps": {"median": 21}},
+        },
+        "2": {
+            "unmatched": [],
+            "control": {"ttft_s": {"median": 1.0}, "aggregate_tps": {"median": 30}},
+            "fusion": {"ttft_s": {"median": 1.0}, "aggregate_tps": {"median": 30}},
+        },
+        "4": {
+            "unmatched": [],
+            "control": {"ttft_s": {"median": 1.0}, "aggregate_tps": {"median": 40}},
+            "fusion": {"ttft_s": {"median": 1.0}, "aggregate_tps": {"median": 40}},
+        },
+    }
+    assert study.assess(report)["candidate"]
+    report["4"]["fusion"]["aggregate_tps"]["median"] = 39
+    assert study.assess(report)["blocking"]
+    report["4"]["fusion"]["aggregate_tps"]["median"] = 40
+    report["1"]["fusion"]["decode_tps"]["median"] = 20
+    assert not study.assess(report)["candidate"]

@@ -69,9 +69,38 @@ def launch(directory, identity, arm, items, reverse):
                     phase = f"app-{n}-{repeat}-{index}"
                     _, proof = live.cohort(directory, start, phase, group, 7, sampled=False, fixed=False)
                     proof["history"] = work(directory, proof)
+                    save(directory / f"{phase}.json", proof)
                     results.append(proof)
     save(directory / "applications.json", results)
     return results
+
+
+def assess(summary):
+    """Check the runbook's paired C1/C2/C4 gates without changing defaults."""
+    blocking = []
+    reasons = []
+    for n in ("1", "2", "4"):
+        row = summary[n]
+        if row["unmatched"]:
+            blocking.append(f"C{n}: unmatched verifier work")
+            continue
+        control, fusion = row["control"], row["fusion"]
+        if fusion["ttft_s"]["median"] > control["ttft_s"]["median"]:
+            blocking.append(f"C{n}: first-token regression")
+        if n == "1":
+            gain = fusion["decode_tps"]["median"] > control["decode_tps"]["median"]
+            if not gain:
+                reasons.append("C1: decode median did not improve")
+        else:
+            gain = fusion["aggregate_tps"]["median"] >= control["aggregate_tps"]["median"]
+            if not gain:
+                blocking.append(f"C{n}: multi-client regression")
+    return dict(
+        blocking=blocking,
+        candidate=not blocking and "C1: decode median did not improve" not in reasons,
+        reasons=reasons + blocking,
+        merge_eligible=False,
+    )
 
 
 def main():
@@ -92,7 +121,10 @@ def main():
     for index, order in enumerate(ORDERS):
         results = {arm: launch(args.output / f"{index}-{arm}", identity, arm, items, index) for arm in order}
         summary = compare(results["control"], results["A"])
-        save(args.output / f"order-{index}.json", dict(order=order, summary=summary))
+        save(
+            args.output / f"order-{index}.json",
+            dict(order=order, summary=summary, assessment=assess(summary)),
+        )
     require(
         all(
             not s["unmatched"]
