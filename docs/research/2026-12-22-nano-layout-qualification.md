@@ -1,6 +1,6 @@
 # M2.25 · Paired Nano layout qualification · 22 December 2026
 
-**Paired qualification passed on one MI250 die · 23 December 2026.** The [fixed-layout screen](https://github.com/n1024829/vllm-mi250/blob/83e5db97d0331c3ec211d9659305c30dbe423d77/docs/research/2026-12-21-nano-petit-layout.md) found 2.42× at 512 rows and 0.84× at one row. [Adaptive job 11871](https://github.com/n1024829/vllm-mi250/blob/a9fbd8203a8fe212420f03f57cf8de3de2c9bbc1/docs/research/2026-12-22-nano-adaptive.md) enabled tiles in both arms. This run isolates the layout effect with identical graph and prefill flags. It changes no serving defaults.
+**Paired qualification passed on one MI250 die · 23 December 2026.** The [fixed-layout screen](2026-12-21-nano-petit-layout.md) found 2.42× at 512 rows and 0.84× at one row. [Adaptive job 11871](2026-12-22-nano-adaptive.md) enabled tiles in both arms. This run isolates the layout effect with identical graph and prefill flags. It changes no serving defaults.
 
 ## Frozen inputs
 
@@ -12,6 +12,8 @@ Use the published M2.25 draft commit as the driver. Record its full SHA independ
 | single · [M2.24](https://github.com/n1024829/vllm-mi250/pull/6) | `a9fbd8203a8fe212420f03f57cf8de3de2c9bbc1` | `3b34e8e36561a06de2ef2a9d11fab9807012cd0c89fef6684bb46816ad3cb625` | `e842e0394e36b202c02abf715eece009feaa9cb546f310f64276d61c0b04a999` |
 
 Both wheels are named `vllm_cdna2-0.2.0-py3-none-any.whl`. Keep the separate directories. The driver installs each offline into its own import path and verifies installed sources. The common block probe must match both commits byte for byte.
+
+- **Post-merge integration mapping · 23 December 2026.** M2.22 merged as main `97461da` and M2.24 as `93c9ea1`. The `src` diff from each tested commit (`83e5db9` and `a9fbd82`) to the corresponding merged commit is empty. The later branch commits changed documentation only, and merged #5 added its scripts/tests under `scripts/` and `tests/`; the PR11 driver scripts and qualification tests are unchanged by the rebase onto merged main. The tested wheel, manifest and bundle hashes above therefore remain the qualification evidence.
 
 - The prepared archive `nano-layout-b7e27e62.tar.gz` has SHA256 `3c1b71084dbf05069e803a7b4fb495eb44147ac51d20b116f32739e9e933fefe`. The separate `bundle.json` digest below binds the probe and both kits. Keep the archive, checkpoint, caches and raw results outside Git.
 - Use the [locked image](../../src/vllm_cdna2/data/runtime.lock.json) `docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7`. Set `SIF` to the prepared Apptainer image and `SIF_SHA256` to its trusted file digest from deployment. The registry digest identifies the base image and cannot verify SIF bytes.
