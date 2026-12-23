@@ -85,6 +85,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 - [ ] M3.1 Validate real target histories against the CPU oracle and locked vocabulary.
 - [ ] M3.2 Establish memory fit, device parity and MTP acceptance before serving.
+  - n1024829 · [Offline draft replay](docs/research/2026-12-23-flash-replay.md) checks the M3.1 handoff against two CPU draft paths and budgets TP8 memory for private requests. Keep Flash disabled pending real replay and device checks.
 
 ## M4 · Inkling 2 Small
 
