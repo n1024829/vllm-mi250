@@ -70,6 +70,7 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 ### Nano CPU workstreams
 
 - [x] M2.20 [Screen GDP, sparse attention and packed expert projections offline](docs/research/2026-12-21-nano-kernel-search.md). The C1 and C4 shortlists supplied 24 distinct plans for M2.23.
+- [x] M2.34 [Screen Nano decode graph widths offline](docs/research/2026-12-23-nano-capture-plan.md). Keep the current residency policy pending device evidence.
 
 The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Claim each implementation separately. Keep the M2.8 qualification bundle unchanged.
 
