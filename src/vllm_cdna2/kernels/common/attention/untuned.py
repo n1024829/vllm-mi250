@@ -26,6 +26,10 @@ _SPLIT_PROGRAMS_PER_CU = 2
 _MAX_SPLITS = 128
 
 
+def _next_power_of_2(n: int) -> int:
+    return 1 << (int(n) - 1).bit_length()
+
+
 @triton.jit(do_not_specialize=["num_splits", "num_tokens"])
 def _rel_attention_kernel(
     Q,
@@ -276,7 +280,7 @@ def plan_decode_attention(
     programs per compute unit. The count depends only on the batch, not the
     KV lengths, so it holds for every replay of a CUDA graph.
     """
-    block_h = triton.next_power_of_2(num_heads // num_kv_heads)
+    block_h = _next_power_of_2(num_heads // num_kv_heads)
     if max_query_len * block_h > _DECODE_BLOCK_M:
         return 0
     work = max(1, num_reqs * num_kv_heads)
@@ -414,9 +418,9 @@ def _launch(
     page, num_kv_heads = key_cache.shape[1:3]
     group = num_heads // num_kv_heads
     assert q.stride(2) == key_cache.stride(3) == value_cache.stride(3) == 1
-    block_h = triton.next_power_of_2(group)
+    block_h = _next_power_of_2(group)
     # Rows (tokens x heads) per program: at least one 16-row MFMA tile.
-    block_m = min(128, max(16, triton.next_power_of_2(max_seqlen_q * block_h)))
+    block_m = min(128, max(16, _next_power_of_2(max_seqlen_q * block_h)))
     block_q = max(1, block_m // block_h)
     num_reqs = cache_seqlens.shape[0]
     split = out is None or lse is None

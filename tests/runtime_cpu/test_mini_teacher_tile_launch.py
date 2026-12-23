@@ -4,10 +4,19 @@ from types import SimpleNamespace
 
 
 def test_unsplit_teacher_geometry(monkeypatch, tmp_path):
+    import importlib
+
     import torch
     import triton
+    import vllm.triton_utils as triton_utils
+    import vllm.triton_utils.importing as triton_importing
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
+
+    # The CPU runtime image ships vLLM's Triton placeholder. Force the real
+    # module before importing the JIT kernels needed for offline compilation.
+    triton_importing.HAS_TRITON = True
+    importlib.reload(triton_utils)
 
     from vllm_cdna2.kernels.common.attention import untuned as ops
     from vllm_cdna2.models.inkling2_mini import probe_detail
