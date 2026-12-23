@@ -90,7 +90,8 @@ def test_missing_sampled_recall_retries_same_prompt(monkeypatch):
     passed, record = study.checked_recall(None, None, "branch", 1500, 2, first, prompt, 256)
     assert passed is second
     assert record == dict(phase="branch", index=2, attempt=2)
-    assert calls == [("branch-recall-1", [study.item(prompt, 256)], 11500, study.retry_prefix)]
+    assert len(calls) == 1 and calls[0][:3] == ("branch-recall-1", [study.item(prompt, 256)], 11500)
+    assert callable(calls[0][3])
 
 
 def test_foreign_code_is_never_retried(monkeypatch):
@@ -116,12 +117,50 @@ def test_missing_recall_exhausts_bounded_attempts(monkeypatch):
     assert len(calls) == study.RECALL_ATTEMPTS - 1
 
 
-def test_retry_prefix_accepts_only_cached_blocks():
-    row = dict(prompt_token_ids=[0] * study.BASE + [1] * 32, cached_tokens=study.BASE)
-    assert study.retry_prefix([row]) == {study.digest(row["prompt_token_ids"]): study.BASE}
-    row["cached_tokens"] = study.BASE + 32
-    assert list(study.retry_prefix([row]).values()) == [study.BASE + 32]
-    for invalid in (0, study.BASE - 32, study.BASE + 31, study.BASE + 64):
-        row["cached_tokens"] = invalid
+@pytest.mark.parametrize(
+    ("length", "minimum", "valid", "invalid"),
+    [
+        (study.BASE, study.BASE - 32, (study.BASE - 32,), (0, study.BASE - 64, study.BASE, study.BASE - 31)),
+        (study.BASE + 32, study.BASE, (study.BASE,), (study.BASE - 32, study.BASE + 32, study.BASE + 31)),
+        (
+            study.BASE + 512,
+            study.BASE,
+            (study.BASE, study.BASE + 448, study.BASE + 480),
+            (study.BASE - 32, study.BASE + 512, study.BASE + 481),
+        ),
+    ],
+)
+def test_retry_prefix_accepts_only_legal_cached_blocks(length, minimum, valid, invalid):
+    prompt = [0] * length
+    row = dict(prompt_token_ids=prompt, cached_tokens=valid[0])
+    for count in valid:
+        row["cached_tokens"] = count
+        assert study.retry_prefix([row], minimum=minimum) == {study.digest(prompt): count}
+    for count in invalid:
+        row["cached_tokens"] = count
         with pytest.raises(ValueError, match="prefix"):
-            study.retry_prefix([row])
+            study.retry_prefix([row], minimum=minimum)
+
+
+def test_cold_recall_retry_accepts_full_blocks_below_prompt(monkeypatch):
+    calls = []
+    first = dict(output_token_ids=[1])
+    second = dict(output_token_ids=[2])
+
+    def cohort(directory, start, phase, items, seed, *, hits):
+        calls.append((phase, items, seed, hits))
+        return [second], {}
+
+    def recall(row, index):
+        if row is first:
+            raise study.RecallMiss("Failed retrieval")
+
+    monkeypatch.setattr(study, "recall", recall)
+    monkeypatch.setattr(study.live, "cohort", cohort)
+    prompt = [0] * study.BASE
+    passed, record = study.checked_recall(None, None, "cold-0", 1200, 0, first, prompt, 32)
+    assert passed is second and record["attempt"] == 2
+    hits = calls[0][3]
+    assert hits([dict(prompt_token_ids=prompt, cached_tokens=study.BASE - 32)]) == {
+        study.digest(prompt): study.BASE - 32
+    }

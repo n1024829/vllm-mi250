@@ -59,15 +59,19 @@ def recall(row, index):
     return answer
 
 
-def retry_prefix(result):
+def retry_prefix(result, *, minimum):
     hits = {}
     for row in result:
+        prompt = row["prompt_token_ids"]
         count = row["cached_tokens"]
+        require(len(prompt) in (BASE, BASE + 32, BASE + 512), "Unexpected retry prompt length")
+        # vLLM reports block-aligned hits and always leaves the last token out.
+        limit = ((len(prompt) - 1) // 32) * 32
         require(
-            BASE <= count <= len(row["prompt_token_ids"]) and count % 32 == 0,
+            minimum <= count <= limit and count % 32 == 0,
             "Retry lost the shared prefix",
         )
-        hits[digest(row["prompt_token_ids"])] = count
+        hits[digest(prompt)] = count
     return hits
 
 
@@ -76,7 +80,7 @@ def checked_recall(directory, start, phase, seed, index, row, prompt, cap):
 
     Temperature-1 sampling can occasionally miss the planted answer without any
     foreign code. Retries remain outside timing groups and every branch still
-    needs a correct sample; all attempts and the passing phase are recorded.
+    needs a correct sample. Failed attempts stay in their private phase files.
     """
     for attempt in range(RECALL_ATTEMPTS):
         try:
@@ -88,13 +92,14 @@ def checked_recall(directory, start, phase, seed, index, row, prompt, cap):
         except RecallMiss:
             if attempt + 1 == RECALL_ATTEMPTS:
                 raise
+            minimum = BASE - 32 if len(prompt) == BASE else BASE
             result, _ = live.cohort(
                 directory,
                 start,
                 f"{phase}-recall-{attempt + 1}",
                 [item(prompt, cap)],
                 seed + 10000 * (attempt + 1),
-                hits=retry_prefix,
+                hits=partial(retry_prefix, minimum=minimum),
             )
             row = result[0]
 
