@@ -37,13 +37,13 @@ def test_fixed_and_natural_coverage():
 def test_rollback_requires_rejection_and_replay():
     a, b = proof(4, "before"), proof(4, "after")
     with pytest.raises(ValueError, match="rejection"):
-        study.rollback(a, b, {i: [7, 7] for i in range(4)}, {i: [7, 7] for i in range(4)})
+        study.rollback([a], [b], {i: [7, 7] for i in range(4)}, {i: [7, 7] for i in range(4)})
     counts = {i: [2, 7] for i in range(4)}
-    study.rollback(a, b, counts, {i: [7, 7] for i in range(4)})
-    study.rollback(a, b, {i: [7, 7] for i in range(4)}, {i: [2, 7] for i in range(4)})
+    study.rollback([a], [b], counts, {i: [7, 7] for i in range(4)})
+    study.rollback([a], [b], {i: [7, 7] for i in range(4)}, {i: [2, 7] for i in range(4)})
     b["requests"][1]["output"] = "drift"
     with pytest.raises(ValueError, match="replay"):
-        study.rollback(a, b, counts, {i: [7, 7] for i in range(4)})
+        study.rollback([a], [b], counts, {i: [7, 7] for i in range(4)})
 
 
 def test_missing_returns_fail(tmp_path):

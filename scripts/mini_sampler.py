@@ -30,7 +30,7 @@ def cases(items, reverse):
                 )
 
 
-def check_positions(directory, phase):
+def check_positions(directory, phase, expected=4):
     """Replay scheduler events in issue/return order including async lookahead."""
     owners = {}
     workers = iter(row for row in rows(directory / obs.WORKER) if row["phase"] == phase)
@@ -55,7 +55,7 @@ def check_positions(directory, phase):
             for s, slot in zip(row["slots"], slots, strict=True):
                 owners[s["owner_sha256"]].complete(seq, s, slot, any(w["incoming"] for w in slots))
     require(
-        len(owners) == 4
+        len(owners) == expected
         and not pending
         and next(workers, None) is None
         and all(o.finished and not o.holds for o in owners.values()),
@@ -64,20 +64,35 @@ def check_positions(directory, phase):
 
 
 def rollback(before, after, counts, probe):
-    require(live.signature(before) == live.signature(after), "Changed frozen-prefix replay")
+    require(
+        [live.signature(proof) for proof in before] == [live.signature(proof) for proof in after],
+        "Changed frozen-prefix replay",
+    )
     require(
         len(counts) == 4 and any(k < 7 for path in [*counts.values(), *probe.values()] for k in path[:-1]),
         "No nonterminal rejection observed",
     )
 
 
+def histories(directory, proofs):
+    result = {}
+    for proof in proofs:
+        result.update(work(directory, proof))
+    return result
+
+
 def launch(directory, identity, arm, items, seed, reverse):
     measured = {}
     with live.server(directory, identity, sampler=arm) as start:
         frozen = [dict(input_ids=[151 + i] * 128, max_tokens=64) for i in range(4)]
-        # Greedy target sampling keeps the frozen replay deterministic across
-        # concurrent admissions; the shrink probe and cohorts keep temperature one.
-        _, before = live.cohort(directory, start, "before", frozen, seed, sampled=False)
+        # One prefix at a time keeps the seeded temperature-one replay on a
+        # fixed batch shape; the shrink probe and cohorts keep their real loads.
+        before = []
+        for index, row in enumerate(frozen):
+            phase = f"before-{index}"
+            _, proof = live.cohort(directory, start, phase, [row], seed)
+            check_positions(directory, phase, 1)
+            before.append(proof)
         _, shrink = live.cohort(
             directory,
             start,
@@ -86,10 +101,13 @@ def launch(directory, identity, arm, items, seed, reverse):
             121700,
             drain=True,
         )
-        _, after = live.cohort(directory, start, "after", frozen, seed, sampled=False)
-        for phase in ("before", "after"):
-            check_positions(directory, phase)
-        rollback(before, after, work(directory, after), work(directory, shrink))
+        after = []
+        for index, row in enumerate(frozen):
+            phase = f"after-{index}"
+            _, proof = live.cohort(directory, start, phase, [row], seed)
+            check_positions(directory, phase, 1)
+            after.append(proof)
+        rollback(before, after, histories(directory, after), work(directory, shrink))
         for phase, group, fixed in cases(items, reverse):
             _, proof = live.cohort(directory, start, phase, group, seed, fixed=fixed)
             proof["history"] = work(directory, proof)
