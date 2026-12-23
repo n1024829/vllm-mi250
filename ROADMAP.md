@@ -56,6 +56,8 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 
 ### Nano 4K optimisation
 
+- [ ] M2.38 Use [matched plans](docs/research/2026-12-23-nano-combinations.md) to isolate layout, kernel, writer, graph and MTP switches on sealed builds. Require new device evidence before combining results.
+
 - [x] M2.17 [Map Petit GEMM shapes and arithmetic to Nano TP1](docs/research/2026-12-21-nano-petit-gemm.md). Follow the lossless path in [M2.22](https://github.com/n1024829/vllm-mi250/pull/36).
 
 - [x] M2.28 [Evaluate opt-in FP16 arithmetic for Nano MXFP4 experts](docs/research/2026-12-22-nano-mxfp4-fp16.md). Two clean component passes (job `11998`) matched the synthetic fixture exactly and the real layer-5 bank within the documented BF16-scale envelope; low-batch component timing remains slower, with a separate single-order multi-token diagnostic. Opt-in flag unchanged. Keep [publisher weights](docs/decisions/0001-preserve-publisher-precision.md) intact.
