@@ -79,6 +79,8 @@ def nano(monkeypatch):
         {"4K": "0"},
         {"GRAPH_4K": "0"},
         {"FUSION": "4=test"},
+        {"PETIT_W1": "8"},
+        {"PETIT_W2": "32"},
         {"slots": 2},
         {"slots": 3},
         {"slots": 5},
@@ -93,6 +95,8 @@ def test_c4_requires_four_slot_unfused_graph(monkeypatch, nano, override):
     cfg.num_speculative_tokens = override.get("depth", 0)
     for key in ("4K", "C4", "GRAPH_4K", "PREFILL_4K", "FUSION"):
         monkeypatch.setenv("VLLM_CDNA2_NANO_" + key, override.get(key, "off" if key == "FUSION" else "1"))
+    for key in ("PETIT_W1", "PETIT_W2"):
+        monkeypatch.setenv("VLLM_CDNA2_NANO_" + key, override.get(key, "0"))
     if override:
         with pytest.raises(ValueError, match="C4|Nano 4K"):
             api.CDNA2NanoForCausalLM(vllm_config=cfg)
