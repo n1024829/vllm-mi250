@@ -183,9 +183,11 @@ def server(directory, identity, *, sampler="greedy", fusion=None, config=None, p
         text = log.read_text(encoding="utf8", errors="replace")
         counts = serve.graph_counts(text)
         if sampler == "probabilistic":
+            # vLLM configures only the vllm logger, so vllm_cdna2 INFO lines are
+            # suppressed. Verify the parsed worker config and BF16 worker evidence;
+            # the runtime enforces cache bindings on the first live proposal.
             require(
-                "Mini DSpark loaded with probabilistic drafting" in text
-                and "Mini DSpark verified BF16 cache bindings" in text,
+                "'draft_sample_method': 'probabilistic'" in text and worker["kv"] == "bfloat16",
                 "Missing live probabilistic worker",
             )
         needed = {}
