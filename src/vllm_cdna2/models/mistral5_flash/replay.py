@@ -80,6 +80,7 @@ def validate(trace, hidden, cfg, weights, manifest, lock):
             or row["token"] != token
             or token != tokens[i + 1]
             or not 0 <= row["max_error"] <= 1e-4
+            or abs(row["logprob"] - row["reference"]) > row["max_error"]
             or not all(abs(score - row[key]) <= 1e-4 for key in ("logprob", "reference"))
         ):
             raise ValueError("Flash vocabulary or position mismatch")
@@ -95,8 +96,9 @@ def audit(tokens, hidden, start, cfg, weights, depth):
     def commit(end):
         # Pair target output h[i] with the next input token, including the correction or bonus.
         for i in range(len(clean), end):
-            for state in (clean, cache):
-                draft.prepare(tokens[i + 1], hidden[i : i + 1], state, weights, cfg)
+            draft.prepare(tokens[i + 1], hidden[i : i + 1], clean, weights, cfg)
+            if i >= len(cache):
+                draft.prepare(tokens[i + 1], hidden[i : i + 1], cache, weights, cfg)
         if len(cache) != end or any(
             not torch.equal(a[:end], b[:end]) for a, b in ((cache.kv, clean.kv), (cache.index, clean.index))
         ):
@@ -125,10 +127,17 @@ def audit(tokens, hidden, start, cfg, weights, depth):
         ):
             raise ValueError("Flash proposal or acceptance mismatch")
         rounds.append((width, accepted))
-        cache.rollback(position - 1)
+        # The first proposal used a real teacher pair, even on immediate rejection.
+        # All later rows are provisional, including rows after a matched token.
+        cache.rollback(position)
         position += accepted + 1
         commit(position - 1)
-    if not rounds or not 0 <= len(hidden) - position <= 1 or result["emitted"] != tokens[start:]:
+    if (
+        not rounds
+        or not 0 <= len(hidden) - position <= 1
+        or result["emitted"] != tokens[start:]
+        or result["summary"] != spec.summarize(rounds)
+    ):
         raise ValueError("Incomplete Flash reconstruction")
     commit(len(hidden))
     return dict(rounds=rounds, target_only_tail=len(hidden) - position, committed=len(cache))

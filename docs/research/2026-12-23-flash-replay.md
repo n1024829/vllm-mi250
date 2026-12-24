@@ -17,6 +17,8 @@ Compare the prepared contiguous replay with eager execution using a mutable spar
 
 [Reduced tests](../../tests/draft_cpu/test_flash_replay.py) retain the 256-wide attention head, packed expert matrices, post-attention routing and shared vocabulary. They exercise all rejection locations and full acceptance at depths one to three, including continued execution and stale index injection. These synthetic decisions provide no empirical acceptance or speed data. The private fixture was unavailable during development.
 
+The mutable path now retains the first teacher-derived row of every window, saving one repeated draft preparation per round even on rejection. All provisional rows are discarded. Compare the retained row with an independently rebuilt clean history before continuing. Reject nonfinite prompt states, impossible recorded score bounds and an inconsistent acceptance summary.
+
 ## Capacity and gates
 
 The [existing estimate](2026-12-19-mistral-5.md#memory-planning) gives about 48.6 GiB of weights per 64 GiB die when splitting experts, vocabulary and FFNs eight ways. The new report uses audited header sizes and counts the weights once per die, reserves recurrence snapshots per user and rounds each user's context plus three lookahead rows to 16-row blocks. It compares 1, 2 and 4 independent requests at 8K and 256K. Negative remaining bytes rule out a plan. Positive headroom still has to cover runtime, scratch, allocator, collectives and layout overhead.

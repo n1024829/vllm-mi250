@@ -68,18 +68,38 @@ def test_mutable_sparse_matches_prepared_after_every_rejection(depth):
         assert sum(1 + n for _, n in data["rounds"]) + data["target_only_tail"] + 1 == len(tokens) - 2
 
 
-def test_changed_committed_index_fails(monkeypatch):
+@pytest.mark.parametrize("damage", ["index", "teacher"])
+def test_changed_committed_index_fails(monkeypatch, damage):
     cfg, w = tiny()
     tokens = [1, 8, 9, 9, 14]
     original = replay.SparseHistory.rollback
 
     def corrupt(self, prefix):
         original(self, prefix)
-        self.index[0, 0] ^= 1
+        if damage == "index":
+            self.index[0, 0] ^= 1
+        else:
+            self.kv[prefix - 1, 0] += 1
 
     monkeypatch.setattr(replay.SparseHistory, "rollback", corrupt)
     with pytest.raises(ValueError, match="Stale"):
         replay.audit(tokens, w["output.weight"][tokens[1:]], 2, cfg, w, 1)
+
+
+def test_first_teacher_pair_survives_each_rollback(monkeypatch):
+    cfg, w = tiny()
+    tokens = [1, 5, 9, 11, 12, 13, 14, 15]
+    original = replay.SparseHistory.rollback
+    retained = []
+
+    def observe(self, prefix):
+        retained.append(prefix)
+        original(self, prefix)
+
+    monkeypatch.setattr(replay.SparseHistory, "rollback", observe)
+    result = replay.audit(tokens, w["output.weight"][tokens[1:]], 2, cfg, w, 3)
+    assert retained == list(range(2, len(tokens) - 2))
+    assert all(hits == 0 for _, hits in result["rounds"])
 
 
 def trace_for(weights):
@@ -111,7 +131,8 @@ def trace_for(weights):
 
 
 @pytest.mark.parametrize(
-    "change", ["prompt", "position", "id", "row", "score", "vocab", "revision", "lock", "dtype"]
+    "change",
+    ["prompt", "position", "id", "row", "score", "vocab", "revision", "lock", "dtype", "nonfinite", "bound"],
 )
 def test_trace_checks(change):
     cfg, w = tiny()
@@ -136,6 +157,10 @@ def test_trace_checks(change):
             trace["target_lock"] = "stale"
         case "dtype":
             h = h.float()
+        case "nonfinite":
+            h[0, 1] = torch.nan
+        case "bound":
+            trace["rows"][-1]["reference"] += 0.00005
     with pytest.raises(ValueError):
         replay.validate(trace, h, cfg, w, manifest, {})
 
