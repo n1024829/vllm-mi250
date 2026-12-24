@@ -27,6 +27,41 @@ def spread(values):
     return dict(median=median(values), min=min(values), max=max(values))
 
 
+def check_stream(row, tag, prompt, length):
+    ids = row["output_token_ids"]
+    if (
+        row.get("prompt_id") != tag
+        or row["input_tokens"] != len(prompt)
+        or row["prompt_token_ids"] != prompt
+        or row["status"] != "pass"
+        or row["finish_reason"] != "length"
+        or row["done"] is not True
+        or type(row["first_event_tokens"]) is not int
+        or row["first_event_tokens"] != 1
+        or row["output_tokens"] != length
+        or len(ids) != length
+        or any(type(i) is not int or i < 0 for i in ids)
+    ):
+        raise ValueError("Mini prompt, launch order or output mismatch")
+    return ids
+
+
+def check_clock(row):
+    keys = ("start", "first", "last", "end")
+    if any(type(row[k]) not in (float, int) or not math.isfinite(row[k]) for k in keys):
+        raise ValueError("Invalid client timestamp")
+    start, first, last, end = (row[k] for k in keys)
+    if not start < first < last <= end or any(
+        not math.isclose(row[k], measured, rel_tol=1e-9, abs_tol=1e-9)
+        for k, measured in (
+            ("ttft_s", first - start),
+            ("tpot_s", (last - first) / 7),
+            ("elapsed_s", end - start),
+        )
+    ):
+        raise ValueError("Inconsistent client clock")
+
+
 def paired(streams, order, references=None):
     """Reduce one complete launch pair. Always subtract 512 from 1024."""
     if order not in (BUDGETS, BUDGETS[::-1]):
@@ -40,30 +75,20 @@ def paired(streams, order, references=None):
     outputs = {} if references is None else references.copy()
     groups = {}
     for row, (budget, direction, key, prompt) in zip(streams, expected, strict=True):
-        ids = row["output_token_ids"]
-        if (
-            row["prompt_id"] != f"{budget}-{direction}-{key}"
-            or row["budget"] != budget
-            or row["direction"] != direction
-            or row["input_tokens"] != len(prompt)
-            or row["prompt_token_ids"] != prompt
-            or row["status"] != "pass"
-            or row["finish_reason"] != "length"
-            or row["done"] is not True
-            or row["first_event_tokens"] != 1
-            or row["output_tokens"] != 8
-            or len(ids) != 8
-            or any(type(i) is not int or i < 0 for i in ids)
-            or ids != outputs.setdefault(key, ids)
-        ):
+        ids = check_stream(row, f"{budget}-{direction}-{key}", prompt, 8)
+        if row["budget"] != budget or row["direction"] != direction or ids != outputs.setdefault(key, ids):
             raise ValueError("Mini prompt, launch order or output mismatch")
         group = groups.setdefault((budget, len(prompt)), [])
         sample = {}
         for metric in METRICS:
-            value = row[metric + "_s"] * 1000
+            raw = row[metric + "_s"]
+            if type(raw) not in (float, int):
+                raise ValueError("Invalid Mini timing")
+            value = raw * 1000
             if not math.isfinite(value) or value < 0 or (not value and metric != "queue"):
                 raise ValueError("Invalid Mini timing")
             sample[metric] = value
+        check_clock(row)
         group.append(sample)
 
     by_length = {}
@@ -139,7 +164,7 @@ def capture(directory, budget, references):
         try:
             row = serve.stream_request(ref["prompt_token_ids"], length, prefix)
             save(directory / f"{prefix}.json", row)
-            if row["status"] != "pass" or row["output_token_ids"] != ref["token_ids"][:length]:
+            if check_stream(row, prefix, ref["prompt_token_ids"], length) != ref["token_ids"][:length]:
                 raise ValueError("Profiled stream drift")
         finally:
             serve.call("/stop_profile", {}, timeout=300)
@@ -208,11 +233,6 @@ def review(out):
     changes = {}
     for stage, order in (("forward", BUDGETS), ("reverse", BUDGETS[::-1])):
         rows = read(out / f"{stage}.json")
-        for row in rows:
-            if any(type(row[m + "_s"]) not in (float, int) for m in METRICS) or (
-                row["ttft_s"] + 7 * row["tpot_s"] > row["elapsed_s"] + 1e-9
-            ):
-                raise ValueError("Inconsistent client clock")
         result = paired(rows, order, expected)
         if result != read(out / f"{stage}-summary.json"):
             raise ValueError("Stale timing report")
@@ -238,10 +258,9 @@ def review(out):
             for size in sizes:
                 key = f"{phase}{size}"
                 sample = read(directory / f"{key}.json")
-                ids = expected[f"{size}-0"]
-                if sample["status"] != "pass" or sample["output_token_ids"] != (
-                    ids[:1] if phase == "prefill" else ids
-                ):
+                ref = refs[f"{size}-0"]
+                length = 1 if phase == "prefill" else 8
+                if check_stream(sample, key, ref["prompt_token_ids"], length) != ref["token_ids"][:length]:
                     raise ValueError("Trace stream mismatch")
                 rebuilt[key] = trace_evidence(directory, phase, size, budget)
         if rebuilt != read(directory / "kernels.json"):

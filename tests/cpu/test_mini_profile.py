@@ -24,6 +24,10 @@ def sample(prompt, ref, tag):
         tpot_s=0.1,
         elapsed_s=1.2,
         ttft_s=0.5,
+        start=0,
+        first=0.5,
+        last=1.2,
+        end=1.2,
     )
 
 
@@ -43,6 +47,8 @@ def test_paired_delta_is_per_prompt_not_difference_of_medians(order):
         if row["input_tokens"] == 768:
             index = row["prompt_token_ids"][0] - 151
             row["ttft_s"] = {512: [1, 2, 9], 1024: [3, 4, 1]}[row["budget"]][index]
+            row["first"] = row["ttft_s"]
+            row["last"] = row["end"] = row["elapsed_s"] = row["first"] + 0.7
     report = study.paired(rows, order)
     assert report["launch_order"] == list(order)
     assert report["milliseconds"]["768"]["ttft"]["delta"] == dict(min=-8000, median=2000, max=2000)
@@ -65,6 +71,10 @@ def test_paired_delta_is_per_prompt_not_difference_of_medians(order):
         {"tpot_s": 0},
         {"queue_s": -1},
         {"prefill_s": float("inf")},
+        {"first": 0.4},
+        {"last": 1.3},
+        {"elapsed_s": 2},
+        {"queue_s": True},
     ],
 )
 def test_reject_mismatched_work(change):
@@ -126,7 +136,9 @@ def rehearsal(monkeypatch):
         ],
     )
     monkeypatch.setattr(
-        study.serve, "stream_request", lambda p, n, tag: dict(status="pass", output_token_ids=p[:n])
+        study.serve,
+        "stream_request",
+        lambda p, n, tag: dict(sample(p, {"token_ids": p[:n]}, tag), output_tokens=n),
     )
     monkeypatch.setattr(study.mini_4k, "stream", sample)
     monkeypatch.setattr(study.catalog, "checkpoint_identity", lambda _: "locked")
@@ -170,6 +182,8 @@ def test_offline_review_rechecks_both_orders(tmp_path, rehearsal, monkeypatch, d
             if direction == "decode":
                 row["tpot_s"] += 0.001
                 row["elapsed_s"] += 0.007
+            row["first"] = row["ttft_s"]
+            row["last"] = row["end"] = row["elapsed_s"]
         return row
 
     monkeypatch.setattr(study.mini_4k, "stream", timed)
@@ -182,7 +196,9 @@ def test_offline_review_rechecks_both_orders(tmp_path, rehearsal, monkeypatch, d
         assert "reverse regression 768/tpot" in report["warnings"]
 
 
-@pytest.mark.parametrize("bad", ["clock", "order", "trace", "stream", "summary", "token", "missing"])
+@pytest.mark.parametrize(
+    "bad", ["clock", "order", "trace", "stream", "swapped", "summary", "token", "missing"]
+)
 def test_inconsistent_evidence(tmp_path, rehearsal, bad):
     study.experiment(None, tmp_path, "locked")
     path = tmp_path / "reverse.json"
@@ -195,6 +211,9 @@ def test_inconsistent_evidence(tmp_path, rehearsal, bad):
         save(tmp_path / "trace-512/kernels.json", {})
     if bad == "stream":
         save(tmp_path / "trace-1024/decode768.json", dict(status="pass", output_token_ids=[9]))
+    if bad == "swapped":
+        # These two prompts have identical output IDs.
+        save(tmp_path / "trace-1024/decode768.json", read(tmp_path / "trace-1024/decode512.json"))
     if bad == "summary":
         save(tmp_path / "reverse-summary.json", {})
     if bad == "token":

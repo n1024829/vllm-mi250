@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from unittest.mock import patch
 
+import torch
 import triton
 import triton.language as tl
 
@@ -43,6 +44,27 @@ def _projection(
     a0, a1 = tl.split(tl.reshape(left + right, (B, 2, 2)))
     left, r = tl.split(a0 + a1)
     tl.store(Y + token * N + rows, (left + r).to(tl.bfloat16))
+
+
+@triton.jit
+def _accumulate(sums, w, a, B: tl.constexpr):
+    vals = w.to(tl.float32) * a[None, :].to(tl.float32)
+    lo, hi = tl.split(tl.permute(tl.reshape(vals, (B, 2, 16)), (0, 2, 1)))
+    v1, v2 = tl.split(tl.permute(tl.reshape(lo, (B, 2, 8)), (0, 2, 1)))
+    v3, v4 = tl.split(tl.permute(tl.reshape(hi, (B, 2, 8)), (0, 2, 1)))
+    x1, x2 = tl.split(tl.permute(tl.reshape(v1, (B, 2, 4)), (0, 2, 1)))
+    x3, x4 = tl.split(tl.permute(tl.reshape(v2, (B, 2, 4)), (0, 2, 1)))
+    x5, x6 = tl.split(tl.permute(tl.reshape(v3, (B, 2, 4)), (0, 2, 1)))
+    x7, x8 = tl.split(tl.permute(tl.reshape(v4, (B, 2, 4)), (0, 2, 1)))
+    return sums + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8
+
+
+@triton.jit
+def _finish(sums, B: tl.constexpr):
+    left, right = tl.split(tl.permute(tl.reshape(sums, (B, 2, 2)), (0, 2, 1)))
+    a0, a1 = tl.split(left)
+    a2, a3 = tl.split(right)
+    return (a0 + a1 + a2 + a3).to(tl.bfloat16)
 
 
 @triton.jit
@@ -114,8 +136,75 @@ def _expert_four(
     tl.store(Y + token * N + rows, (a0 + a1 + a2 + a3).to(tl.bfloat16))
 
 
+@triton.jit
+def _expert_pairs(
+    X,
+    W,
+    S,
+    Owners,
+    Slots,
+    Y,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    REPEAT: tl.constexpr,
+    B: tl.constexpr,
+    TILED: tl.constexpr = False,
+    STORAGE: tl.constexpr = 0,
+):
+    # Ten slots per row guarantees a partner, even for an odd row count.
+    i = tl.program_id(0)
+    expert = tl.load(Owners + i).to(tl.int64)
+    paired = expert == tl.load(Owners + (i ^ 1)).to(tl.int64)
+    if paired & ((i & 1) != 0):
+        return
+    rows = tl.program_id(1) * B + tl.arange(0, B)
+    if TILED:
+        stride: tl.constexpr = STORAGE if STORAGE else B
+        tl.static_assert(stride % B == 0 and N % stride == 0)
+        first = tl.program_id(1) * B
+        base = (expert * N + first // stride * stride) * (K // 32)
+        names = base + first % stride + tl.arange(0, B)[:, None]
+    else:
+        names = expert * N + rows[:, None]
+    slot0 = tl.load(Slots + i)
+    left = tl.full((B, 4), 0.0, tl.float32)
+    if paired:
+        slot1 = tl.load(Slots + i + 1)
+        right = tl.full((B, 4), 0.0, tl.float32)
+        for start in range(0, K, 32):
+            if TILED:
+                w = _weights(W, S, names + (start // 32) * stride, 0, 32, B, 32, "packed")
+            else:
+                w = _weights(W, S, names, start, K, B, 32, "packed")
+            cols = start + tl.arange(0, 32)
+            a = tl.load(X + slot0 // REPEAT * K + cols)
+            b = tl.load(X + slot1 // REPEAT * K + cols)
+            left = _accumulate(left, w, a, B)
+            right = _accumulate(right, w, b, B)
+        tl.store(Y + slot1 * N + rows, _finish(right, B))
+    else:
+        for start in range(0, K, 32):
+            if TILED:
+                w = _weights(W, S, names + (start // 32) * stride, 0, 32, B, 32, "packed")
+            else:
+                w = _weights(W, S, names, start, K, B, 32, "packed")
+            a = tl.load(X + slot0 // REPEAT * K + start + tl.arange(0, 32))
+            left = _accumulate(left, w, a, B)
+    tl.store(Y + slot0 * N + rows, _finish(left, B))
+
+
 def projector(
-    *, experts=False, panels=False, four=False, max_rows=1, tiles=(0, 0), dispatch=None, single=None
+    *,
+    experts=False,
+    panels=False,
+    four=False,
+    max_rows=1,
+    tiles=(0, 0),
+    dispatch=None,
+    single=None,
+    expert_tile=16,
+    reuse=False,
+    expert_dispatch=None,
 ):
     if four and not experts:
         raise ValueError("Four-lane accumulation is specific to the expert bmm")
@@ -125,6 +214,17 @@ def projector(
         tiles != (32, 32) or len(single) != 2 or any(w not in (8, 16, 32) for w in single)
     ):
         raise ValueError("Single-row widths require two 32-column banks")
+    if expert_tile not in (8, 16, 32) or ((expert_tile != 16 or reuse) and not four):
+        raise ValueError("Expected ordered four-way expert options")
+    if expert_tile != 16 and (any(tiles) or single is not None):
+        raise ValueError("Expert tile width conflicts with Petit tiles")
+    layout_dispatch = dispatch if any(tiles) else None
+    if expert_dispatch is not None:
+        m2_dispatch = expert_dispatch
+    elif dispatch is not None and not any(tiles) and single is None:
+        m2_dispatch = dispatch
+    else:
+        m2_dispatch = None
     base = launch.project
 
     def project(x, w, s, ids, out, mode, *, repeat=1, routing=None):
@@ -134,8 +234,6 @@ def projector(
         packed = mode == "packed"
         tile = tiles[0 if repeat == 10 else 1] if packed else 0
         if tile:
-            import torch
-
             groups = (512, n // tile, k // 32, tile)
             valid = (
                 w.shape == (*groups, 16)
@@ -150,7 +248,7 @@ def projector(
         else:
             valid = w.shape[-2:] == (n, k) and s.shape[-2:] == (n, k // 32)
         if (
-            routing is not None
+            (routing is not None and not (reuse and packed and len(ids) > 16))
             or not 1 <= len(out) <= max_rows * (10 if packed else 1)
             or k % 32
             or n % 8
@@ -166,27 +264,72 @@ def projector(
             raise ValueError("Invalid ordered TP1 projection")
         if packed and four:
             adaptive = single is not None and len(out) == 10
-            width = single[0 if repeat == 10 else 1] if adaptive else (tile or 16)
+            if adaptive:
+                width = single[0 if repeat == 10 else 1]
+            elif tile:
+                width = tile
+            elif len(ids) == 1 and n % expert_tile == 0:
+                width = expert_tile
+            else:
+                width = 16
             if n % width:
                 raise ValueError("Expected complete expert tiles")
-            _expert_four[(len(out), n // width)](
-                x,
-                w,
-                s,
-                ids,
-                out,
-                k,
-                n,
-                repeat,
-                width,
-                bool(tile),
-                STORAGE=tile if adaptive else 0,
-                num_warps=1,
-                num_stages=1,
-                enable_fp_fusion=False,
-            )
-            if dispatch is not None:
-                dispatch[("w1" if repeat == 10 else "w2", width if adaptive else tile)] += 1
+            options = dict(num_warps=1, num_stages=1, enable_fp_fusion=False)
+            if routing is not None:
+                # Route invariants (sorted owners, permutation slots, bounds)
+                # come from Ordered.expert_routes() via torch.sort. Validate
+                # metadata only here so the hot path has no host readback/sync.
+                try:
+                    owners, slots = routing
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Invalid sorted expert routes") from exc
+                if (
+                    not isinstance(owners, torch.Tensor)
+                    or not isinstance(slots, torch.Tensor)
+                    or owners.dtype != torch.int32
+                    or slots.dtype != torch.int64
+                    or any(
+                        t.shape != (len(out),) or t.device != ids.device or not t.is_contiguous()
+                        for t in (owners, slots)
+                    )
+                ):
+                    raise ValueError("Invalid sorted expert routes")
+                _expert_pairs[(len(out), n // width)](
+                    x,
+                    w,
+                    s,
+                    owners,
+                    slots,
+                    out,
+                    k,
+                    n,
+                    repeat,
+                    width,
+                    bool(tile),
+                    0,
+                    **options,
+                )
+                name = "pairs"
+            else:
+                _expert_four[(len(out), n // width)](
+                    x,
+                    w,
+                    s,
+                    ids,
+                    out,
+                    k,
+                    n,
+                    repeat,
+                    width,
+                    bool(tile),
+                    STORAGE=tile if adaptive else 0,
+                    **options,
+                )
+                name = f"tile{width}"
+            if layout_dispatch is not None:
+                layout_dispatch[("w1" if repeat == 10 else "w2", width if adaptive else tile)] += 1
+            if m2_dispatch is not None:
+                m2_dispatch[name] += 1
             return
         if panels:
             from vllm_cdna2.models.mistral5_nano.ordered_panel import project as run
