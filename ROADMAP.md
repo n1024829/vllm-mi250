@@ -2,6 +2,24 @@
 
 Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no per-run approval ([scope](CONTRIBUTING.md#gpu-access)); other GPU runs require separate approval. The [contribution guide](CONTRIBUTING.md) describes the ready-gpu and review requirements.
 
+## Mini and Mistral 5 ownership
+
+| Owner | Work | Where to start |
+|---|---|---|
+| [Mobocop](https://github.com/n1024829/vllm-mi250/pulls?q=is%3Apr+is%3Aopen+assignee%3AMobocop) | Mini DSpark (M1.1–M1.3) | Resolve parity in [#8](https://github.com/n1024829/vllm-mi250/pull/8) before longer histories and probabilistic drafting. |
+| Mobocop | Nano MXFP4 arithmetic and expert tests | Keep [INT8 M2.27](https://github.com/n1024829/vllm-mi250/pull/10) and [FP16 M2.28](https://github.com/n1024829/vllm-mi250/pull/9) on separate branches. Compare both with the same ordered reference. |
+| Mobocop | Expert layouts, reuse and projection benchmarks | Compare [fixed M2.22](https://github.com/n1024829/vllm-mi250/pull/4) and [adaptive M2.24](https://github.com/n1024829/vllm-mi250/pull/6) via [M2.25](https://github.com/n1024829/vllm-mi250/pull/11). Own [R1.8](https://github.com/n1024829/vllm-mi250/pull/5) and M2.12. |
+| [n1024829](https://github.com/n1024829/vllm-mi250/pulls?q=is%3Apr+is%3Aopen+assignee%3An1024829) | Nano graph replay, scheduling and concurrency | Start with M2.29 on `feat/m2.29-nano-c4-graph`. Check four live requests, cancellation, refill and rollback to two slots before four-user timing. |
+| n1024829 | Nano recurrence, attention and prefill | Use [M2.16](https://github.com/n1024829/vllm-mi250/pull/2) for wave64 GDP, sparse softmax, convolution/SiLU and gated RMS (M2.9–M2.11). Verify [prefill isolation](https://github.com/n1024829/vllm-mi250/pull/7). |
+| n1024829 | Nano writer fusion and full-model integration | Establish M2.19 controls before [M2.18](https://github.com/n1024829/vllm-mi250/pull/3). Use M2.26 to compare passing candidates at one and four users. |
+| n1024829 | Mistral 5 Flash and speculative decoding | Validate [Flash target histories](https://github.com/n1024829/vllm-mi250/pull/12) before Flash MTP. Prove [Nano rollback](https://github.com/n1024829/vllm-mi250/pull/14) before depth-one timing. |
+
+### Expert kernel handoff
+
+- Mobocop owns the W1/W2 kernels, packing, scales and component tests. Keep [publisher weights](docs/decisions/0001-preserve-publisher-precision.md) intact. Use the same inputs, routes, layout and shapes for both compute paths. Test layout changes separately.
+- n1024829 owns model dispatch, graph capture and end-to-end qualification. Keep the expert path fixed while measuring other optimisations.
+- Agree on tensor shapes, dtypes, routing order, scratch space and flags in the affected PRs before changing a shared interface. Share the candidate commit, fixture IDs, parity results, timings and rollback instructions before integration. Keep experimental paths opt-in.
+
 ## D1 · Container deployment
 
 - [x] D1.1 Select the CPU for local runtime checks and [verify Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md). GPU qualification remains separate.
@@ -10,9 +28,11 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 ## M1 · Finalise Inkling 2 Mini DSpark
 
 - [ ] M1.1 Resolve the [reproduced Mini drift](docs/research/2026-12-22-mini-untuned.md). Isolate BF16 probability rounding at layer 0 and the previous token's convolution history at layer 5. Forced unsplit still misses decision 6. Keep default unchanged. Require matching winners and gaps strictly below 0.02 nat at all 16 decisions, then repeat isolation and [in-process switching](https://github.com/n1024829/vllm-mi250/pull/20) in both orders. Repeat BF16 control and fusion in reverse order under normal scheduling.
+  - Start with the [drift tests](tests/draft_cpu/test_mini_drift.py) on `feat/m1.1-mini-dspark-parity`. Compare target-only and DSpark runs on identical prefixes. Verify rejection recovery and restore the target-only path before advancing to M1.2 and M1.3.
 - [ ] M1.2 Test sustained multi-turn 256K histories, long answers and independent references. Separate shared-prefix traffic. Verify one MI250 die before measuring both.
-- [ ] M1.3 Recheck probabilistic drafting and frozen-prefix rollback with identical C4 work. Investigate the [768-token prefill boundary](docs/research/2026-12-23-mini-profiling.md) (profiling claimed on `perf/m1.3-mini-profiling`) and local/full attention spills. Keep mixed INT8 KV on hold.
+- [ ] M1.3 Recheck probabilistic drafting and frozen-prefix rollback with identical C4 work. Investigate the 768-token prefill boundary and local/full attention spills. Keep mixed INT8 KV on hold. [Profile both budget orders](docs/research/2026-12-23-mini-profiling.md).
 - [x] M1.4 [Retire the Mini tiled reader experiment](https://github.com/n1024829/vllm-mi250/pull/39#issuecomment-7943792835). All 112 comparisons matched, but width 16 ran at 0.50–0.75× control speed. Leave the loader and DSpark unchanged.
+- [ ] M1.7 Repeat the Mini M1.1, M1.2, M1.5 and M1.6 device qualification on one MI250 die when the MI250 partition returns. MI210 qualification was accepted for merge; record MI250 performance and partition-specific behavior before claiming them.
 
 ## M2 · Mistral 5 Nano
 
@@ -37,6 +57,8 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 ### Nano 4K optimisation
 
 - [x] M2.17 [Map Petit GEMM shapes and arithmetic to Nano TP1](docs/research/2026-12-21-nano-petit-gemm.md). Follow the lossless path in [M2.22](https://github.com/n1024829/vllm-mi250/pull/36).
+
+- [x] M2.28 [Evaluate opt-in FP16 arithmetic for Nano MXFP4 experts](docs/research/2026-12-22-nano-mxfp4-fp16.md). Two clean component passes (job `11998`) matched the synthetic fixture exactly and the real layer-5 bank within the documented BF16-scale envelope; low-batch component timing remains slower, with a separate single-order multi-token diagnostic. Opt-in flag unchanged. Keep [publisher weights](docs/decisions/0001-preserve-publisher-precision.md) intact.
 
 - [ ] M2.4 [Decode graphs](docs/research/2026-12-20-nano-decode-graphs.md) passed the integrated 4K run. Exercise additional length transitions, slot permutations, eviction and sustained memory use.
 - [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Check the 256/257 boundary, masks, cache and routes on device.
@@ -78,7 +100,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 - [ ] R1.14 Rebuild the [Mini profiling](docs/research/2026-12-23-mini-profiling.md) evidence and flag paired regressions before considering a scheduler budget change.
 
-- [ ] R1.1 Fix stale linear settings and attention selection when switching profiles. Check both orders on CPU and qualify both paths on gfx90a before merge.
+- [ ] R1.1 Fix stale linear settings and attention selection when switching profiles. Check both orders on CPU and qualify both paths on gfx90a before merge. [Stock parity investigation](docs/research/2026-12-21-mini-stock-parity.md).
 - [x] R1.2 Support weight-free GPU smoke checks and Python diagnostics in the container wrapper. Both modes passed the [MI210 follow-up](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md).
 - [x] R1.3 Select the exact project wheel for Docker builds even when older versions remain in dist.
 - [x] R1.4 Remove obsolete blame exclusions and document how to record mechanical squash commits.
@@ -94,3 +116,5 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [x] P1.2 Document [GPU access](CONTRIBUTING.md#gpu-access) without per-run approval for project jobs on the AMD Slurm cluster.
 - [x] P1.3 Document [privacy and anti-doxxing rules](AGENTS.md#privacy-and-anti-doxxing-rules).
 - [x] P1.4 Reconcile the GPU results with the open workload checks and record the order of follow-up work.
+- [x] P1.5 Record [Mini and Mistral 5 ownership](#mini-and-mistral-5-ownership) and the handoff from expert kernels to full-model qualification.
+- [x] P1.6 Review the [historical PR crosswalk](docs/research/2026-12-22-pr-crosswalk.md) and repaired reproduction links.

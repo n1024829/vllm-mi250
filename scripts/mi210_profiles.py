@@ -15,6 +15,7 @@ OPS = (
     "rel_attention",
     "rel_decode_attention",
     "plan_decode_attention",
+    "plan_target_decode_attention",
     "gated_rel_attention",
     "gate_sink",
     "block_decode_attention",
@@ -23,7 +24,7 @@ OPS = (
 ORDERS = (("default", "untuned"), ("untuned", "default"))
 
 
-def exercise(torch, calls):
+def exercise(torch, calls, tuned):
     def zeros(*shape):
         return torch.zeros(shape, device="cuda", dtype=torch.bfloat16)
 
@@ -47,6 +48,8 @@ def exercise(torch, calls):
     torch.testing.assert_close(lse, torch.zeros_like(lse))
     splits = calls["plan_decode_attention"](False, 1, 1, 24, 8, 1024)
     require(splits > 0, "No decode plan")
+    target = calls["plan_target_decode_attention"](False, 1, 1, 24, 8, 1024)
+    require(target == (splits if tuned else 0), "Stale target attention plan")
     for name in ("gate_sink", "gated_rel_attention", "rel_decode_attention", "block_decode_attention"):
         y = torch.full_like(gate, torch.nan)
         if name == "gate_sink":
@@ -80,7 +83,7 @@ def switches(torch, attention, runtime):
             reader = attention.attention
             require(reader.__name__.split(".")[-1] == ("parity" if tuned else "untuned"), "Stale reader")
             with patch.multiple(reader, **{name: Mock(wraps=getattr(reader, name)) for name in OPS}):
-                exercise(torch, calls)
+                exercise(torch, calls, tuned)
                 require(all(getattr(reader, name).called for name in OPS), "Dispatch mismatch")
             print("Verified", profile, reader.__name__, len(calls), flush=True)
 
@@ -92,6 +95,37 @@ def arm_fits(work_end, now):
     return work_end - now >= 420
 
 
+def compare_repeats(results):
+    """Compare per-profile repeats and the shared token streams across profiles."""
+    failures = []
+    # Each profile must repeat exactly across both switch orders, including
+    # its log probabilities. Default and untuned use different arithmetic, so
+    # across profiles require the same greedy token streams and prompt tokens,
+    # not matching log probabilities.
+    for profile in ("default", "untuned"):
+        left, right = results.get(f"0-{profile}"), results.get(f"1-{profile}")
+        if left is None or right is None:
+            continue
+        for name in sorted(left):
+            a, b = left[name], right[name]
+            if (
+                a["prompt_token_ids"] != b["prompt_token_ids"]
+                or a["token_ids"] != b["token_ids"]
+                or a["logprobs"] != b["logprobs"]
+            ):
+                failures.append([f"{profile}-order-{name}", f"Mini {profile} repeat mismatch"])
+    if all(f"{i}-{profile}" in results for i in range(2) for profile in ("default", "untuned")):
+        reference = results["0-default"]
+        for name in sorted(reference):
+            tokens = reference[name]["token_ids"]
+            prompts = reference[name]["prompt_token_ids"]
+            for other in ("0-untuned", "1-untuned", "1-default"):
+                observed = results[other][name]
+                if observed["prompt_token_ids"] != prompts or observed["token_ids"] != tokens:
+                    failures.append([f"stream-{other}-{name}", "Mini default/untuned stream mismatch"])
+    return failures
+
+
 def workers(model, out, work_end=None):
     from vllm_cdna2 import catalog, runtime
     from vllm_cdna2.io import save
@@ -99,7 +133,7 @@ def workers(model, out, work_end=None):
 
     out.mkdir()
     identity = mini_4k.check(model)
-    results = []
+    results = {}
     failures = []
     for i, order in enumerate(ORDERS):
         for name in order:
@@ -124,16 +158,11 @@ def workers(model, out, work_end=None):
                     raise
                 failures.append([path.name, str(exc)])
             else:
-                results.append(result)
+                results[path.name] = result
             require(catalog.checkpoint_identity(model) == identity, "Changed checkpoint")
             save(out / "progress.json", dict(arm=path.name, failures=failures))
-    for index, result in enumerate(results[1:], 1):
-        try:
-            mini_4k.compare(results[0], result)
-        except ValueError as exc:
-            if str(exc) != "Mini default/untuned drift":
-                raise
-            failures.append([f"comparison-{index}", str(exc)])
+    failures.extend(compare_repeats(results))
+
     save(
         out / "result.json",
         dict(stage="rejected" if failures else "complete", failures=failures, identity=identity),

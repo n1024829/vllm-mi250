@@ -33,12 +33,12 @@ The [earlier graph study](../research/2026-12-19-nano-ordered-mi210.md) used one
 
 ## Optimisation work
 
-The [paired MI210 comparison](https://github.com/n1024829/vllm-mi250/blob/20f5148afbcb04ec3497e4d6b3d6cc10c19cc70a/docs/research/2026-12-21-mi210-qualification-results.md) measured 11.105 tokens/s warm decode and 48.070 seconds to first token for the combined path at 4,088 + 8. The [follow-up](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md) isolated graph replay at 11.008 tokens/s versus 2.830 eager. Graph replay alone did not reduce time to first token. These are integrated results with two launches per mode and seven decode intervals per warm request.
+The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results.md) measured 11.105 tokens/s warm decode and 48.070 seconds to first token for the combined path at 4,088 + 8. The [follow-up](../research/2026-12-21-mi210-followup-results.md) isolated graph replay at 11.008 tokens/s versus 2.830 eager. Graph replay alone did not reduce time to first token. These are integrated results with two launches per mode and seven decode intervals per warm request.
 
 | Workstream | Next GPU check |
 |---|---|
-| [M2.4 · Decode graphs](https://github.com/n1024829/vllm-mi250/pull/8) | Verify bucket transitions, both slot orders, eviction and sustained memory use. |
-| [M2.5 · Prefill](https://github.com/n1024829/vllm-mi250/pull/9) | Check the 256/257 boundary, masks, intermediate cache and routes against ordered execution. |
-| [M2.6 · Performance runner](https://github.com/n1024829/vllm-mi250/pull/10) | Check standalone fault handling and retain the integrated rollback evidence. |
+| [M2.4 · Decode graphs](../research/2026-12-20-nano-decode-graphs.md) | Verify bucket transitions, both slot orders, eviction and sustained memory use. |
+| [M2.5 · Prefill](../research/2026-12-20-nano-prefill-4k.md) | Check the 256/257 boundary, masks, intermediate cache and routes against ordered execution. |
+| [M2.6 · Performance runner](../research/2026-12-20-nano-performance-runner.md) | Check standalone fault handling and retain the integrated rollback evidence. |
 
 The [qualification report](../research/2026-12-20-nano-4k-mi210.md#target-result) records the combined experiment as incomplete because there was insufficient time for both multi-token prediction (MTP) launch orders. Before production use, validate natural stopping and long answers, agree latency and load limits, run a sustained workload and rehearse deployment rollback.

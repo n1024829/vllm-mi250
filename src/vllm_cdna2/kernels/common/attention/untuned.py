@@ -16,6 +16,10 @@ from vllm.utils.platform_utils import num_compute_units
 
 _LOG2E = 1.4426950408889634
 _BLOCK_N = 64
+# One fixed query tile for target prefill and decode. Singleton decode uses
+# the same 128-row program shape as teacher prefill so its arithmetic does not
+# depend on whether a request is processed incrementally.
+_TARGET_BLOCK_M = 128
 # Query rows (tokens x GQA group, padded to a power of two) of a split-KV
 # program, which holds all queries of a request.
 _DECODE_BLOCK_M = 64
@@ -24,6 +28,10 @@ _DECODE_BLOCK_M = 64
 # 256 requests of 1 and 8 queries over 1K to 100K keys).
 _SPLIT_PROGRAMS_PER_CU = 2
 _MAX_SPLITS = 128
+
+
+def _next_power_of_2(n: int) -> int:
+    return 1 << (int(n) - 1).bit_length()
 
 
 @triton.jit(do_not_specialize=["num_splits", "num_tokens"])
@@ -259,6 +267,24 @@ def gated_rel_attention(
     gate_sink(out, gate, lse.t(), sinks, result)
 
 
+def plan_target_decode_attention(
+    is_local: bool,
+    num_reqs: int,
+    max_query_len: int,
+    num_heads: int,
+    num_kv_heads: int,
+    rel_extent: int,
+) -> int:
+    """Use the prefill reader for target decode so split geometry cannot drift.
+
+    The stock reader's split decode normalises each physical split separately
+    and rounds its BF16 probability weights against a local maximum. Force the
+    unsplit prefill path instead; `_launch` fixes the query tile to match
+    teacher prefill. Draft block attention keeps its original split planner.
+    """
+    return 0
+
+
 def plan_decode_attention(
     is_local: bool,
     num_reqs: int,
@@ -276,7 +302,7 @@ def plan_decode_attention(
     programs per compute unit. The count depends only on the batch, not the
     KV lengths, so it holds for every replay of a CUDA graph.
     """
-    block_h = triton.next_power_of_2(num_heads // num_kv_heads)
+    block_h = _next_power_of_2(num_heads // num_kv_heads)
     if max_query_len * block_h > _DECODE_BLOCK_M:
         return 0
     work = max(1, num_reqs * num_kv_heads)
@@ -414,9 +440,14 @@ def _launch(
     page, num_kv_heads = key_cache.shape[1:3]
     group = num_heads // num_kv_heads
     assert q.stride(2) == key_cache.stride(3) == value_cache.stride(3) == 1
-    block_h = triton.next_power_of_2(group)
-    # Rows (tokens x heads) per program: at least one 16-row MFMA tile.
-    block_m = min(128, max(16, triton.next_power_of_2(max_seqlen_q * block_h)))
+    block_h = _next_power_of_2(group)
+    if draft:
+        # Draft block attention keeps its size-dependent geometry.
+        block_m = min(128, max(16, _next_power_of_2(max_seqlen_q * block_h)))
+    else:
+        # Target prefill and decode share one query-tile geometry so teacher
+        # and incremental arithmetic agree bit for bit (M1.1).
+        block_m = max(_TARGET_BLOCK_M, block_h)
     block_q = max(1, block_m // block_h)
     num_reqs = cache_seqlens.shape[0]
     split = out is None or lse is None

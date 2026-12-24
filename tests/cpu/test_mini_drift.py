@@ -1,6 +1,26 @@
+from types import SimpleNamespace
+
 import pytest
 
 from vllm_cdna2.models.inkling2_mini import drift
+
+
+@pytest.mark.parametrize(
+    "arm,profile,splits,tiles",
+    [("default", "default", 26, 17), ("untuned", "untuned", 0, 1), ("unsplit", "default", 1, 17)],
+)
+def test_decode_launch(arm, profile, splits, tiles):
+    assert drift.PROFILES[arm] == profile
+    capture = dict(partial=SimpleNamespace(ndim=4, shape=(15, tiles, 24, 128)), decode_splits=splits)
+    assert drift.check_launch(arm, capture) == dict(decode_splits=splits, tiles=tiles)
+    for other in set(drift.ARMS) - {arm}:
+        with pytest.raises(ValueError, match="Unexpected"):
+            drift.check_launch(other, capture)
+    with pytest.raises(ValueError, match="Unexpected"):
+        drift.check_launch(arm, dict(capture, decode_splits=1 if splits == 0 else 0))
+    capture["partial"].shape = (14, tiles, 24, 128)
+    with pytest.raises(ValueError, match="Invalid"):
+        drift.check_launch(arm, capture)
 
 
 def detail():

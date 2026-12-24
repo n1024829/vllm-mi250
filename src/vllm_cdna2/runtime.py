@@ -79,9 +79,13 @@ def linear_plan():
     return read(DATA / "mini-mi210-linear.json")
 
 
-@cache
 def linear_settings():
-    if not profile().tuned:
+    return _linear_settings(profile().tuned)
+
+
+@cache
+def _linear_settings(tuned: bool):
+    if not tuned:
         return {}
     return {(streams, n, k): (bn, warps, split) for streams, n, k, bn, warps, split in linear_plan()}
 
