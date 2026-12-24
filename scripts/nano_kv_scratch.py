@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import time
 from statistics import median
 
@@ -163,25 +164,75 @@ def screen(rows, lut, repeats=7):
     return orders
 
 
+def check_allocation(env, partition):
+    # Physical zero only until the site can attest cgroup-local remapping.
+    masks = ("SLURM_STEP_GPUS", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+    if not (
+        re.fullmatch(r"[1-9][0-9]*", env.get("SLURM_JOB_ID", ""))
+        and env.get("SLURM_JOB_PARTITION") == partition
+        and env.get("SLURM_JOB_NUM_NODES") == "1"
+        and env.get("SLURM_GPUS_ON_NODE") == "1"
+        and env.get("SLURM_JOB_GPUS") == env.get("ROCR_VISIBLE_DEVICES") == "0"
+        and all(env.get(key, "0") == "0" for key in masks)
+    ):
+        raise RuntimeError("Expected one allocated device with unambiguous visibility")
+
+
+def check_device(torch, partition):
+    if not torch.version.hip or torch.cuda.device_count() != 1:
+        raise RuntimeError("Expected a single allocated ROCm device")
+    props = torch.cuda.get_device_properties(0)
+    model = r"\bMI210\b" if partition == "MI210" else r"\bMI250X?\b"
+    if not re.search(model, props.name) or props.gcnArchName.split(":")[0] != "gfx90a":
+        raise RuntimeError("Unexpected device or architecture")
+    if torch.cuda.mem_get_info(0)[0] < 4 * 2**30:
+        raise RuntimeError("Insufficient free device memory")
+    if partition == "MI210":
+        torch.cuda.set_per_process_memory_fraction(0.03125, 0)
+
+
+def parity_only(host_rows, host_lut, device):
+    import torch
+
+    rows = host_rows.to(device, copy=True)
+    lut = host_lut.to(device, copy=True)
+    workspace = Workspace(lut, rows.shape[0] * rows.shape[1])
+    for data in (host_rows, host_rows.flip(1)):
+        rows.copy_(data)
+        expected = baseline(data, host_lut)
+        if not torch.isfinite(expected).all():
+            raise ValueError("Nonfinite FP32 reference")
+        for run in (lambda x: baseline(x, lut), workspace.expand):
+            if not torch.equal(run(rows).view(torch.int32).cpu(), expected.view(torch.int32)):
+                raise ValueError("Diagnostic expansion mismatch")
+            if not torch.equal(rows.cpu(), data) or not torch.equal(
+                lut.view(torch.int32).cpu(), host_lut.view(torch.int32)
+            ):
+                raise ValueError("Modified Nano expansion fixture")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--slurm-gfx90a", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--slurm-gfx90a", action="store_true", help="MI250 timing screen")
+    modes.add_argument("--mi210-parity", action="store_true", help="MI210 diagnostic without timing")
     args = parser.parse_args()
+    partition = "MI210" if args.mi210_parity else "MI250"
+    if args.mi210_parity or args.slurm_gfx90a:
+        check_allocation(os.environ, partition)
     import torch
 
     device = "cpu"
-    if args.slurm_gfx90a:
-        if not (
-            os.getenv("SLURM_JOB_ID")
-            and torch.version.hip
-            and torch.cuda.device_count() == 1
-            and torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] == "gfx90a"
-        ):
-            raise RuntimeError("Expected a single allocated gfx90a device")
+    if args.mi210_parity or args.slurm_gfx90a:
+        check_device(torch, partition)
         device = "cuda:0"
     with torch.inference_mode():
         for n in (1, 4, 8):
             for width in (128, 2048):
+                if args.mi210_parity:
+                    parity_only(*fixture(n, width, "cpu"), device)
+                    print(json.dumps(dict(diagnostic="MI210", rows=n, width=width, parity=True)))
+                    continue
                 report = screen(*fixture(n, width, device))
                 print(json.dumps(dict(device=device, rows=n, width=width, orders=report)))
 

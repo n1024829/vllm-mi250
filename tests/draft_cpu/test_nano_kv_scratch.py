@@ -3,7 +3,7 @@ import sys
 import pytest
 import torch
 
-from scripts.nano_kv_scratch import Workspace, baseline, fixture, main, screen, verify
+from scripts.nano_kv_scratch import Workspace, baseline, fixture, main, parity_only, screen, verify
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 
 
@@ -43,6 +43,25 @@ def test_reject_invalid_rows_and_nonfinite_control():
     rows[1, 0, 0] = 127
     with pytest.raises(ValueError, match="Nonfinite"):
         verify(rows, lut)
+
+
+def test_parity_diagnostic_checks_reuse_against_host(monkeypatch):
+    rows, lut = fixture(1, 16, "cpu")
+    parity_only(rows, lut, "cpu")
+    original = Workspace.expand
+    calls = 0
+
+    def corrupt(self, data):
+        nonlocal calls
+        calls += 1
+        output = original(self, data)
+        if calls == 2:
+            output[0, -1, 0] = -0.0
+        return output
+
+    monkeypatch.setattr(Workspace, "expand", corrupt)
+    with pytest.raises(ValueError, match="Diagnostic expansion"):
+        parity_only(rows, lut, "cpu")
 
 
 def test_paired_orders_and_samples():
