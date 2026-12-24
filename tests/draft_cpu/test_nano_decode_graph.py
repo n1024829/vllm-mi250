@@ -338,3 +338,143 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
     restarted = dg.DecodeGraph()
     restarted(t, x)
     assert restarted.replay_count == 0 and restarted.body is not g.body
+
+
+class CaptureReplay:
+    """Run warmup once, execute the Python body during capture, then replay its output."""
+
+    def __init__(self, *, warmup, flags=None):
+        assert warmup
+        self.warm = False
+        self.calls = 0
+        self.fn = None
+        self.output = None
+        self.flags = flags
+
+    def run(self, fn, x):
+        if not self.warm:
+            self.warm = True
+            return fn(x)
+        if self.fn is None:
+            self.fn = fn
+            if self.flags is not None:
+                self.flags["capturing"] = True
+            try:
+                self.output = fn(x)
+            finally:
+                if self.flags is not None:
+                    self.flags["capturing"] = False
+        self.calls += 1
+        return self.output
+
+
+def fusion_engine(engine, monkeypatch, *, counts=(32, 32), flaky=False):
+    flags = {"capturing": False}
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: flags["capturing"])
+    monkeypatch.setattr(dg, "Replay", lambda *, warmup: CaptureReplay(warmup=warmup, flags=flags))
+    dispatch = candidate.FusionDispatch(conv=True, rms=True)
+    engine.model.ordered = NS(fusion=dispatch, prefill=False, prefill_count=0)
+    calls = {"body": 0, "active": []}
+
+    def forward(bank, x, lookup, reduce):
+        calls["body"] += 1
+        calls["active"].append(bank.ordered.fusion.active)
+        fusion = bank.ordered.fusion
+        if fusion.active:
+            conv, rms = counts
+            if flaky and calls["body"] > 1:
+                conv -= 1
+            for _ in range(conv):
+                fusion.note("conv")
+            for _ in range(rms):
+                fusion.note("rms")
+        return x
+
+    monkeypatch.setattr(model, "target", forward)
+    return dispatch, calls
+
+
+def test_fusion_bound_only_to_single_row_graph(engine, monkeypatch):
+    t = engine
+    g = t.decode_graph
+    dispatch, calls = fusion_engine(t, monkeypatch)
+    x = torch.ones(1, 1)
+    assert torch.equal(g(t, x), x)
+    assert calls["active"] == [True]
+    assert (dispatch.warmups, dispatch.captures, dispatch.replays) == (1, 0, 0)
+    assert dispatch.calls == {"conv": 32, "rms": 32}
+    assert g.replay_count == 0
+    assert torch.equal(g(t, x), x)
+    assert calls["active"] == [True, True]
+    assert (dispatch.warmups, dispatch.captures, dispatch.replays) == (1, 1, 1)
+    assert g.replay_count == 1
+    # Replay does not execute the Python body or call fusion kernels again.
+    assert torch.equal(g(t, x), x)
+    assert len(calls["active"]) == 2
+    assert (dispatch.warmups, dispatch.captures, dispatch.replays) == (1, 1, 2)
+    assert g.replay_count == 2
+    receipt = dispatch.receipt()
+    assert not receipt["active"] and not receipt["failed"]
+    assert dispatch.calls == {"conv": 32, "rms": 32}
+
+    # Multi-row, observer and prefill fall back to eager control without binding.
+    for action in ("multi", "observer", "prefill", "empty"):
+        before = dispatch.receipt()
+        replays = g.replay_count
+        if action == "multi":
+            y = g(t, x.expand(2, 1))
+            assert y.shape == (2, 1)
+        elif action == "observer":
+            t.model.observer = object()
+            y = g(t, x)
+            t.model.observer = None
+        elif action == "prefill":
+            t.s.is_prefilling.fill_(True)
+            y = g(t, x)
+            t.s.is_prefilling.fill_(False)
+        else:
+            ends = t.s.ends.clone()
+            t.s.ends.zero_()
+            y = g(t, x)
+            t.s.ends.copy_(ends)
+        if action != "multi":
+            assert torch.equal(y, x)
+        assert dispatch.receipt() == before and g.replay_count == replays
+        assert calls["active"][-1] is False
+    assert g.replay_count == 2 and not dispatch.failed
+    # Replay resumes after the unsupported eager calls with no new capture.
+    assert torch.equal(g(t, x), x)
+    assert dispatch.replays == 3 and g.replay_count == 3
+    assert dispatch.warmups == dispatch.captures == 1
+
+
+def test_fusion_failure_during_capture_leaves_graph_failed(engine, monkeypatch):
+    t = engine
+    g = t.decode_graph
+    dispatch, calls = fusion_engine(t, monkeypatch, flaky=True)
+    x = torch.ones(1, 1)
+    # Warmup succeeds and installs the dispatch.
+    assert torch.equal(g(t, x), x)
+    assert (dispatch.warmups, dispatch.captures, dispatch.replays) == (1, 0, 0)
+    assert calls["active"] == [True]
+    # Capture fails the exact-count gate after partial work.
+    with pytest.raises(ValueError, match="Incomplete"):
+        g(t, x)
+    assert g.failed and dispatch.failed and not dispatch.active
+    assert (dispatch.warmups, dispatch.captures, dispatch.replays) == (1, 0, 0)
+    assert calls["body"] == 2
+    with pytest.raises(RuntimeError, match="restart"):
+        g(t, x)
+    assert calls["body"] == 2 and not t.eager
+
+
+def test_off_path_has_no_fusion_dispatch(engine, monkeypatch):
+    t = engine
+    monkeypatch.setattr(dg, "Replay", CaptureReplay)
+    t.model.ordered = NS(prefill=False, prefill_count=0)
+    assert not hasattr(t.model.ordered, "fusion")
+    x = torch.ones(1, 1)
+    t.decode_graph(t, x)
+    second = t.decode_graph(t, x)
+    assert torch.equal(t.decode_graph(t, x), second)
+    assert t.decode_graph.replay_count == 2
