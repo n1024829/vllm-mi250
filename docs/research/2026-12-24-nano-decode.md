@@ -112,3 +112,31 @@ Batching raised median decode throughput by 12.8–13.6% relative to serial
 graph MTP, at the same peak allocation. First-token latency was sensitive
 to order. This comparison does not measure a gain over graph-only decode.
 Unset the batch flag to restore serial projections.
+
+## Job 12195 in launch order
+
+Wheel SHA-256 `a077247dc1aef2c4ee3810f44b71fbf60c40322f2f7fa4cb236c206ea04ed150`.
+
+| Arm | Prompt | Decode tokens/s | TTFT s | Prompt tokens/s | Peak GiB |
+|---|---|---:|---:|---:|---:|
+| graph-1 | english | 13.188 (13.187–13.189) | 0.781 (0.780–0.782) | 7.680 (7.672–7.691) | 54.239 |
+| graph-1 | code | 13.189 (13.186–13.189) | 0.903 (0.900–0.906) | 7.754 (7.729–7.778) | 54.239 |
+| batch-1 | english | 13.183 (13.177–13.183) | 0.809 (0.805–0.812) | 7.419 (7.392–7.451) | 55.922 |
+| batch-1 | code | 13.843 (13.842–13.844) | 0.928 (0.925–0.934) | 7.541 (7.497–7.566) | 55.922 |
+| batch-2 | code | 13.881 (13.880–13.881) | 0.923 (0.922–0.927) | 7.583 (7.552–7.592) | 55.922 |
+| batch-2 | english | 13.212 (13.208–13.214) | 0.803 (0.803–0.810) | 7.468 (7.403–7.473) | 55.922 |
+| graph-2 | code | 13.275 (13.274–13.276) | 0.993 (0.993–0.995) | 7.047 (7.037–7.049) | 54.239 |
+| graph-2 | english | 13.273 (13.273–13.277) | 0.860 (0.860–0.861) | 6.973 (6.970–6.977) | 54.239 |
+
+Job 12195 completed in 22m48s on the same single-MI210 configuration at
+`83a0e62336eadcef2bc372e4da4ec855620695ee`. Direct graph-only comparison
+with depth-one MTP and batched recurrent verification. All arms passed
+short and extended parity. Both batched captures exercised 32 recurrent
+blocks and passed the committed-state audit for all five short prompts.
+
+On code, median decode improved 4.96% and 4.57% in the two orders. On
+English it fell 0.04% and 0.46%. Peak allocation increased by 1.68 GiB,
+and the TTFT comparison reversed with order. Keep speculation opt-in.
+This is evidence for one code prompt, not a general code workload.
+For the graph-only control disable speculation, unset both MTP flags
+and enable `VLLM_CDNA2_NANO_GRAPH_4K`. No TP2 speedup is implied.
