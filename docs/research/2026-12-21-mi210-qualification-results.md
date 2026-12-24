@@ -1,5 +1,7 @@
 # M2.15 · Nano 4K qualification on MI210 · 21 December 2026
 
+PR numbers below refer to the [original repository](2026-12-22-pr-crosswalk.md).
+
 **The frozen and refreshed combined builds passed the paired 4K protocol.** On the refreshed build, warm time to first token (TTFT) fell from 134.638 to 48.070 seconds and decode rose from 2.601 to 11.105 tokens/s. Both orders favoured combined. Prefill alone reduced TTFT in both orders. Its decode change went in opposite directions.
 
 **Keep the switches off by default.** The long prompt is synthetic. Even warm, the first token took about 48 seconds. First use on the refreshed combined build ranged from 48.486 to 103.691 seconds. Each boundary request yields only seven decode intervals. Independent long-context quality, full graph coverage and deployment rollback remain open. No serving or speculative decoding changes.
@@ -8,8 +10,8 @@
 
 | PR | Evidence and scope |
 | --- | --- |
-| [#25](https://github.com/n1024829/vllm-mi250/pull/25) at `41250a8` and #12 at `b2a4e3f` | **Pass** for the unchanged M2.8 combined comparison on the M2.7 integration. No repeat of the earlier four-way short screen. |
-| [#28](https://github.com/n1024829/vllm-mi250/pull/28) at `8e81bb4` | **Pass** for isolated prefill and combined, each with its own controls and HTTP run. Same refreshed wheel for both. |
+| [historical #25](2026-12-20-nano-4k-combined.md) at `41250a8` and #12 at `b2a4e3f` | **Pass** for the unchanged M2.8 combined comparison on the M2.7 integration. No repeat of the earlier four-way short screen. |
+| [historical #28](https://github.com/n1024829/vllm-mi250/commit/d74b5ac7ab61ed4717179e4a362827afadfa331b) at `8e81bb4` | **Pass** for isolated prefill and combined, each with its own controls and HTTP run. Same refreshed wheel for both. |
 | #8 at `dfae312` | Combined graph capture and replay passed. Standalone graph, 128/129 and 2,048/2,049 transitions, both slot orders, explicit eviction stress, 4,032 + 64 and sustained memory checks remain open. |
 | #9 at `0af751e` | Tested through #28. #25 contains the older `396e2ab`. The updated path passed suffix, 512-token chunking with a final 504, and mixed requests. Separate 256/257 device comparisons, poisoned masks, intermediate cache and route checks remain open. |
 | #10 at `eef305e` | Evidence for the overlapping runner behaviour in #25 and #28, including dispatch, restart and HTTP. No standalone test of the branch, Mini worker or all failure paths on device. |
@@ -18,7 +20,7 @@
 | #21 at `4e96661` | **Incomplete** at the Docker deadline. See the record below. |
 | #20 at `3282f22` | **Deferred** along with the independent Inkling 2 Mini boundary study. No new attention, teacher, stream or isolation verdict. |
 | #22 at `5e59fd9` | **CPU pass** for the direct Docker build with both the release wheel and a copy named for 0.1.0 present. This tests filename selection. |
-| [#27](https://github.com/n1024829/vllm-mi250/pull/27) at `fa4a8c6` and [#29](https://github.com/n1024829/vllm-mi250/pull/29) at `9eb208f` | Rehearsed both fallback paths, used independent Nano after a contained rejection, then closed the booking on a timeout. No repair submitted, no retry, no second boot. |
+| [historical #27](https://github.com/n1024829/vllm-mi250/commit/8b4de34d37e565f90d4f091a6e3977113899b6df) at `fa4a8c6` and [historical #29](https://github.com/n1024829/vllm-mi250/commit/f7ac48942ab8ea6cbb5fdd44780708df7be66607) at `9eb208f` | Rehearsed both fallback paths, used independent Nano after a contained rejection, then closed the booking on a timeout. No repair submitted, no retry, no second boot. |
 | #3, #4, #6, #11, #13, #18, #19, #23, #24 | No dedicated device work in this plan. MTP and DSpark stayed out of scope. |
 
 ## Parity and rollback

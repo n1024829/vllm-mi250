@@ -10,7 +10,10 @@ from vllm_cdna2 import runtime
 from vllm_cdna2.io import read, rows, save
 from vllm_cdna2.models.inkling2_mini import layer_probe, parity_check
 
-ARMS = ("default", "untuned", "unsplit")
+# The stock target is already unsplit. Exercise the override on the default
+# reader, where a singleton would normally launch several physical splits.
+PROFILES = {"default": "default", "untuned": "untuned", "unsplit": "default"}
+ARMS = tuple(PROFILES)
 INPUTS = ("q", "key", "value", "relative_bias", "gate", "sinks")
 
 
@@ -111,12 +114,30 @@ def replay_rounding(torch, path):
     return {str(p): rounding(torch, tensors, p) for p in (2, 5, 6)}
 
 
+def check_launch(arm, capture):
+    """Check the singleton launch separately from the logical reduction tiles."""
+    partial = capture["partial"]
+    splits = capture["decode_splits"]
+    if partial.ndim != 4 or partial.shape[0] != 15 or type(splits) is not int:
+        raise ValueError("Invalid Mini attention trace")
+    tiles = partial.shape[1]
+    if arm == "untuned":
+        valid = splits == 0 and tiles == 1
+    elif arm == "unsplit":
+        valid = splits == 1 and tiles > 1
+    else:
+        valid = arm == "default" and splits > 1 and tiles > 1
+    if not valid:
+        raise ValueError(f"Unexpected {arm} Mini attention launch ({splits} splits, {tiles} tiles)")
+    return dict(decode_splits=splits, tiles=tiles)
+
+
 def analyse(path, arm, torch):
     config = read(path / "config.json")
     if (
         config["build_sha256"] != runtime.site_hash()
         or config["unsplit"] != (arm == "unsplit")
-        or config["mini_projection"] != runtime.Profile(arm == "default", None).projection
+        or config["mini_projection"] != runtime.Profile(PROFILES[arm] == "default", None).projection
         or config["mini_fusion"] is not None
         or not config["layer_diagnostic"]
         or config["mode"] != "eager"
@@ -130,11 +151,9 @@ def analyse(path, arm, torch):
     result["history"] = parity_check.convolution_history(torch, path)
     if arm == "untuned":
         result["rounding"] = replay_rounding(torch, path)
-    if arm != "default":
-        partial = torch.load(path / "split.pt", weights_only=True, map_location="cpu")["partial"]
-        if partial.ndim != 4 or partial.shape[0] != 15 or (partial.shape[1] == 1) != (arm == "unsplit"):
-            raise ValueError("Unexpected stock attention split count")
-        result["layer0_splits"] = partial.shape[1]
+    for layer, name in ((0, "split.pt"), (5, "split5.pt")):
+        capture = torch.load(path / name, weights_only=True, map_location="cpu")
+        result[f"layer{layer}_launch"] = check_launch(arm, capture)
     return result
 
 
@@ -166,14 +185,15 @@ def main():
         ]
         if arm == "unsplit":
             command.append("--unsplit")
-        profile = "default" if arm == "default" else "untuned"
+        profile = PROFILES[arm]
         subprocess.run(command, env=dict(os.environ, VLLM_CDNA2_PROFILE=profile), check=True)
         report = analyse(path, arm, torch)
         reports[path.name] = report
         save(path / "attribution.json", report)
         if report["ids"] != reports["0-default"]["ids"] or (arm == "default" and report["score_failures"]):
             raise ValueError("Control failed or generated IDs changed")
-    stable = all(reports[f"{i}-{arm}"] == reports[f"{5 - i}-{arm}"] for i, arm in enumerate(ARMS))
+    last = len(reports) - 1
+    stable = all(reports[f"{i}-{arm}"] == reports[f"{last - i}-{arm}"] for i, arm in enumerate(ARMS))
     save(
         out / "drift.json",
         dict(diagnostic=True, devices=devices, build=runtime.site_hash(), stable=stable, arms=reports),

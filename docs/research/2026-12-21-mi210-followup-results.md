@@ -1,5 +1,7 @@
 # M2.15 · MI210 follow-up · 21 December 2026
 
+PR numbers below refer to the [original repository](2026-12-22-pr-crosswalk.md).
+
 The [independent queue](2026-12-21-mi210-followup.md) completed the graph comparison and four standalone Nano probes. Both rejected probes passed on their first published correction. The graph result explains most of the [combined build’s decode gain](2026-12-21-mi210-qualification-results.md). The combined build remains the stronger choice for prompt processing. Keep experimental options off by default.
 
 ## Graph replay on the refreshed #28 build
@@ -32,13 +34,13 @@ These tests used synthetic inputs without a checkpoint. They do not measure mode
 
 At `4a3c85f`, width 16 changed 30 FP32 probability words. The first was query 1, head 0, column 0, seven live keys, seed 226. The expected word was 1028673674 and the observed word 1028673675. The BF16 value mix and the final disabled control agreed. Replaying the generated addition order on CPU reproduced the first word and mismatch count. LLVM summed lanes e, f and g before adding the a–d prefix.
 
-[Correction 50d7909](https://github.com/n1024829/vllm-mi250/commit/50d790980da975d98994829d00670b3955644086) preserves the rounded nonnegative prefixes and pairwise tree with absolute values. The new compiler regression also caught a tree reduction in an intermediate CPU build. Exact off → on → off parity then passed on device for widths 16, 32, 64, 128, 256, 512, 1,024 and 2,048. The diagnostic was parity-only. Timing and model integration remain open.
+Correction 50d7909 (historical commit `50d790980da975d98994829d00670b3955644086`) preserves the rounded nonnegative prefixes and pairwise tree with absolute values. The new compiler regression also caught a tree reduction in an intermediate CPU build. Exact off → on → off parity then passed on device for widths 16, 32, 64, 128, 256, 512, 1,024 and 2,048. The diagnostic was parity-only. Timing and model integration remain open.
 
 ### #17 and #26 · Wave64 single-token recurrence
 
 At the first gate the ordered and original paths passed five steps. The reload variant failed its zero-spill requirement before timing. The earlier offline compile omitted the 32-bit pointer range used by HIP for small allocations. Adding it made the old reload and original paths compile identically offline with 60 scalar spills.
 
-[Correction 278bb2e](https://github.com/n1024829/vllm-mi250/commit/278bb2e39370329eb34150e7847293e644c67b1c) bounds the update index for the first 80 columns to the existing one-token range of 0–71. The direct probe used the original caller with only the shared kernel replaced. On device the original had 100 SGPRs, 264 VGPRs and 60 scalar spills. Reload used 96, 263 and zero respectively. Both had zero vector spills and zero private scratch. All five steps, two slots, resets, exact FP32 states and BF16 readouts, dispatch checks and ordered rollback passed.
+Correction 278bb2e (historical commit `278bb2e39370329eb34150e7847293e644c67b1c`) bounds the update index for the first 80 columns to the existing one-token range of 0–71. The direct probe used the original caller with only the shared kernel replaced. On device the original had 100 SGPRs, 264 VGPRs and 60 scalar spills. Reload used 96, 263 and zero respectively. Both had zero vector spills and zero private scratch. All five steps, two slots, resets, exact FP32 states and BF16 readouts, dispatch checks and ordered rollback passed.
 
 Median microseconds per step (min–max), nine trials of eight steps per arm after three warmups. All inputs were pre-normalized. Columns stay fixed across launch permutations.
 

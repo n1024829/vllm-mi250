@@ -1,6 +1,6 @@
 # M1.1 · Mini untuned score drift, 22 December 2026
 
-The [21 December MI210 comparison](2026-12-21-mi210-followup-results.md#20--profile-selection) reproduced the earlier Mini failure. On the desktop CPU I compared all 16 teacher/decode records from each of four untuned launches (both orders on main and [#20](https://github.com/n1024829/vllm-mi250/pull/20)) with the archived December 12–13 ordinary eager trace. **All 64 records matched exactly**, including scores, winners, tokens and differences. Profile switching is an unlikely cause. Keep the stock control intact.
+The [21 December MI210 comparison](2026-12-21-mi210-followup-results.md#20--profile-selection) reproduced the earlier Mini failure. On the desktop CPU I compared all 16 teacher/decode records from each of four untuned launches (both orders on main and [historical #20, now #1](https://github.com/n1024829/vllm-mi250/pull/1)) with the archived December 12–13 ordinary eager trace. **All 64 records matched exactly**, including scores, winners, tokens and differences. Profile switching is an unlikely cause. Keep the stock control intact.
 
 ## Where the paths diverge
 
@@ -42,7 +42,7 @@ At `eebfdac88e50ca46fd951198d10341b5e2fa05e1` I ran the standalone test on the d
 
 ## Reproduce on one MI250 die
 
-Use a clean checkout of `feat/m1.1-mini-drift` at the revision recorded in [PR #42](https://github.com/n1024829/vllm-mi250/pull/42) and the [locked Mini snapshot](../../src/vllm_cdna2/data/models.lock.json). The [Apptainer recipe](../../deploy/apptainer/README.md) builds the installed wheel from this checkout. Record the commit, build log including wheel SHA-256 and SIF digest. Use a fresh SIF path outside Git.
+Use a clean checkout of [the M1.1 squash commit](https://github.com/n1024829/vllm-mi250/commit/0c4c8f77efb51b9e7bef97ceb1cc64fcb7512995) and the [locked Mini snapshot](../../src/vllm_cdna2/data/models.lock.json). The [Apptainer recipe](../../deploy/apptainer/README.md) builds the installed wheel from this checkout. Record the commit, build log including wheel SHA-256 and SIF digest. Use a fresh SIF path outside Git.
 
 ~~~sh
 set -eo pipefail

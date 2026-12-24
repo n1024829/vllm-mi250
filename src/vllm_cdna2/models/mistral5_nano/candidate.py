@@ -1,6 +1,7 @@
 """Per-target ordered TP1 candidate. No global model or kernel replacements."""
 
 import os
+from collections import Counter
 
 import torch
 
@@ -56,6 +57,25 @@ def gather(pages, batch, selection, start, count):
     return rows, live
 
 
+def expert_options():
+    tile = os.getenv("VLLM_CDNA2_NANO_EXPERT_TILE", "16")
+    reuse = os.getenv("VLLM_CDNA2_NANO_EXPERT_REUSE", "0")
+    if tile not in ("8", "16", "32") or reuse not in ("0", "1"):
+        raise ValueError("Expected expert tile 8/16/32 and reuse 0/1")
+    return int(tile), reuse == "1"
+
+
+def expert_layout(tiles):
+    """Validate M2.12 switches against frozen Petit/single layout before weight loads."""
+    from vllm_cdna2.models.mistral5_nano.layout import single_widths
+
+    tile, reuse = expert_options()
+    single = single_widths(tiles)
+    if tile != 16 and (any(tiles) or single is not None):
+        raise ValueError("Expert tile width conflicts with Petit tiles")
+    return tile, reuse, single
+
+
 class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
@@ -68,13 +88,38 @@ class Ordered(Tables):
 
         if bank.draft or bank.tp != 1 or torch.backends.cpu.get_cpu_capability() != "AVX2":
             raise ValueError("Expected AVX2 and one TP1 target")
+        tile, self.expert_reuse, single = expert_layout(bank.tiles)
         super().__init__(bank.values, convolution="vector", reference_tail=True)
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
         self.divide_readout = True
         self.rms = rms
-        self.project = projector(experts=True, panels=True, four=True, max_rows=512)
+        self.petit_dispatch = Counter()
+        self.expert_dispatch = Counter()
+        self.project = projector(
+            experts=True,
+            panels=True,
+            four=True,
+            max_rows=512,
+            tiles=bank.tiles,
+            single=single,
+            dispatch=self.petit_dispatch if any(bank.tiles) else None,
+            expert_tile=tile,
+            reuse=self.expert_reuse,
+            expert_dispatch=self.expert_dispatch,
+        )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
+
+    def expert_routes(self, ids):
+        # Sort once for both projections. Decode and verification never sort,
+        # allocate grouping scratch or inspect route values on the host.
+        # The returned int32 owners are sorted and int64 slots form a
+        # permutation of 0..len-1 by construction from torch.sort.
+        if self.expert_reuse and 16 < len(ids) <= 512:
+            routes = torch.sort(ids.flatten(), stable=True)
+            self.expert_dispatch["sort"] += 1
+            return routes
+        return None
 
     def window(self, w, a, x, conv, state):
         if 16 < len(x) <= 512 and self.prefill and not torch.cuda.is_current_stream_capturing():

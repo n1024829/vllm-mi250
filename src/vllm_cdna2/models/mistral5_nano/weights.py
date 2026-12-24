@@ -48,12 +48,24 @@ def unpack_key(name):
     return prefix + ".experts." + param, int(expert)
 
 
-def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False):
+def tile_expert(piece, width, *, scales):
+    """View a single W1/W2 matrix as [output tile, K group, lane, optional 16 bytes]."""
+    n, cols = piece.shape
+    size = 1 if scales else 16
+    if piece.dtype != torch.uint8 or width not in (8, 16, 32) or n % width or cols % size:
+        raise ValueError("Expected complete MXFP4 expert tiles")
+    shape = (n // width, width, cols // size)
+    return piece.reshape(shape if scales else (*shape, size)).transpose(1, 2)
+
+
+def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False, tiles=(0, 0)):
     """Pair scaled projections in either order. A failed load publishes no bank."""
     expected = dict(specs)
     pending, result, seen = {}, {}, set()
     device = torch.device(device)
     shard((4096,), 0, rank, tp)
+    if len(tiles) != 2 or any(b not in (0, 8, 16, 32) for b in tiles) or (any(tiles) and (tp != 1 or draft)):
+        raise ValueError("Expected W1 and W2 tile widths for a TP1 target")
     for name, tensor in weights:
         if name.startswith(VISION) or name.startswith("mtp_") != draft:
             continue
@@ -69,8 +81,13 @@ def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False):
                 raise ValueError("Bad routed expert")
             start, length = shard(shape, axis, rank, tp)
             piece = tensor.narrow(axis, start, length)
-            if key.endswith(".weight_scale") and (piece == 255).any():
+            scales = key.endswith(".weight_scale")
+            if scales and (piece == 255).any():
                 raise ValueError("Reserved E8M0 code")
+            # The schema shards W1 on axis 0 and W2 on axis 1. Copy one expert
+            # at a time into its final contiguous storage, including on CPU.
+            if width := tiles[axis]:
+                piece = tile_expert(piece, width, scales=scales)
             if key not in result:
                 result[key] = torch.empty((count, *piece.shape), dtype=torch.uint8, device=device)
             result[key][expert].copy_(piece)
@@ -99,9 +116,10 @@ def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False):
 class Bank(nn.Module):
     """Keep the device tensors visible to nn.Module without trainable parameters."""
 
-    def __init__(self, device, rank, tp, draft):
+    def __init__(self, device, rank, tp, draft, tiles=(0, 0)):
         super().__init__()
         self.device, self.rank, self.tp, self.draft = device, rank, tp, draft
+        self.tiles = tiles
         # Explicit parity runs only. The normal prefill path stays batched.
         self.serial_projections = False
         self.ordered = None
@@ -116,7 +134,9 @@ class Bank(nn.Module):
     def load(self, weights):
         if self.values:
             raise RuntimeError("Recreate the experimental model before reloading weights")
-        data = stream(weights, schema(self.draft), self.device, self.rank, self.tp, draft=self.draft)
+        data = stream(
+            weights, schema(self.draft), self.device, self.rank, self.tp, draft=self.draft, tiles=self.tiles
+        )
         for i, item in enumerate(data.values()):
             if isinstance(item, (fast.MXLinear, MX)):
                 self.register_buffer(f"w{i}", item.raw)
@@ -181,6 +201,8 @@ class Bank(nn.Module):
             )
 
         up, down = pair("w1"), pair("w2")
+        if any(self.tiles) and (not x.is_cuda or self.stable_cpu or self.ordered is None):
+            raise ValueError("Tiled experts require the ordered TP1 device projector")
         if self.stable_cpu:
             return stable.experts(x, ids, gains, up, down)
         if not x.is_cuda:
@@ -208,10 +230,12 @@ class Bank(nn.Module):
         from vllm_cdna2.models.mistral5 import mistral5_launch as launch
 
         n = len(x)
-        y1 = x.new_zeros((n * 10, up[0].size(1)))
+        y1 = x.new_zeros((n * 10, launch.expert_width(up[0])))
         hidden = torch.empty_like(y1)
         routing = None
-        if n > 4 and self.ordered is None:
+        if self.ordered is not None:
+            routing = self.ordered.expert_routes(ids)
+        elif n > 4:
             from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
 
             routing = moe_align_block_size(ids, 32 if n >= 256 else 16, 512, pad_sorted_ids=True)

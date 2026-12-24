@@ -26,7 +26,7 @@ def signatures(choice):
         yield (
             _expert_four,
             dict(X="*bf16", W="*u8", S="*u8", Ids="*i32", Y="*bf16"),
-            dict(K=k, N=n, REPEAT=repeat, B=choice.tile),
+            dict(K=k, N=n, REPEAT=repeat, B=choice.tile, TILED=False, STORAGE=0),
         )
     else:
         for width in WIDTHS:
