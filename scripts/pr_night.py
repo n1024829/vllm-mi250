@@ -445,11 +445,16 @@ def probe_evidence(path, probe, sha, *, allocation=None):
     done = f"PR_NIGHT_PASS {probe} {sha}".encode()
     ran = complete = invalid = False
     identified = allocation is None
+    markers = (b"PR_NIGHT_STARTED ", b"PR_NIGHT_PASS ")
     with path.open("rb") as stream:
         while chunk := stream.readline(512):
             # Skip a long line as one unit without buffering it all or
             # accepting a continuation fragment as a new marker.
             if len(chunk) == 512 and not chunk.endswith(b"\n"):
+                # Discard verbose output, but never forget a conflicting
+                # record just because its payload exceeds the read limit.
+                if chunk.startswith(markers) or (allocation and chunk.startswith(b"commit ")):
+                    invalid = True
                 while chunk and not chunk.endswith(b"\n"):
                     chunk = stream.readline(512)
                 continue
@@ -465,7 +470,7 @@ def probe_evidence(path, probe, sha, *, allocation=None):
             elif line == done:
                 invalid |= not ran or complete
                 complete = True
-            elif line.startswith((b"PR_NIGHT_STARTED ", b"PR_NIGHT_PASS ")):
+            elif line.startswith(markers):
                 invalid = True
     # An unrelated start marker must never authorize an automatic repair.
     return ran and (allocation is None or not invalid), complete and not invalid

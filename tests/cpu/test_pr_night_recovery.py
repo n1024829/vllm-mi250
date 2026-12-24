@@ -106,6 +106,20 @@ def test_stale_comment_cannot_override_failed_accounting(tmp_path):
         assert "**Passed**" not in report and "Verified gfx90a" not in report
 
 
+@pytest.mark.parametrize("prefix", ["commit ", "PR_NIGHT_STARTED ", "PR_NIGHT_PASS "])
+@pytest.mark.parametrize("width", [510, 511, 512, 1024])
+def test_conflicting_record_cannot_disappear_at_read_limit(tmp_path, prefix, width):
+    sha = "a" * 40
+    path = tmp_path / "slurm.log"
+    first = f"commit {sha} on MI210 job 71\nPR_NIGHT_STARTED graph\n"
+    last = f"PR_NIGHT_PASS graph {sha}\n"
+    path.write_text(first + prefix.ljust(width, "x") + "\n" + last)
+    assert night.probe_evidence(path, "graph", sha, allocation=("MI210", "71")) == (False, False)
+    # A continuation of an ordinary line is never a separate record.
+    path.write_text(first + "x" * 512 + prefix.ljust(width, "x") + "\n" + last)
+    assert night.probe_evidence(path, "graph", sha, allocation=("MI210", "71")) == (True, True)
+
+
 @pytest.mark.parametrize("state", ["FAILED", "COMPLETED"])
 @pytest.mark.parametrize("header", ["", "MI210 job 72", "MI250 job 71"])
 def test_unrelated_log_cannot_qualify_or_authorize_repair(tmp_path, monkeypatch, state, header):
