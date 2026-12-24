@@ -66,6 +66,53 @@ def check_clock(row):
             raise ValueError("Inconsistent client clock")
 
 
+def same_trace_summary(saved, rebuilt):
+    """Compare trace summaries exactly except for float summation-order noise."""
+    if isinstance(saved, dict):
+        return (
+            isinstance(rebuilt, dict)
+            and saved.keys() == rebuilt.keys()
+            and all(same_trace_summary(saved[key], rebuilt[key]) for key in saved)
+        )
+    if isinstance(saved, list):
+        return (
+            isinstance(rebuilt, list)
+            and len(saved) == len(rebuilt)
+            and all(same_trace_summary(a, b) for a, b in zip(saved, rebuilt, strict=True))
+        )
+    if isinstance(saved, bool) or isinstance(rebuilt, bool):
+        return type(saved) is type(rebuilt) and saved == rebuilt
+    if isinstance(saved, int) and isinstance(rebuilt, int):
+        return saved == rebuilt
+    if isinstance(saved, float) and isinstance(rebuilt, float):
+        return (
+            math.isfinite(saved)
+            and math.isfinite(rebuilt)
+            and math.isclose(saved, rebuilt, rel_tol=0.0, abs_tol=1e-9)
+        )
+    return type(saved) is type(rebuilt) and saved == rebuilt
+
+
+def allocation_error(environment, devices, *, version_ok, default_target):
+    """Return why an allocated qualification launch is not one MI210 die."""
+    job = environment.get("SLURM_JOB_ID")
+    if not job or environment.get("SLURM_JOB_PARTITION") != "MI210":
+        return "Use an allocated MI210 Slurm compute node"
+    if not default_target:
+        return "Use the default Mini target without fusion"
+    if len(devices) != 1:
+        return "Expected one MI210 gfx90a device and pinned vLLM"
+    device = devices[0]
+    if (
+        not device.get("supported")
+        or device.get("arch") != "gfx90a"
+        or "MI210" not in str(device.get("name", ""))
+        or not version_ok
+    ):
+        return "Expected one MI210 gfx90a device and pinned vLLM"
+    return None
+
+
 def paired(streams, order, references=None):
     """Reduce one complete launch pair. Always subtract 512 from 1024."""
     if order not in (BUDGETS, BUDGETS[::-1]):
@@ -246,7 +293,7 @@ def review(out):
             raise ValueError("Stale timing report")
         results.append(result)
         for size, stats in result["milliseconds"].items():
-            for metric in ("ttft", "tpot", "elapsed"):
+            for metric in METRICS:
                 delta = stats[metric]["delta"]["median"]
                 key = f"{size}/{metric}"
                 if key in changes and changes[key] * delta < 0:
@@ -271,7 +318,7 @@ def review(out):
                 if check_stream(sample, key, ref["prompt_token_ids"], length) != ref["token_ids"][:length]:
                     raise ValueError("Trace stream mismatch")
                 rebuilt[key] = trace_evidence(directory, phase, size, budget)
-        if rebuilt != read(directory / "kernels.json"):
+        if not same_trace_summary(read(directory / "kernels.json"), rebuilt):
             raise ValueError("Stale trace summary")
         spans[budget] = {k: v["kernel_span_ms"] for k, v in rebuilt.items()}
     return dict(
@@ -301,8 +348,8 @@ def main():
         print(json.dumps(paired(read(args.streams), BUDGETS[::-1] if args.reverse else BUDGETS), indent=2))
         return
 
-    if not os.getenv("SLURM_JOB_ID") or os.getenv("SLURM_JOB_PARTITION") not in {"MI210", "MI250"}:
-        parser.error("Use an allocated AMD Slurm compute node (MI210 for this qualification)")
+    if not os.getenv("SLURM_JOB_ID") or os.getenv("SLURM_JOB_PARTITION") != "MI210":
+        parser.error("Use an allocated MI210 Slurm compute node")
     if runtime.profile() != (True, None) or os.getenv("VLLM_CDNA2_DSPARK_FUSION"):
         parser.error("Use the default Mini target without fusion")
     import torch
@@ -310,8 +357,14 @@ def main():
     from vllm_cdna2.plugin import capability
 
     devices = capability(torch)
-    if len(devices) != 1 or not devices[0]["supported"] or runtime.check_version() != runtime.rocm_build():
-        parser.error("Expected one gfx90a and pinned vLLM")
+    error = allocation_error(
+        os.environ,
+        devices,
+        version_ok=runtime.check_version() == runtime.rocm_build(),
+        default_target=True,
+    )
+    if error:
+        parser.error(error)
     args.output.mkdir(parents=True)
     model = args.checkpoint.resolve()
     identity = mini_4k.check(model)

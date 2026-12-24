@@ -1,5 +1,6 @@
 """Synthetic streams and Kineto traces for the counterbalanced Mini experiment."""
 
+import math
 from contextlib import contextmanager
 
 import pytest
@@ -169,11 +170,16 @@ def rehearsal(monkeypatch):
             dict(prompt_token_ids=p, token_ids=p[:8], logprobs=[-1.0] * 8) for p in prompts
         ],
     )
-    monkeypatch.setattr(
-        study.serve,
-        "stream_request",
-        lambda p, n, tag: dict(sample(p, {"token_ids": p[:n]}, tag), output_tokens=n),
-    )
+
+    def traced(prompt, length, tag):
+        row = dict(sample(prompt, {"token_ids": prompt[:length]}, tag), output_tokens=length)
+        for key in ("queue_s", "prefill_s", "elapsed_s"):
+            row.pop(key)
+        if length == 1:
+            row["tpot_s"] = None
+        return row
+
+    monkeypatch.setattr(study.serve, "stream_request", traced)
     monkeypatch.setattr(study.mini_4k, "stream", sample)
     monkeypatch.setattr(study.catalog, "checkpoint_identity", lambda _: "locked")
     return starts
@@ -277,6 +283,105 @@ def test_offline_review_rechecks_both_orders(tmp_path, rehearsal, monkeypatch, d
         assert "reverse regression 768/tpot" in report["warnings"]
 
 
+@pytest.mark.parametrize("metric", ["queue", "prefill"])
+@pytest.mark.parametrize("regressed", ["forward", "reverse"])
+def test_offline_review_flags_queue_and_prefill_reversals(
+    tmp_path, rehearsal, monkeypatch, metric, regressed
+):
+    def timed(prompt, ref, tag):
+        row = sample(prompt, ref, tag)
+        if len(prompt) == 768:
+            if not tag.startswith("1024-"):
+                row[metric + "_s"] = 0.5
+            elif (len(rehearsal) == 4) == (regressed == "forward"):
+                row[metric + "_s"] = 0.6
+            else:
+                row[metric + "_s"] = 0.4
+        return row
+
+    monkeypatch.setattr(study.mini_4k, "stream", timed)
+    study.experiment(None, tmp_path, "locked")
+    report = study.review(tmp_path)
+    assert report["action"] == "retain default"
+    assert f"order reversal 768/{metric}" in report["warnings"]
+    assert f"{regressed} regression 768/{metric}" in report["warnings"]
+
+
+def test_trace_summary_tolerates_summation_order_but_rejects_tampering(tmp_path, rehearsal):
+    study.experiment(None, tmp_path, "locked")
+    durations = [0.1 + index * 0.37 + (index % 7) * 1e-4 for index in range(200)]
+    naive = 0.0
+    for duration in durations:
+        naive += duration
+    compensated = math.fsum(durations)
+    builtin = sum(durations)
+    assert naive != compensated
+    alternate = compensated if builtin != compensated else naive
+    assert alternate != builtin
+    changed = False
+    for budget in study.BUDGETS:
+        directory = tmp_path / f"trace-{budget}"
+        for path in (directory / "traces").glob("*.pt.trace.json"):
+            trace = read(path)
+            events = [event for event in trace["traceEvents"] if event.get("cat") != "kernel"]
+            events.extend(
+                dict(ph="X", cat="kernel", name=f"kernel-{index}", ts=0, dur=duration)
+                for index, duration in enumerate(durations)
+            )
+            save(path, dict(traceEvents=events))
+        kernels = {}
+        for phase, sizes in (("prefill", study.LENGTHS), ("decode", (512, 768))):
+            for size in sizes:
+                key = f"{phase}{size}"
+                summary = study.trace_evidence(directory, phase, size, budget)
+                totals = {f"kernel-{index}": duration for index, duration in enumerate(durations)}
+                shifted = alternate / 1000 / summary["scheduled_tokens"]
+                changed = changed or shifted != summary["kernel_ms_per_token"]
+                summary["kernel_ms_per_token"] = shifted
+                for row in summary["kernels"]:
+                    share = 100 * totals[row["name"]] / alternate
+                    changed = changed or share != row["share_pct"]
+                    row["share_pct"] = share
+                kernels[key] = summary
+        save(directory / "kernels.json", kernels)
+    assert changed
+    study.review(tmp_path)
+
+    directory = tmp_path / "trace-512"
+    kernels = read(directory / "kernels.json")
+    kernels["prefill511"]["kernels"][0]["share_pct"] += 1e-6
+    save(directory / "kernels.json", kernels)
+    with pytest.raises(ValueError, match="Stale trace summary"):
+        study.review(tmp_path)
+
+
+def test_allocation_gate_requires_mi210_partition_and_device():
+    environment = dict(SLURM_JOB_ID="1", SLURM_JOB_PARTITION="MI210")
+    device = dict(supported=True, arch="gfx90a", name="AMD Instinct MI210")
+    assert study.allocation_error(environment, [device], version_ok=True, default_target=True) is None
+    for bad_env in (dict(SLURM_JOB_ID="1", SLURM_JOB_PARTITION="MI250"), dict(SLURM_JOB_ID="")):
+        assert study.allocation_error(bad_env, [device], version_ok=True, default_target=True)
+    assert (
+        study.allocation_error(environment, [device], version_ok=True, default_target=False)
+        == "Use the default Mini target without fusion"
+    )
+    for bad_devices in (
+        [],
+        [device, device],
+        [dict(device, name="AMD Instinct MI250")],
+        [dict(device, arch="gfx942")],
+        [dict(device, supported=False)],
+    ):
+        assert (
+            study.allocation_error(environment, bad_devices, version_ok=True, default_target=True)
+            == "Expected one MI210 gfx90a device and pinned vLLM"
+        )
+    assert (
+        study.allocation_error(environment, [device], version_ok=False, default_target=True)
+        == "Expected one MI210 gfx90a device and pinned vLLM"
+    )
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -345,6 +450,14 @@ def test_reject_changed_worker_build(tmp_path, rehearsal, monkeypatch):
     with pytest.raises(ValueError, match="dispatch"):
         study.experiment(None, tmp_path, "locked")
     assert len(rehearsal) == 1
+
+
+def test_checkpoint_identity_drift_stops_run(tmp_path, rehearsal, monkeypatch):
+    monkeypatch.setattr(study.catalog, "checkpoint_identity", lambda _: "changed")
+    with pytest.raises(ValueError, match="Changed Mini snapshot"):
+        study.experiment(None, tmp_path, "locked")
+    assert len(rehearsal) == 1
+    assert not (tmp_path / "references.json").exists()
 
 
 def test_wrong_chunk_plan_cannot_complete(tmp_path, rehearsal, monkeypatch):
