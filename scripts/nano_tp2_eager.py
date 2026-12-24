@@ -4,17 +4,20 @@ import argparse
 import hashlib
 import os
 import re
+from functools import partial
 from pathlib import Path
 
-from vllm_cdna2.io import read, sha
+from vllm_cdna2.io import read, save, sha
 from vllm_cdna2.models.mistral5_nano import nano_full as nf
 from vllm_cdna2.models.mistral5_nano import qualification as q
+from vllm_cdna2.models.mistral5_nano import rollback
 
 MODEL = Path("/models")
 KIT = Path("/fixtures")
 
 
-def settings(env):
+def settings(env, depth=0):
+    nf.require(type(depth) is int and 0 <= depth <= 3, "Unsupported MTP depth")
     required = {
         "SLURM_JOB_PARTITION": "MI210",
         "SLURM_JOB_NUM_NODES": "1",
@@ -36,7 +39,10 @@ def settings(env):
         or "VLLM_TARGET_DEVICE" in env
     ):
         raise RuntimeError("Expected clean eager two-MI210 allocation")
-    return q.settings(MODEL, 0) | dict(
+    opts = q.settings(MODEL, int(bool(depth)))
+    if depth:
+        opts["speculative_config"]["num_speculative_tokens"] = depth
+    return opts | dict(
         tensor_parallel_size=2,
         distributed_executor_backend="mp",
         disable_custom_all_reduce=True,
@@ -141,13 +147,52 @@ def check_ranks(records, expected):
         raise ValueError("Incomplete or mismatched expert banks")
 
 
-def replay(llm, params, baseline):
+def begin_trace(target, *, depth):
+    bank = target.model
+    bank.tp2_records = []
+    observe = nf.layer_observer(bank.tp2_records)
+    bank.observer = rollback.observer(bank.tp2_records, observe) if depth else observe
+
+
+def end_trace(target):
+    bank = target.model
+    bank.observer = None
+    records = bank.tp2_records
+    del bank.tp2_records
+    return bank.rank, records
+
+
+def matching_trace(rows):
+    nf.require(sorted(rank for rank, _ in rows) == [0, 1], "Missing trace rank")
+    left, right = rows
+    nf.require(left[1] and left[1] == right[1], "TP2 state divergence")
+    return left[1]
+
+
+def acceptance(windows, depth):
+    # A final truncated window cannot distinguish a rejection from a stop.
+    live = [w for case in windows for w in case[:-1] if w["width"] > 1]
+    nf.require(any(w["resumed_after_rejection"] for w in live), "No observed rejection recovery")
+    nf.require(any(w["committed"] > 1 for w in live), "No observed acceptance")
+    nf.require(any(w["width"] == depth + 1 for w in live), "Requested depth never observed")
+    proposed = sum(w["width"] - 1 for w in live)
+    accepted = sum(w["committed"] - 1 for w in live)
+    return dict(accepted=accepted, proposed=proposed, acceptance=accepted / proposed)
+
+
+def replay(llm, params, baseline, *, depth=0, traces=None):
     errors = []
     for names in (list(nf.CASES), list(reversed(nf.CASES))):
         observed = {}
         for name in names:
             ids = nf.CASES[name][1]
-            (response,) = llm.generate([{"prompt_token_ids": ids.copy()}], params, use_tqdm=False)
+            if traces is not None:
+                llm.apply_model(partial(begin_trace, depth=depth))
+            try:
+                (response,) = llm.generate([{"prompt_token_ids": ids.copy()}], params, use_tqdm=False)
+            finally:
+                if traces is not None:
+                    traces.append(matching_trace(llm.apply_model(end_trace)))
             (out,) = response.outputs
             tokens = list(out.token_ids)
             nf.require(response.finished and list(response.prompt_token_ids) == ids, "Unexpected request")
@@ -169,8 +214,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("identity", type=Path)
     parser.add_argument("digest")
+    parser.add_argument("--depth", type=int, choices=range(4), default=0)
+    parser.add_argument("--control", type=Path, help="Write serial traces or read them for MTP")
+    parser.add_argument("--control-sha256")
     args = parser.parse_args()
-    opts = settings(os.environ)
+    opts = settings(os.environ, args.depth)
+    traces = [] if args.control else None
+    if args.depth:
+        nf.require(args.control and sha(args.control) == args.control_sha256, "Wrong serial trace")
+        control = read(args.control)
+        nf.require(control["identity"] == args.digest, "Wrong control checkpoint")
+    else:
+        nf.require(not args.control_sha256 and not (args.control and args.control.exists()), "Unsafe output")
     nf.require(sha(args.identity) == args.digest, "Wrong CPU input receipt")
     identity = read(args.identity)
     q.check_mount(MODEL)
@@ -199,8 +254,20 @@ def main():
     check_ranks(llm.apply_model(rank_evidence), expected)
     q.check_tokenizer(llm.get_tokenizer())
     params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
-    errors = replay(llm, params, baseline)
+    errors = replay(llm, params, baseline, depth=args.depth, traces=traces)
     q.worker_inputs(KIT, MODEL, identity)
+    if args.depth:
+        windows = [
+            rollback.verify(serial, actual, len(nf.CASES[name][1]), len(baseline[name]["tokens"]), args.depth)
+            for name, serial, actual in zip(
+                list(nf.CASES) + list(reversed(nf.CASES)), control["traces"], traces, strict=True
+            )
+        ]
+        print("Nonterminal MTP windows", args.depth, acceptance(windows, args.depth), flush=True)
+    elif args.control:
+        nf.require(traces[:5] == traces[5:][::-1], "Serial state changed with request order")
+        save(args.control, dict(identity=args.digest, traces=traces))
+        print("Serial trace SHA256", sha(args.control), flush=True)
     print("Nano eager TP2 ranks=2 cases=5 passes=2 max_score_errors", errors, flush=True)
 
 

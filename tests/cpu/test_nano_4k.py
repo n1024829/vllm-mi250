@@ -401,7 +401,7 @@ def test_timeout_and_expired_run(tmp_path):
     assert not (tmp_path / "expired").exists()
 
 
-def fixture():
+def fixture(schedule=None):
     # First draft rejected, then accepted, then another token consumed after acceptance.
     serial = []
     for step in range(5):
@@ -414,7 +414,7 @@ def fixture():
                 row.update(kv=value, keys=value, scales=value)
             serial.append(row)
     actual = deepcopy(serial[:44])
-    for start, used, width in [(1, 1, 2), (2, 1, 2), (4, 2, 1)]:
+    for start, used, width in schedule or [(1, 1, 2), (2, 1, 2), (4, 2, 1)]:
         for j, (i, kind, moe) in enumerate(layers()):
             group = [serial[(start + t) * 44 + j] for t in range(width)]
             row = dict(
@@ -449,3 +449,16 @@ def test_native_rollback_requires_committed_state(key):
         row[key][0] = "stale"
     with pytest.raises(ValueError):
         rollback.verify(serial, actual, 6, 5, 1)
+
+
+@pytest.mark.parametrize("depth", [2, 3])
+def test_partial_acceptance_resumes_from_last_committed_snapshot(depth):
+    serial, actual = fixture([(1, 1, depth + 1), (3, 2, 2)])
+    recurrent = next(row for row in actual[44:88] if "memory" in row)
+    recurrent["memory"][2] = "discarded"
+    windows = rollback.verify(serial, actual, 6, 5, depth)
+    assert windows[0]["committed"] == 2 and windows[0]["resumed_after_rejection"]
+    resumed = next(row for row in actual[88:] if "memory" in row)
+    resumed["memory"][0] = "discarded"
+    with pytest.raises(ValueError, match="Rollback memory"):
+        rollback.verify(serial, actual, 6, 5, depth)

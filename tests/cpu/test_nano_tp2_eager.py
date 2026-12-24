@@ -67,3 +67,30 @@ def test_reverse_replay_stops_at_first_drift(fault):
         assert replay(llm, None, baseline) == [0, 0]
         expected = [ids for _, ids in CASES.values()]
         assert calls == expected + expected[::-1]
+
+
+def test_mtp_depth_and_rank_consensus():
+    from scripts.nano_tp2_eager import matching_trace
+
+    for depth in (1, 2, 3):
+        opts = settings(ENV, depth)
+        assert opts["speculative_config"] == dict(method="cdna2_nano_mtp", num_speculative_tokens=depth)
+        assert opts["tensor_parallel_size"] == 2
+    for depth in (-1, 4, True):
+        with pytest.raises(ValueError):
+            settings(ENV, depth)
+    assert matching_trace([(1, ["a"]), (0, ["a"])]) == ["a"]
+    for rows in ([(0, []), (1, [])], [(0, [1]), (0, [1])], [(1, [1]), (0, [2])]):
+        with pytest.raises(ValueError):
+            matching_trace(rows)
+
+
+def test_partial_acceptance_omits_censored_last_window_per_request():
+    from scripts.nano_tp2_eager import acceptance
+
+    partial = dict(width=4, committed=2, resumed_after_rejection=True)
+    full = dict(width=4, committed=4, resumed_after_rejection=False)
+    assert acceptance([[partial, full], [full, partial]], 3) == dict(accepted=4, proposed=6, acceptance=4 / 6)
+    for windows in ([[partial]], [[full, partial]], [[dict(partial, committed=1), full]]):
+        with pytest.raises(ValueError):
+            acceptance(windows, 3)

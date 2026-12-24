@@ -76,8 +76,8 @@ def verify(serial, actual, prompt, decisions, depth):
 
     pattern = [i for i, _, _ in layers()]
     require(
-        depth == 1 and [r["layer"] for r in serial] == pattern * decisions,
-        "Expected depth-one serial control",
+        type(depth) is int and depth in (1, 2, 3) and [r["layer"] for r in serial] == pattern * decisions,
+        "Expected serial control and depth one to three",
     )
     require(
         len(serial) == 44 * decisions
@@ -98,6 +98,7 @@ def verify(serial, actual, prompt, decisions, depth):
         ends = [row["ends"] for row in rows if "ends" in row]
         require(len(ends) == 8 and all(x == ends[0] for x in ends), "Inconsistent verification history")
         width = len(ends[0])
+        require(width, "Empty verification window")
         start = ends[0][0] - prompt
         require(
             1 <= width <= depth + 1
