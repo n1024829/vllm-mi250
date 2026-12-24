@@ -42,6 +42,21 @@ def test_index_topk_does_not_bound_cache_residency():
     assert full["sparse_blocks"] == 745
 
 
+@pytest.mark.parametrize("depth", range(4))
+def test_shared_rocm_allocation_and_peer_cutoffs(depth):
+    for users in range(1, 9):
+        lengths = [4096] * users
+        current = plan(lengths, depth=depth)
+        needed = (current["pool_bytes"] + 4095) & ~4095
+        assert current["allocation_bytes"] == needed
+        assert current["allocation_tail_bytes"] == needed - current["pool_bytes"]
+        assert plan(lengths, depth=depth, cache_bytes=needed - 1)["spare_blocks"] == -1
+        assert plan(lengths, depth=depth, cache_bytes=needed)["spare_blocks"] == 0
+        if users > 1:
+            assert plan(lengths[:-1], depth=depth, cache_bytes=needed - 1)["extra_full_peers"] == 0
+            assert plan(lengths[:-1], depth=depth, cache_bytes=needed)["extra_full_peers"] == 1
+
+
 @pytest.mark.parametrize("lengths", [[], [0], [True], [1.5], [1, 1048577]])
 def test_bad_lengths(lengths):
     with pytest.raises(ValueError):

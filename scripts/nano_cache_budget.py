@@ -39,6 +39,10 @@ def plan(lengths, *, depth=0, cache_bytes=None):
     state_blocks = len(lengths) * groups * (depth + 1)
     kv_blocks = sum(ceildiv(n, block) for n in lengths)
     blocks = 1 + state_blocks + kv_blocks  # reserve block zero
+    pool = blocks * stride
+    # The pinned ROCm worker rounds the single shared allocation, not
+    # each block or layer, to the RDMA registration granularity.
+    allocation = ceildiv(pool, 4096) * 4096
     sparse = sum(lengths) * (target + draft)
     recurrent = state * 32 * len(lengths) * (depth + 1)
     result = dict(
@@ -49,7 +53,9 @@ def plan(lengths, *, depth=0, cache_bytes=None):
         sparse_blocks=kv_blocks,
         recurrent_blocks=state_blocks,
         total_blocks=blocks,
-        pool_bytes=blocks * stride,
+        pool_bytes=pool,
+        allocation_bytes=allocation,
+        allocation_tail_bytes=allocation - pool,
         sparse_bytes=sparse,
         recurrent_bytes=recurrent,
         page_tail_bytes=kv_blocks * stride - sparse,
@@ -58,7 +64,7 @@ def plan(lengths, *, depth=0, cache_bytes=None):
     )
     if cache_bytes is not None:
         # Signed, so an undersized pool retains the actual deficit.
-        spare = cache_bytes // stride - blocks
+        spare = cache_bytes // 4096 * 4096 // stride - blocks
         result["spare_blocks"] = spare
         result["extra_full_peers"] = max(0, spare) // (groups * (depth + 1) + ceildiv(max(lengths), block))
     return result
