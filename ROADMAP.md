@@ -65,7 +65,7 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 - [x] M2.28 [Evaluate opt-in FP16 arithmetic for Nano MXFP4 experts](docs/research/2026-12-22-nano-mxfp4-fp16.md). Two clean component passes (job `11998`) matched the synthetic fixture exactly and the real layer-5 bank within the documented BF16-scale envelope; low-batch component timing remains slower, with a separate single-order multi-token diagnostic. Opt-in flag unchanged. Keep [publisher weights](docs/decisions/0001-preserve-publisher-precision.md) intact.
 
 - [ ] M2.4 [Decode graphs](docs/research/2026-12-20-nano-decode-graphs.md) passed the integrated 4K run. Exercise additional length transitions, slot permutations, eviction and sustained memory use.
-- [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Check the 256/257 boundary, masks, cache and routes on device.
+- [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Verify [256/257 peer isolation, masks, cache and routes](docs/research/2026-12-22-nano-prefill-boundary.md) on device.
 - [ ] M2.6 [Bounded performance runner](docs/research/2026-12-20-nano-performance-runner.md) ran both launch orders. Standalone fault handling remains open.
 - [x] M2.7 [Screen Nano optimisations in both orders](docs/research/2026-12-20-nano-screen-mi210.md).
 - [x] M2.8 [Qualify combined graph decode and prefill](docs/research/2026-12-20-nano-4k-combined.md) on the synthetic 4K boundary.
@@ -80,7 +80,6 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [x] M2.23 [Screen all 24 Nano finalists on MI210 and one MI250 die](docs/research/2026-12-21-nano-finalists.md). Both devices advanced 24 C1 and 20 C4 plans in component tests. Serving qualification remains open.
 
 - [ ] M2.9 Reuse the wave64 prefill recurrence for single-token GDP decode. Compare readout, full recurrent state and slot reuse against the ordered path.
-- [ ] M2.42 n1024829: [Validate eager Nano checkpoint sharding and greedy output on two MI210s](docs/research/2026-12-24-nano-tp2-eager.md).
 - [ ] M2.10 Fuse masked softmax for sparse attention. Preserve the ordered exponential, short-row sums and eight-lane reduction.
 - [ ] M2.11 Fuse four-tap convolution and SiLU. Evaluate gated RMS normalisation separately, retaining the intermediate rounding points.
 - [x] M2.12 Test wave64 MXFP4 expert projection tiles and reuse packed weights across prefill rows routed to the same expert. Preserve route order and four-way accumulation. (claimed on perf/m2.12-nano-expert-reuse)
@@ -90,6 +89,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 ## M3 · Mistral 5 Flash
 
 - [ ] M3.1 Validate real target histories against the CPU oracle and locked vocabulary.
+  - [#12](https://github.com/n1024829/vllm-mi250/pull/12) adds [bounded target histories](docs/research/2026-12-22-flash-history.md), independent CPU checks and resumable fixtures. One four-position trace passed all 224 layer comparisons and reproduced its full manifest and BF16 hidden rows offline. M3.2 can use this private fixture. Review the limited coverage before closing M3.1. Keep serving disabled.
 - [ ] M3.2 Establish memory fit, device parity and MTP acceptance before serving.
 
 ## M4 · Inkling 2 Small
