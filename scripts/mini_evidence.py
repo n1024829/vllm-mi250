@@ -118,6 +118,12 @@ def stats(groups):
     )
 
 
+def verified(directory, phase, seed, clients):
+    data = proof(directory, phase, seed, clients)
+    check_streams(directory, data)
+    return data
+
+
 def short(root, bus, *, fusion):
     arms = ["control", "A"] if fusion else ["greedy", "probabilistic"]
     reports = []
@@ -133,7 +139,8 @@ def short(root, bus, *, fusion):
             for directory in directories:
                 for i in range(4):
                     before, after = [
-                        proof(directory, f"{tag}-{i}", seed, 1)["requests"][0] for tag in ("before", "after")
+                        verified(directory, f"{tag}-{i}", seed, 1)["requests"][0]
+                        for tag in ("before", "after")
                     ]
                     check(
                         before["prompt"] == digest([151 + i] * 128)
@@ -151,7 +158,7 @@ def short(root, bus, *, fusion):
                     seen = []
                     for i in range((12 if fusion else 8) // n):
                         phase = f"app-{n}-{repeat}-{i}" if fusion else f"{kind}-{n}-{i}"
-                        pair = [proof(d, phase, seed, n) for d in directories]
+                        pair = [verified(d, phase, seed, n) for d in directories]
                         matched += paired(*pair, fusion=fusion)
                         if kind == "fixed":
                             check(
@@ -192,25 +199,39 @@ def decoded(tokenizer):
 
 
 def private(directory, phase, seed, n, cap):
-    data = proof(directory, phase, seed, n)
-    raw = read(directory / f"{phase}-private.json")
+    return check_streams(directory, proof(directory, phase, seed, n), cap)
+
+
+def check_streams(directory, data, cap=None):
+    raw = read(directory / f"{data['phase']}-private.json")
     for row, receipt in zip(raw, data["requests"], strict=True):
         prompt, answer = row["prompt_token_ids"], row["output_token_ids"]
-        hits = row["cached_tokens"]
+        hits = row.get("cached_tokens")
         check(
-            digest(prompt) == receipt["prompt"]
+            prompt
+            and digest(prompt) == receipt["prompt"]
             and digest(answer) == receipt["output"]
-            and len(answer) == receipt["tokens"] == cap
-            and receipt["finish"] == "length"
-            and row["finish"] == "length"
+            and len(answer) == receipt["tokens"] == row["completion_tokens"]
+            and row["finish"] == receipt["finish"]
             and row["done"] is True
+            and type(row["first_event_tokens"]) is int
+            and row["first_event_tokens"] == 1
+            and type(row["events"]) is int
+            and 2 <= row["events"] <= len(answer)
             and row["prompt_tokens"] == len(prompt)
-            and row["completion_tokens"] == cap
             and all(type(t) is int and 0 <= t < 200058 for stream in (prompt, answer) for t in stream)
-            and type(hits) is int
-            and hits % 32 == 0
-            and 0 <= hits < len(prompt),
-            "Private long-history stream mismatch",
+            and (
+                hits is None
+                if cap is None
+                else (
+                    len(answer) == cap
+                    and receipt["finish"] == "length"
+                    and type(hits) is int
+                    and hits % 32 == 0
+                    and 0 <= hits < len(prompt)
+                )
+            ),
+            "Private stream drift",
         )
         start, first, last, end = (row[k] for k in ("start", "first", "last", "end"))
         check(
@@ -218,13 +239,13 @@ def private(directory, phase, seed, n, cap):
             and start < first < last <= end
             and first - start == receipt["ttft"]
             and end - start == receipt["elapsed"]
-            and (cap - 1) / (last - first) == receipt["decode_tps"],
-            "Inconsistent long-history timing",
+            and (len(answer) - 1) / (last - first) == receipt["decode_tps"],
+            "Inconsistent stream timing",
         )
     duration = max(r["end"] for r in raw) - min(r["start"] for r in raw)
     check(
         max(r["first"] for r in raw) < min(r["last"] for r in raw)
-        and n * cap / duration == data["aggregate_tps"],
+        and sum(r["completion_tokens"] for r in raw) / duration == data["aggregate_tps"],
         "Missing overlap or inconsistent throughput",
     )
     return raw

@@ -104,14 +104,14 @@ def test_paired_cli_preserves_orders_and_privacy(tmp_path, monkeypatch, capsys, 
                 for j in range(4):
                     for label in ("before", "after"):
                         phase = f"{label}-{j}"
-                        save(folder / f"{phase}.json", cohort(phase, seed, [[151 + j] * 128], 64))
+                        stream(folder, phase, seed, [[151 + j] * 128], 64, None)
             for n in [1, 2, 4] if fusion else [1, 4]:
                 for repeat in range(2):
                     for j in range(len(prompts) // n):
                         phase = (
                             f"app-{n}-{repeat}-{j}" if fusion else f"{('fixed', 'natural')[repeat]}-{n}-{j}"
                         )
-                        save(folder / f"{phase}.json", cohort(phase, seed, prompts[n * j : n * (j + 1)], 32))
+                        stream(folder, phase, seed, prompts[n * j : n * (j + 1)], 32, None)
     monkeypatch.setattr(
         sys, "argv", ["audit", "fusion" if fusion else "sampler", str(tmp_path), "--bus", "selected"]
     )
@@ -123,6 +123,11 @@ def test_paired_cli_preserves_orders_and_privacy(tmp_path, monkeypatch, capsys, 
     assert result["orders"][0]["metrics"]["app-4" if fusion else "fixed-4"]["groups"] == (6 if fusion else 2)
     path = tmp_path / ("1-A/app-4-0-1.json" if fusion else "1-greedy/after-2.json")
     data = read(path)
+    data["requests"][0]["ttft"] = 0.01
+    save(path, data)
+    with pytest.raises(SystemExit, match="timing"):
+        audit.main()
+    data["requests"][0]["ttft"] = 1
     data["requests"][0]["output"] = digest("different")
     save(path, data)
     with pytest.raises(SystemExit, match="drift"):
@@ -145,6 +150,8 @@ def stream(directory, phase, seed, prompts, cap, hits):
             output_token_ids=[p[0]] * cap,
             cached_tokens=hits,
             done=True,
+            first_event_tokens=1,
+            events=2,
             finish="length",
             start=1,
             first=2,
@@ -155,8 +162,26 @@ def stream(directory, phase, seed, prompts, cap, hits):
         )
         for p in prompts
     ]
+    if hits is None:
+        for row in data:
+            del row["cached_tokens"]
     save(directory / f"{phase}-private.json", data)
     return data
+
+
+def test_natural_streams_may_stop_at_different_lengths(tmp_path):
+    raw = stream(tmp_path, "natural", 123, [[1], [2]], 32, None)
+    data = read(tmp_path / "natural.json")
+    raw[1].update(output_token_ids=[2] * 8, finish="stop", completion_tokens=8)
+    data["requests"][1].update(output=digest([2] * 8), tokens=8, finish="stop", decode_tps=7)
+    data["aggregate_tps"] = 40 / 3
+    save(tmp_path / "natural.json", data)
+    save(tmp_path / "natural-private.json", raw)
+    assert audit.verified(tmp_path, "natural", 123, 2) == data
+    raw[1]["first_event_tokens"] = 2
+    save(tmp_path / "natural-private.json", raw)
+    with pytest.raises(audit.Invalid, match="drift"):
+        audit.verified(tmp_path, "natural", 123, 2)
 
 
 def test_recompute_overlapping_timing(tmp_path):
