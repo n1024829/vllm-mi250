@@ -78,7 +78,7 @@ def test_duplicate_scheduler_id_preserves_ambiguous_entry(tmp_path, monkeypatch)
         batch.enqueue(plan)
 
 
-@pytest.mark.parametrize("reply", [None, [], {}, dict(id=321)])
+@pytest.mark.parametrize("reply", [None, [], {}, dict(id=321), dict(id=123), dict(id=123, body="stale")])
 def test_unconfirmed_delivery_keeps_local_result(tmp_path, monkeypatch, reply):
     attempts = []
 
@@ -104,3 +104,27 @@ def test_stale_comment_cannot_override_failed_accounting(tmp_path):
     for fault in ({"exit": "0:9"}, {"state": "FAILED"}, {"partition": None}, {"passed": "true"}):
         report = night.result_summary("graph", "12", result | fault, tmp_path)
         assert "**Passed**" not in report and "Verified gfx90a" not in report
+
+
+@pytest.mark.parametrize("state", ["FAILED", "COMPLETED"])
+@pytest.mark.parametrize("header", ["", "MI210 job 72", "MI250 job 71"])
+def test_unrelated_log_cannot_qualify_or_authorize_repair(tmp_path, monkeypatch, state, header):
+    sha = "a" * 40
+    first = f"commit {sha} on {header}\n" if header else ""
+    (tmp_path / "slurm.log").write_text(first + f"PR_NIGHT_STARTED graph\nPR_NIGHT_PASS graph {sha}\n")
+    monkeypatch.setattr(night, "run", lambda *a, **k: "")
+    monkeypatch.setattr(
+        night, "account", lambda job: (state, "0:0" if state == "COMPLETED" else "1:0", "MI210")
+    )
+    campaign = night.Campaign(tmp_path, None, None)
+    result = campaign.track(7, sha, "graph", tmp_path, "night-test", lambda: "71", night.AUTO)
+    assert not result["passed"] and not result["ran"]
+
+
+@pytest.mark.parametrize(
+    "probe,partition", [("gpu", "MI250"), ("nano-graph", "MI210"), ("device", "private")]
+)
+def test_report_withholds_wrong_partition(tmp_path, probe, partition):
+    result = dict(passed=True, state="COMPLETED", exit="0:0", partition=partition)
+    report = night.result_summary(probe, "12", result, tmp_path)
+    assert "**Passed**" not in report and "· private ·" not in report

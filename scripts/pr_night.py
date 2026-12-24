@@ -467,7 +467,8 @@ def probe_evidence(path, probe, sha, *, allocation=None):
                 complete = True
             elif line.startswith((b"PR_NIGHT_STARTED ", b"PR_NIGHT_PASS ")):
                 invalid = True
-    return ran, complete and not invalid
+    # An unrelated start marker must never authorize an automatic repair.
+    return ran and (allocation is None or not invalid), complete and not invalid
 
 
 def result_summary(probe, job, result, path):
@@ -493,7 +494,7 @@ def result_summary(probe, job, result, path):
         result.get("passed") is True
         and result.get("state") == "COMPLETED"
         and code == "0:0"
-        and result.get("partition") in PARTITIONS
+        and result.get("partition") in target_partition(probe, AUTO).split(",")
         and re.fullmatch("[1-9][0-9]*", job or "")
     )
     label = "Passed" if verified else "Not verified"
@@ -502,7 +503,9 @@ def result_summary(probe, job, result, path):
     elif state not in ("COMPLETED", "UNCONFIRMED"):
         label = "Failed"
     date = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
-    partition = result.get("partition") or "partition unconfirmed"
+    partition = result.get("partition")
+    if partition not in PARTITIONS:
+        partition = "partition unconfirmed"
     count = (NANO[probe] if probe in NANO else PROBES[probe]).gpus
     lines = [f"**{label}** · {date} · {probe} · {partition} · GPUs requested {count}"]
     if job and re.fullmatch("[1-9][0-9]*", job):
@@ -648,7 +651,11 @@ class Campaign:
         for attempt in range(2):
             try:
                 response = github(f"repos/{REPO}/issues/comments/{comment}", {"body": body}, method="PATCH")
-                if not isinstance(response, dict) or response.get("id") != comment:
+                if (
+                    not isinstance(response, dict)
+                    or response.get("id") != comment
+                    or response.get("body") != body
+                ):
                     raise ValueError("Unconfirmed GitHub comment")
             except (ValueError, OSError, HTTPException):
                 if not attempt:
@@ -696,7 +703,7 @@ class Campaign:
                     active.unlink()
                 except Exception:
                     raise Stop(f"Verify cleanup of job {name}") from None
-        ran, complete = probe_evidence(path / "slurm.log", probe, sha)
+        ran, complete = probe_evidence(path / "slurm.log", probe, sha, allocation=(partition, job))
         log = tail(path / "slurm.log")
         eligible = partition in requested.split(",")
         passed = eligible and state == "COMPLETED" and code == "0:0" and complete

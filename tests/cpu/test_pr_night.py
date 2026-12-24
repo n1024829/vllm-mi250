@@ -35,7 +35,7 @@ def updates(monkeypatch):
     def patch(route, data, *, method):
         assert method == "PATCH" and route == f"repos/{night.REPO}/issues/comments/543"
         sent.append(data["body"])
-        return dict(id=543)
+        return dict(id=543, body=data["body"])
 
     monkeypatch.setattr(night, "github", patch)
     return sent
@@ -236,7 +236,9 @@ def test_long_queue_does_not_cancel_job(campaign, monkeypatch):
     monkeypatch.setattr(night, "run", fake)
     monkeypatch.setattr(night.time, "time", lambda: elapsed)
     monkeypatch.setattr(night.time, "sleep", wait)
-    (campaign.folder / "slurm.log").write_text(f"PR_NIGHT_STARTED boundary\nPR_NIGHT_PASS boundary {HEAD}")
+    (campaign.folder / "slurm.log").write_text(
+        f"commit {HEAD} on MI210 job 321\nPR_NIGHT_STARTED boundary\nPR_NIGHT_PASS boundary {HEAD}"
+    )
     assert campaign.track(7, HEAD, "boundary", campaign.folder, "night-test", lambda: "321", night.AUTO)[
         "passed"
     ]
@@ -276,6 +278,7 @@ def test_accounting(campaign, monkeypatch, state, code, marker, passed, updates)
     monkeypatch.setattr(night, "api", api)
     if marker:
         (campaign.folder / "slurm.log").write_text(
+            f"commit {HEAD} on MI250 job 321\n"
             f"{'1' * 64}  runtime.sif\n{'2' * 64}  /tmp/dist/vllm_cdna2-0.2.0-py3-none-any.whl\n"
             f"PR_NIGHT_STARTED boundary\nprivate detail\nPR_NIGHT_PASS boundary {HEAD}"
         )
@@ -484,7 +487,7 @@ def test_result_delivery_failure_does_not_resubmit(campaign, monkeypatch, recove
         delivery.append((route, data, method))
         if not recover or len(delivery) == 1:
             raise OSError("private provider detail")
-        return dict(id=543)
+        return dict(id=543, body=data["body"])
 
     monkeypatch.setattr(night, "github", patch)
     monkeypatch.setattr(night, "api", lambda *args: draft())
