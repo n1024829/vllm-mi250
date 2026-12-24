@@ -55,3 +55,33 @@ Keep it experimental. Graph replay delivered 2.27–2.56× the paired eager
 decode rate. Graph-only trials required 63 replayed decode calls
 per request. Restore the ordered eager control by disabling speculation and
 unsetting `VLLM_CDNA2_NANO_GRAPH_4K`.
+
+## Job 12185 in launch order
+
+Wheel SHA-256 `d4dd5ec071b6685a3c10dd5624a05d59cad57f82de8f598f6114d7b91b14e7be`.
+
+| Arm | Prompt | Decode tokens/s | TTFT s | Prompt tokens/s | Peak GiB |
+|---|---|---:|---:|---:|---:|
+| graph-1 | english | 13.178 (13.177–13.180) | 0.781 (0.781–0.784) | 7.678 (7.656–7.682) | 54.239 |
+| graph-1 | code | 13.177 (13.175–13.179) | 0.904 (0.902–0.906) | 7.742 (7.722–7.759) | 54.239 |
+| mtp-1 | english | 11.703 (11.698–11.705) | 0.714 (0.714–0.714) | 8.405 (8.398–8.406) | 55.922 |
+| mtp-1 | code | 12.300 (12.299–12.302) | 0.818 (0.817–0.819) | 8.559 (8.548–8.566) | 55.922 |
+| mtp-2 | code | 12.262 (12.261–12.263) | 0.921 (0.920–0.928) | 7.602 (7.546–7.611) | 55.922 |
+| mtp-2 | english | 11.669 (11.667–11.670) | 0.805 (0.804–0.806) | 7.449 (7.440–7.461) | 55.922 |
+| graph-2 | code | 13.203 (13.199–13.203) | 0.901 (0.901–0.902) | 7.772 (7.761–7.773) | 54.239 |
+| graph-2 | english | 13.205 (13.203–13.206) | 0.781 (0.781–0.782) | 7.682 (7.677–7.687) | 54.239 |
+
+Job 12185 completed in 23m08s on one MI210 at
+`83a0e62336eadcef2bc372e4da4ec855620695ee`. Same runtime and checkpoint as
+above. Both depth-one arms used two-row verification graphs with an eager
+draft. All four arms passed short and extended parity before timing.
+Both MTP arms matched the serial control's committed convolution, recurrent
+memory, KV, keys and scales after replay on all five short prompts. The
+audit ran separately from timing and handled terminal lookahead.
+
+English and code took 39 and 38 verification replays respectively, down
+from 63 single-token replays. The cost of the wider verification and draft
+outweighed the saved calls. Median decode fell 6.7–11.6% and peak allocation
+rose 1.68 GiB. First-token latency changed direction between orders.
+Disable speculation, unset `VLLM_CDNA2_NANO_MTP_GRAPH` and set
+`VLLM_CDNA2_NANO_GRAPH_4K=1` for the faster target-only control.
