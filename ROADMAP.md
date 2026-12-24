@@ -65,7 +65,7 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 - [x] M2.28 [Evaluate opt-in FP16 arithmetic for Nano MXFP4 experts](docs/research/2026-12-22-nano-mxfp4-fp16.md). Two clean component passes (job `11998`) matched the synthetic fixture exactly and the real layer-5 bank within the documented BF16-scale envelope; low-batch component timing remains slower, with a separate single-order multi-token diagnostic. Opt-in flag unchanged. Keep [publisher weights](docs/decisions/0001-preserve-publisher-precision.md) intact.
 
 - [ ] M2.4 [Decode graphs](docs/research/2026-12-20-nano-decode-graphs.md) passed the integrated 4K run. Exercise additional length transitions, slot permutations, eviction and sustained memory use.
-- [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Check the 256/257 boundary, masks, cache and routes on device.
+- [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Verify [256/257 peer isolation, masks, cache and routes](docs/research/2026-12-22-nano-prefill-boundary.md) on device.
 - [ ] M2.6 [Bounded performance runner](docs/research/2026-12-20-nano-performance-runner.md) ran both launch orders. Standalone fault handling remains open.
 - [x] M2.7 [Screen Nano optimisations in both orders](docs/research/2026-12-20-nano-screen-mi210.md).
 - [x] M2.8 [Qualify combined graph decode and prefill](docs/research/2026-12-20-nano-4k-combined.md) on the synthetic 4K boundary.
@@ -89,6 +89,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 ## M3 · Mistral 5 Flash
 
 - [ ] M3.1 Validate real target histories against the CPU oracle and locked vocabulary.
+  - [#12](https://github.com/n1024829/vllm-mi250/pull/12) adds [bounded target histories](docs/research/2026-12-22-flash-history.md), independent CPU checks and resumable fixtures. One four-position trace passed all 224 layer comparisons and reproduced its full manifest and BF16 hidden rows offline. M3.2 can use this private fixture. Review the limited coverage before closing M3.1. Keep serving disabled.
 - [ ] M3.2 Establish memory fit, device parity and MTP acceptance before serving.
 
 ## M4 · Inkling 2 Small
@@ -106,7 +107,6 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [ ] R1.1 Fix stale linear settings and attention selection when switching profiles. Check both orders on CPU and qualify both paths on gfx90a before merge. [Stock parity investigation](docs/research/2026-12-21-mini-stock-parity.md).
 - [x] R1.2 Support weight-free GPU smoke checks and Python diagnostics in the container wrapper. Both modes passed the [MI210 follow-up](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md).
 - [x] R1.3 Select the exact project wheel for Docker builds even when older versions remain in dist.
-- [ ] R1.14 Run both M1.3 budget orders on the parity build. Rebuild the [Mini profiling](docs/research/2026-12-23-mini-profiling.md) evidence and flag paired regressions before considering a scheduler budget change.
 - [x] R1.4 Remove obsolete blame exclusions and document how to record mechanical squash commits.
 - [ ] R1.5 After M1.1 passes, remove the shared Inkling backend's dependency on Mini fusion code and consolidate equivalent FP8 and FP4 helpers in kernels/common. Preserve rounding semantics and repeat numerical and GPU parity checks before merge.
 - [ ] R1.6 As M1 through M5 complete, audit probe and study imports, CLI entry points and qualification jobs against the installed wheel. Move test-only helpers to tests/helpers, retire superseded studies and group controller helpers where useful. Preserve active probes and verify the affected workflows.
