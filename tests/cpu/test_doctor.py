@@ -15,7 +15,17 @@ def test_doctor_cannot_claim_hash_check_without_input(capsys):
 
 def test_doctor_still_supports_pin_inventory(capsys):
     assert cli.main(["doctor"]) == 0
-    assert json.loads(capsys.readouterr().out)["runtime"]["vllm_commit"]
+    result = json.loads(capsys.readouterr().out)
+    assert result["runtime"]["vllm_commit"] and result["checkpoint_check"] == "none"
+
+
+@pytest.mark.parametrize("path", ["", " ", "\t"])
+def test_empty_argument_never_checks_current_directory(path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "checkpoint_check", lambda *a, **k: pytest.fail("unexpected snapshot read"))
+    with pytest.raises(SystemExit) as error:
+        cli.main(["doctor", "--checkpoint", path, "--verify-sha"])
+    assert error.value.code == 2
+    assert "non-empty checkpoint" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("verify", [True, False])
@@ -27,4 +37,6 @@ def test_doctor_reports_failed_snapshot(monkeypatch, tmp_path, capsys, verify):
     monkeypatch.setattr(cli, "checkpoint_check", check)
     args = ["doctor", "--checkpoint", str(tmp_path)]
     assert cli.main(args + (["--verify-sha"] if verify else [])) == 1
-    assert json.loads(capsys.readouterr().out)["checkpoint_errors"] == ["missing"]
+    result = json.loads(capsys.readouterr().out)
+    assert result["checkpoint_errors"] == ["missing"]
+    assert result["checkpoint_check"] == ("target-hash" if verify else "target-metadata")

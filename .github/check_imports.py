@@ -3,6 +3,7 @@
 import importlib
 import importlib.metadata
 import importlib.util
+import json
 import pkgutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 for name in ("torch", "triton", "vllm"):
     assert importlib.util.find_spec(name) is None, f"Use an empty virtual environment without {name}"
 cli = importlib.import_module("vllm_cdna2.cli")
-importlib.import_module("vllm_cdna2.plugin")
+plugin = importlib.import_module("vllm_cdna2.plugin")
 
 distribution = importlib.metadata.distribution("vllm-cdna2")
 root = Path(distribution.locate_file("vllm_cdna2")).resolve()
@@ -37,6 +38,10 @@ for action in ("bench", "report", "compat", "doctor"):
     subprocess.run(
         [sys.executable, "-I", "-m", "vllm_cdna2", action, "--help"], check=True, stdout=subprocess.PIPE
     )
-assert not {"torch", "triton", "vllm"}.intersection(sys.modules)
+# --help bypasses the actual controller and cannot detect missing package data.
+inventory = json.loads(subprocess.check_output([sys.executable, "-I", "-m", "vllm_cdna2", "doctor"]))
+assert inventory["checkpoint_check"] == "none" and inventory["runtime"]["vllm_commit"]
 plugins = importlib.metadata.entry_points(group="vllm.general_plugins")
 assert [(p.name, p.value) for p in plugins] == [("vllm_cdna2", "vllm_cdna2.plugin:register")]
+assert next(iter(plugins)).load() is plugin.register
+assert not {"torch", "triton", "vllm"}.intersection(sys.modules)
