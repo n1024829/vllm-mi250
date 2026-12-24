@@ -61,3 +61,32 @@ No controller deployment, `sbatch` command or requeue is part of this
 tool. The check is standalone and opt-in: it does not validate vLLM
 startup, routing, full-model output, 4K graph replay, engine or serving
 behavior, or MI250 performance. No production setting changes.
+
+## MI210 qualification · 24 December 2026
+
+The standalone two-rank packed W2 diagnostic passed on two MI210 dies.
+Tested commit `b3d383cbd029112c3b931b7eef73413bd4defac3` (on current main
+`99017ed6d89e2ab3f6fa2079b5076c226d942abf`), pinned SIF SHA-256
+`394fdd95065fd03353e67820444dbfc1662a6a2706f39df1bc15ed5c10709dae`, and
+built wheel SHA-256
+`51fc6fefc66356c176e8ad0d27ee5a79b858f5f114ffb086b5088cb2a23c1136`.
+
+Slurm job `12181` on MI210 node `electra019`, `COMPLETED 0:0`, elapsed
+1m30s, four CPUs and two allocated MI210 dies. The transcript contains
+exactly one marker for each of `rank=0 BM=1`, `rank=1 BM=1`, `rank=0
+BM=16` and `rank=1 BM=16`, the matching opening commit/artifact line,
+and the completion line. Both ranks matched the exact local FP32 W2
+values and the exact reduced FP32 cancellation values for both
+dispatches, then exited cleanly with no residual process or allocation.
+
+Two earlier submissions failed before the diagnostic ran and are not
+counted as results: job `12175` failed with exit `127:0` because
+Apptainer was not on the Slurm job `PATH`; job `12176` timed out after
+15m17s during Apptainer SIF conversion because Slurm inherited the
+shared-home `TMPDIR`. Re-submitting with Apptainer on `PATH` and
+`TMPDIR=/tmp` plus `APPTAINER_TMPDIR=/tmp` produced job `12181`. Raw
+logs, build records and artifact digests remain in the private run
+directory outside Git. This tests only the standalone synthetic packed
+W2 kernel and real RCCL FP32 sum; it makes no full-model, engine,
+routing, 4K replay, serving-default or MI250 claim. The tested commit,
+job ID and artifact digests are ready to hand to #55.
