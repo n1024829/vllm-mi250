@@ -56,6 +56,28 @@ def test_paired_orders_and_samples():
             assert r["count"] == 3 and 0 < r["min_ns"] <= r["median_ns"] <= r["max_ns"]
 
 
+@pytest.mark.parametrize("fault", ["warmup", "transient", "mutated"])
+def test_each_timed_workspace_checks_actual_samples(monkeypatch, fault):
+    calls = 0
+    original = Workspace.expand
+
+    def faulty(self, rows):
+        nonlocal calls
+        calls += 1
+        values = original(self, rows)
+        # Calls 1 and 2 are the preflight on a different workspace.
+        if (fault == "warmup" and calls == 3) or (fault == "transient" and calls == 5):
+            values[0, 0, 0] = -0.0  # signed zero compares equal numerically
+        if fault == "mutated" and calls == 4:
+            self.lut[127] = 0.0  # reserved NaN code, unused by the fixture
+        return values
+
+    monkeypatch.setattr(Workspace, "expand", faulty)
+    reason = {"warmup": "Warmup", "transient": "Timed", "mutated": "Modified"}[fault]
+    with pytest.raises(ValueError, match=reason):
+        screen(*fixture(1, 64, "cpu"), repeats=3)
+
+
 def test_reject_unallocated_device_before_probe(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["nano_kv_scratch", "--slurm-gfx90a"])
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)

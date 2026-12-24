@@ -23,6 +23,8 @@ Ryzen AI Max+ 388, Windows CPU PyTorch 2.16.0, one thread, seed 40, seven synchr
 
 The largest shape improves in both CPU orders. The 8 × 128 ordering reverses. There is no GPU result, graph compatibility claim or end-to-end speedup.
 
+The table predates a stricter validation pass. The revised screen freezes a host reference before either order, checks the actual warmup and every synchronized output bitwise, and compares the packed rows and lookup table after each arm. The copies and comparisons occur outside the sample interval but can affect cache state between calls. Keep any new results separate from the historical timings.
+
 ## Independent device screen
 
 Budget 10 minutes on one allocated MI250 die, no checkpoint or graph. Allow at least 1 GiB of free device memory for the synthetic tensors plus runtime overhead. Use a clean checkout of the recorded commit, pinned offline image and matching installed wheel. Record their digests. Keep driver scripts from that checkout on the read-only bind and preserve Slurm device visibility and job ID. Inside the allocated step run `python -m scripts.nano_kv_scratch --slurm-gfx90a`. The script checks a single visible gfx90a device and reports both orders and peak allocated bytes above the fixture baseline, including scratch allocation.

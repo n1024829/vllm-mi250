@@ -92,7 +92,7 @@ def verify(rows, lut):
             raise ValueError("Nonfinite or different FP32 expansion")
 
 
-def measure(rows, lut, name, repeats):
+def measure(rows, lut, name, repeats, expected):
     import torch
 
     device = rows.device
@@ -115,33 +115,52 @@ def measure(rows, lut, name, repeats):
     else:
         raise ValueError("Unknown expansion arm")
 
-    run(rows)
+    # A separate validation workspace cannot prove this instance warmed
+    # correctly. Keep the frozen oracle on the host, outside device peaks.
+    if not torch.equal(run(rows).view(torch.int32).cpu(), expected):
+        raise ValueError("Warmup expansion mismatch")
     sync()
     samples = []
     for _ in range(repeats):
         start = time.perf_counter_ns()
-        run(rows)
+        output = run(rows)
         sync()
         samples.append(time.perf_counter_ns() - start)
+        # Release the control allocation before the next sample. Compare
+        # the actual timed result instead of running an extra expansion.
+        if not torch.equal(output.view(torch.int32).cpu(), expected):
+            raise ValueError("Timed expansion mismatch")
+        del output
     result = dict(
         arm=name, count=repeats, median_ns=median(samples), min_ns=min(samples), max_ns=max(samples)
     )
     if rows.is_cuda:
         result["peak_increment_bytes"] = torch.cuda.max_memory_allocated(device) - initial
-    # Recheck the timed instance after reuse, outside peak and timing windows.
-    if not torch.equal(run(rows).view(torch.int32), baseline(rows, lut).view(torch.int32)):
-        raise ValueError("Post-timing expansion mismatch")
     return result
 
 
 def screen(rows, lut, repeats=7):
+    import torch
+
     if type(repeats) is not int or repeats < 3:
         raise ValueError("Use at least three trials per arm")
+    saved_rows = rows.to("cpu", copy=True)
+    saved_lut = lut.to("cpu", copy=True)
+    ref = baseline(saved_rows, saved_lut)
+    if not torch.isfinite(ref).all():
+        raise ValueError("Nonfinite FP32 reference")
     verify(rows, lut)
-    return [
-        [measure(rows, lut, arm, repeats) for arm in order]
-        for order in (("control", "scratch"), ("scratch", "control"))
-    ]
+    orders = []
+    for order in (("control", "scratch"), ("scratch", "control")):
+        results = []
+        for arm in order:
+            results.append(measure(rows, lut, arm, repeats, ref.view(torch.int32)))
+            if not torch.equal(rows.cpu(), saved_rows) or not torch.equal(
+                lut.view(torch.int32).cpu(), saved_lut.view(torch.int32)
+            ):
+                raise ValueError("Modified Nano expansion fixture")
+        orders.append(results)
+    return orders
 
 
 def main():
