@@ -134,7 +134,7 @@ with depth-one MTP and batched recurrent verification. All arms passed
 short and extended parity. Both batched captures exercised 32 recurrent
 blocks and passed the committed-state audit for all five short prompts.
 
-On code, median decode improved 4.96% and 4.57% in the two orders. On
+On code, median decode improved 4.96% and 4.56% in the two orders. On
 English it fell 0.04% and 0.46%. Peak allocation increased by 1.68 GiB,
 and the TTFT comparison reversed with order. Keep speculation opt-in.
 This is evidence for one code prompt, not a general code workload.
