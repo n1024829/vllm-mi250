@@ -29,11 +29,12 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 
 - [x] M1.1 [Resolved Mini drift and verified rollback](docs/research/2026-12-22-mini-untuned-resolution.md) on MI210. Keep MI250 follow-up under M1.7 and preserve the strict 0.02 nat teacher bound.
 - [ ] M1.2 [Sustained 256K histories](https://github.com/n1024829/vllm-mi250/pull/25) with independent references. Separate multi-turn chats from shared-prefix traffic. Verify one die before measuring both.
-- [ ] M1.3 [Profile prefill and decode](https://github.com/n1024829/vllm-mi250/pull/22) at the 512 and 768 boundaries in both budget orders. [Replay paired evidence](https://github.com/n1024829/vllm-mi250/pull/37). Keep mixed INT8 KV on hold.
+- [ ] M1.3 [Profile prefill and decode](https://github.com/n1024829/vllm-mi250/pull/22) at the 512 and 768 boundaries in both budget orders. [Run with the M1.1 fix and replay paired evidence](https://github.com/n1024829/vllm-mi250/pull/37). Keep mixed INT8 KV on hold.
 - [x] M1.4 [Retire the Mini tiled reader experiment](docs/research/2026-12-22-pr-crosswalk.md). All 112 comparisons matched, but width 16 ran at 0.50–0.75× control speed. Leave the loader and DSpark unchanged.
-- [ ] M1.5 [Compare sampling and frozen-prefix rejection recovery](https://github.com/n1024829/vllm-mi250/pull/23) with identical C4 work.
+- [x] M1.5 [Compare greedy and probabilistic Mini DSpark](docs/research/2026-12-23-mini-sampler.md#mi210-results--24-december-2026) with frozen-prefix replay, rejection recovery and matched C1/C4 inputs. MI210 job `12019` passed sampling and recovery and both orders wrote complete reports. Order 0 failed the first-token gate. Keep greedy as in [#23](https://github.com/n1024829/vllm-mi250/pull/23). MI250 repeat remains in M1.7.
 - [ ] M1.6 [Check fusion with normal scheduling](https://github.com/n1024829/vllm-mi250/pull/24) at C1, C2 and C4. Separate unequal verifier histories from equal-work timing.
 - [ ] M1.7 Repeat the Mini M1.1, M1.2, M1.5 and M1.6 device qualification on one MI250 die when the MI250 partition returns. MI210 qualification was accepted for merge; record MI250 performance and partition-specific behavior before claiming them.
+
 
 ## M2 · Mistral 5 Nano
 
@@ -103,7 +104,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [x] R1.2 Support weight-free GPU smoke checks and Python diagnostics in the container wrapper. Both modes passed the [MI210 follow-up](https://github.com/n1024829/vllm-mi250/blob/0474ed97671b15cfbc289010c85b7ca9be37a9af/docs/research/2026-12-21-mi210-followup-results.md).
 - [x] R1.3 Select the exact project wheel for Docker builds even when older versions remain in dist.
 - [x] R1.4 Remove obsolete blame exclusions and document how to record mechanical squash commits.
-- [ ] R1.5 After M1.1 passes, remove the shared Inkling backend's dependency on Mini fusion code and consolidate equivalent FP8 and FP4 helpers in kernels/common. Preserve rounding semantics and repeat numerical and GPU parity checks before merge.
+- [ ] R1.5 With M1.1 merged, remove the shared Inkling backend's dependency on Mini fusion code and consolidate equivalent FP8 and FP4 helpers in kernels/common. Preserve rounding semantics and repeat numerical and GPU parity checks before merge.
 - [ ] R1.6 As M1 through M5 complete, audit probe and study imports, CLI entry points and qualification jobs against the installed wheel. Move test-only helpers to tests/helpers, retire superseded studies and group controller helpers where useful. Preserve active probes and verify the affected workflows.
 - [x] R1.7 Build the Docker and Apptainer images from source inside the container, keep both recipes in parity, and document local checkpoint storage.
 - [x] R1.8 [Recover per-arm ranges and medians for both launch orders](docs/research/2026-12-22-expert-screen.md) from jobs 11857 and 11858. Keep raw logs outside Git and preserve the pinned model checkouts for reproduction.
