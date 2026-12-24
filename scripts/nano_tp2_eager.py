@@ -1,0 +1,159 @@
+"""Bounded two-MI210 Nano eager diagnostic. Never select the ordered 4K candidate."""
+
+import argparse
+import os
+import re
+from pathlib import Path
+
+from vllm_cdna2.io import read, sha
+from vllm_cdna2.models.mistral5_nano import nano_full as nf
+from vllm_cdna2.models.mistral5_nano import qualification as q
+
+MODEL = Path("/models")
+KIT = Path("/fixtures")
+
+
+def settings(env):
+    required = {
+        "SLURM_JOB_PARTITION": "MI210",
+        "SLURM_JOB_NUM_NODES": "1",
+        "SLURM_GPUS_ON_NODE": "2",
+        "SLURM_JOB_GPUS": "0,1",
+        "ROCR_VISIBLE_DEVICES": "0,1",
+        "VLLM_CDNA2_ENABLE": "1",
+        "VLLM_CDNA2_NANO": "1",
+        "VLLM_PLUGINS": "vllm_cdna2",
+        "HF_HUB_OFFLINE": "1",
+        "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+    }
+    masks = ("SLURM_STEP_GPUS", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+    if (
+        not re.fullmatch("[1-9][0-9]*", env.get("SLURM_JOB_ID", ""))
+        or any(env.get(key) != value for key, value in required.items())
+        or any(env.get(key, "0,1") != "0,1" for key in masks)
+        or any(key.startswith("VLLM_CDNA2_NANO_") for key in env)
+        or "VLLM_TARGET_DEVICE" in env
+    ):
+        raise RuntimeError("Expected clean eager two-MI210 allocation")
+    return q.settings(MODEL, 0) | dict(
+        tensor_parallel_size=2,
+        distributed_executor_backend="mp",
+        disable_custom_all_reduce=True,
+        max_num_seqs=1,
+        max_model_len=256,
+        max_num_batched_tokens=64,
+        gpu_memory_utilization=0.85,
+    )
+
+
+def rank_evidence(target):
+    """Execute inside each vLLM worker. Return only scalar metadata."""
+    import torch
+    from vllm.distributed.parallel_state import (
+        get_tensor_model_parallel_rank,
+        get_tensor_model_parallel_world_size,
+    )
+
+    from vllm_cdna2.models.mistral5_nano.layout import TARGET, layers
+
+    bank = target.model
+    rank = get_tensor_model_parallel_rank()
+    if (
+        type(target).__name__ != TARGET
+        or target.candidate
+        or target.decode_graph is not None
+        or get_tensor_model_parallel_world_size() != 2
+        or bank.tp != 2
+        or bank.rank != rank
+        or torch.cuda.current_device() != rank
+    ):
+        raise RuntimeError("Unexpected Nano worker")
+    count = 0
+    for index, _, moe in layers():
+        if not moe:
+            continue
+        for part, rows, width in ((1, 2048, 768), (2, 768, 2048)):
+            for suffix, divisor in (("weight", 2), ("weight_scale", 32)):
+                tensor = bank[f"layers.{index}.experts.w{part}.{suffix}"]
+                if (
+                    tensor.shape != (512, rows, width // divisor)
+                    or tensor.dtype != torch.uint8
+                    or tensor.device.index != rank
+                ):
+                    raise RuntimeError("Unexpected packed Nano shard")
+        count += 1
+    return rank, count
+
+
+def check_ranks(records):
+    if len(records) != 2 or sorted(rank for rank, _ in records) != [0, 1]:
+        raise ValueError("Missing or duplicate rank")
+    counts = [count for _, count in records]
+    if counts[0] <= 0 or counts[0] != counts[1]:
+        raise ValueError("Incomplete expert banks")
+
+
+def replay(llm, params, baseline):
+    errors = []
+    for names in (list(nf.CASES), list(reversed(nf.CASES))):
+        observed = {}
+        for name in names:
+            ids = nf.CASES[name][1]
+            (response,) = llm.generate([{"prompt_token_ids": ids.copy()}], params, use_tqdm=False)
+            (out,) = response.outputs
+            tokens = list(out.token_ids)
+            nf.require(response.finished and list(response.prompt_token_ids) == ids, "Unexpected request")
+            nf.require(out.logprobs and len(out.logprobs) == len(tokens), "Missing scores")
+            observed[name] = dict(
+                tokens=tokens,
+                scores=[float(row[token].logprob) for token, row in zip(tokens, out.logprobs, strict=True)],
+                finish=out.finish_reason,
+            )
+            ref = baseline[name]
+            nf.require(tokens == ref["tokens"] and out.finish_reason == ref["finish"], "Greedy mismatch")
+            for score, expected in zip(observed[name]["scores"], ref["scores"], strict=True):
+                nf.require(abs(score - expected) <= nf.ATOL, "Score mismatch")
+        errors.append(max(nf.compare(observed, baseline).values()))
+    return errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("identity", type=Path)
+    parser.add_argument("digest")
+    args = parser.parse_args()
+    opts = settings(os.environ)
+    nf.require(sha(args.identity) == args.digest, "Wrong CPU input receipt")
+    identity = read(args.identity)
+    q.check_mount(MODEL)
+    baseline, _ = q.worker_inputs(KIT, MODEL, identity)
+
+    import torch
+
+    from vllm_cdna2.runtime import check_version
+
+    check_version()
+    if not torch.version.hip or torch.cuda.device_count() != 2:
+        raise RuntimeError("Expected two ROCm devices")
+    for index in range(2):
+        props = torch.cuda.get_device_properties(index)
+        if (
+            not re.search(r"\bMI210\b", props.name)
+            or props.gcnArchName.split(":")[0] != "gfx90a"
+            or torch.cuda.mem_get_info(index)[0] < 56 * 2**30
+        ):
+            raise RuntimeError("Unexpected device or insufficient headroom")
+
+    from vllm import LLM, SamplingParams
+
+    llm = LLM(**opts)
+    check_ranks(llm.apply_model(rank_evidence))
+    q.check_tokenizer(llm.get_tokenizer())
+    params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
+    errors = replay(llm, params, baseline)
+    q.worker_inputs(KIT, MODEL, identity)
+    print("Nano eager TP2 ranks=2 cases=5 passes=2 max_score_errors", errors, flush=True)
+
+
+if __name__ == "__main__":
+    main()
