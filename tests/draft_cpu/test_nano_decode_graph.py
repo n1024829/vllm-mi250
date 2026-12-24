@@ -3,7 +3,7 @@
 import sys
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import torch
@@ -65,7 +65,7 @@ def engine(monkeypatch):
     stream = NS(syncs=0)
     stream.synchronize = lambda: setattr(stream, "syncs", stream.syncs + 1)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda device: stream)
-    monkeypatch.setattr(dg, "single_row", lambda x: len(x) == 1)
+    monkeypatch.setattr(dg, "decode_rows", lambda x, maximum: 1 <= len(x) <= maximum)
     monkeypatch.setattr(dg, "Replay", Frozen)
     bank = NS(ordered=object(), serial_projections=True, observer=None)
     target = NS(
@@ -102,7 +102,7 @@ def engine(monkeypatch):
         pages, m = lookup(a)
         pages.check(m)
         pages.keys[m.slots // 256, m.slots % 256, 0] += 1
-        return ordered_graph.recurrent_one(bank, "", x, pool, indices)
+        return ordered_graph.recurrent_rows(bank, "", x, pool, indices)
 
     monkeypatch.setattr(model, "gdp_window", step)
     monkeypatch.setattr(model, "target", forward)
@@ -130,6 +130,147 @@ def test_boundaries_cancellation_and_slot_reuse(engine):
         assert g.replay_count == i + 1 - sum(end >= v for v in (126, 129, 2049))
     assert t.stream.syncs == 2 and g.head.calls == 9
     assert dg.DecodeGraph().replay_count == 0
+
+
+@pytest.fixture
+def four(engine):
+    t = engine
+    t.decode_graph = dg.DecodeGraph(c4=True)
+    t.pool = (torch.arange(18.0).reshape(6, 3, 1), torch.arange(6.0).reshape(6, 1))
+    t.pages = sparse.Paged(torch.zeros(65, 256, 660, dtype=torch.uint8), False)
+    return t
+
+
+def schedule(t, order, lengths):
+    n = len(order)
+    t.m = recurrent(1)
+    t.m.num_decodes = n
+    t.m.non_spec_state_indices_tensor = torch.tensor(order, dtype=torch.int32)
+    t.m.non_spec_query_start_loc = torch.arange(n + 1, dtype=torch.int32)
+    # Each request owns sixteen pages. vLLM can reorder the table every step.
+    table = torch.arange(1, 65, dtype=torch.int32).view(4, 16)[torch.tensor(order) - 1]
+    ends = torch.tensor([lengths[i - 1] for i in order], dtype=torch.int32)
+    pos = ends.long() - 1
+    slots = table[torch.arange(n), pos // 256].long() * 256 + pos % 256
+    t.s = sparse.Batch(table, slots, torch.arange(n, dtype=torch.int32), ends, max(ends.tolist()))
+    t.s.is_prefilling = torch.zeros(n, dtype=torch.bool)
+
+
+def test_finalist_c4_activation_keeps_partial_batches_on_ordered_path(four, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import finalist_model as fm
+
+    dispatch = fm.Dispatch(fm.Plan("c4-wide", *fm.PLANS["c4-wide"]))
+    four.model.ordered = NS(finalist=dispatch)
+    baseline = model.target
+    graph = four.decode_graph
+
+    def wrapped(bank, x, lookup, reduce):
+        assert dispatch.active == (len(x) == 4)
+        if dispatch.active:
+            dispatch.calls.update(gdp=128, score=8, mix=8, w1=112, w2=112)
+        return baseline(bank, x, lookup, reduce)
+
+    monkeypatch.setattr(model, "target", wrapped)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: graph.body.warm)
+    for i, rows in enumerate((4, 4, 1, 1, 3, 3, 4, 4)):
+        schedule(four, list(range(1, rows + 1)), [10 + i] * 4)
+        graph.logits(four, graph(four, torch.ones(rows, 1)))
+        assert not dispatch.active
+    assert dispatch.replays == graph.body_replays[4] == 2
+    assert graph.body_replays[1] == graph.body_replays[3] == 1
+
+
+def test_c4_replay_permutation_drain_and_refill(four):
+    t = four
+    graph = t.decode_graph
+    ref = tuple(x.clone() for x in t.pool)
+    writes = torch.zeros_like(t.pages.keys[:, :, 0])
+    lengths = [123, 255, 2046, 4080]
+    for step, order in enumerate(
+        [
+            [1, 2, 3, 4],
+            [3, 2, 4, 1],
+            [2, 4, 1, 3],
+            [4, 1, 2],
+            [2, 1, 4],
+            [1, 4],
+            [4, 1],
+            [1],
+            [1],
+            [4, 3, 2, 1],
+            [2, 1, 3, 4],
+            [1, 3, 2, 4],
+        ]
+    ):
+        if step == 9:
+            # Newly admitted peers have unrelated histories and page contents.
+            for pool in (ref, t.pool):
+                for tensor in pool:
+                    tensor[2:5].fill_(13)
+            lengths[1:] = [31, 130, 256]
+        for i in order:
+            lengths[i - 1] += 1
+        schedule(t, order, lengths)
+        x = torch.tensor(order, dtype=torch.float32)[:, None] + 10 * step
+        expected = model.gdp(t.model, "", x, ref, t.m)
+        writes[t.s.slots // 256, t.s.slots % 256] += 1
+        result = graph(t, x)
+        assert torch.equal(result, expected)
+        assert torch.equal(graph.logits(t, result), t._logits(expected))
+        assert all(torch.equal(a, b) for a, b in zip(t.pool, ref))
+        assert torch.equal(t.pages.keys[:, :, 0], writes)
+    assert not t.eager and graph.replay_count == 7
+    assert graph.body_replays == graph.head_replays == {1: 1, 2: 1, 3: 1, 4: 4}
+
+
+def test_c4_recaptures_body_only_when_longest_request_crosses_bucket(four):
+    t = four
+    g = t.decode_graph
+    for end in (127, 128, 129, 2048, 2049, 4096):
+        schedule(t, [2, 3, 1, 4], [end, 8, 13, 5])
+        g.logits(t, g(t, torch.ones(4, 1)))
+    assert (g.body_replays[4], g.head_replays[4], t.stream.syncs) == (3, 5, 2)
+    hidden = g(t, torch.ones(4, 1))
+    assert torch.equal(g.logits(t, hidden[:2]), t._logits(hidden[:2]))
+    assert g.head_replays[4] == 5
+
+
+@pytest.mark.parametrize(
+    "field,values",
+    [
+        ("s.is_prefilling", [False, False, True, False]),
+        ("s.ends", [8, 8, 0, 8]),
+        ("s.requests", [0, 1, 1, 3]),
+        ("m.non_spec_state_indices_tensor", [1, 0, 3, 4]),
+        ("m.non_spec_query_start_loc", [0, 2, 2, 3, 4]),
+        ("m.non_spec_token_indx", [3, 2, 1, 0]),
+        ("m.has_initial_state", [True, True, False, True]),
+    ],
+)
+def test_c4_rejects_ineligible_metadata_before_replay(four, field, values):
+    t = four
+    schedule(t, [1, 2, 3, 4], [8] * 4)
+    graph = t.decode_graph
+    x = torch.ones(4, 1)
+    for _ in range(2):
+        graph.logits(t, graph(t, x))
+    before = tuple(a.clone() for a in t.pool)
+    group, name = field.split(".")
+    setattr(getattr(t, group), name, torch.tensor(values))
+    graph.logits(t, graph(t, x))
+    assert t.eager == 1 and graph.body_replays[4] == graph.head_replays[4] == 1
+    assert all(torch.equal(a, b) for a, b in zip(t.pool, before))
+
+
+@pytest.mark.parametrize("sparse_slots", [True, False])
+def test_c4_duplicate_live_writes_never_fall_back(four, sparse_slots):
+    t = four
+    schedule(t, [1, 2, 3, 4], [8] * 4)
+    slots = t.s.slots if sparse_slots else t.m.non_spec_state_indices_tensor
+    slots[3] = slots[0]
+    with pytest.raises(RuntimeError, match="Duplicate Nano"):
+        t.decode_graph(t, torch.ones(4, 1))
+    assert not t.eager and not t.pages.keys.any()
 
 
 def setup_dispatch(engine, monkeypatch, mode):
@@ -290,7 +431,8 @@ def test_bucket_and_eager_selection_softmax_parity(engine, end):
         assert torch.equal(a, b)
 
 
-def test_replay_stream_order_and_output_lifetime(monkeypatch):
+@pytest.mark.parametrize("rows", [1, 4])
+def test_replay_stream_order_and_output_lifetime(monkeypatch, rows):
     caller, side, graph = Mock(), Mock(), Mock()
     cuda = Mock()
     cuda.Stream.return_value = side
@@ -298,8 +440,13 @@ def test_replay_stream_order_and_output_lifetime(monkeypatch):
     cuda.CUDAGraph.return_value = graph
     cuda.stream.return_value = cuda.graph.return_value = nullcontext()
     monkeypatch.setattr(ordered_graph, "torch", NS(cuda=cuda, bfloat16=torch.bfloat16))
-    first, second, third = [Mock(shape=(1, 3072), dtype=torch.bfloat16, is_cuda=True) for _ in range(3)]
+    first, second, third = [
+        MagicMock(shape=(rows, 3072), dtype=torch.bfloat16, is_cuda=True) for _ in range(3)
+    ]
+    for x in (first, second, third):
+        x.__len__.return_value = rows
     buf = first.clone.return_value
+    buf.shape = first.shape
     warm, captured = Mock(), Mock()
     captured.clone.side_effect = [torch.tensor([3]), torch.tensor([4])]
     fn = Mock(side_effect=[warm, captured])
@@ -317,6 +464,46 @@ def test_replay_stream_order_and_output_lifetime(monkeypatch):
     buf.copy_.assert_called_with(third)
     assert fn.call_count == 2 and all(call.args == (buf,) for call in fn.call_args_list)
     assert graph.replay.call_count == replay.calls == 2
+
+
+def test_captured_kernel_counts(engine, monkeypatch):
+    """Only warmup and capture execute Python. Count a new body separately."""
+
+    class Submission:
+        def __init__(self, *, warmup):
+            self.warmup = warmup
+            self.calls = 0
+
+        def run(self, fn, x):
+            if self.warmup:
+                self.warmup = False
+                return fn(x)
+            if not self.calls:
+                self.out = fn(x)
+            self.calls += 1
+            return self.out.clone()
+
+    counts = engine.model.ordered = NS(conv_count=0, rms_count=0, wave64_count=0, softmax_count=0)
+    launches = []
+
+    def forward(bank, x, lookup, reduce):
+        launches.append(engine.s.maximum)
+        counts.conv_count += 32
+        counts.wave64_count += 32
+        # Deliberately different at warmup and capture to detect stale counts.
+        counts.softmax_count += engine.s.maximum
+        return x
+
+    monkeypatch.setattr(dg, "Replay", Submission)
+    monkeypatch.setattr(model, "target", forward)
+    for end in (126, 127, 128, 129, 130, 131):
+        engine.s = batch(end)
+        engine.decode_graph(engine, torch.ones(1, 1))
+    assert launches == [126, 127, 129, 130]
+    assert engine.decode_graph.replay_count == 4
+    assert counts.conv_count == counts.wave64_count == 6 * 32
+    assert counts.rms_count == 0
+    assert counts.softmax_count == 126 + 2 * 127 + 129 + 2 * 130
 
 
 def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
@@ -338,3 +525,137 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
     restarted = dg.DecodeGraph()
     restarted(t, x)
     assert restarted.replay_count == 0 and restarted.body is not g.body
+
+
+def test_graph_writer_replay_and_rollback(four, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import fusion
+    from vllm_cdna2.models.mistral5_nano.ordered_fp32 import write
+
+    class Recorded(Frozen):
+        """Replay a fixed synthetic input without calling the host writer again."""
+
+        def run(self, fn, x):
+            if self.calls:
+                self.calls += 1
+                return self.output.clone()
+            self.output = super().run(fn, x)
+            return self.output
+
+    monkeypatch.setattr(dg, "Replay", Recorded)
+    t = four
+    policy = fusion.parse_policy("c1=b64w1,c4=b128w2")
+    graph = dg.DecodeGraph(c4=True, writers=policy)
+    policy.clear()
+    seen = []
+    gains = torch.tensor([[0.5, 0.25, 0.75], [0.75, 0.5, 1.0]])
+
+    def launch(streams, update, gains, *, writer):
+        seen.append(writer.name)
+        # Reproduce two separate FP32 products and a single BF16 rounding.
+        a = torch.mul(streams.float(), gains[1, :, None])
+        b = torch.mul(update.float()[:, None], gains[0, :, None])
+        return torch.add(a, b).bfloat16()
+
+    monkeypatch.setitem(sys.modules, dg.__package__ + ".ordered_writer", NS(launch=launch))
+
+    def forward(bank, x, lookup, reduce, *, writer=None):
+        streams = x[:, None].expand(-1, 3, -1)
+        for i in range(72):
+            update = (-x.float() + 0.0078125) if i % 2 else x.neg()
+            streams = (writer or write)(streams, update, gains)
+        return streams
+
+    monkeypatch.setattr(model, "target", forward)
+    for n in (4, 2, 3, 1, 4):
+        schedule(t, list(range(1, n + 1)), [12] * 4)
+        x = torch.arange(n * 3072).reshape(n, 3072).bfloat16()
+        expected = forward(None, x, None, None)
+        for _ in range(3):
+            assert torch.equal(graph(t, x).view(torch.int16), expected.view(torch.int16))
+    assert seen == ["b128w2"] * 144 + ["b64w1"] * 144 + ["b128w2"] * 144
+    assert graph.writer_counts == {
+        1: dict(warmup=72, capture=72, replay=144),
+        4: dict(warmup=144, capture=144, replay=288),
+    }
+    assert graph.body_replays == {1: 2, 2: 2, 3: 2, 4: 4}
+    t.s.is_prefilling[1] = True
+    assert torch.equal(graph(t, x), expected)
+    schedule(t, [1], [8] * 4)
+    t.s.slots[0] = -1
+    graph(t, x[:1])
+    t.s.slots[0] = 2
+    t.model.observer = object()
+    graph(t, x[:1])
+    t.model.observer = None
+    rollback = dg.DecodeGraph()
+    for _ in range(2):
+        rollback(t, x[:1])
+    assert rollback.body_replays == {1: 1} and not rollback.writer_counts
+    assert len(seen) == 432
+
+
+def test_incomplete_writer_capture_is_terminal(engine, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import fusion
+
+    g = dg.DecodeGraph(writers=fusion.parse_policy("c1=b64w1"))
+    monkeypatch.setitem(sys.modules, dg.__package__ + ".ordered_writer", NS(launch=lambda *a, **k: None))
+
+    counts = iter((72, 71))
+
+    def incomplete(bank, x, lookup, reduce, *, writer):
+        for _ in range(next(counts)):
+            writer(None, None, None)
+        return x
+
+    monkeypatch.setattr(model, "target", incomplete)
+    x = torch.ones(1, 1)
+    g(engine, x)
+    with pytest.raises(RuntimeError, match="Incomplete Nano graph writer"):
+        g(engine, x)
+    with pytest.raises(RuntimeError, match="restart the engine"):
+        g(engine, x)
+    assert g.writer_counts[1] == dict(warmup=72, capture=0, replay=0)
+
+
+def test_writer_trace_live_records_on_cpu(monkeypatch):
+    from scripts.nano_graph_writer import Trace
+
+    bank = NS(observer=None)
+    engine = NS(step=lambda: None, add_request=None, has_unfinished_requests=None)
+    trace = Trace(torch, NS(lm_head=NS(weight=torch.ones(1))), engine)
+    idx = torch.tensor([1])
+    data = torch.ones(2, 1)
+    pages = sparse.Paged(torch.zeros(2, 16, 660, dtype=torch.uint8), False)
+    meta = NS(slots=idx)
+    residual = torch.ones(1, 3, 1, dtype=torch.bfloat16)
+    experts = torch.ones(1, 10, dtype=torch.int32)
+
+    def forward(bank, x, lookup, reduce):
+        if bank.observer is not None:
+            for i, kind, moe in dg.layers():
+                pool, info = ((data, data), idx) if kind == "M" else (pages, meta)
+                bank.observer(f"layers.{i}.", kind, residual, experts if moe else None, pool, info)
+
+    monkeypatch.setattr(model, "target", forward)
+    with trace.attach(model):
+        model.target(bank, None, lambda i: (None, None), None)
+        trace.step()
+        assert trace.records == []
+        for _ in range(2):
+            model.target(bank, None, lambda i: (None, idx), None)
+            trace.step()
+            assert bank.observer is None
+            data[1] += 1
+        first, second = trace.records
+        assert first["state"] != second["state"] and first["residual"] == second["residual"]
+        # The graph owns stable tensor references, independent of the host callback.
+        pages.keys[0, 1] += 1
+        trace.routes[0].zero_()
+        trace.tick.add_(1)
+        trace.step()
+        assert trace.records[-1]["routes"] != second["routes"]
+        assert trace.records[-1]["state"] != second["state"]
+        trace.tick.add_(2)
+        with pytest.raises(ValueError, match="decode count"):
+            trace.step()
+    assert model.target is forward

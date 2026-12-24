@@ -70,6 +70,7 @@ class Requests:
         self.bank = Projections()
         self.recurrent = {}
         self.pages = {}
+        self.blocks = [5, 2, 7, 1, 4]
         for i, kind, _ in layout.layers():
             if kind == "M":
                 self.recurrent[i] = (
@@ -77,7 +78,7 @@ class Requests:
                     torch.zeros(4, 24, 64, 128),
                 )
             if kind == "*":
-                self.pages[i] = sparse.Paged(torch.zeros(4, 16, 660, dtype=torch.uint8), False)
+                self.pages[i] = sparse.Paged(torch.zeros(8, 64, 660, dtype=torch.uint8), False)
 
     def step(self, records, x, start, slot=1, incoming=None):
         n = len(x)
@@ -98,9 +99,10 @@ class Requests:
                 has_initial_state=torch.tensor([start > 0]),
             )
         pos = torch.arange(start, start + n)
+        table = torch.tensor([[3] if slot == 3 else self.blocks], dtype=torch.int32)
         batch = sparse.Batch(
-            torch.tensor([[slot]], dtype=torch.int32),
-            16 * slot + pos,
+            table,
+            64 * table[0, pos // 64].long() + pos % 64,
             torch.zeros(n, dtype=torch.int32),
             pos.int() + 1,
             start + n,
@@ -112,8 +114,8 @@ class Requests:
                 return self.pages[i], batch
             return self.recurrent[i], meta
 
-        observe = nano_full.layer_observer(records)
-        self.bank.observer = rollback.observer(records, observe) if incoming else observe
+        observe = nano_full.layer_observer(records, decisions=64)
+        self.bank.observer = rollback.observer(records, observe, decisions=64) if incoming else observe
         assert torch.isfinite(model.target(self.bank, x, lookup, lambda x: x)).all()
 
     def poison(self, start):
@@ -121,9 +123,11 @@ class Requests:
             conv[1, 3 if start else 0 :].fill_(float("nan"))
             memory[2 if start else 1 : 3].fill_(float("nan"))
         for pages in self.pages.values():
-            pages.keys[1, start:].fill_(255)
-            pages.scales[1, start:].fill_(float("nan"))
-            pages.kv[1, start:].fill_(255)
+            for block in self.blocks[start // 64 :]:
+                offset = start % 64 if block == self.blocks[start // 64] else 0
+                pages.keys[block, offset:].fill_(255)
+                pages.scales[block, offset:].fill_(float("nan"))
+                pages.kv[block, offset:].fill_(255)
 
 
 def serial(rows):
@@ -192,3 +196,49 @@ def test_native_pairs_follow_committed_target_after_rejection(monkeypatch):
     assert mtp_replay.audit_native(tokens, states, events, False, ready, {}) == 5
     with pytest.raises(ValueError, match="state mismatch"):
         mtp_replay.audit_native(tokens, states, events, True, ready, {})
+
+
+def long_history(lengths):
+    """Keep both caches live across trace chunks. Force misses around every page turn."""
+    from vllm_cdna2.models.mistral5 import mistral5_spec
+
+    x = torch.randn(sum(lengths) + 1, 32, generator=torch.Generator().manual_seed(22)).bfloat16()
+    clean, active = Requests(), Requests()
+    offset = 0
+    rejected = set()
+    for size in lengths:
+        control, records = [], []
+        stop = offset + size
+        for i in range(offset, stop):
+            clean.step(control, x[i : i + 1], i)
+        active.step(records, x[offset : offset + 1], offset)
+        i, incoming, count = offset + 1, 1, 0
+        while i < stop - 1:
+            # Leave the final row for a singleton flush before the next trace.
+            proposal = -1 if count % 4 < 2 or i == stop - 2 else i + 1
+            decision = mistral5_spec.verify([proposal], [i + 1, i + 2])
+            active.step(records, x[[i, proposal]], i, incoming=incoming)
+            incoming = len(decision.emitted)
+            assert decision.emitted == tuple(range(i + 1, i + 1 + incoming))
+            i += incoming
+            if not decision.accepted:
+                active.poison(i)
+                rejected.add(i)
+            count += 1
+        active.step(records, x[i : i + 1], i, incoming=incoming)
+        windows = rollback.verify(control, records, offset + 1, size, 1)
+        assert sum(w["resumed_after_rejection"] for w in windows) == sum(j >= offset for j in rejected)
+        assert any(w["committed"] == 2 for w in windows)
+        offset = stop
+        print("Matched target rows", stop, "resumed rejections", len(rejected), flush=True)
+    for edge in range(64, offset - 1, 64):
+        assert {edge, edge + 1} <= rejected
+
+
+def test_repeated_rejections_beyond_short_trace():
+    long_history([14, 16])
+
+
+if __name__ == "__main__":
+    torch.set_num_threads(2)
+    long_history([62, 64, 64, 64, 64])

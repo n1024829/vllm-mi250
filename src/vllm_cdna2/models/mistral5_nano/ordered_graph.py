@@ -2,8 +2,7 @@
 
 vLLM still owns the scheduler, page allocation, prefill and sampling. Each
 decode copies fresh sparse metadata and recurrent slot indices into stable
-storage. Prefill, traces, drafts, and multi-user capture are deliberately
-outside this experiment.
+storage. The isolated diagnostic remains single-request.
 """
 
 from contextlib import contextmanager
@@ -21,30 +20,42 @@ def check(ok, reason):
         raise ValueError(reason)
 
 
-def recurrent_one(bank, prefix, x, pool, indices):
+def recurrent_rows(bank, prefix, x, pool, indices):
+    """Each request advances once. Adjacent rows never form a GDP window."""
     conv, memory = pool
-    history = conv.index_select(0, indices)[0]
-    initial = memory.index_select(0, indices)[0]
-    y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
-    conv.index_copy_(0, indices, past[None])
-    memory.index_copy_(0, indices, states)
-    return y
+    histories = conv.index_select(0, indices)
+    initial = memory.index_select(0, indices)
+    outputs, past, states = zip(
+        *(
+            model.gdp_window(bank, prefix + "attention.", row, histories[i], initial[i])
+            for i, row in enumerate(x.split(1))
+        )
+    )
+    conv.index_copy_(0, indices, past[0][None] if len(x) == 1 else torch.stack(past))
+    memory.index_copy_(0, indices, states[0] if len(x) == 1 else torch.cat(states))
+    return outputs[0] if len(x) == 1 else torch.cat(outputs)
 
 
-def slot(meta, count):
+def slot(meta, count, rows=1):
     indices = meta.non_spec_state_indices_tensor
     offsets = meta.non_spec_query_start_loc
     perm = meta.non_spec_token_indx
     initial = meta.has_initial_state
     check(
         meta.spec_state_indices_tensor is None
-        and indices.shape == (1,)
-        and offsets.tolist() == [0, 1]
-        and (perm is None or perm.tolist() == [0])
-        and (initial is None or initial.tolist() == [True]),
-        "Expected one live decode slot",
+        and indices.shape == (rows,)
+        and indices.dtype in (torch.int32, torch.int64)
+        and offsets is not None
+        and offsets.tolist() == list(range(rows + 1))
+        and (perm is None or perm.tolist() == list(range(rows)))
+        and (initial is None or initial.tolist() == [True] * rows),
+        "Expected one live decode token per slot",
     )
-    check(0 < indices.item() < count, "Out-of-range recurrent slot")
+    live = indices.tolist()
+    check(min(live) > 0 and max(live) < count, "Invalid recurrent slots")
+    if len(set(live)) != rows:
+        # A normal forward would also overwrite another request's state.
+        raise RuntimeError("Duplicate Nano recurrent slot")
     return indices.long()
 
 
@@ -53,8 +64,9 @@ def address(t):
 
 
 class Buffers:
-    def __init__(self, limit=128):
+    def __init__(self, limit=128, rows=1):
         self.limit = limit
+        self.rows = rows
         self.cache = {}
         self.pools = {}
         self.inputs = {}
@@ -81,16 +93,16 @@ class Buffers:
             if group == i:
                 if kind == "M":
                     check(len(pool[0]) == len(pool[1]), "Invalid recurrent pool")
-                    row = slot(meta, len(pool[0]))
+                    row = slot(meta, len(pool[0]), self.rows)
                     if i not in self.inputs:
                         self.inputs[i] = torch.empty_like(row)
                     self.inputs[i].copy_(row)
                 else:
                     check(
-                        len(meta.slots) == 1
-                        and len(meta.table) == 1
+                        len(meta.slots) == self.rows
+                        and len(meta.table) == self.rows
                         and 0 < meta.maximum <= min(self.limit, pool.p * meta.table.shape[1]),
-                        "Expected a short single-user paged batch",
+                        "Expected one paged token per decode row",
                     )
                     src = meta.table, meta.slots, meta.requests, meta.ends
                     if i not in self.inputs:
@@ -124,7 +136,10 @@ class Replay:
         self.calls = 0
 
     def run(self, fn, x):
-        check(x.shape == (1, 3072) and x.dtype == torch.bfloat16 and x.is_cuda, "Expected a single Nano row")
+        check(
+            1 <= len(x) <= 4 and x.shape == (len(x), 3072) and x.dtype == torch.bfloat16 and x.is_cuda,
+            "Expected one to four Nano rows",
+        )
         if self.stream is None:
             self.buffer = x.clone()
             self.stream = torch.cuda.Stream()
@@ -139,6 +154,7 @@ class Replay:
                 result.record_stream(caller)
                 return result
         else:
+            check(x.shape == self.buffer.shape, "Replay batch size changed")
             self.buffer.copy_(x)
         if self.graph is None:
             self.graph = torch.cuda.CUDAGraph()

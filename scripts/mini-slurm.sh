@@ -6,15 +6,18 @@ die() { echo "$*" >&2; exit 2; }
 action=${1:-check}
 scope=${2:-full}
 root=${MINI_RUNTIME:-$HOME/.local/share/pr-night}
+task=M1.1
 [[ -x "$root/fuse/bin/squashfuse" ]] && export PATH="$root/fuse/bin:$PATH"
 case "$scope" in
+  quantize) minutes=20; task=R1.5 ;;
   switches) minutes=20 ;;
   target) minutes=60 ;;
   full) minutes=110 ;;
-  *) die 'Expected switches, target or full' ;;
+  *) die 'Expected quantize, switches, target or full' ;;
 esac
 
 if [[ $action == prepare ]]; then
+    [[ $scope != quantize ]] || die 'The quantize scope needs no model'
     # Explicit staging only. Never modify an existing snapshot or submit a job here.
     dest=${MINI_MODEL:-$root/mini}
     [[ ! -e $dest && -d $root ]] || die 'Use a fresh MINI_MODEL directory and an existing runtime root'
@@ -55,16 +58,19 @@ if [[ $action != worker ]]; then
     [[ $# -le 2 ]] || die 'Set MINI_MODEL and MINI_MTP in the environment'
     for tool in apptainer sbatch sinfo git python3; do command -v "$tool" >/dev/null || die "Missing $tool"; done
     sha=$(git rev-parse HEAD)
-    [[ -z $(git status --porcelain) ]] || die 'Use a clean checkout'
-    head=$(git ls-remote --exit-code origin refs/pull/8/head | cut -f1)
-    [[ $head == "$sha" ]] || die 'Fetch the current PR 8 head before submission'
+    dirty=$(git status --porcelain) || die 'Could not verify checkout'
+    [[ -z $dirty ]] || die 'Use a clean checkout'
+    pr=${MINI_PR:-8}
+    [[ $pr =~ ^[1-9][0-9]*$ ]] || die 'Expected a positive numeric MINI_PR'
+    head=$(git ls-remote --exit-code origin "refs/pull/$pr/head" | cut -f1)
+    [[ $head == "$sha" ]] || die "Fetch the current PR $pr head before submission"
     [[ -f $root/runtime.sif && -f $root/runtime.sha256 && -f $root/image ]] || die 'Missing pr-night runtime'
     compgen -G "$root/wheels/pytest-*.whl" >/dev/null || die 'Missing offline pytest wheels'
     pin=$(python3 -c 'import json; print(json.load(open("src/vllm_cdna2/data/runtime.lock.json"))["stock_image"])')
     [[ $(cat "$root/image") == "$pin" ]] || die 'Wrong runtime image'
     model=-
     mtp=-
-    if [[ $scope != switches ]]; then
+    if [[ $scope == target || $scope == full ]]; then
         model=${MINI_MODEL:-$root/mini}
         mtp=${MINI_MTP:-$model}
         [[ -f $model/config.json ]] || die 'Set MINI_MODEL or run bash scripts/mini-slurm.sh prepare first.'
@@ -102,13 +108,18 @@ PY
         [[ -n $node ]] || die 'No eligible single-GPU MI210 node. Check sinfo before retrying.'
         args+=(--nodelist="$node")
     fi
-    echo "M1.1 $scope $sha $partition limit ${minutes}m"
+    echo "$task $scope $sha $partition limit ${minutes}m"
     sbatch --test-only "${args[@]}" scripts/mini-slurm.sh worker "$scope" "$sha" "$root" "$model" "$mtp" "$sif"
     [[ $action == submit ]] || exit 0
     run=$(mktemp -d "$root/m11-XXXXXXXX")
     git archive "$sha" > "$run/source.tar"
+    # Staging and hashing can take minutes. Pin the submitted launcher too,
+    # then recheck the remote draft immediately before the real submission.
+    git show "$sha:scripts/mini-slurm.sh" > "$run/worker.sh"
     (cd "$run" && sha256sum source.tar > source.sha256 && mkdir evidence)
-    job=$(sbatch "${args[@]}" --chdir="$run" --output="$run/slurm.log" "$PWD/scripts/mini-slurm.sh" \
+    head=$(git ls-remote --exit-code origin "refs/pull/$pr/head" | cut -f1)
+    [[ $head == "$sha" ]] || die "PR $pr changed during preflight"
+    job=$(sbatch "${args[@]}" --chdir="$run" --output="$run/slurm.log" "$run/worker.sh" \
           worker "$scope" "$sha" "$root" "$model" "$mtp" "$sif")
     echo "Submitted $job. Private run directory under the runtime root: ${run##*/}"
     exit 0
@@ -122,7 +133,7 @@ sha256sum -c source.sha256
 [[ $(git get-tar-commit-id < source.tar) == "$3" ]] || die 'Unexpected archive revision'
 printf '%s  %s\n' "$7" "$root/runtime.sif" | sha256sum -c --status || die 'Runtime changed'
 echo "Runtime SIF $7"
-echo "M1.1 $scope $3 $SLURM_JOB_ID $SLURM_JOB_PARTITION"
+echo "$task $scope $3 $SLURM_JOB_ID $SLURM_JOB_PARTITION"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 opts=(--cleanenv --containall --workdir "$scratch" --no-mount hostfs,bind-paths,cwd
@@ -131,7 +142,7 @@ opts=(--cleanenv --containall --workdir "$scratch" --no-mount hostfs,bind-paths,
 for key in ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
     if [[ -n ${!key:-} ]]; then opts+=(--env "$key=${!key}"); fi
 done
-if [[ $scope != switches ]]; then opts+=(-B "$5:/model:ro"); fi
+if [[ $scope == target || $scope == full ]]; then opts+=(-B "$5:/model:ro"); fi
 if [[ $scope == full ]]; then
     opts+=(-B "$6:/mtp:ro")
     [[ ${SLURM_JOB_GPUS:-} == 0 && -z ${ROCR_VISIBLE_DEVICES:-} ]] && opts+=(--env ROCR_VISIBLE_DEVICES=0)
@@ -153,7 +164,12 @@ sha256sum "$wheel"
 python -m pip install -q --no-deps --target /tmp/site "$wheel" /wheels/*.whl
 export PYTHONPATH="/tmp/site:$PWD" PATH="/tmp/site/bin:$PATH"
 python -c 'from vllm_cdna2.models.inkling2_mini.components import gpu; torch, devices = gpu(); assert len(devices) == 1; print(devices)'
+if [[ $1 == quantize ]]; then
+    python -m pytest -q --tier gpu tests/gpu/test_cdna2.py tests/gpu/test_cdna2_prodshape.py \
+        tests/gpu/test_nv_quantize.py tests/gpu/test_inkling_preparation.py
+    exit 0
+fi
 python -m pytest -q --tier gpu tests/gpu/test_device.py tests/gpu/test_attention.py
 python -u -m scripts.mini_qualification "$1" "$2" "$3" "$4" "$wheel"
 INNER
-echo "M1.1 completed $scope $3 $SLURM_JOB_ID"
+echo "$task completed $scope $3 $SLURM_JOB_ID"

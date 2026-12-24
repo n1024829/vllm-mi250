@@ -1,0 +1,18 @@
+# M2.38 · Combined qualification planning · 23 December 2026
+
+[Prepare a kit](2026-12-22-qualification-inputs.md) for the exact checkout. From that checkout with the matching wheel installed run `python -m scripts.nano_combinations "$KIT" "$MANIFEST_SHA256" adaptive`. The plan checks kit identity and static flag availability. Use a clean process per arm and check the Nano switches with `Arm.check` before launch. Preserve Slurm visibility. The plan describes only the experimental switches. Keep the branch's normal launcher, scalar index, target profile and TP1 limits. This command does not run a workload, mark a prerequisite passed or validate dispatch.
+
+Keep the [M2.12 expert switches](https://github.com/n1024829/vllm-mi250/pull/26) at tile 16 and reuse off for both arms. Explicit defaults and unset switches are equivalent. Check before loading weights, since an alternate tile conflicts with Petit and reuse changes the prefill work.
+
+| Family | Control and constraints | Evidence needed |
+|---|---|---|
+| fixed, adaptive | Combined graph and ordered prefill, C1. Change row-major to 32/32 storage. Adaptive also uses 32/8 single-row execution. | [Job 11900](2026-12-22-nano-layout-qualification.md) supports the original builds only. Repeat block, routes and full-model checks after integration. |
+| conv, rms, wave, softmax | [M2.16](https://github.com/n1024829/vllm-mi250/pull/2) single switch versus combined C1. | Check each in isolation, including the ordered masked softmax and BF16 rounding points. Stack only conv, RMS and wave after all three pass on the same wheel. |
+| c1, c4-wide, c4-narrow | [M2.26](https://github.com/n1024829/vllm-mi250/pull/20) row-major graph and prefill, ordered GDP, no writer. | Preserve screened source hashes, require body dispatch at the exact width. Fallback for partial batches. |
+| writer | [M2.30](https://github.com/n1024829/vllm-mi250/pull/21) with ordered prefill, matched C1 or C4 switch. Select combined for graph or prefill for eager reference. | Require the [screen](https://github.com/n1024829/vllm-mi250/pull/3), exact state, BF16, routes and dispatch. The extended two-width run is a separate gate. |
+| mtp | [M2.2](https://github.com/n1024829/vllm-mi250/pull/14) eager C1 only. | Native rollback, then depth one only. No graph, writer, tiles or changed prefill. |
+| C4 | [Graph](https://github.com/n1024829/vllm-mi250/pull/16) and [reference](https://github.com/n1024829/vllm-mi250/pull/19) each need their own builds. | Verify backing storage, permutations, cancellation, drain, refill, steady memory and two-slot restore. |
+
+A detached integration of main with #21 (including #3, #16 and #19), #20, #2, #14 and #7 exposed a conflict at the layout guard. Keep both checks there. Reject tiles for a finalist, any writer policy or C4. The finalist selects the row-major projector and bypasses ordinary sparse dispatch. Layout parity does not transfer to it. A single experiment family also prevents accidentally enabling wave64 GDP or a second softmax on that path. No arithmetic or packing changes. See [ADR 0001](../decisions/0001-preserve-publisher-precision.md).
+
+The planner costs zero GPU minutes. For a future paired comparison budget the owning runbook's cap on one MI250 die. Require two clean passes, exact IDs, stops, routes, state and counters, at most 0.10 nat score error, HTTP and isolation before timing. Report forward and reverse medians and ranges for TTFT, decode, aggregate and per-user rates and peak memory. Stop on disagreement. Reload fresh weights and graphs with every switch cleared, restore two slots and compare eager answers. Never reuse an old receipt on a new wheel.

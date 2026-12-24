@@ -252,11 +252,23 @@ def paired(reports):
     return dict(orders=orders, mtp_faster_in_both_orders=faster)
 
 
-def rollback_gate(windows):
-    live = [w for rows in windows.values() for w in rows if w["width"] == 2]
+def rollback_gate(windows, *, after=0):
+    live = []
+    resumes = 0
+    for rows in windows.values():
+        committed = 1  # prefill decision
+        for w in rows:
+            # A final partial window can be truncated by the output cap.
+            if w["width"] == 2 and (w["committed"] == 2 or w["resumed_after_rejection"]):
+                live.append(w)
+                if committed >= after and w["resumed_after_rejection"]:
+                    resumes += 1
+            committed += w["committed"]
     accepted = sum(w["committed"] == 2 for w in live)
     require(
-        set(windows) == set(CASES) and accepted and any(w["resumed_after_rejection"] for w in live),
-        "Need both a real acceptance and a committed continuation after rejection",
+        set(windows) == set(CASES) and accepted and resumes,
+        f"Need acceptance and a resumed rejection after {after} decisions",
     )
-    return dict(accepted=accepted, proposed=len(live), acceptance=accepted / len(live))
+    return dict(
+        accepted=accepted, proposed=len(live), acceptance=accepted / len(live), resumed=resumes, after=after
+    )

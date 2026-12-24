@@ -1,6 +1,7 @@
 """Bounded target-only comparisons. No device imports or provider actions."""
 
 import math
+import re
 from contextlib import contextmanager
 from statistics import median
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from zipfile import ZipFile
 
 from vllm_cdna2.io import digest, save
 from vllm_cdna2.models.mistral5_nano import qualification as q
+from vllm_cdna2.models.mistral5_nano.http_4k import length_rejection
 from vllm_cdna2.models.mistral5_nano.nano_full import require
 from vllm_cdna2.models.mistral5_nano.session import PACKAGE
 
@@ -19,11 +21,54 @@ BOUNDARY_OUTPUT = "670fab971ea71237baf9b2cc39b03eab472cf9f2ee9b42b2e17ced60ce31c
 METRICS = ("ttft", "elapsed", "decode_tps", "prompt_tps")
 FLAGS = ("VLLM_CDNA2_NANO_GRAPH_4K", "VLLM_CDNA2_NANO_PREFILL_4K")
 MODES = {"eager": (0, 0), "graph": (1, 0), "prefill": (0, 1), "combined": (1, 1)}
+# Keep the legacy screen matrix independent of the new paired experiments.
+KERNEL_FLAGS = tuple(
+    "VLLM_CDNA2_NANO_" + key for key in ("CONV_SILU", "GATED_RMS", "WAVE64_DECODE", "ORDERED_SOFTMAX")
+)
+KERNEL_COUNTS = ("conv_count", "rms_count", "wave64_count", "softmax_count")
+KERNELS = {
+    "control": (0, 0, 0, 0),
+    "conv": (1, 0, 0, 0),
+    "rms": (0, 1, 0, 0),
+    "wave": (0, 0, 1, 0),
+    "softmax": (0, 0, 0, 1),
+    "stack": (1, 1, 1, 0),
+}
+VARIANTS = {**MODES, **dict.fromkeys(KERNELS, (1, 1))}
 CASES = (*q.TIMED, "suffix-english", "suffix-code")
 
 
 def flags(mode):
-    return dict(zip(FLAGS, map(str, MODES[mode]), strict=True))
+    settings = dict(zip(FLAGS, map(str, VARIANTS[mode]), strict=True))
+    if mode in KERNELS:
+        settings.update(zip(KERNEL_FLAGS, map(str, KERNELS[mode]), strict=True))
+    return settings
+
+
+def control(mode):
+    return "control" if mode in KERNELS else "eager"
+
+
+def kernel_counts(target):
+    return [getattr(target.model.ordered, name) for name in KERNEL_COUNTS]
+
+
+def check_kernels(mode, snapshots, *, boundary=False):
+    """Capture counts one dispatch. A replay accounts for the same captured work."""
+    before, after = snapshots
+    require(all(type(v) is int and v >= 0 for v in (*before, *after)), "Invalid kernel counters")
+    changes = [b - a for a, b in zip(before, after, strict=True)]
+    enabled = KERNELS[mode]
+    require(
+        len(changes) == 4
+        and all(v >= 0 and bool(v) == bool(on) for v, on in zip(changes, enabled, strict=True)),
+        f"Wrong {mode} kernel dispatch: {changes}",
+    )
+    if boundary:
+        # Eight 512/504-row prefill chunks and seven single-token decodes.
+        expected = [n * bit for n, bit in zip((480, 480, 224, 568), enabled, strict=True)]
+        require(changes == expected, f"Wrong 4K kernel counts: {changes}")
+    return changes
 
 
 def available(wheel):
@@ -55,7 +100,7 @@ def dispatch(mode, before, after):
         len(delta) == 2
         and all(
             type(d) is int and d >= 0 and bool(d) == bool(enabled)
-            for d, enabled in zip(delta, MODES[mode], strict=True)
+            for d, enabled in zip(delta, VARIANTS[mode], strict=True)
         ),
         f"Wrong {mode} dispatch: {delta}",
     )
@@ -64,7 +109,7 @@ def dispatch(mode, before, after):
 
 def trial_dispatch(mode, case, length, before, after):
     """The fixed suffixes are one 62/63-row prefill. Short prompts stay eager."""
-    graph, prefill = MODES[mode]
+    graph, prefill = VARIANTS[mode]
     suffix = case.startswith("suffix-")
     require(all(type(x) is int and x >= 0 for x in (*before, *after)), "Invalid trial counters")
     delta = [y - x for x, y in zip(before, after, strict=True)]
@@ -78,8 +123,14 @@ def positive(value):
     return type(value) in (float, int) and math.isfinite(value) and value > 0
 
 
+def valid_gap(value):
+    return type(value) in (float, int) and 0 <= value <= q.nf.ATOL
+
+
 def check_boundary(mode, phase, sample):
-    graph, prefill = MODES[mode]
+    graph, prefill = VARIANTS[mode]
+    if mode in KERNELS:
+        check_kernels(mode, sample["kernels"], boundary=True)
     delta = dispatch(mode, *sample["dispatch"])
     # Eight chunks (7 x 512 + 504), each 32 GDP + 8 sparse. Token one
     # comes from prefill. A new 4096 body warms on its first decode.
@@ -91,7 +142,7 @@ def check_boundary(mode, phase, sample):
         f"Wrong {phase} 4K dispatch or capture",
     )
     require(
-        sample["digest"] == BOUNDARY_OUTPUT and 0 <= sample["max_error"] <= q.nf.ATOL,
+        sample["digest"] == BOUNDARY_OUTPUT and valid_gap(sample["max_error"]),
         "4K output drift",
     )
     require(
@@ -144,27 +195,53 @@ def summary(row, mode, full, expected, control):
     )
     samples = row["capture_seconds"]
     require(
-        all(positive(t) for t in samples) and bool(samples) == bool(MODES[mode][0]),
+        all(positive(t) for t in samples) and bool(samples) == bool(VARIANTS[mode][0]),
         "Missing or unexpected capture",
     )
     passes = row["passes"]
-    require(len(passes) == (2 if full else 1) and len({p["digest"] for p in passes}) == 1, "Dirty passes")
+    require(
+        len(passes) == (2 if full else 1)
+        and all(isinstance(p["digest"], str) and re.fullmatch("[0-9a-f]{64}", p["digest"]) for p in passes)
+        and len({p["digest"] for p in passes}) == 1,
+        "Dirty passes",
+    )
     for p in passes:
         require(
-            p["errors"].keys() == expected.keys() and all(0 <= x <= q.nf.ATOL for x in p["errors"].values()),
+            p["errors"].keys() == expected.keys() and all(valid_gap(x) for x in p["errors"].values()),
             "Incomplete parity",
         )
     for phase in ("parity", "timing"):
         dispatch(mode, *row["dispatch"][phase])
+        if mode in KERNELS:
+            check_kernels(mode, row["kernels"][phase])
     if full:
+        if mode in KERNELS:
+            totals = row["prefill_ms"]
+            require(
+                all(
+                    positive(totals[name])
+                    for name in (
+                        "target",
+                        "gdp",
+                        "attention",
+                        "routed",
+                        "ffn",
+                        "conv",
+                        "rms",
+                        "recurrence",
+                        "sparse",
+                    )
+                ),
+                "Missing prefill profile",
+            )
         for phase in ("first", "warm"):
             check_boundary(mode, phase, row["boundary_perf"][phase])
         if row["arm"].endswith("-2"):
             dispatch(mode, *row["dispatch"]["mixed"])
             require(row["mixed"] == BOUNDARY_OUTPUT, "Mixed 4K drift")
         require(
-            row["isolation"]["overlap"]
-            and row["isolation"]["recovered"]
+            row["isolation"]["overlap"] is True
+            and row["isolation"]["recovered"] is True
             and row["boundary"] == control["boundary"] == BOUNDARY_OUTPUT
             and row["chat"] == control["chat"],
             "Boundary, isolation or chat drift",
@@ -174,9 +251,23 @@ def summary(row, mode, full, expected, control):
         name = case.removeprefix("suffix-")
         ref = expected[name]
         tokens = ref["tokens"][-q.nf.CAP :] if case != name else ref["tokens"]
+        prompt_len = len(q.CASES[name][1]) + len(ref["tokens"]) - len(tokens)
         trials = row["trials"][case]
         for trial in trials:
+            # The worker synchronizes after observing the last token. Wall time
+            # includes that final synchronization, while decode rate excludes it.
+            last = trial["last_token_seconds"]
+            require(
+                all(positive(trial[k]) for k in METRICS)
+                and positive(last)
+                and trial["ttft"] < last <= trial["elapsed"]
+                and math.isclose(trial["prompt_tps"] * trial["ttft"], prompt_len)
+                and math.isclose(trial["decode_tps"] * (last - trial["ttft"]), len(tokens) - 1),
+                "Invalid trial timing",
+            )
             trial_dispatch(mode, case, len(tokens), *trial["dispatch"])
+            if mode in KERNELS:
+                check_kernels(mode, trial["kernels"])
         require(
             all(
                 (r["digest"], r["length"], r["finish"]) == (digest(tokens), len(tokens), ref["finish"])
@@ -191,6 +282,8 @@ def summary(row, mode, full, expected, control):
         peak_bytes=row["peak_bytes"],
         load_seconds=row["stage_seconds"]["load"],
         dispatch=row["dispatch"],
+        kernels=row.get("kernels"),
+        prefill_ms=row.get("prefill_ms"),
         boundary=row.get("boundary_perf"),
     )
 
@@ -201,11 +294,16 @@ def schedule(launch, root, left, campaign, features, manifest, references):
     full = level == "qualify"
     require(
         level in ("screen", "qualify")
-        and selected in ("graph", "prefill", "combined", "all")
+        and (
+            selected in ("graph", "prefill", "combined", "all")
+            or selected in KERNELS
+            and selected != "control"
+        )
         and not (full and selected == "all"),
         "Invalid campaign",
     )
-    modes = ["eager"]
+    baseline = control(selected)
+    modes = [baseline]
     state = dict(
         status="running",
         campaign=campaign,
@@ -220,7 +318,8 @@ def schedule(launch, root, left, campaign, features, manifest, references):
         http="pending" if full else "not planned",
         mtp="deferred",
     )
-    for mode, bits in MODES.items():
+    matrix = {selected: VARIANTS[selected]} if selected in KERNELS else MODES
+    for mode, bits in matrix.items():
         if mode == "eager":
             continue
         if selected not in ("all", mode):
@@ -260,15 +359,15 @@ def schedule(launch, root, left, campaign, features, manifest, references):
             if name == "http":
                 require(
                     digest(row["boundary"]) == first[mode]["boundary"]
-                    and isinstance(row["over_limit"], str)
-                    and any(n in row["over_limit"] for n in ("4096", "4097"))
+                    and length_rejection(row["over_limit"])
+                    and row.get("recovered") is True
                     and positive(row["seconds_4k"])
                     and row["flags"] == flags(mode),
                     "Invalid HTTP evidence",
                 )
                 state.update(http="passed", http_seconds_4k=row["seconds_4k"])
             else:
-                report = summary(row, mode, full, references(), first.get("eager", row))
+                report = summary(row, mode, full, references(), first.get(baseline, row))
                 if name.endswith("-1"):
                     first[mode] = row
                 else:

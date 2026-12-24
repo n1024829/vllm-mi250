@@ -135,12 +135,15 @@ def check_mixed_attention():
     # nonuniform probabilities and BF16 results with the original ordered path.
     from vllm_cdna2.models.mistral5_nano.candidate import gather
     from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
+    from vllm_cdna2.models.mistral5_nano.ordered_softmax import _fused_softmax
 
     q.normal_()
     rows, live = gather(pages, batch, ids, 0, 64)
     expected = attend_rows(q, rows, live, lut, mode="ordered")
     actual = attention_chunk(pages, batch, q, ids, 64, lut)
     assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    fused = attention_chunk(pages, batch, q, ids, 64, lut, softmax=_fused_softmax)
+    assert torch.equal(fused.view(torch.int16), expected.view(torch.int16))
 
 
 def check_product(width, length, score):

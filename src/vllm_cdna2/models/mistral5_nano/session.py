@@ -35,6 +35,8 @@ PATCHABLE = {
         "ordered_attention",
         "ordered_graph",
         "ordered_device",
+        "ordered_fusion",
+        "ordered_softmax",
         "ordered_experiment",
         "ordered_fp32",
         "ordered_mv",
@@ -490,7 +492,7 @@ def main():
             *(
                 f"{level}-{mode}"
                 for level in ("screen", "qualify")
-                for mode in ("graph", "prefill", "combined")
+                for mode in ("graph", "prefill", "combined", "conv", "rms", "wave", "softmax", "stack")
             ),
         ],
     )

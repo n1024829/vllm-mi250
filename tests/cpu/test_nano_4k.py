@@ -384,6 +384,19 @@ def test_http_output_identity(monkeypatch):
 
     monkeypatch.setattr(http_4k, "post", respond)
     assert http_4k.exercise(cpu, chat, boundary)["completions"] == choices
+    rejected = False
+
+    def stale_after_rejection(path, **kwargs):
+        nonlocal rejected
+        if rejected:
+            return dict(choices=[choices[0], dict(choices[1], token_ids=[0])])
+        rejected = kwargs.get("expected_status") == 400
+        return respond(path, **kwargs)
+
+    monkeypatch.setattr(http_4k, "post", stale_after_rejection)
+    with pytest.raises(ValueError, match="completion mismatch"):
+        http_4k.exercise(cpu, chat, boundary)
+    monkeypatch.setattr(http_4k, "post", respond)
     with pytest.raises(ValueError, match="4K"):
         http_4k.exercise(cpu, chat, dict(tokens=[5] * 8, finish="length"))
     choices[1]["prompt_token_ids"] = choices[0]["prompt_token_ids"]
@@ -449,3 +462,16 @@ def test_native_rollback_requires_committed_state(key):
         row[key][0] = "stale"
     with pytest.raises(ValueError):
         rollback.verify(serial, actual, 6, 5, 1)
+
+
+def test_long_rollback_requires_late_resume_and_ignores_truncation():
+    serial, actual = fixture()
+    miss, hit, single = rollback.verify(serial, actual, 6, 5, 1)
+    clipped = dict(miss, resumed_after_rejection=False)
+    early = [miss, hit, hit, hit, single, clipped]
+    with pytest.raises(ValueError, match="after 8"):
+        q.rollback_gate(dict.fromkeys(q.CASES, early), after=8)
+    rows = [*early[:-1], miss, single, clipped]
+    result = q.rollback_gate(dict.fromkeys(q.CASES, rows), after=8)
+    assert result["resumed"] == len(q.CASES)
+    assert result["acceptance"] == 3 / 5

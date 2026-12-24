@@ -36,8 +36,20 @@ def mock_launch(name, limit, mode, level):
     if name == "verify":
         return row
     if name == "http":
-        return dict(**row, boundary=BOUNDARY, over_limit="4097", seconds_4k=140)
-    graph, prefill = perf.MODES[mode]
+        return dict(
+            **row,
+            boundary=BOUNDARY,
+            over_limit="Maximum context length is 4096 tokens",
+            recovered=True,
+            seconds_4k=140,
+        )
+    graph, prefill = perf.VARIANTS[mode]
+    if mode in perf.KERNELS:
+        counts = list(perf.KERNELS[mode])
+        row["kernels"] = {phase: [[0] * 4, counts] for phase in ("parity", "timing")}
+        row["prefill_ms"] = dict.fromkeys(
+            ("target", "gdp", "attention", "ffn", "routed", "conv", "rms", "recurrence", "sparse"), 1
+        )
     trials = {}
     for case in perf.CASES:
         ref = REF[case.removeprefix("suffix-")]
@@ -48,10 +60,12 @@ def mock_launch(name, limit, mode, level):
                 finish="length",
                 length=len(tokens),
                 dispatch=[[0, 0], [graph * (len(tokens) - 1), prefill * 40 * case.startswith("suffix-")]],
+                kernels=row.get("kernels", {}).get("timing"),
                 elapsed=t,
                 ttft=1,
-                decode_tps=10,
-                prompt_tps=20,
+                last_token_seconds=t - 0.25,
+                decode_tps=(len(tokens) - 1) / (t - 1.25),
+                prompt_tps=len(q.CASES[case.removeprefix("suffix-")][1]) + len(ref["tokens"]) - len(tokens),
             )
             for t in (7, 5, 6)
         ]
@@ -77,17 +91,64 @@ def mock_launch(name, limit, mode, level):
                 max_error=0.1,
                 dispatch=[[0, 0], [graph * (7 - cold), prefill * 320]],
                 captures=[0.1] * (graph * cold),
+                kernels=[[0] * 4, [a * b for a, b in zip((480, 480, 224, 568), counts, strict=True)]]
+                if mode in perf.KERNELS
+                else None,
             )
             for phase, cold in (("first", 1), ("warm", 0))
         },
         isolation=dict(overlap=True, recovered=True),
         dispatch={phase: [[0, 0], [graph, prefill]] for phase in ("parity", "timing", "mixed")},
-        passes=[dict(digest=mode, errors=dict.fromkeys(REF, 0.10))] * (1 + int(full)),
+        passes=[dict(digest=digest(mode), errors=dict.fromkeys(REF, 0.10))] * (1 + int(full)),
     )
 
 
 def campaign(root, plan="qualify-combined", features=(True, True), launch=mock_launch, left=lambda: 6500):
     return perf.schedule(launch, root, left, plan, features, "kit", lambda: REF)
+
+
+@pytest.mark.parametrize("name", ["conv", "rms", "wave", "softmax", "stack"])
+def test_paired_kernels(tmp_path, name):
+    state = campaign(tmp_path, "qualify-" + name)
+    assert state["status"] == "complete" and state["http"] == "passed"
+    assert state["order"] == ["verify", "control-1", name + "-1", "http", name + "-2", "control-2"]
+    assert list(perf.flags("control").values()) == ["1", "1", "0", "0", "0", "0"]
+    assert state["reports"][name + "-2"]["prefill_ms"]["target"] > 0
+
+
+@pytest.mark.parametrize("error", ["control", "capture", "active", "short", "profile"])
+def test_kernel_drift(tmp_path, error):
+    def drift(name, *args):
+        row = mock_launch(name, *args)
+        if name == "control-1" and error == "control":
+            row["kernels"]["parity"][1][0] = 1
+        if name == "stack-1":
+            if error == "capture":
+                row["boundary_perf"]["warm"]["kernels"][1][2] -= 32
+            if error == "active":
+                row["kernels"]["parity"][1][3] = 1
+            if error == "short":
+                row["trials"]["english"][0]["kernels"] = [[0] * 4, [0] * 4]
+            if error == "profile":
+                row["prefill_ms"]["gdp"] = 0
+        return row
+
+    with pytest.raises(ValueError):
+        campaign(tmp_path, "qualify-stack", launch=drift)
+
+
+def test_profile_shape_and_intervals():
+    from vllm_cdna2.models.mistral5_nano.prefill_profile import summarize
+
+    spans = {name: [0.5] * 32 for name in ("gdp", "conv", "rms", "recurrence")}
+    spans.update(target=[100], attention=[1] * 8, routed=[1], ffn=[1])
+    chunks = [dict(rows=n, spans=spans) for n in [512] * 7 + [504]]
+    assert summarize(chunks)["conv"] == 128
+    with pytest.raises(ValueError):
+        summarize(chunks[::-1])
+    spans["rms"][0] = float("nan")
+    with pytest.raises(ValueError):
+        summarize(chunks)
 
 
 def test_both_orders_and_limits(tmp_path):
@@ -237,7 +298,7 @@ def test_fail_closed(tmp_path, failure):
         if failure == "cancellation":
             row["isolation"]["recovered"] = False
         if failure == "restart":
-            row["passes"][0]["digest"] = "changed"
+            row["passes"][0]["digest"] = digest("changed")
         return row
 
     if failure == "rejected":
@@ -259,6 +320,39 @@ def test_exhaustion_before_launch(tmp_path):
 
     result = campaign(tmp_path, launch=launch, left=lambda: remaining[0])
     assert result["attempted_order"] == ["verify"] and result["status"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "stage,mutate",
+    [
+        ("http", lambda r: r.update(over_limit="storage failure 140960 bytes")),
+        ("http", lambda r: r.update(over_limit="internal error 4097")),
+        ("http", lambda r: r.update(over_limit="maximum context length is 8192, received 4096")),
+        ("eager-1", lambda r: r["passes"][0].update(digest="")),
+        ("eager-1", lambda r: r["trials"]["suffix-code"][0].update(prompt_tps=7)),
+        ("combined-2", lambda r: r["trials"]["code"][0].update(decode_tps=1000000)),
+        ("eager-2", lambda r: r["trials"]["english"][0].update(last_token_seconds=8)),
+        ("http", lambda r: r.update(recovered=False)),
+        ("combined-1", lambda r: r["isolation"].update(recovered="false")),
+        ("eager-1", lambda r: r["isolation"].update(overlap=1)),
+        ("eager-1", lambda r: r["passes"][0]["errors"].update(code=False)),
+        ("combined-1", lambda r: r["boundary_perf"]["first"].update(max_error=False)),
+        ("combined-2", lambda r: r["trials"]["code"][0].update(ttft=True)),
+        ("eager-2", lambda r: r["trials"]["code"][0].update(elapsed=0.5)),
+    ],
+)
+def test_malformed_success_cannot_qualify(tmp_path, stage, mutate):
+    def launch(name, *args):
+        row = mock_launch(name, *args)
+        if name == stage:
+            mutate(row)
+        return row
+
+    with pytest.raises(ValueError):
+        campaign(tmp_path, launch=launch)
+    state = read(tmp_path / "status.json")
+    assert state["stage"] == stage and state["status"] == "stopped"
+    assert state["target_checks"] == "pending" and "boundary_stats" not in state
 
 
 def test_last_control_requires_twenty_minutes(tmp_path):
@@ -441,6 +535,8 @@ def test_mini_grid(monkeypatch, tmp_path):
     "broken,full,launch", [(False, False, 1), (True, False, 1), (False, True, 1), (False, True, 2)]
 )
 def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monkeypatch, broken, full, launch):
+    # Synthetic loads can complete inside one Windows monotonic clock tick.
+    monkeypatch.setattr(worker, "time", NS(monotonic=iter(range(100)).__next__))
     arm = f"combined-{launch}"
     (tmp_path / arm).mkdir()
     target = NS(

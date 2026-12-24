@@ -24,6 +24,10 @@ ENV = dict(
     VLLM_CDNA2_PROFILE="default",
     VLLM_CDNA2_NANO="1",
     VLLM_CDNA2_NANO_4K="1",
+    VLLM_CDNA2_NANO_FUSION="off",
+    VLLM_CDNA2_NANO_GRAPH_WRITER="0",
+    VLLM_CDNA2_NANO_C4="0",
+    VLLM_CDNA2_NANO_C4_REFERENCE="0",
     VLLM_CDNA2_NANO_INDEX="scalar",
     VLLM_PLUGINS="vllm_cdna2",
     VLLM_ENABLE_V1_MULTIPROCESSING="0",
@@ -36,6 +40,21 @@ ENV = dict(
     ATEN_CPU_CAPABILITY="avx2",
     ROCR_VISIBLE_DEVICES="0",
 )
+
+
+def worker_environment():
+    """Preserve device isolation in the allocated process and all nested workers."""
+    keys = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+    selected = {k: os.environ[k] for k in keys if k in os.environ}
+    if not selected:
+        require(not os.environ.get("SLURM_JOB_ID"), "Missing Slurm device assignment")
+        return ENV.copy()
+    # An empty mask hides devices. Never turn that into access to device zero.
+    require(any(value.strip() for value in selected.values()), "No visible device assigned")
+    env = ENV.copy()
+    del env["ROCR_VISIBLE_DEVICES"]
+    env.update(selected)
+    return env
 
 
 def verify_wheel(wheel):
@@ -238,7 +257,13 @@ def supervise(args):
                 start_new_session=True,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                env={**os.environ, **ENV, **performance.flags(mode), "NANO_RUN_ID": args.approved_run},
+                env={
+                    **os.environ,
+                    **worker_environment(),
+                    **dict.fromkeys(getattr(performance, "KERNEL_FLAGS", ()), "0"),
+                    **performance.flags(mode),
+                    "NANO_RUN_ID": args.approved_run,
+                },
             )
             try:
                 rc = process.wait(timeout=remaining)
@@ -304,9 +329,14 @@ def main():
         elif name == "worker":
             p.add_argument(
                 "arm",
-                choices=("verify", *q.ARMS, "http", *(f"{m}-{i}" for m in performance.MODES for i in (1, 2))),
+                choices=(
+                    "verify",
+                    *q.ARMS,
+                    "http",
+                    *(f"{m}-{i}" for m in performance.VARIANTS for i in (1, 2)),
+                ),
             )
-            p.add_argument("--variant", choices=performance.MODES)
+            p.add_argument("--variant", choices=performance.VARIANTS)
             p.add_argument("--level", choices=("screen", "qualify"))
     args = parser.parse_args()
     if args.mode == "prepare":
@@ -337,10 +367,15 @@ def main():
             print("Verified kit, runtime lock, checkpoint and reference. No device execution.")
             return
         require(
-            os.environ.get("NANO_RUN_ID") == args.out.name and all(os.getenv(k) == v for k, v in ENV.items()),
+            os.environ.get("NANO_RUN_ID") == args.out.name
+            and all(os.getenv(k) == v for k, v in worker_environment().items()),
             "Worker requires the bounded controller",
         )
         flags = performance.flags(args.variant or "eager")
+        require(
+            all(os.getenv(k, "0") == flags.get(k, "0") for k in performance.KERNEL_FLAGS),
+            "Wrong kernel flags",
+        )
         require(all(os.getenv(k) == v for k, v in flags.items()), "Wrong candidate flags")
         if args.variant:
             require(

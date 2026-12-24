@@ -11,7 +11,7 @@ from vllm_cdna2.models.inkling2.backend.moe import Cdna2MoE
 from vllm_cdna2.models.inkling2.cache import inspect_pass_caches, validate_loop_config
 from vllm_cdna2.models.inkling2.precision import constructed_formats
 from vllm_cdna2.models.inkling2.quant import Inkling2QuantConfig
-from vllm_cdna2.runtime import check_version
+from vllm_cdna2.runtime import check_version, profile
 
 
 def enable_draft_fusion(config, variant, requested, single_rank):
@@ -62,18 +62,29 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         visits = inspect_pass_caches(self.model.layers, self.text_config)
         from vllm_cdna2.models.inkling2.backend.ops import cdna2 as ops
 
-        fusion = getattr(ops, "MINI_FUSION", None)
+        fusion = profile().fusion
         requested = os.environ.get("VLLM_CDNA2_DSPARK_FUSION")
         if fusion or requested is not None:
-            single_rank = all(layer.mlp.experts.ep_size == 1 for layer in self.model.layers)
+            parallel = vllm_config.parallel_config
+            single_rank = (
+                parallel.tensor_parallel_size == 1
+                and parallel.pipeline_parallel_size == 1
+                and all(layer.mlp.experts.ep_size == 1 for layer in self.model.layers)
+            )
             combined = enable_draft_fusion(vllm_config, fusion, requested, single_rank)
             enabled = single_rank and (vllm_config.speculative_config is None or combined)
             table = None
-            if enabled and fusion in ("A", "activation"):
-                table = ops.fusion.activation_table(self.model.layers[0].mlp.gate.weight.device)
+            implementation = None
+            if enabled:
+                from vllm_cdna2.models.inkling2_mini.fusion_ops import MiniFusion, activation_table
+
+                if fusion in ("A", "activation"):
+                    table = activation_table(self.model.layers[0].mlp.gate.weight.device)
+                implementation = MiniFusion(fusion, table)
             for layer in self.model.layers:
                 layer.mlp._mini_fusion = enabled
                 layer.mlp._mini_table = table
+                layer.mlp.expert_fusion = implementation
         directory = os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
         if directory:
             import torch

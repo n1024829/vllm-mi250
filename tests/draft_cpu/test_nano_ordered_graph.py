@@ -51,7 +51,7 @@ def test_slot_scoped_writes(graph, monkeypatch):
     monkeypatch.setattr(graph.model, "gdp_window", apply)
     conv = torch.zeros(4, 3, 6).transpose(1, 2)
     mem = torch.zeros(4, 3, 2, 1)
-    result = graph.recurrent_one(None, "", torch.zeros(1, 2), (conv, mem), torch.tensor([2]))
+    result = graph.recurrent_rows(None, "", torch.zeros(1, 2), (conv, mem), torch.tensor([2]))
     assert torch.all(result == 1) and torch.all(conv[2] == 2) and torch.all(mem[2] == 3)
     assert not conv[[0, 1, 3]].any() and not mem[[0, 1, 3]].any()
 
@@ -85,7 +85,7 @@ def test_storage_refresh_and_reallocation_guard(graph):
             assert new.slots.item() == 52 and new.ends.item() == 5
     s.maximum = 129
     s.table = torch.zeros((1, 9), dtype=torch.int32)
-    with pytest.raises(ValueError, match="short single-user"):
+    with pytest.raises(ValueError, match="paged token"):
         inputs.update(lookup)
     s.maximum = 5
     s.table = torch.tensor([[3]])

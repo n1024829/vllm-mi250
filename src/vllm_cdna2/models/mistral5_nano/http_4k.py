@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import time
 from http.client import HTTPConnection
@@ -26,7 +27,13 @@ def post(path, *, expected_status=200, timeout=120, **fields):
         client.close()
 
 
-def exercise(baseline, chat, boundary):
+def length_rejection(reason):
+    return isinstance(reason, str) and bool(
+        re.search(r"\bmaximum (?:model |context )?length (?:is|of) 4096\b", reason, re.I)
+    )
+
+
+def completions(baseline):
     names = ("english", "code")
     result = post("completions", prompt=[CASES[n][0] for n in names], max_tokens=8)
     choices = sorted(result["choices"], key=lambda c: c["index"])
@@ -39,6 +46,11 @@ def exercise(baseline, chat, boundary):
             and choice["text"].strip(),
             "HTTP completion mismatch: " + name,
         )
+    return choices
+
+
+def exercise(baseline, chat, boundary):
+    choices = completions(baseline)
     response = post("chat/completions", messages=[{"role": "user", "content": "What is 2+2?"}], max_tokens=32)
     (choice,) = response["choices"]
     require(
@@ -65,14 +77,31 @@ def exercise(baseline, chat, boundary):
     rejected = post(
         "completions", prompt=prompt + [1] * 9, max_tokens=1, add_special_tokens=False, expected_status=400
     )
-    reason = str(rejected.get("error", rejected).get("message", ""))
-    require("4096" in reason or "4097" in reason, "Unexpected over-limit rejection")
+    reason = rejected.get("error", rejected).get("message", "")
+    require(length_rejection(reason), "Unexpected over-limit rejection")
+    # Reuse the same server after the 400. A healthy process can still serve stale slots.
+    completions(baseline)
     return dict(
-        completions=choices, chat=choice, boundary=long["token_ids"], seconds_4k=elapsed, over_limit=reason
+        completions=choices,
+        chat=choice,
+        boundary=long["token_ids"],
+        seconds_4k=elapsed,
+        over_limit=reason,
+        recovered=True,
     )
 
 
-def smoke(model, kit, root, identity, *, control="target-1", **metadata):
+def smoke(
+    model,
+    kit,
+    root,
+    identity,
+    *,
+    control="target-1",
+    qualification_slots=None,
+    output_name="http",
+    **metadata,
+):
     baseline, _ = worker_inputs(kit, model, identity)
     chat = read(root / control / "result.json")["chat"]
     cmd = [
@@ -88,9 +117,15 @@ def smoke(model, kit, root, identity, *, control="target-1", **metadata):
         "--served-model-name",
         "nano-4k",
     ]
+    if qualification_slots is not None:
+        require(qualification_slots in (2, 4), "Bad HTTP capacity")
+        cmd.extend(["--max-num-seqs", str(qualification_slots)])
     server = subprocess.Popen(cmd, env={**os.environ, "VLLM_ENABLE_V1_MULTIPROCESSING": "1"})
     try:
+        deadline = time.monotonic() + 900
         while True:
+            if qualification_slots and time.monotonic() > deadline:
+                raise TimeoutError("C4 readiness timeout")
             if server.poll() is not None:
                 raise RuntimeError("vLLM server exited before readiness")
             client = HTTPConnection("127.0.0.1", PORT, timeout=3)
@@ -104,6 +139,20 @@ def smoke(model, kit, root, identity, *, control="target-1", **metadata):
                 client.close()
             time.sleep(2)
         results = exercise(baseline, chat, read(root / control / "boundary.json"))
+        if qualification_slots:
+            names = ("english", "code", "french", "maths")[:qualification_slots]
+            response = post("completions", prompt=[CASES[n][0] for n in names], max_tokens=8)
+            for i, (choice, name) in enumerate(
+                zip(sorted(response["choices"], key=lambda c: c["index"]), names, strict=True)
+            ):
+                require(
+                    choice["index"] == i
+                    and choice["prompt_token_ids"] == CASES[name][1]
+                    and choice["token_ids"] == baseline[name]["tokens"]
+                    and choice["finish_reason"] == baseline[name]["finish"],
+                    "HTTP recovery drift",
+                )
+            results["recovery"] = True
         if server.poll() is not None:
             raise RuntimeError("Server exited during loopback checks")
     finally:
@@ -115,6 +164,6 @@ def smoke(model, kit, root, identity, *, control="target-1", **metadata):
                 server.kill()
                 server.wait(timeout=10)
     save(
-        root / "http" / "result.json",
+        root / output_name / "result.json",
         dict(stage="complete", identity=digest(identity), **metadata, **results),
     )

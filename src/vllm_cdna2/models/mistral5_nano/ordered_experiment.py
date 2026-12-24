@@ -60,6 +60,8 @@ class Tables:
         if convolution not in ("native", "divide", "cpu_control", "vector"):
             raise ValueError("Unknown convolution arithmetic")
         self.convolution = convolution
+        self.fuse_conv = self.fuse_rms = False
+        self.conv_count = self.rms_count = 0
         self.divide_readout = False
         device = next(v.device for v in values.values() if isinstance(v, torch.Tensor))
         grid = torch.arange(65536, dtype=torch.int32, device="cpu").short().view(cpu.BF).float()
@@ -98,41 +100,23 @@ class Tables:
             raise ValueError("Unexpected retention")
         return write(streams, update, self.writer[key])
 
-    def window(self, w, a, x, conv, state, *, prefill=None):
+    def window(self, w, a, x, conv, state, *, prefill=None, wave64=False):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
 
         if not x.is_cuda or (
             len(x) != 1 and not (getattr(w, "ordered", None) is self and 16 < len(x) <= 512)
         ):
             raise ValueError("Expected single-token GDP or ordered prefill")
-        raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
-        history = torch.cat((conv, raw))
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
-        terms = (history.unfold(0, 4, 1).float() * kernel.float()).unbind(-1)
-        z = terms[0] + terms[1] + terms[2] + terms[3]
-        if prefill is not None:
-            # The unbound views pin all four FP32 planes through vector SiLU.
-            # History already owns the projected rows needed for the next chunk.
-            del terms, raw
-        if self.convolution == "divide":
-            # Round exp and the denominator independently before division.
-            denom = 1.0 + (-z.double()).exp().float()
-            mixed = (z.double() / denom.double()).float().bfloat16()
-        elif self.convolution == "vector":
-            from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import vector_silu
-
-            mixed = vector_silu(z).bfloat16()
-        elif self.convolution == "cpu_control":
-            mixed = F.silu(z.cpu()).bfloat16().to(z.device)
-        else:
-            mixed = F.silu(z).bfloat16()
+        mixed, history = self._mix(
+            conv, torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1), kernel
+        )
         q, k, v = mixed.split((3072, 9216, 4608), -1)
         beta = self.beta[_index(w.linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
         decay = self.decay[a][_index(w.linear(x, a + "w_decay")), self.head]
         # Only independent projections batch. Advance recurrence in order, keeping
         # just the last state for prefill. Multi-token verification uses window() per row.
         if prefill is not None:
-            del z
             outputs, state = prefill(state, q, k, v, beta, decay)
         else:
             outputs = []
@@ -145,13 +129,53 @@ class Tables:
                     beta[i],
                     decay[i],
                     divide=self.divide_readout,
+                    wave64=wave64,
                 )
                 outputs.append(y)
-        gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(-1, 24, 64)
-        if prefill is None:
+        z = self._readout(outputs, w.linear(x, a + "wo_gate"), w[a + "o_norm.weight"].view(24, 64))
+        return w.linear(z.view(len(x), -1), a + "wo"), history, state[None]
+
+    def _mix(self, conv, raw, kernel):
+        history = torch.cat((conv, raw))
+        del raw
+        if self.fuse_conv and self.convolution == "vector":
+            from vllm_cdna2.models.mistral5_nano.ordered_fusion import conv_silu
+
+            mixed = conv_silu(history, kernel)
+            self.conv_count += 1
+            return mixed, history[1:]
+        terms = (history.unfold(0, 4, 1).float() * kernel.float()).unbind(-1)
+        z = terms[0] + terms[1] + terms[2] + terms[3]
+        # Release four FP32 planes before vector SiLU on large prefill chunks.
+        del terms
+        if self.convolution == "divide":
+            # Round exp and the denominator independently before division.
+            denom = 1.0 + (-z.double()).exp().float()
+            mixed = (z.double() / denom.double()).float().bfloat16()
+        elif self.convolution == "vector":
+            from vllm_cdna2.models.mistral5_nano.ordered_sigmoid import vector_silu
+
+            mixed = vector_silu(z).bfloat16()
+        elif self.convolution == "cpu_control":
+            mixed = F.silu(z.cpu()).bfloat16().to(z.device)
+        else:
+            mixed = F.silu(z).bfloat16()
+        return mixed, history[1:]
+
+    def _readout(self, outputs, logits, weight):
+        from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
+
+        # A serial window yields a list, a chunked prefill already has a tensor.
+        if isinstance(outputs, list):
             outputs = torch.stack(outputs)
-        z = ordered.rms(outputs.float() * gate, w[a + "o_norm.weight"].view(24, 64))
-        return w.linear(z.view(len(x), -1), a + "wo"), history[1:], state[None]
+        if self.fuse_rms:
+            from vllm_cdna2.models.mistral5_nano.ordered_fusion import gated_rms
+
+            z = gated_rms(outputs, logits, self.gate, weight)
+            self.rms_count += 1
+            return z
+        gate = self.gate[_index(logits)].view(-1, 24, 64)
+        return ordered.rms(outputs.float() * gate, weight)
 
 
 @contextmanager

@@ -16,7 +16,7 @@ def test_real_nano_bindings():
     assert sampling(8, ignore_eos=True).ignore_eos
 
 
-@pytest.mark.parametrize("width", [128, 2048])
+@pytest.mark.parametrize("width", [128, 256, 512, 1024, 2048])
 def test_compile_ordered_attention(width):
     import triton
     from triton.backends.compiler import GPUTarget
