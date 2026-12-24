@@ -28,17 +28,19 @@ def spread(values):
 
 
 def check_stream(row, tag, prompt, length):
-    ids = row["output_token_ids"]
+    ids = row.get("output_token_ids")
     if (
         row.get("prompt_id") != tag
-        or row["input_tokens"] != len(prompt)
-        or row["prompt_token_ids"] != prompt
-        or row["status"] != "pass"
-        or row["finish_reason"] != "length"
-        or row["done"] is not True
-        or type(row["first_event_tokens"]) is not int
-        or row["first_event_tokens"] != 1
-        or row["output_tokens"] != length
+        or row.get("input_tokens") != len(prompt)
+        or row.get("prompt_token_ids") != prompt
+        or row.get("status") != "pass"
+        or row.get("finish_reason") != "length"
+        or row.get("done") is not True
+        or type(row.get("first_event_tokens")) is not int
+        or row.get("first_event_tokens") != 1
+        or type(row.get("output_tokens")) is not int
+        or row.get("output_tokens") != length
+        or not isinstance(ids, list)
         or len(ids) != length
         or any(type(i) is not int or i < 0 for i in ids)
     ):
@@ -48,18 +50,20 @@ def check_stream(row, tag, prompt, length):
 
 def check_clock(row):
     keys = ("start", "first", "last", "end")
-    if any(type(row[k]) not in (float, int) or not math.isfinite(row[k]) for k in keys):
+    values = [row.get(key) for key in keys]
+    if any(type(value) not in (float, int) or not math.isfinite(value) for value in values):
         raise ValueError("Invalid client timestamp")
-    start, first, last, end = (row[k] for k in keys)
-    if not start < first < last <= end or any(
-        not math.isclose(row[k], measured, rel_tol=1e-9, abs_tol=1e-9)
-        for k, measured in (
-            ("ttft_s", first - start),
-            ("tpot_s", (last - first) / 7),
-            ("elapsed_s", end - start),
-        )
-    ):
+    start, first, last, end = values
+    if not start < first < last <= end:
         raise ValueError("Inconsistent client clock")
+    for key, measured in (
+        ("ttft_s", first - start),
+        ("tpot_s", (last - first) / 7),
+        ("elapsed_s", end - start),
+    ):
+        value = row.get(key)
+        if type(value) not in (float, int) or not math.isclose(value, measured, rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError("Inconsistent client clock")
 
 
 def paired(streams, order, references=None):
@@ -223,11 +227,15 @@ def review(out):
     """Audit a completed study offline. Never infer job success from timing evidence."""
     complete = read(out / "complete.json")
     refs = read(out / "references.json")
+    items = list(cases("up"))
+    if not isinstance(refs, dict) or set(refs) != {key for key, _ in items}:
+        raise ValueError("Incomplete or mismatched references")
     expected = {}
-    for key, prompt in cases("up"):
-        if refs[key]["prompt_token_ids"] != prompt:
+    for key, prompt in items:
+        ref = refs[key]
+        if not isinstance(ref, dict) or ref.get("prompt_token_ids") != prompt:
             raise ValueError("Changed reference prompt")
-        expected[key] = refs[key]["token_ids"]
+        expected[key] = ref.get("token_ids")
     results = []
     warnings = []
     changes = {}
@@ -294,7 +302,7 @@ def main():
         return
 
     if not os.getenv("SLURM_JOB_ID") or os.getenv("SLURM_JOB_PARTITION") not in {"MI210", "MI250"}:
-        parser.error("Use an allocated AMD Slurm compute node")
+        parser.error("Use an allocated AMD Slurm compute node (MI210 for this qualification)")
     if runtime.profile() != (True, None) or os.getenv("VLLM_CDNA2_DSPARK_FUSION"):
         parser.error("Use the default Mini target without fusion")
     import torch

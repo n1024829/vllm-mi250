@@ -6,6 +6,7 @@ import pytest
 
 from scripts import mini_profile as study
 from vllm_cdna2.io import read, save
+from vllm_cdna2.models.inkling2_mini.parity_check import scores as real_scores
 
 
 def sample(prompt, ref, tag):
@@ -75,6 +76,10 @@ def test_paired_delta_is_per_prompt_not_difference_of_medians(order):
         {"last": 1.3},
         {"elapsed_s": 2},
         {"queue_s": True},
+        {"start": float("nan")},
+        {"end": float("inf")},
+        {"first": True},
+        {"output_token_ids": [1] * 7},
     ],
 )
 def test_reject_mismatched_work(change):
@@ -82,6 +87,35 @@ def test_reject_mismatched_work(change):
     rows[-1].update(change)
     with pytest.raises(ValueError):
         study.paired(rows, study.BUDGETS)
+
+
+def test_reject_missing_or_noninteger_stream_fields():
+    prompt = [151] * 8
+    tag = "8-0-8-0"
+    row = sample(prompt, {"token_ids": [151] * 8}, tag)
+    for key in (
+        "prompt_id",
+        "input_tokens",
+        "prompt_token_ids",
+        "output_token_ids",
+        "output_tokens",
+        "first_event_tokens",
+        "done",
+        "finish_reason",
+        "status",
+    ):
+        bad = dict(row)
+        bad.pop(key)
+        with pytest.raises(ValueError):
+            study.check_stream(bad, tag, prompt, 8)
+    bad = dict(row, output_tokens=True)
+    with pytest.raises(ValueError):
+        study.check_stream(bad, tag, prompt, 1)
+    for key in ("start", "first", "last", "end", "ttft_s", "tpot_s", "elapsed_s"):
+        bad = dict(row)
+        bad.pop(key)
+        with pytest.raises(ValueError):
+            study.check_clock(bad)
 
 
 def test_incomplete_or_duplicate_order():
@@ -169,6 +203,53 @@ def test_no_timing_after_failed_parity(tmp_path, rehearsal, monkeypatch):
     assert not (tmp_path / "forward.json").exists()
 
 
+def test_incomplete_teacher_evidence_stops_before_timing(tmp_path, rehearsal, monkeypatch):
+    monkeypatch.setattr(study.parity_check, "scores", real_scores)
+    monkeypatch.setattr(
+        study.serve,
+        "decode_consistency",
+        lambda *args: dict(
+            generated=dict(prompt_token_ids=[], token_ids=[], logprobs=[]),
+            stream=dict(prompt_token_ids=[], output_token_ids=[], status="pass"),
+            checks=[],
+        ),
+    )
+    with pytest.raises(ValueError, match="Incomplete Mini trace"):
+        study.experiment(None, tmp_path, "locked")
+    assert len(rehearsal) == 1
+    assert not (tmp_path / "references.json").exists()
+
+
+def test_continuation_drift_stops_before_timing(tmp_path, rehearsal, monkeypatch):
+    original = study.serve.greedy_batch
+
+    def drifted(prompts, *, max_tokens=16):
+        result = original(prompts, max_tokens=max_tokens)
+        if len(prompts) == 3 and len(prompts[0]) == 511 and prompts[0][0] == 151:
+            result[0]["logprobs"][0] -= 0.11
+        return result
+
+    monkeypatch.setattr(study.serve, "greedy_batch", drifted)
+    with pytest.raises(ValueError, match="continuation drift"):
+        study.experiment(None, tmp_path, "locked")
+    assert len(rehearsal) == 1
+    assert (tmp_path / "check-512/drift.json").is_file()
+    assert not (tmp_path / "forward.json").exists()
+
+
+def test_incomplete_reference_stops_before_timing(tmp_path, rehearsal, monkeypatch):
+    def short(prompts, *, max_tokens=16):
+        return [
+            dict(prompt_token_ids=prompt, token_ids=prompt[:7], logprobs=[-1.0] * 8) for prompt in prompts
+        ]
+
+    monkeypatch.setattr(study.serve, "greedy_batch", short)
+    with pytest.raises(ValueError, match="Incomplete Mini reference"):
+        study.experiment(None, tmp_path, "locked")
+    assert len(rehearsal) == 1
+    assert not (tmp_path / "references.json").exists()
+
+
 @pytest.mark.parametrize("direction", ["both", "forward", "neither", "decode"])
 def test_offline_review_rechecks_both_orders(tmp_path, rehearsal, monkeypatch, direction):
     def timed(prompt, ref, tag):
@@ -197,7 +278,23 @@ def test_offline_review_rechecks_both_orders(tmp_path, rehearsal, monkeypatch, d
 
 
 @pytest.mark.parametrize(
-    "bad", ["clock", "order", "trace", "stream", "swapped", "summary", "token", "missing"]
+    "bad",
+    [
+        "clock",
+        "order",
+        "partial",
+        "trace",
+        "stream",
+        "swapped",
+        "summary",
+        "token",
+        "missing",
+        "complete",
+        "reference",
+        "reference_missing",
+        "trace_missing",
+        "trace_extra",
+    ],
 )
 def test_inconsistent_evidence(tmp_path, rehearsal, bad):
     study.experiment(None, tmp_path, "locked")
@@ -207,6 +304,8 @@ def test_inconsistent_evidence(tmp_path, rehearsal, bad):
         rows[-1]["tpot_s"] = True
     if bad == "order":
         rows.reverse()
+    if bad == "partial":
+        rows = rows[:-1]
     if bad == "trace":
         save(tmp_path / "trace-512/kernels.json", {})
     if bad == "stream":
@@ -220,6 +319,22 @@ def test_inconsistent_evidence(tmp_path, rehearsal, bad):
         rows[-1]["output_token_ids"][0] += 1
     if bad == "missing":
         (tmp_path / "complete.json").unlink()
+    if bad == "complete":
+        complete = read(tmp_path / "complete.json")
+        complete["trace_budgets"] = [512]
+        save(tmp_path / "complete.json", complete)
+    if bad == "reference":
+        refs = read(tmp_path / "references.json")
+        refs["511-0"]["prompt_token_ids"][0] += 1
+        save(tmp_path / "references.json", refs)
+    if bad == "reference_missing":
+        refs = read(tmp_path / "references.json")
+        refs.pop("511-0")
+        save(tmp_path / "references.json", refs)
+    if bad == "trace_missing":
+        (tmp_path / "trace-1024/traces/decode768_rank0.pt.trace.json").unlink()
+    if bad == "trace_extra":
+        save(tmp_path / "trace-512/traces/prefill511_extra.pt.trace.json", dict(traceEvents=[]))
     save(path, rows)
     with pytest.raises((ValueError, FileNotFoundError)):
         study.review(tmp_path)
@@ -238,6 +353,25 @@ def test_wrong_chunk_plan_cannot_complete(tmp_path, rehearsal, monkeypatch):
     def changed(*args):
         result = original(*args)
         result["scheduled_steps"] = [dict(tokens=513, launches=0)]
+        return result
+
+    monkeypatch.setattr(study.profile, "trace_summary", changed)
+    with pytest.raises(ValueError, match="scheduler"):
+        study.experiment(None, tmp_path, "locked")
+    assert (tmp_path / "reverse-summary.json").is_file()
+    assert not (tmp_path / "complete.json").exists()
+
+
+@pytest.mark.parametrize("fault", ["graph", "kernel_span"])
+def test_trace_gate_rejects_graph_or_missing_kernel_span(tmp_path, rehearsal, monkeypatch, fault):
+    original = study.profile.trace_summary
+
+    def changed(*args):
+        result = original(*args)
+        if fault == "graph":
+            result["graph_launches"] = 1
+        else:
+            result.pop("kernel_span_ms")
         return result
 
     monkeypatch.setattr(study.profile, "trace_summary", changed)

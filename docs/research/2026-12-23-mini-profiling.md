@@ -1,6 +1,6 @@
 # M1.3 · Inkling 2 Mini profiling, 23 December 2026
 
-**Profile the one-token tail at 513 as well as the 256-token tail at 768.** Keep the 512-token default. The larger budget helped first-token latency above 512 in one launch order, but the eight-token request took longer at 512 in all six pairs. The reverse launch and kernel traces are still missing.
+**Profile the one-token tail at 513 as well as the 256-token tail at 768 on one MI210 die.** Keep the 512-token default. In the archived single-order run, 1,024 reduced paired median first-token time above 512, while decode and total deltas changed sign across pairs. The counterbalanced reverse launch and kernel traces remain to be collected on MI210; any MI250 comparison stays separate under M1.7.
 
 ## What the 72 archived streams show
 
@@ -19,33 +19,38 @@ Each cell gives the median and range in milliseconds of **1,024 budget minus 512
 
 At 768 the first-token gain tracks server prefill, and both neighbours also improved. This comparison cannot isolate a 256-row kernel regression. The [earlier tuned prefill study](2026-12-19-mini-chunks.md) changed expert dispatch. Here only the scheduler budget changes. Compare the recorded chunk sizes, projection and expert calls, attention kernels and gaps before proposing a kernel change. Look at decode separately at 512 and 768. Summed kernel times can overlap, and gaps alone do not identify a host stall.
 
-## Requested GPU run
+## Requested MI210 GPU run
 
-Use a clean checkout of the pushed draft SHA and [build the pinned Apptainer image](../../deploy/apptainer/README.md) from it. Record the commit, installed wheel digest from the build log and SIF SHA-256 in the PR. Keep the checkout fixed until completion. Use one MI250 die, TP1, default eager target, 4K context, BF16 KV, prefix caching off and greedy outputs. Allow **45–60 GPU minutes** for eight fresh starts, checks, 144 timed streams, 16 traces and cleanup. Cold checkpoint reads and trace export are uncertain. Reserve 90 minutes within site limits. Repeat on MI210 separately to compare with the archive.
+Use a clean checkout of the pushed draft SHA and [build the pinned Apptainer image](../../deploy/apptainer/README.md) from it. Record the commit, installed wheel digest from the build log and SIF SHA-256 in the PR. Keep the checkout fixed until completion. Use one MI210 die (`--partition=MI210`, gfx90a), TP1, default eager target, 4K context, BF16 KV, prefix caching off and greedy outputs, with no draft and no fusion. Allow **45–60 GPU minutes** for eight fresh starts, checks, 144 timed streams, 16 traces and cleanup. Cold checkpoint reads and trace export are uncertain. Reserve 90 minutes within site limits. Confirm the MI210 partition, one-device allocation and memory entitlement before launch and check existing jobs and receipts first. Never submit a batch that can route to MI250; any MI250 comparison remains separate under M1.7.
 
-Set `HEAD_SHA` to the exact revision in the PR, `SIF` to its image, `WEIGHTS` to the locked Mini snapshot and `SCRATCH` to a fresh private shared directory outside Git. From the checkout root submit this job with Apptainer on PATH.
+Set `HEAD_SHA` to the exact revision in the PR, `SIF` to its image, `WEIGHTS` to the locked Mini snapshot and `SCRATCH` to a fresh private shared directory outside Git. Use absolute paths. From the checkout root submit this job with Apptainer on PATH.
 
 ~~~bash
 set -eu
 umask 077
 export HEAD_SHA SIF WEIGHTS SCRATCH
 mkdir -m 700 "$SCRATCH"
-mkdir "$SCRATCH/scripts"
-sbatch --partition=MI250 --gres=gpu:1 --nodes=1 --ntasks=1 --cpus-per-task=4 \
-  --time=01:30:00 --no-requeue --output="$SCRATCH/slurm.log" \
+sbatch --partition=MI210 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
+  --time=01:30:00 --no-requeue --output="$SCRATCH/mi-profile-%j.log" \
   --export=PATH,HOME,HEAD_SHA,SIF,WEIGHTS,SCRATCH <<'JOB'
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+[[ ${SLURM_JOB_PARTITION:-} == MI210 ]]
 test "$(git rev-parse HEAD)" = "${HEAD_SHA:?}"
 test -z "$(git status --porcelain)"
 git rev-parse HEAD
 sha256sum "$SIF"
 export TRITON_CACHE_DIR=/scratch/triton TORCHINDUCTOR_CACHE_DIR=/scratch/inductor
 export VLLM_CACHE_ROOT=/scratch/vllm HF_HOME=/scratch/hf HF_HUB_OFFLINE=1
-apptainer exec --rocm --pwd /scratch \
-  --bind "$WEIGHTS:/models:ro,$SCRATCH:/scratch,$PWD/scripts:/scratch/scripts:ro" \
-  "$SIF" python -m scripts.mini_profile run --checkpoint /models --output /scratch/study
+export PYTHONDONTWRITEBYTECODE=1 VLLM_NO_USAGE_STATS=1
+args=(--rocm --cleanenv --pwd /study)
+for key in ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
+  if [[ -v $key ]]; then args+=(--env "$key=${!key}"); fi
+done
+args+=(--bind "$WEIGHTS:/models:ro,$SCRATCH:/scratch,$PWD:/study:ro")
+args+=(--env "SLURM_JOB_ID=$SLURM_JOB_ID,SLURM_JOB_PARTITION=$SLURM_JOB_PARTITION")
+apptainer exec "${args[@]}" "$SIF" python -m scripts.mini_profile run --checkpoint /models --output /scratch/study
 JOB
 ~~~
 
@@ -53,7 +58,8 @@ Leave scheduler device visibility intact and keep port 18080 free on the compute
 
 1. Time **512 → 1,024** and **1,024 → 512** in four fresh unprofiled workers. Each worker runs both length directions. Report the median and range for each budget and paired difference by length in each order, including queue, prefill, first token, time per subsequent token and total. Rebuild using `report forward.json` and `report reverse.json --reverse` in the same CLI. A useful follow-up requires lower paired median first-token time at 768 in both orders. Treat any reversal or median decode or total regression at a boundary as a reason to keep the default.
 2. Use two separate profiled workers for attribution. Capture the first prompt per length with one output for prefill, then seven decode steps at 512 and 768. Require the exact scheduler steps for each budget, no graph launches and timed GPU kernels. Inspect both `trace-*/kernels.json` files and check the underlying trace symbols before assigning a cause.
-3. A missing `complete.json`, failed job or partial pair is incomplete. Preserve partial records privately, correct the cause and restart in a fresh directory. Stop on drift, device failure, missing evidence or changed weights. Cancel a stuck job with `scancel`, verify release, restore the previous image and restart with default settings. No production configuration changes here.
+3. A missing `complete.json`, failed job or partial pair is incomplete. Preserve partial records privately, correct the cause and restart in a fresh directory. Stop on drift, device failure, missing evidence or changed weights. Cancel a stuck job with `scancel`, verify release with `squeue` and `sacct`, restore the previous image and restart with default settings. No production configuration changes here. Confirm exit `0:0`, successful Slurm accounting and an `inventory.json` with one supported MI210 gfx90a device, the job ID, build identity and locked checkpoint identity before attributing results.
+4. Keep evidence, logs, image hashes and build records private. After GPU qualification work for the PR is complete, remove unnecessary Apptainer sandboxes, temporary rootfs directories and `.sif` images from the run directory; images remain rebuildable from the recorded commit.
 
 ## Other unfinished tests
 
@@ -63,6 +69,6 @@ For R1.14, run `python -m scripts.mini_profile review "$STUDY"` on the original 
 |---|---|
 | [4K fusion under normal scheduling](2026-12-19-mi210-results.md#4k-optimisation-results--19-december-2026) | Compare packed BF16 control and fused W13 in both launch orders at one, two and four clients. Keep the 12 application prompts separate from fixed outputs. Record first token, decode, total, peak memory and graph replay. Check IDs, stops, accepted positions and verifier steps per request. Unequal four-client work disqualifies a speed comparison. |
 | [Probabilistic drafting and frozen-prefix rollback](2026-12-19-probabilistic-dspark-serving.md) | Hold target sampling, prompts, seeds and caps fixed. Verify rollback and cache ownership through rejection and shrinking batches. Compare natural completions, blind correctness and latency separately from fixed-length speed. Keep greedy if completions fall or first-token latency rises over 5%. |
-| [Long histories and attention](2026-12-19-mi210-results.md#what-still-needs-testing) | Measure independent and shared 256K turns separately, including long answers, retrieval, independent scores, cold fill, warm hits, concurrency, memory and preemptions. Inspect local and full attention spills on the pinned compiler. Verify one MI250 die before two. Keep mixed INT8 KV on hold. |
+| [Long histories and attention](2026-12-19-mi210-results.md#what-still-needs-testing) | Measure independent and shared 256K turns separately, including long answers, retrieval, independent scores, cold fill, warm hits, concurrency, memory and preemptions. Inspect local and full attention spills on the pinned compiler. Verify one MI210 die before two; keep any MI250 comparison separate under M1.7. Keep mixed INT8 KV on hold. |
 
-The eager probe cannot qualify these workloads. Rebuild this revision with the [M1.1 parity fix](2026-12-22-mini-untuned-resolution.md) and collect fresh measurements.
+The eager probe cannot qualify these workloads. The [M1.1 parity fix](2026-12-22-mini-untuned-resolution.md) is already merged in current main and this draft baseline; build the exact pushed draft SHA and collect fresh MI210 measurements.
