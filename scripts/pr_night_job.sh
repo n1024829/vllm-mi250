@@ -86,6 +86,20 @@ if [[ $1 == cpu ]]; then
   for tier in cpu draft_cpu runtime_cpu; do python -m pytest -q --tier "$tier"; done
   exit 0
 fi
+# The pinned ROCm SDK ships two copies of libamd_comgr. In the cold registry
+# interpreter, importing vLLM before torch can initialise both and abort LLVM.
+# Limit the ordering change to that exact child in this disposable GPU job.
+mkdir /tmp/registry-bootstrap
+cat > /tmp/registry-bootstrap/sitecustomize.py <<'REGISTRY_BOOTSTRAP'
+import sys
+
+if sys.orig_argv[1:] == ["-m", "vllm.model_executor.models.registry"]:
+    try:
+        import torch
+    except Exception as exc:
+        raise SystemExit("Cold registry bootstrap failed") from exc
+REGISTRY_BOOTSTRAP
+export PYTHONPATH="/tmp/registry-bootstrap:$PYTHONPATH"
 python - "$1" "$2" <<'PY'
 import sys
 import torch
