@@ -88,17 +88,36 @@ if [[ $1 == cpu ]]; then
 fi
 # The pinned ROCm SDK ships two copies of libamd_comgr. In the cold registry
 # interpreter, importing vLLM before torch can initialise both and abort LLVM.
-# Limit the ordering change to that exact child in this disposable GPU job.
+# Limit the ordering change to the registry and TP2 spawn interpreters.
 mkdir /tmp/registry-bootstrap
 cat > /tmp/registry-bootstrap/sitecustomize.py <<'REGISTRY_BOOTSTRAP'
+import os
+import re
 import sys
 
-if sys.orig_argv[1:] == ["-m", "vllm.model_executor.models.registry"]:
+args = sys.orig_argv[1:]
+spawn = (
+    os.environ.get("CDNA2_TP2_BOOTSTRAP") == "1"
+    and len(args) >= 3
+    and args[-3] == "-c"
+    and args[-1] == "--multiprocessing-fork"
+    and re.fullmatch(
+        r"from multiprocessing\.spawn import spawn_main; spawn_main\(tracker_fd=[0-9]+, pipe_handle=[0-9]+\)",
+        args[-2],
+    )
+)
+if spawn or args == ["-m", "vllm.model_executor.models.registry"]:
     try:
         import torch
     except Exception as exc:
+        if spawn:
+            raise SystemExit("TP2 spawn bootstrap failed") from exc
         raise SystemExit("Cold registry bootstrap failed") from exc
+    if spawn:
+        with open("/tmp/registry-bootstrap/spawned", "a", encoding="ascii") as marker:
+            marker.write("torch-first\n")
 REGISTRY_BOOTSTRAP
+unset CDNA2_TP2_BOOTSTRAP
 export PYTHONPATH="/tmp/registry-bootstrap:$PYTHONPATH"
 python - "$1" "$2" <<'PY'
 import sys
@@ -131,6 +150,7 @@ case $1 in
     tests=()
     if [[ $1 == device ]]; then tests=(tests/gpu/test_device.py); fi
     if [[ $1 == tp2 ]]; then
+      export CDNA2_TP2_BOOTSTRAP=1
       tests=(--tp 2 tests/gpu/test_tiny_model.py::test_tiny_looped_model_selected_tp_generates)
     fi
     if [[ $1 == sampler ]]; then
@@ -138,7 +158,11 @@ case $1 in
              tests/gpu/test_dspark.py::test_paged_context_and_noncause_block)
       if [[ $2 == MI210 ]]; then tests+=(tests/gpu/test_dspark.py::test_mi210_draft_registration); fi
     fi
-    python -m pytest -q --tier gpu "${tests[@]}" ;;
+    python -m pytest -q --tier gpu "${tests[@]}"
+    if [[ $1 == tp2 ]]; then
+      grep -qx 'torch-first' /tmp/registry-bootstrap/spawned
+      echo "TP2 spawn bootstrap observed"
+    fi ;;
   *) exit 2 ;;
 esac
 INNER
