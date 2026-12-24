@@ -70,7 +70,8 @@ def exercise(torch, dist, rank):
         if not torch.equal(out.cpu(), expected):
             raise RuntimeError("FP32 collective mismatch")
         dist.barrier()
-        print(f"Nano W2 parity rank={rank} BM={bm}", flush=True)
+        # A single short pipe write prevents interleaved markers from peers.
+        os.write(1, f"Nano W2 parity rank={rank} BM={bm}\n".encode("ascii"))
 
 
 def main():
