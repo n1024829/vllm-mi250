@@ -67,11 +67,18 @@ STATES = {
 def scan(stream):
     """Bound memory even on long binary or malformed lines. Emit only fixed labels."""
     hints = set()
+    carry = b""
     for block in iter(lambda: stream.readline(8192), b""):
-        line = block.decode(errors="replace")
+        # A signature can start just before a chunk boundary. Keep a small
+        # suffix of the same physical line only, even for binary log output.
+        joined = carry + block
+        carry = b"" if block.endswith(b"\n") else joined[-512:]
+        line = joined.decode(errors="replace")
         for name, pattern in PATTERNS.items():
             if name not in hints and pattern.search(line):
                 hints.add(name)
+        if len(hints) == len(PATTERNS):
+            break
     return sorted(hints)
 
 

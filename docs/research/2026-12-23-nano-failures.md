@@ -16,7 +16,7 @@ The distinction between the public qualification path and these diagnostics matt
 
 ## Private recovery
 
-On the authorised AMD host compare the actual diagnostic script, image and environment with the public path. Check the allocation and steps separately. Run the [offline classifier](../../scripts/slurm_diagnose.py) with each job's own final state and private log. It reads bounded chunks and reports fixed categories only. Patterns split across chunks can be missed. A hint can come from an unrelated line. The command's exit status concerns the tool, and its JSON always has `verified=false`.
+On the authorised AMD host compare the actual diagnostic script, image and environment with the public path. Check the allocation and steps separately. Run the [offline classifier](../../scripts/slurm_diagnose.py) with each job's own final state and private log. It reads bounded chunks and reports fixed categories only. A 512-byte overlap within long lines preserves split signatures. Longer matches may be missed. A hint can come from an unrelated line. The command's exit status concerns the tool, and its JSON always has `verified=false`.
 
 ~~~sh
 sacct -n -P -j 11988,11989 -o JobIDRaw,State,ExitCode,Reason,Elapsed,MaxRSS,Partition

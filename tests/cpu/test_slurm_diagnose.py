@@ -69,3 +69,12 @@ def test_failures_take_priority_over_log_contents(tmp_path):
     assert report["accounting"] == "scheduler"
     assert report["hints"] == ["container", "timeout"]
     assert report["verified"] is False
+
+
+@pytest.mark.parametrize("offset", [1, 7, 16])
+def test_split_signature_stays_within_one_line(tmp_path, offset):
+    path = tmp_path / "private.log"
+    path.write_bytes(b"\xff" * (8192 * 3 - offset) + b"hipErrorOutOfMemory\nMissing secret\nreplay")
+    report = diagnose("FAILED", "1:0", log=path)
+    assert report["hints"] == ["device_memory"]
+    assert "secret" not in json.dumps(report)
