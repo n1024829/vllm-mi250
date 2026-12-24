@@ -1,6 +1,7 @@
 """Exercise only the shell gates, using fake scheduler and container commands."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ esac""",
         "apptainer": """
 printf '%s\\n' "$@" > options
 cat > inner
+cat transcript
 exit "${EXIT:-0}" """,
     }.items():
         command = tmp_path / name
@@ -49,6 +51,13 @@ exit "${EXIT:-0}" """,
         ROCR_VISIBLE_DEVICES="0",
     )
     digest = changes.pop("digest", DIGEST)
+    records = [
+        json.dumps(dict(diagnostic="MI210", rows=n, width=width, parity=True))
+        for n in (1, 4, 8)
+        for width in (128, 2048)
+    ]
+    lines = ["KV parity process 1", *records, "KV parity process 2", *records]
+    (tmp_path / "transcript").write_text(changes.pop("transcript", "\n".join(lines) + "\n"))
     return subprocess.run(
         ["bash", WORKER, HEAD, "image", DIGEST, wheel, digest],
         cwd=tmp_path,
@@ -90,3 +99,18 @@ def test_preserve_visibility_and_fail_closed(tmp_path):
     assert "--mi210-parity" in inner and "--slurm-gfx90a" not in inner
     assert "for attempt in 1 2" in inner
     assert run_worker(tmp_path).stdout.endswith(f"KV parity complete 12 {HEAD}\n")
+
+
+def test_zero_exit_cannot_replace_both_complete_processes(tmp_path):
+    assert run_worker(tmp_path).returncode == 0
+    lines = (tmp_path / "transcript").read_text().splitlines(keepends=True)
+    for transcript in (
+        "",
+        "".join(lines[:7]),
+        "".join(lines[:-1] + lines[-2:-1]),
+        "".join(lines).replace("true", "1", 1),
+        "".join(lines).replace("process 2", "process 1"),
+    ):
+        result = run_worker(tmp_path, transcript=transcript)
+        assert result.returncode == 2
+        assert "KV parity complete" not in result.stdout
