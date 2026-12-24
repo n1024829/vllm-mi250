@@ -5,7 +5,7 @@ Steps count scheduler iterations, never milliseconds. No model, device or server
 
 import argparse
 import json
-from collections import Counter, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from dataclasses import dataclass
 from random import Random
 
@@ -77,7 +77,8 @@ def schedule(requests, *, slots=4, budget=512, block=1408, adaptive=False, seed=
         raise ValueError("Invalid simulation geometry")
     rng = Random(seed)
     pending = deque(sorted(range(len(requests)), key=lambda i: requests[i].arrival))
-    waiting = deque()
+    waiting = OrderedDict()
+    deadlines = defaultdict(list)
     available = list(range(1, slots + 1))
     pages = list(range(1, slots * ((4096 + block - 1) // block) + 1))
     rng.shuffle(pages)
@@ -93,21 +94,25 @@ def schedule(requests, *, slots=4, budget=512, block=1408, adaptive=False, seed=
         if not live and not waiting:
             tick = requests[pending[0]].arrival
         while pending and requests[pending[0]].arrival == tick:
-            waiting.append(pending.popleft())
+            i = pending.popleft()
+            waiting[i] = None
+            if requests[i].cancel is not None:
+                deadlines[requests[i].cancel].append(i)
 
         cancelled = []
         for i in list(live):
             if requests[i].cancel == tick:
                 release(i)
                 cancelled.append(i)
-        for _ in range(len(waiting)):
-            key = waiting.popleft()
-            if requests[key].cancel == tick:
+        # Only visit queued requests whose cancellation is due. A request
+        # admitted or finished since arrival no longer owns a queue entry.
+        for key in deadlines.pop(tick, ()):
+            if key in waiting:
+                del waiting[key]
                 cancelled.append(key)
-            else:
-                waiting.append(key)
         while available and waiting:
-            live[waiting.popleft()] = available.pop(), 0, []
+            first, _ = waiting.popitem(last=False)
+            live[first] = available.pop(), 0, []
 
         decode = [i for i, (_, pos, _) in live.items() if pos >= requests[i].prompt]
         prefill = [i for i in live if i not in decode]

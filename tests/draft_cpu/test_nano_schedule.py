@@ -3,6 +3,7 @@
 from itertools import accumulate
 from types import SimpleNamespace as NS
 
+import pytest
 import torch
 
 from scripts.nano_schedule import Request, schedule
@@ -10,9 +11,13 @@ from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5_nano import model, sparse
 
 
-def test_cpu_cache_reuse(monkeypatch):
+@pytest.mark.parametrize("budget", [12, 68])
+def test_cpu_cache_reuse(monkeypatch, budget):
     # Non-commutative integer recurrence makes stale state and ordering visible.
+    widths = set()
+
     def window(bank, prefix, x, conv, state):
+        widths.add(len(x))
         snapshots = []
         for value in x:
             state = (state * 3 + value + conv[0]) % 1009
@@ -38,7 +43,8 @@ def test_cpu_cache_reuse(monkeypatch):
     def ints(data):
         return torch.tensor(data, dtype=torch.int32)
 
-    for step in schedule(work, block=16, budget=12, adaptive=True):
+    bank = NS(ordered=True, serial_projections=True)
+    for step in schedule(work, block=16, budget=budget, adaptive=True):
         rows = step.rows
         starts = ints(list(accumulate([r.end - r.start for r in rows], initial=0)))
         meta = NS(
@@ -49,7 +55,7 @@ def test_cpu_cache_reuse(monkeypatch):
             spec_state_indices_tensor=None,
         )
         x = torch.cat([values[r.request][r.start : r.end] for r in rows])
-        y = model.gdp(NS(), "", x, (conv, memory), meta)
+        y = model.gdp(bank, "", x, (conv, memory), meta)
         assert y.flatten().tolist() == [s for r in rows for s in expected[r.request][r.start : r.end]]
         # Include a padded token and poison unused table entries.
         common = NS(
@@ -69,4 +75,11 @@ def test_cpu_cache_reuse(monkeypatch):
             actual = pages.kv[list(r.pages)].flatten(0, 1)[: r.end]
             expected_kv = values[r.request][: r.end].to(cpu.BF).expand(-1, 512)
             assert torch.equal(actual, cpu.fp8_rows(expected_kv))
+            index = cpu.fp8_rows(expected_kv[:, :128])
+            keys = pages.keys[list(r.pages)].flatten(0, 1)[: r.end]
+            scales = pages.scales[list(r.pages)].flatten()[: r.end]
+            assert torch.equal(keys, index[:, :128])
+            assert torch.equal(scales.view(torch.uint8), index[:, 128:].flatten())
+    assert 1 in widths and all(w == 1 or w > 16 for w in widths)
+    assert (17 in widths) == (budget == 68)
     assert (pages.cache[0] == 211).all() and (conv[0] == -1).all() and memory[0] == -1

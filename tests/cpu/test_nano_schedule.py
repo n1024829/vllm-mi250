@@ -66,6 +66,21 @@ def test_cancel_queued_then_reuse_with_gap():
     assert list(schedule([])) == []
 
 
+def test_shared_deadline_preserves_fifo_and_ignores_completed_owner():
+    work = [
+        Request(1, 1, cancel=2),
+        Request(1, 4, cancel=2),
+        Request(1, 1, arrival=2, cancel=2),
+        Request(1, 1, arrival=1, cancel=2),
+        Request(1, 1),
+        Request(1, 1),
+    ]
+    steps = list(schedule(work, slots=1))
+    assert [s.rows[0].request for s in steps] == [0, 1, 4, 5]
+    assert steps[2].cancelled == (1, 3, 2)
+    assert steps[2].completed == (4,) and steps[3].completed == (5,)
+
+
 def test_avoid_short_tail_without_consuming_decode_budget():
     work = [Request(513, 3)]
     assert [s.rows[0].end for s in schedule(work, adaptive=True)] == [496, 513, 514, 515]
