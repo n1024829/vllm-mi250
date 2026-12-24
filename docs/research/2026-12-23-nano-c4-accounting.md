@@ -8,7 +8,9 @@ This is a confirmed CPU reproduction of an accounting defect. It does not establ
 
 ## Reproduction and scope
 
-Run `python -m pytest --tier cpu tests/cpu/test_nano_c4_campaign.py` and `python -m pytest --tier draft_cpu tests/draft_cpu/test_nano_c4_fingerprints.py`. The [CPU tensor case](../../tests/draft_cpu/test_nano_c4_fingerprints.py) has a 4,352-byte padded allocation, 20,480 logical bytes and a simulated 6,000-byte peak. Invalid allocator readings, missing layers and zero free memory still fail. Separate storage per view remains supported.
+Run `python -m pytest --tier cpu tests/cpu/test_nano_c4_campaign.py` and `python -m pytest --tier draft_cpu tests/draft_cpu/test_nano_c4_fingerprints.py`. The [CPU tensor case](../../tests/draft_cpu/test_nano_c4_fingerprints.py) has a 4,096-byte padded allocation, 15,360 logical bytes and a simulated 6,000-byte peak. Invalid allocator readings, missing layers and zero free memory still fail. Separate storage per view remains available for isolated accounting tests.
+
+The campaign requires one storage and one shared block count and byte stride. It checks the eight sparse pages cover each block exactly once and the backing size matches the block count times stride rounded once to 4 KiB. Reports include `cache_blocks`, `cache_block_bytes` and `cache_tail_bytes`. Overlapping sparse offsets, unequal block counts, excess backing tails or split storage invalidate the run. The integrations below predate this stricter check.
 
 Stacked on [#16](https://github.com/n1024829/vllm-mi250/pull/16) at `857a5f78213788918b837170f646a0ae9bd7de6e`. The script and tensor-test diff also applied cleanly in detached integrations below. Counts cover only the C4 CPU files and fingerprint tests.
 

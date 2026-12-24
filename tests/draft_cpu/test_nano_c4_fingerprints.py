@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from scripts.nano_c4_campaign import accounting, fingerprint
+from vllm_cdna2.models.mistral5_nano.sparse import Paged
 
 
 def cache(rows):
@@ -73,21 +74,23 @@ def test_accounting_counts_mixed_pools_once_per_layer():
         memory_allocated=lambda: 5500,
         memory_reserved=lambda: 6500,
     )
-    report = accounting(target, NS(cuda=cuda))
+    with pytest.raises(ValueError, match="Unexpected Nano cache layout"):
+        accounting(target, NS(cuda=cuda))
+    report = accounting(target, NS(cuda=cuda), packed=False)
     assert report["cache_bytes"] == 8 * 12 + 32 * 6 * (2 + 4)
     assert report["cache_storage_bytes"] == report["cache_bytes"]
     assert report["cache_allocations"] == 72
     assert report["transient_high_water"] == 500 and report["allocator_slack"] == 1000
     cuda.mem_get_info = lambda: (0, 8000)
     with pytest.raises(ValueError, match="Invalid memory"):
-        accounting(target, NS(cuda=cuda))
+        accounting(target, NS(cuda=cuda), packed=False)
 
 
 def test_accounting_overlaid_hybrid_groups_and_padded_storage():
-    # Two 2048-byte blocks and an allocation tail. Each of the four
+    # Three 1024-byte blocks and an allocation tail. Each of the four
     # recurrent groups overlays the eight sparse layers' block layout.
-    backing = torch.zeros(4352, dtype=torch.uint8)
-    layers = backing[:4096].view(2, 8, 256).unbind(1)
+    backing = torch.zeros(4096, dtype=torch.uint8)
+    layers = backing[:3072].view(3, 8, 128).unbind(1)
     pools = [NS(cache=layer) for layer in layers]
     for _ in range(4):
         for layer in layers:
@@ -102,11 +105,23 @@ def test_accounting_overlaid_hybrid_groups_and_padded_storage():
         memory_reserved=lambda: 6500,
     )
     report = accounting(target, NS(cuda=cuda))
-    assert report["cache_bytes"] == 5 * 4096 > report["peak_bytes"]
-    assert report["cache_storage_bytes"] == 4352
+    assert report["cache_bytes"] == 5 * 3072 > report["peak_bytes"]
+    assert report["cache_storage_bytes"] == 4096
     assert report["cache_allocations"] == 1
+    assert report["cache_blocks"] == 3 and report["cache_block_bytes"] == report["cache_tail_bytes"] == 1024
+    pools[1].cache = layers[0]
+    with pytest.raises(ValueError, match="sparse packing"):
+        accounting(target, NS(cuda=cuda))
+    pools[1].cache = layers[1][:2]
+    with pytest.raises(ValueError, match="cache layout"):
+        accounting(target, NS(cuda=cuda))
+    pools[1].cache = layers[1]
+    backing.untyped_storage().resize_(4352)
+    with pytest.raises(ValueError, match="allocation tail"):
+        accounting(target, NS(cuda=cuda))
+    backing.untyped_storage().resize_(4096)
     for field, wrong in (
-        ("memory_allocated", 4351),
+        ("memory_allocated", 4095),
         ("memory_allocated", 6001),
         ("memory_reserved", 5400),
         ("max_memory_reserved", 6400),
@@ -118,3 +133,32 @@ def test_accounting_overlaid_hybrid_groups_and_padded_storage():
     del target.cache_layers[39]
     with pytest.raises(ValueError, match="Incomplete Nano"):
         accounting(target, NS(cuda=cuda))
+
+
+def test_pinned_target_layout_uses_byte_strides_after_state_views():
+    blocks, page, state = 3, 1408 * 660, 887808
+    stride = 8 * page
+    raw = torch.empty(blocks, stride, dtype=torch.uint8)
+    pools = [Paged(layer.view(blocks, 1408, 660), False) for layer in raw.split(page, 1)]
+    for _ in range(4):
+        for layer in raw[:, : 8 * state].split(state, 1):
+            conv, memory = layer.split((3 * 16896 * 2, 24 * 64 * 128 * 4), 1)
+            pools.append(
+                (
+                    conv.view(torch.bfloat16).view(blocks, 16896, 3).transpose(1, 2),
+                    memory.view(torch.float32).view(blocks, 24, 64, 128),
+                )
+            )
+    target = NS(cache_layers={i: NS(pool=lambda p=v: p) for i, v in enumerate(pools)})
+    cuda = NS(
+        synchronize=lambda: None,
+        mem_get_info=lambda: (2**27, 2**28),
+        max_memory_allocated=lambda: 2**26,
+        max_memory_reserved=lambda: 2**27,
+        memory_allocated=lambda: 2**25,
+        memory_reserved=lambda: 2**26,
+    )
+    report = accounting(target, NS(cuda=cuda))
+    assert report["cache_storage_bytes"] == blocks * stride
+    assert report["cache_bytes"] == blocks * (stride + 32 * state)
+    assert report["cache_block_bytes"] == stride and report["cache_tail_bytes"] == 0

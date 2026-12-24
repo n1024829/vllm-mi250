@@ -113,11 +113,13 @@ def drain_refill(engine, expected, names):
     return dict(cancelled=len(cancelled), completed=sorted(finished), overlap=overlap)
 
 
-def accounting(target, torch):
+def accounting(target, torch, *, packed=True):
     torch.cuda.synchronize()
     free, total = torch.cuda.mem_get_info()
     logical = 0
     storages = {}
+    geometry = set()
+    sparse_pages = []
     views = 0
     for layer in target.cache_layers.values():
         pool = layer.pool()
@@ -129,10 +131,31 @@ def accounting(target, torch):
             size = storage.nbytes()
             require(t.numel() > 0 and size > 0 and key[1] != 0, "Empty Nano cache storage")
             require(storages.setdefault(key, size) == size, "Inconsistent Nano cache storage")
+            if hasattr(pool, "cache"):
+                sparse_pages.append((t.storage_offset() * t.element_size(), t[0].numel() * t.element_size()))
+            geometry.add((len(t), t.stride(0) * t.element_size()))
             logical += t.numel() * t.element_size()
             views += 1
     require(len(target.cache_layers) == 40 and views == 72, "Incomplete Nano cache accounting")
     backing = sum(storages.values())
+    layout = {}
+    if packed:
+        # All target BLHNC groups overlay the same block sequence. The
+        # worker rounds the *whole* backing once for ROCm registration.
+        require(len(storages) == len(geometry) == 1, "Unexpected Nano cache layout")
+        blocks, stride = geometry.pop()
+        require(
+            stride > 0 and backing == (blocks * stride + 4095) // 4096 * 4096,
+            "Unexpected Nano allocation tail",
+        )
+        page = stride // 8
+        require(
+            stride % 8 == 0 and sorted(sparse_pages) == [(i * page, page) for i in range(8)],
+            "Unexpected Nano sparse packing",
+        )
+        layout = dict(
+            cache_blocks=blocks, cache_block_bytes=stride, cache_tail_bytes=backing - blocks * stride
+        )
     allocated = torch.cuda.memory_allocated()
     current_reserved = torch.cuda.memory_reserved()
     peak = torch.cuda.max_memory_allocated()
@@ -147,6 +170,7 @@ def accounting(target, torch):
         cache_bytes=logical,
         cache_storage_bytes=backing,
         cache_allocations=len(storages),
+        **layout,
         peak_bytes=peak,
         peak_reserved=reserved,
         free_bytes=free,
