@@ -229,6 +229,11 @@ class Nano(nn.Module):
             raise ValueError("Nano MTP metadata reuse requires speculative decoding and a boolean flag")
         self.model.cache_mtp_metadata = metadata == "1" and not self.draft
         self.model.mtp_metadata_hits = 0
+        batch = os.getenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "0")
+        if batch not in ("0", "1") or (batch == "1" and (flag != "1" or not cfg.num_speculative_tokens)):
+            raise ValueError("Batched Nano GDP requires ordered speculative decoding")
+        self.model.batch_mtp_gdp = batch == "1" and self.candidate
+        self.model.mtp_batched_windows = 0
         self.model.embed_tokens = None
         self.lm_head = None
         self.cache_layers = nn.ModuleDict()

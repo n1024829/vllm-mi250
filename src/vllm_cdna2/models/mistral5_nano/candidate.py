@@ -132,6 +132,10 @@ class Ordered(Tables):
             return super().window(w, a, x, conv, state)
         if not 1 < len(x) <= 4:
             raise ValueError("Invalid speculation width")
+        if getattr(w, "batch_mtp_gdp", False):
+            result = super().window(w, a, x, conv, state, verify=True)
+            w.mtp_batched_windows += 1
+            return result
         # Keep every accepted-prefix snapshot, even when only one row commits.
         outputs, history, states = [], [conv[1:]], []
         for row in x.split(1):

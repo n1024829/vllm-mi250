@@ -170,3 +170,25 @@ def test_packed_locations_reject_holes_and_truncation():
         candidate.locations(pages, batch, ids, 0, 4, packed=True)
     with pytest.raises(RuntimeError, match="causal"):
         candidate.locations(pages, batch, torch.tensor([[0, 1]]), 0, 2, packed=True)
+
+
+@pytest.mark.parametrize("width", [2, 3, 4])
+def test_batched_gdp_selects_one_window_with_all_snapshots(ordered, monkeypatch, width):
+    bank = NS(ordered=ordered, batch_mtp_gdp=True, mtp_batched_windows=0)
+    calls = []
+
+    def window(self, bank, name, x, past, state, *, verify=False):
+        calls.append((len(x), verify))
+        states = state + x.cumsum(0)
+        return states, torch.cat([past, x])[1:], states
+
+    monkeypatch.setattr(Tables, "window", window)
+    x = torch.arange(1, width + 1).view(-1, 1)
+    args = (bank, "", x, torch.zeros(3, 1, dtype=x.dtype), torch.tensor([4]))
+    result = ordered.window(*args)
+    assert calls == [(width, True)] and bank.mtp_batched_windows == 1
+    bank.batch_mtp_gdp = False
+    expected = ordered.window(*args)
+    assert calls[1:] == [(1, False)] * width
+    for actual, ref in zip(result, expected, strict=True):
+        assert torch.equal(actual, ref)
