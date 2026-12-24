@@ -73,6 +73,8 @@ class Arm:
             "C4": "0",
             "C4_REFERENCE": "0",
             "GRAPH_WRITER": "0",
+            "EXPERT_TILE": "16",
+            "EXPERT_REUSE": "0",
         }
         extras = {PREFIX + k: v for k, v in neutral.items()}
         actual = {
@@ -106,12 +108,15 @@ def compare(candidate, wheel, manifest):
             if prefix + "finalist_model.py" not in names:
                 raise ValueError("Missing finalist implementation")
             sources += package.read(prefix + "finalist_model.py")
-        if candidate.family == "mtp" and b"num_speculative_tokens" not in sources:
+        if candidate.family == "writer" and prefix + "fusion.py" not in names:
+            raise ValueError("Missing writer implementation")
+        if candidate.family == "mtp" and b"class CDNA2NanoMTP(" not in sources:
             raise ValueError("Missing speculative support")
+        switches = set(re.findall(rb"\bVLLM_CDNA2_NANO_[A-Z0-9_]+\b", sources))
         for arm in (control.settings(), config):
             for key in arm["environment"]:
-                if key.encode() not in sources and not (
-                    key.endswith(("_W1", "_W2")) and b"NANO_PETIT_" in sources
+                if key.encode() not in switches and not (
+                    key.endswith(("_W1", "_W2")) and b"VLLM_CDNA2_NANO_PETIT_{part}" in sources
                 ):
                     raise ValueError(f"Wheel lacks {key}")
     gates = ["two clean passes", "IDs, stops, scores, routes and isolation", "dispatch and rollback"]
@@ -136,6 +141,7 @@ def compare(candidate, wheel, manifest):
         arms=dict(A=control.settings(), B=config),
         orders=[["A", "B"], ["B", "A"]],
         prerequisites=gates,
+        expert_defaults=dict(tile=16, reuse=False),
     )
 
 

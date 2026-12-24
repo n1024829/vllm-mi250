@@ -2,6 +2,8 @@
 
 [Prepare a kit](2026-12-22-qualification-inputs.md) for the exact checkout. From that checkout with the matching wheel installed run `python -m scripts.nano_combinations "$KIT" "$MANIFEST_SHA256" adaptive`. The plan checks kit identity and static flag availability. Use a clean process per arm and check the Nano switches with `Arm.check` before launch. Preserve Slurm visibility. The plan describes only the experimental switches. Keep the branch's normal launcher, scalar index, target profile and TP1 limits. This command does not run a workload, mark a prerequisite passed or validate dispatch.
 
+Keep the [M2.12 expert switches](https://github.com/n1024829/vllm-mi250/pull/26) at tile 16 and reuse off for both arms. Explicit defaults and unset switches are equivalent. Check before loading weights, since an alternate tile conflicts with Petit and reuse changes the prefill work.
+
 | Family | Control and constraints | Evidence needed |
 |---|---|---|
 | fixed, adaptive | Combined graph and ordered prefill, C1. Change row-major to 32/32 storage. Adaptive also uses 32/8 single-row execution. | [Job 11900](2026-12-22-nano-layout-qualification.md) supports the original builds only. Repeat block, routes and full-model checks after integration. |

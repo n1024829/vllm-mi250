@@ -54,6 +54,10 @@ def test_all_policies_reject_ambient_switches():
         settings = arm.settings()
         env = settings["environment"]
         arm.check(dict(env, SLURM_JOB_ID="42"))
+        arm.check(dict(env, VLLM_CDNA2_NANO_EXPERT_TILE="16", VLLM_CDNA2_NANO_EXPERT_REUSE="0"))
+        for setting, value in (("EXPERT_TILE", "8"), ("EXPERT_TILE", "32"), ("EXPERT_REUSE", "1")):
+            with pytest.raises(ValueError, match="Stale"):
+                arm.check({**env, PREFIX + setting: value})
         assert settings["slots"] == (4 if users == 4 else 2)
         assert settings["depth"] == int(name == "mtp")
         for stale in (
@@ -77,3 +81,25 @@ def test_writer_and_stack_do_not_leak():
     env = Arm(family="stack").settings()["environment"]
     assert all(env[PREFIX + k] == "1" for k in ("CONV_SILU", "GATED_RMS", "WAVE64_DECODE"))
     assert PREFIX + "ORDERED_SOFTMAX" not in env
+
+
+@pytest.mark.parametrize(
+    "arm, message",
+    [
+        (Arm(4, "eager", "mtp"), "Depth one"),
+        (Arm(1, "eager", "mtp"), "Missing speculative"),
+        (Arm(1, "prefill", "writer"), "Missing writer"),
+        (Arm(4, "combined"), "Wheel lacks VLLM_CDNA2_NANO_C4"),
+    ],
+)
+def test_partial_wheel_cannot_supply_missing_implementation(tmp_path, arm, message):
+    wheel = tmp_path / "partial.whl"
+    with ZipFile(wheel, "w") as z:
+        for module in ("layout", "integration", "candidate"):
+            z.writestr(
+                "vllm_cdna2/models/mistral5_nano/" + module + ".py",
+                "num_speculative_tokens VLLM_CDNA2_NANO_C4_REFERENCE VLLM_CDNA2_NANO_FUSION "
+                "VLLM_CDNA2_NANO_4K VLLM_CDNA2_NANO_GRAPH_4K VLLM_CDNA2_NANO_PREFILL_4K",
+            )
+    with pytest.raises(ValueError, match=message):
+        compare(arm, wheel, "a" * 64)
