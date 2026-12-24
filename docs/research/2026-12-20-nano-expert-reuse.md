@@ -1,6 +1,6 @@
 # M2.12 · Nano ordered experts · 20 December 2026
 
-**Pending post-rebase GPU evidence.** [Runner](../../scripts/nano_expert_qualification.py) · [Slurm job](../../scripts/nano-experts-slurm.sh) · [CPU contracts](../../tests/runtime_cpu/test_nano_experts.py)
+**MI210 component screen complete; defaults remain tile16 and reuse off.** [Runner](../../scripts/nano_expert_qualification.py) · [Slurm job](../../scripts/nano-experts-slurm.sh) · [CPU contracts](../../tests/runtime_cpu/test_nano_experts.py)
 
 CPU study from `23d00c9`; the study figures below are historical pre-rebase measurements except where marked as current port checks. The [ordered TP1 candidate](../../src/vllm_cdna2/models/mistral5_nano/candidate.py) reads these independent switches once at construction. Both experiments default off. No production profile changes.
 
@@ -82,9 +82,30 @@ Current checks ran in the pinned Apptainer runtime `vllm-cdna2-0.2.0.sif` on CPU
 
 The pinned interpreter truncates BF16 stores and promotes the three synthetic subnormal magnitudes described above; those adaptations are limited to interpreter checks. Device acceptance still requires the original CPU oracle and round-to-nearest-even stores.
 
-### Ready for GPU validation · not yet run
+### MI210 qualification · 24 December 2026
 
-The branch is ready for a fresh component parity and timing screen after a pinned-runtime CPU repeat. **Estimated budget: 30 GPU minutes on one gfx90a GCD.** A clean MI210 qualification is accepted for merge; repeat the component qualification on one MI250 die when that partition returns. No post-rebase GPU result exists yet, and the historical `aa19d09` screen above cannot count. Raw logs belong outside Git.
+Slurm job `12028` ran on `electra019` in 2m31s, exit `0:0`, at commit `a1d2e2ca734b4c03f82e928bf24dc134af628e82` on one AMD Instinct MI210 gfx90a device (68,702,699,520 bytes). SIF SHA-256 was `657ae24098e54b3e0b0c617774c9e43e99427c47a5f9a19d2dce305c767e7301`; wheel SHA-256 was `42097668c9623deb909116a2c227e1c691343ccdae23165d5b0c7e05bf299d2d`; site SHA-256 was `0cc7265f6d5dc465b68b36cb536593e9dded94c552857d882d0a9f37bf491e91`. The 49-record event file was complete: the non-vacuous tiled/subnormal check passed (183 W1 and 386 W2 decoded subnormal words; `(32, 32)` and asymmetric `(8, 32)` blocks matched row-major bit for bit; direct nonzero W1/W2 projections matched the CPU oracle), all seven parity records and seven rollback records passed, changed/restored route checks passed in both passes, dispatch counters matched, and both timing orders completed with final `status="complete"`.
+
+| Case | Rows | Order | Tile16/control ms, median (min–max) | Opt-in ms, median (min–max) | Opt-in / control |
+|---|---:|---|---:|---:|---:|
+| decode8 | 1 | 01 | 0.252 (0.246–0.258) | 0.240 (0.237–0.263) | 0.955× |
+| decode8 | 1 | 10 | 0.249 (0.246–0.276) | 0.244 (0.238–0.260) | 0.982× |
+| decode32 | 1 | 01 | 0.251 (0.246–0.273) | 0.261 (0.258–0.272) | 1.039× |
+| decode32 | 1 | 10 | 0.249 (0.247–0.269) | 0.261 (0.259–0.271) | 1.049× |
+| repeat17 | 17 | 01 | 1.618 (1.614–1.627) | 1.763 (1.747–1.781) | 1.090× |
+| repeat17 | 17 | 10 | 1.619 (1.610–1.631) | 1.757 (1.751–1.802) | 1.086× |
+| skew32 | 32 | 01 | 3.222 (3.191–3.230) | 3.260 (3.236–3.293) | 1.012× |
+| skew32 | 32 | 10 | 3.189 (3.166–3.226) | 3.237 (3.219–3.282) | 1.015× |
+| disjoint17 | 17 | 01 | 2.411 (2.389–2.424) | 2.487 (2.481–2.504) | 1.032× |
+| disjoint17 | 17 | 10 | 2.403 (2.396–2.414) | 2.487 (2.484–2.504) | 1.035× |
+| repeat512 | 512 | 01 | 44.858 (44.704–45.000) | 40.050 (40.045–40.077) | 0.893× |
+| repeat512 | 512 | 10 | 44.779 (44.686–44.985) | 40.045 (40.036–40.067) | 0.894× |
+| tail504 | 504 | 01 | 68.409 (68.375–68.503) | 71.722 (71.598–71.854) | 1.048× |
+| tail504 | 504 | 10 | 68.408 (68.394–68.460) | 71.563 (71.413–71.695) | 1.046× |
+
+Decode tile 8 and 512-row dense reuse were faster in both orders (median ratios 0.955–0.982× and 0.893–0.894×); decode tile 32, repeated 17-row, skewed 32-row, disjoint 17-row and 504-row tail reuse were slower in both orders (1.012–1.090×), and several small-route ranges overlap. This confirms the component arithmetic and support boundaries on one MI210 die but does not promote any opt-in switch globally; defaults remain tile 16 with reuse off, and end-to-end latency/quality plus MI250 repetition remain follow-up work.
+
+### Runbook · pinned MI210 or MI250 job
 
 Build the pinned Apptainer image from a clean checkout at the recorded PR head and retain the build log with its wheel SHA-256. Set `HEAD_SHA` to that head, `SIF` to the image path, `SIF_SHA256` to its trusted file digest and `SCRATCH` to a new private directory outside Git. No model snapshot or rendered applications are needed; the runner uses synthetic banks and routes. From the clean checkout root with those variables exported, submit with Apptainer on `PATH`:
 
