@@ -1,6 +1,7 @@
 """Bounded target-only comparisons. No device imports or provider actions."""
 
 import math
+import re
 from contextlib import contextmanager
 from statistics import median
 from unittest.mock import patch
@@ -153,7 +154,12 @@ def summary(row, mode, full, expected, control):
         "Missing or unexpected capture",
     )
     passes = row["passes"]
-    require(len(passes) == (2 if full else 1) and len({p["digest"] for p in passes}) == 1, "Dirty passes")
+    require(
+        len(passes) == (2 if full else 1)
+        and all(isinstance(p["digest"], str) and re.fullmatch("[0-9a-f]{64}", p["digest"]) for p in passes)
+        and len({p["digest"] for p in passes}) == 1,
+        "Dirty passes",
+    )
     for p in passes:
         require(
             p["errors"].keys() == expected.keys() and all(valid_gap(x) for x in p["errors"].values()),
@@ -179,10 +185,18 @@ def summary(row, mode, full, expected, control):
         name = case.removeprefix("suffix-")
         ref = expected[name]
         tokens = ref["tokens"][-q.nf.CAP :] if case != name else ref["tokens"]
+        prompt_len = len(q.CASES[name][1]) + len(ref["tokens"]) - len(tokens)
         trials = row["trials"][case]
         for trial in trials:
+            # The worker synchronizes after observing the last token. Wall time
+            # includes that final synchronization, while decode rate excludes it.
+            last = trial["last_token_seconds"]
             require(
-                all(positive(trial[k]) for k in METRICS) and trial["elapsed"] > trial["ttft"],
+                all(positive(trial[k]) for k in METRICS)
+                and positive(last)
+                and trial["ttft"] < last <= trial["elapsed"]
+                and math.isclose(trial["prompt_tps"] * trial["ttft"], prompt_len)
+                and math.isclose(trial["decode_tps"] * (last - trial["ttft"]), len(tokens) - 1),
                 "Invalid trial timing",
             )
             trial_dispatch(mode, case, len(tokens), *trial["dispatch"])

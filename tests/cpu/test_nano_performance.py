@@ -56,8 +56,9 @@ def mock_launch(name, limit, mode, level):
                 dispatch=[[0, 0], [graph * (len(tokens) - 1), prefill * 40 * case.startswith("suffix-")]],
                 elapsed=t,
                 ttft=1,
-                decode_tps=10,
-                prompt_tps=20,
+                last_token_seconds=t - 0.25,
+                decode_tps=(len(tokens) - 1) / (t - 1.25),
+                prompt_tps=len(q.CASES[case.removeprefix("suffix-")][1]) + len(ref["tokens"]) - len(tokens),
             )
             for t in (7, 5, 6)
         ]
@@ -88,7 +89,7 @@ def mock_launch(name, limit, mode, level):
         },
         isolation=dict(overlap=True, recovered=True),
         dispatch={phase: [[0, 0], [graph, prefill]] for phase in ("parity", "timing", "mixed")},
-        passes=[dict(digest=mode, errors=dict.fromkeys(REF, 0.10))] * (1 + int(full)),
+        passes=[dict(digest=digest(mode), errors=dict.fromkeys(REF, 0.10))] * (1 + int(full)),
     )
 
 
@@ -243,7 +244,7 @@ def test_fail_closed(tmp_path, failure):
         if failure == "cancellation":
             row["isolation"]["recovered"] = False
         if failure == "restart":
-            row["passes"][0]["digest"] = "changed"
+            row["passes"][0]["digest"] = digest("changed")
         return row
 
     if failure == "rejected":
@@ -272,6 +273,11 @@ def test_exhaustion_before_launch(tmp_path):
     [
         ("http", lambda r: r.update(over_limit="storage failure 140960 bytes")),
         ("http", lambda r: r.update(over_limit="internal error 4097")),
+        ("http", lambda r: r.update(over_limit="maximum context length is 8192, received 4096")),
+        ("eager-1", lambda r: r["passes"][0].update(digest="")),
+        ("eager-1", lambda r: r["trials"]["suffix-code"][0].update(prompt_tps=7)),
+        ("combined-2", lambda r: r["trials"]["code"][0].update(decode_tps=1000000)),
+        ("eager-2", lambda r: r["trials"]["english"][0].update(last_token_seconds=8)),
         ("http", lambda r: r.update(recovered=False)),
         ("combined-1", lambda r: r["isolation"].update(recovered="false")),
         ("eager-1", lambda r: r["isolation"].update(overlap=1)),

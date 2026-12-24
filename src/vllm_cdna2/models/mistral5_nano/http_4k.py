@@ -29,7 +29,7 @@ def post(path, *, expected_status=200, timeout=120, **fields):
 
 def length_rejection(reason):
     return isinstance(reason, str) and bool(
-        re.search(r"\b(?:maximum (?:model |context )?|context )length\b[^\n]{0,32}\b4096\b", reason, re.I)
+        re.search(r"\bmaximum (?:model |context )?length (?:is|of) 4096\b", reason, re.I)
     )
 
 
@@ -77,7 +77,7 @@ def exercise(baseline, chat, boundary):
     rejected = post(
         "completions", prompt=prompt + [1] * 9, max_tokens=1, add_special_tokens=False, expected_status=400
     )
-    reason = str(rejected.get("error", rejected).get("message", ""))
+    reason = rejected.get("error", rejected).get("message", "")
     require(length_rejection(reason), "Unexpected over-limit rejection")
     # Reuse the same server after the 400. A healthy process can still serve stale slots.
     completions(baseline)

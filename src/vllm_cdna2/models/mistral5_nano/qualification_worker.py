@@ -150,6 +150,7 @@ def trial(engine, name, tag, ref, *, suffix=False):
         finish=finish,
         ttft=times[0],
         prompt_tps=len(prompt) / times[0],
+        last_token_seconds=times[-1],
         elapsed=elapsed,
         decode_tps=(len(tokens) - 1) / (times[-1] - times[0]),
     )
