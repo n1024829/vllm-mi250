@@ -39,4 +39,5 @@ def test_checkpoint_samples_read_scales_and_weights(tmp_path, monkeypatch):
             index[key] = name
         save_file(tensors, str(tmp_path / name))
     (tmp_path / "consolidated.safetensors.index.json").write_text(json.dumps({"weight_map": index}))
-    assert checkpoint_samples(tmp_path) == [(rank, 1, digest.digest()) for rank, digest in enumerate(expected)]
+    records = [(rank, 1, digest.digest()) for rank, digest in enumerate(expected)]
+    assert checkpoint_samples(tmp_path) == records
