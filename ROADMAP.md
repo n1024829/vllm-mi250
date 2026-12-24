@@ -53,7 +53,7 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
   - Check full blocks and the [sealed 4K workload](docs/research/2026-12-22-qualification-inputs.md). Verify routes, slot isolation, dispatch, IDs, stops, HTTP and the 0.10 nat bound on two clean passes before timing. Report both orders, medians and ranges for first-token latency, decode and peak memory.
   - Unset the single-row option, then clear both tile settings, reloading weights and graphs at each step. Verify restored outputs and dispatch. Keep M2.22 and M2.24 opt-in. [M2.22](https://github.com/n1024829/vllm-mi250/pull/4) and [M2.24](https://github.com/n1024829/vllm-mi250/pull/6) have merged. Recheck affected integration changes.
 - [ ] M2.26 **Test the [component finalists](docs/research/2026-12-21-nano-finalists.md) in the full model.** Compare the shared C1 winner and both leading C4 configurations against the ordered baseline. Regenerate the offline report and review the new source hashes if the kernels change. Preserve the original report and checks. Prove four-slot capacity and an unfused reference before C4 timing. Measure single-user latency, four-user throughput and per-user tails separately.
-- [ ] M2.16 **Run the [remaining kernel comparisons](https://github.com/n1024829/vllm-mi250/pull/2).** R1.9 supplies the missing inputs. Test convolution/SiLU, gated RMS, ordered softmax and wave64 separately. Combine only passing convolution, RMS and wave64 on the same build. Check counters and rollback per switch. The [256/257 peer isolation probe](https://github.com/n1024829/vllm-mi250/pull/7) passed at its tested head. Repeat after relevant integration changes.
+- [ ] M2.16 **Run the [remaining kernel comparisons](https://github.com/n1024829/vllm-mi250/pull/2).** R1.9 supplies the missing inputs. Test convolution/SiLU, gated RMS, ordered softmax and wave64 separately. Combine only passing convolution, RMS and wave64 on the same build. Check counters and rollback per switch. The [256/257 peer isolation probe](https://github.com/n1024829/vllm-mi250/pull/7#issuecomment-7982568831) passed all 16 checks in job 11902 at its tested head. Repeat after relevant integration changes.
 - [ ] M2.19 **Establish [writer controls](https://github.com/n1024829/vllm-mi250/pull/19).** Check cache and scratch headroom, cancellations, mixed lengths, drain and refill with fusion off. Then proceed to M2.18 and check exact BF16 updates, route and state equality, measured dispatch, synchronisation cost and rollback to two slots. Keep graph replay and speculation off for this comparison.
 
 ### Nano 4K optimisation
@@ -63,7 +63,7 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 - [x] M2.28 [Evaluate opt-in FP16 arithmetic for Nano MXFP4 experts](docs/research/2026-12-22-nano-mxfp4-fp16.md). Two clean component passes (job `11998`) matched the synthetic fixture exactly and the real layer-5 bank within the documented BF16-scale envelope; low-batch component timing remains slower, with a separate single-order multi-token diagnostic. Opt-in flag unchanged. Keep [publisher weights](docs/decisions/0001-preserve-publisher-precision.md) intact.
 
 - [ ] M2.4 [Decode graphs](docs/research/2026-12-20-nano-decode-graphs.md) passed the integrated 4K run. Exercise additional length transitions, slot permutations, eviction and sustained memory use.
-- [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. [Job 11902](https://github.com/n1024829/vllm-mi250/pull/7#issuecomment-7982568831) passed the isolated 256/257 checks. Preserve the tested revision and repeat affected checks on integration.
+- [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Check the 256/257 boundary, masks, cache and routes on device.
 - [ ] M2.6 [Bounded performance runner](docs/research/2026-12-20-nano-performance-runner.md) ran both launch orders. Standalone fault handling remains open.
 - [x] M2.7 [Screen Nano optimisations in both orders](docs/research/2026-12-20-nano-screen-mi210.md).
 - [x] M2.8 [Qualify combined graph decode and prefill](docs/research/2026-12-20-nano-4k-combined.md) on the synthetic 4K boundary.
@@ -111,7 +111,6 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [x] R1.8 [Recover per-arm ranges and medians for both launch orders](docs/research/2026-12-22-expert-screen.md) from jobs 11857 and 11858. Keep raw logs outside Git and preserve the pinned model checkouts for reproduction.
 - [x] R1.9 [Make Nano qualification inputs reproducible](docs/research/2026-12-22-qualification-inputs.md) from a clean checkout. The [M2.24 run](https://github.com/n1024829/vllm-mi250/pull/6) used the sealed fixtures.
 
-- [ ] R1.10 Review [Slurm controller](https://github.com/n1024829/vllm-mi250/pull/17) results separately from model qualification. Preserve the installed revision during active campaigns.
 
 ## P1 · Contribution guidance
 
@@ -121,4 +120,4 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [x] P1.4 Reconcile the GPU results with the open workload checks and record the order of follow-up work.
 - [x] P1.5 Record [Mini and Mistral 5 ownership](#mini-and-mistral-5-ownership) and the handoff from expert kernels to full-model qualification.
 - [x] P1.6 Review the [historical PR crosswalk](docs/research/2026-12-22-pr-crosswalk.md) and repaired reproduction links.
-- [x] P1.7 Refresh live study links after PR number reuse. Keep dated evidence and the [historical crosswalk](docs/research/2026-12-22-pr-crosswalk.md) intact.
+- [x] P1.7 Refresh live study links after PR number reuse. Keep dated evidence and the [historical crosswalk](docs/research/2026-12-22-pr-crosswalk.md) intact. Track [controller results](https://github.com/n1024829/vllm-mi250/pull/17) separately from device qualification.
