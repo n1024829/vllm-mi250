@@ -89,6 +89,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 ## M3 · Mistral 5 Flash
 
 - [ ] M3.1 Validate real target histories against the CPU oracle and locked vocabulary.
+  - [#12](https://github.com/n1024829/vllm-mi250/pull/12) adds [bounded target histories](docs/research/2026-12-22-flash-history.md), independent CPU checks and resumable fixtures. One four-position trace passed all 224 layer comparisons and reproduced its full manifest and BF16 hidden rows offline. M3.2 can use this private fixture. Review the limited coverage before closing M3.1. Keep serving disabled.
 - [ ] M3.2 Establish memory fit, device parity and MTP acceptance before serving.
 
 ## M4 · Inkling 2 Small
