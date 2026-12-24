@@ -16,7 +16,7 @@ DIGEST = hashlib.sha256(b"fixture").hexdigest()
 def run_worker(tmp_path, **changes):
     for name, body in {
         "hostname": "echo test",
-        "squeue": "echo \"12|MI210|${STATE:-RUNNING}|test\"",
+        "squeue": 'echo "12|MI210|${STATE:-RUNNING}|test"',
         "git": """
 case "$2" in
     HEAD) echo "$HEAD" ;;
