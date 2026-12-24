@@ -191,61 +191,23 @@ def oracle(torch, data):
 
 
 def check_subnormals_and_tiles(torch, device):
-    """Small exact CPU-oracle check including subnormal decoded BF16 weights and tiled storage."""
+    """Non-vacuous row-major/Petit block oracle plus direct subnormal projections."""
     from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+    from vllm_cdna2.models.mistral5 import mistral5_launch as launch
     from vllm_cdna2.models.mistral5_nano import weights
 
-    hidden, latent = 64, 32
+    hidden, latent, rows = 64, 32, 17
     generator = torch.Generator(device="cpu").manual_seed(912)
-    raw_up = torch.randint(0, 256, (512, hidden, latent // 2), dtype=torch.uint8, generator=generator)
-    scale_up = torch.randint(118, 128, (512, hidden, latent // 32), dtype=torch.uint8, generator=generator)
-    raw_down = torch.randint(0, 256, (512, latent, hidden // 2), dtype=torch.uint8, generator=generator)
-    scale_down = torch.randint(118, 128, (512, latent, hidden // 32), dtype=torch.uint8, generator=generator)
-
-    def make_bank(raw, scale):
-        raw[:10, :, :] = 0x22
-        scale[:10, :, :] = 127
-        scale[:10, :, 0] = 0
-        raw[:10, 0, 0] = 0x01
-        return raw.to(device), scale.to(device)
-
-    up, scale_u = make_bank(raw_up, scale_up)
-    down, scale_d = make_bank(raw_down, scale_down)
-    words = fast._decode_pairs(raw_up[0, :16], scale_up[0, :16]).view(torch.uint16)
-    subnormals = int((((words & 0x7F80) == 0) & ((words & 0x007F) != 0)).sum())
-    require(subnormals > 0, "Fixture has no subnormal decoded weights")
     table = fast.activation_table(routed=True).to(device)
-    bank = ((up, scale_u), (down, scale_d), table)
-    ids = torch.arange(10, dtype=torch.int32).repeat(17, 1).to(device)
-    rows = len(ids)
-    x = torch.randn(rows, latent, generator=generator).bfloat16().to(device)
+    ids = torch.arange(10, dtype=torch.int32).repeat(rows, 1).to(device)
+    flat_ids = ids.flatten().cpu().tolist()
     gains = torch.rand(rows, 10, generator=generator)
     gains[::2, 3] = 0
     gains = (3.16 * gains / gains.sum(1, keepdim=True)).to(device)
-    scratch = (
-        torch.empty_like(x),
-        x.new_empty((10 * rows, hidden)),
-        x.new_empty((10 * rows, hidden)),
-        x.new_empty((10 * rows, latent)),
-    )
-    data = SimpleNamespace(
-        case="subnormal17",
-        matches=10,
-        ids=ids,
-        gains=gains,
-        x=x,
-        bank=bank,
-        scratch=scratch,
-        out=torch.empty_like(x),
-    )
-    target = configure(16, True)
-    execute(target, data)
-    require(target.expert_dispatch == {"pairs": 2, "sort": 1}, "Wrong subnormal dispatch")
-    a, y1, b, y2 = data.scratch
 
     def full_oracle(source, output, raw, scale, repeat):
-        for slot in range(len(ids) * 10):
-            expert = int(ids.flatten()[slot])
+        for slot in range(rows * 10):
+            expert = flat_ids[slot]
             values = fast._decode_pairs(raw[expert].cpu(), scale[expert].cpu())
             products = values.float() * source[slot // repeat].cpu().float()
             sums = torch.zeros_like(products[:, :4])
@@ -254,14 +216,48 @@ def check_subnormals_and_tiles(torch, device):
             ref = sum(sums.unbind(1)).bfloat16()
             require(torch.equal(ref, output[slot].cpu()), "Small CPU projection mismatch")
 
-    full_oracle(a, y1, raw_up, scale_up, 10)
-    full_oracle(b, y2, raw_down, scale_down, 1)
-    weighted = y2.cpu().float().reshape(rows, 10, -1) * gains.cpu()[..., None]
-    require(torch.equal(sum(weighted.unbind(1)).bfloat16(), data.out.cpu()), "Small combined mismatch")
+    def combine_oracle(out, y2):
+        weighted = y2.cpu().float().reshape(rows, 10, -1) * gains.cpu()[..., None]
+        require(torch.equal(sum(weighted.unbind(1)).bfloat16(), out.cpu()), "Small combined mismatch")
 
-    # Petit storage must produce bit-identical paired-reuse outputs, including
-    # asymmetric W1/W2 storage widths.
-    row = data.out.clone()
+    raw_up = torch.randint(0, 256, (512, hidden, latent // 2), dtype=torch.uint8, generator=generator)
+    scale_up = torch.randint(121, 128, (512, hidden, latent // 32), dtype=torch.uint8, generator=generator)
+    raw_down = torch.randint(0, 256, (512, latent, hidden // 2), dtype=torch.uint8, generator=generator)
+    scale_down = torch.randint(121, 128, (512, latent, hidden // 32), dtype=torch.uint8, generator=generator)
+    up = (raw_up.to(device), scale_up.to(device))
+    down = (raw_down.to(device), scale_down.to(device))
+
+    x = torch.randn(rows, latent, generator=generator).bfloat16().to(device)
+    a = torch.empty_like(x)
+    y1 = x.new_empty((rows * 10, hidden))
+    hidden_act = torch.empty_like(y1)
+    y2 = x.new_empty((rows * 10, latent))
+    row = torch.empty_like(x)
+    target = configure(16, True)
+    routes = target.expert_routes(ids)
+    launch.expert_block(
+        x,
+        ids,
+        gains,
+        up,
+        down,
+        table,
+        (a, y1, hidden_act, y2),
+        row,
+        routing=routes,
+        projector=target.project,
+    )
+    require(target.expert_dispatch == {"pairs": 2, "sort": 1}, "Wrong row-major paired dispatch")
+    require(
+        all(bool(torch.isfinite(t).all()) and bool(t.any()) for t in (a, y1, hidden_act, y2, row)),
+        "Small normal fixture output is zero or non-finite",
+    )
+    full_oracle(a, y1, raw_up, scale_up, 10)
+    full_oracle(hidden_act, y2, raw_down, scale_down, 1)
+    combine_oracle(row, y2)
+
+    # Petit tiled storage must reproduce the oracle-verified row-major block
+    # bit for bit, including asymmetric W1/W2 widths.
     for tiles in ((32, 32), (8, 32)):
         tiled = weights.Bank(device, 0, 1, False, tiles)
         for part, raw, scale in (("w1", raw_up, scale_up), ("w2", raw_down, scale_down)):
@@ -276,8 +272,67 @@ def check_subnormals_and_tiles(torch, device):
         require(tiled.ordered.expert_dispatch == {"pairs": 2, "sort": 1}, "Wrong tiled paired dispatch")
         expected_petit = {("w1", tiles[0]): 1, ("w2", tiles[1]): 1}
         require(tiled.ordered.petit_dispatch == expected_petit, "Wrong tiled layout dispatch")
+        require(
+            bool(torch.isfinite(out2).all()) and bool(out2.any()),
+            "Tiled row output is zero or non-finite",
+        )
         require(torch.equal(row.view(torch.int16), out2.view(torch.int16)), "Tiled row mismatch")
-    emit(tiled="passed", subnormals=subnormals)
+
+    # Direct W1 and W2 projections with all-zero scales produce subnormal
+    # decoded BF16 weights. Large BF16 inputs keep both projections nonzero, so
+    # the CPU oracle checks subnormal handling and RNE stores non-vacuously.
+    raw_sub_up = torch.randint(0, 256, (512, hidden, latent // 2), dtype=torch.uint8, generator=generator)
+    scale_sub_up = torch.zeros((512, hidden, latent // 32), dtype=torch.uint8)
+    raw_sub_down = torch.randint(0, 256, (512, latent, hidden // 2), dtype=torch.uint8, generator=generator)
+    scale_sub_down = torch.zeros((512, latent, hidden // 32), dtype=torch.uint8)
+    words_up = fast._decode_pairs(raw_sub_up[0, :16], scale_sub_up[0, :16]).view(torch.uint16)
+    words_down = fast._decode_pairs(raw_sub_down[0, :16], scale_sub_down[0, :16]).view(torch.uint16)
+    subnormals = int((((words_up & 0x7F80) == 0) & ((words_up & 0x007F) != 0)).sum())
+    subnormals_down = int((((words_down & 0x7F80) == 0) & ((words_down & 0x007F) != 0)).sum())
+    require(subnormals > 0 and subnormals_down > 0, "Fixture has no subnormal decoded weights")
+    x_sub = (torch.randn(rows, latent, generator=generator) * (2.0**80)).bfloat16().to(device)
+    hidden_sub = (torch.randn(rows * 10, hidden, generator=generator) * (2.0**80)).bfloat16().to(device)
+    y1_sub = x_sub.new_empty((rows * 10, hidden))
+    y2_sub = x_sub.new_empty((rows * 10, latent))
+    sub_target = configure(16, True)
+    sub_routes = sub_target.expert_routes(ids)
+    sub_target.project(
+        x_sub,
+        raw_sub_up.to(device),
+        scale_sub_up.to(device),
+        ids,
+        y1_sub,
+        "packed",
+        repeat=10,
+        routing=sub_routes,
+    )
+    sub_target.project(
+        hidden_sub,
+        raw_sub_down.to(device),
+        scale_sub_down.to(device),
+        ids,
+        y2_sub,
+        "packed",
+        repeat=1,
+        routing=sub_routes,
+    )
+    require(sub_target.expert_dispatch == {"pairs": 2, "sort": 1}, "Wrong subnormal paired dispatch")
+    require(
+        bool(torch.isfinite(y1_sub).all())
+        and bool(y1_sub.any())
+        and bool(torch.isfinite(y2_sub).all())
+        and bool(y2_sub.any()),
+        "Subnormal projection output is zero or non-finite",
+    )
+    full_oracle(x_sub, y1_sub, raw_sub_up, scale_sub_up, 10)
+    full_oracle(hidden_sub, y2_sub, raw_sub_down, scale_sub_down, 1)
+    emit(
+        tiled="passed",
+        subnormals=subnormals,
+        w2_subnormals=subnormals_down,
+        subnormal_projection="passed",
+        tiled_blocks=[32, 32, 8, 32],
+    )
 
 
 def changed_routes(torch, data, tile, check, check_pass):
