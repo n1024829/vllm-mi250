@@ -210,6 +210,10 @@ class Nano(nn.Module):
 
             self.decode_graph = DecodeGraph()
         tiles = petit_tiles(candidate=self.candidate, draft=self.draft)
+        if self.candidate:
+            from vllm_cdna2.models.mistral5_nano.candidate import expert_layout
+
+            expert_layout(tiles)
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         self.model.embed_tokens = None
         self.lm_head = None
