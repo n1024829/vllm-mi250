@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -137,7 +138,8 @@ def check_model(model, plan):
 def check_timing(row):
     values = [row[key] for key in ("minimum", "median", "maximum")]
     require(
-        all(type(x) in (float, int) for x in values) and 0 < values[0] <= values[1] <= values[2],
+        all(type(x) in (float, int) for x in values)
+        and 0 < values[0] <= values[1] <= values[2] <= sys.float_info.max,
         "Invalid Nano timing range",
     )
 
@@ -162,8 +164,9 @@ def validate_finalist(option, summary):
             and "MI250" in report["hardware"]
             and report["compiler"] == base["compiler"]
             and report["compiler"]
+            and all(type(report.get(k)) is int and report[k] > 0 for k in ("peak_bytes", "free_bytes"))
             and report["dispatch"],
-            "Changed finalist runtime or missing dispatch",
+            "Changed finalist runtime or missing memory or dispatch",
         )
         if phase == "parity":
             require(report["decisions"] == 640 and report["routes"] == base["routes"], "Route drift")
@@ -175,6 +178,17 @@ def validate_finalist(option, summary):
             for batch, timings in report["timing"].items():
                 for key in ("batch_tps", "elapsed"):
                     check_timing(timings[key])
+                # #20 measures three fixed 64-decision trials per batch. The
+                # reciprocal reverses the order, including the middle trial.
+                for speed, duration in (("minimum", "maximum"), ("median", "median"), ("maximum", "minimum")):
+                    require(
+                        math.isclose(
+                            float(timings["batch_tps"][speed]) * timings["elapsed"][duration],
+                            64 * rows,
+                            rel_tol=1e-12,
+                        ),
+                        "Inconsistent finalist work",
+                    )
                 for user in batch.split("-"):
                     for metric in ("ttft", "decode_tps", "p95_s"):
                         check_timing(timings[f"{user}_{metric}"])
@@ -192,6 +206,29 @@ def validate_finalist(option, summary):
                 and all(type(x) is int for x in observed.values()),
                 "Wrong finalist dispatch",
             )
+
+
+def check_memory(memory):
+    # #19 and #21 use the same accounting fields. Peak reservation is
+    # historical, so it need not coexist with the final free-byte reading.
+    fields = (
+        "cache_bytes",
+        "peak_bytes",
+        "peak_reserved",
+        "free_bytes",
+        "total_bytes",
+        "allocator_slack",
+        "transient_high_water",
+    )
+    require(all(type(memory.get(key)) is int for key in fields), "Missing memory counters")
+    cache, peak, reserved, free, total, slack, transient = (memory[key] for key in fields)
+    require(
+        0 < cache <= peak <= reserved <= total
+        and 0 < free <= total
+        and 0 <= slack <= reserved
+        and 0 <= transient <= peak,
+        "Invalid memory counters",
+    )
 
 
 def validate_summary(stage, summary, wheel):
@@ -217,11 +254,20 @@ def validate_summary(stage, summary, wheel):
         for result in summary["results"].values():
             require(result["memory"]["free_bytes"] > 0, "Missing memory headroom")
             stats = result["statistics"]
+            check_memory(result["memory"])
             for key in ("aggregate_tps", "seconds"):
                 check_timing(stats[key])
             for user in ("english", "code", "french", "maths"):
                 for key in ("ttft", "elapsed", "decode_tps"):
                     check_timing(stats["users"][user][key])
+                row = stats["users"][user]
+                require(
+                    all(
+                        row["ttft"][k] < row["elapsed"][k] <= stats["seconds"][k]
+                        for k in ("minimum", "median", "maximum")
+                    ),
+                    "Inconsistent reference duration",
+                )
     elif stage.source == MODEL:
         validate_finalist(stage.option, summary)
     elif stage.source == COMPARE:

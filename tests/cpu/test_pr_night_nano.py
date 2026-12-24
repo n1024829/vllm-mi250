@@ -177,12 +177,22 @@ def reference_results():
         orders=[["serial", "concurrent"], ["concurrent", "serial"]],
         results={
             arm: dict(
-                memory={"free_bytes": 1000},
+                memory=dict(
+                    cache_bytes=100,
+                    peak_bytes=300,
+                    peak_reserved=500,
+                    free_bytes=1000,
+                    total_bytes=1200,
+                    allocator_slack=40,
+                    transient_high_water=10,
+                ),
                 statistics=dict(
-                    seconds=timing(),
+                    seconds=dict(minimum=5, median=6, maximum=7),
                     aggregate_tps=timing(),
                     users={
-                        name: dict(ttft=timing(), elapsed=timing(), decode_tps=timing())
+                        name: dict(
+                            ttft=timing(), elapsed=dict(minimum=2, median=3, maximum=4), decode_tps=timing()
+                        )
                         for name in ("english", "code", "french", "maths")
                     },
                 ),
@@ -203,7 +213,9 @@ def finalist_results(option):
         return [first] * count if phase == "parity" else [first] + [warm] * (count - 1)
 
     def measurements(batch):
-        metrics = dict(batch_tps=timing(), elapsed=timing())
+        metrics = dict(
+            batch_tps=dict(minimum=64 * rows / 3, median=32 * rows, maximum=64 * rows), elapsed=timing()
+        )
         for user in batch.split("-"):
             metrics.update({user + suffix: timing() for suffix in ("_ttft", "_decode_tps", "_p95_s")})
         return metrics
@@ -215,6 +227,8 @@ def finalist_results(option):
                 name=arm,
                 compiler={"triton": "test"},
                 hardware="MI250",
+                free_bytes=1000,
+                peak_bytes=500,
                 dispatch=dispatch(phase, arm),
                 decisions=640,
                 routes="e" * 64,
@@ -386,3 +400,42 @@ def test_child_reporting_requires_verified_parent(batch, monkeypatch, fault):
 def test_conflicting_accounting_rows(monkeypatch):
     monkeypatch.setattr(night, "run", lambda *a, **k: "12|COMPLETED|0:0|MI250\n12|FAILED|1:0|MI250")
     assert night.account("12") == ("UNKNOWN", "", None)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"cache_bytes": 301},
+        {"free_bytes": 1201},
+        {"allocator_slack": -1},
+        {"total_bytes": True},
+        {"peak_bytes": 501},
+        {"transient_high_water": 301},
+    ],
+)
+def test_reference_rejects_impossible_memory(fault):
+    summary = {**graph_summary(19), **reference_results()}
+    summary["results"]["concurrent-2"]["memory"].update(fault)
+    with pytest.raises(ValueError, match="memory"):
+        nano.validate_summary(nano.STAGES["nano-ref"], summary, "b" * 64)
+
+
+def test_reference_rejects_completion_before_first_token():
+    summary = {**graph_summary(19), **reference_results()}
+    summary["results"]["serial-1"]["statistics"]["users"]["code"]["elapsed"] = timing()
+    with pytest.raises(ValueError, match="duration"):
+        nano.validate_summary(nano.STAGES["nano-ref"], summary, "b" * 64)
+
+
+@pytest.mark.parametrize("fault", ["work", "headroom", "peak", "overflow"])
+def test_finalist_rejects_inconsistent_performance(fault):
+    summary = {**graph_summary(20), **finalist_results("c1")}
+    arm = summary["reports"]["BA-c1"]
+    if fault == "work":
+        arm["timing"]["english"]["batch_tps"]["median"] = 40
+    elif fault == "overflow":
+        arm["timing"]["english"]["elapsed"]["maximum"] = 10**400
+    else:
+        arm["peak_bytes" if fault == "peak" else "free_bytes"] = 0
+    with pytest.raises(ValueError):
+        nano.validate_summary(nano.STAGES["nano-c1"], summary, "b" * 64)
