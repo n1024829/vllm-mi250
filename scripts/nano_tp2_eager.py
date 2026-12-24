@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import os
 import re
-from functools import partial
 from pathlib import Path
 
 from vllm_cdna2.io import read, save, sha
@@ -45,12 +44,36 @@ def settings(env, depth=0):
     return opts | dict(
         tensor_parallel_size=2,
         distributed_executor_backend="mp",
+        worker_extension_cls="scripts.nano_tp2_eager.NanoProbe",
+        enable_extensible_kv_cache=False,
         disable_custom_all_reduce=True,
         max_num_seqs=1,
         max_model_len=256,
         max_num_batched_tokens=64,
         gpu_memory_utilization=0.85,
     )
+
+
+class NanoProbe:
+    """Expose only fixed diagnostics across the engine's serialization boundary."""
+
+    def nano_rank_evidence(self):
+        return rank_evidence(self.get_model())
+
+    def nano_begin_trace(self, depth):
+        begin_trace(self.get_model(), depth=depth)
+
+    def nano_end_trace(self):
+        return end_trace(self.get_model())
+
+    def nano_memory(self):
+        return memory(self.get_model())
+
+    def nano_start_collectives(self):
+        start_collectives(self.get_model())
+
+    def nano_finish_collectives(self):
+        return finish_collectives(self.get_model())
 
 
 def update_sample(digest, tensor):
@@ -141,6 +164,7 @@ def checkpoint_samples(model):
 
 
 def check_ranks(records, expected):
+    records = [tuple(row) for row in records]
     if len(records) != 2 or sorted(rank for rank, _, _ in records) != [0, 1]:
         raise ValueError("Missing or duplicate rank")
     if expected[0][1] <= 0 or expected[0][2] == expected[1][2] or sorted(records) != expected:
@@ -187,12 +211,12 @@ def replay(llm, params, baseline, *, depth=0, traces=None):
         for name in names:
             ids = nf.CASES[name][1]
             if traces is not None:
-                llm.apply_model(partial(begin_trace, depth=depth))
+                llm.collective_rpc("nano_begin_trace", args=(depth,))
             try:
                 (response,) = llm.generate([{"prompt_token_ids": ids.copy()}], params, use_tqdm=False)
             finally:
                 if traces is not None:
-                    traces.append(matching_trace(llm.apply_model(end_trace)))
+                    traces.append(matching_trace(llm.collective_rpc("nano_end_trace")))
             (out,) = response.outputs
             tokens = list(out.token_ids)
             nf.require(response.finished and list(response.prompt_token_ids) == ids, "Unexpected request")
@@ -281,13 +305,13 @@ def benchmark(llm, params, expected):
         for metric in samples[0]:
             values = [sample[metric] for sample in samples]
             report[key][metric] = dict(median=median(values), low=min(values), high=max(values))
-    ranks = llm.apply_model(memory)
+    ranks = llm.collective_rpc("nano_memory")
     nf.require(sorted(row["rank"] for row in ranks) == [0, 1], "Missing memory sample")
-    llm.apply_model(start_collectives)
+    llm.collective_rpc("nano_start_collectives")
     try:
         request(q.TIMED[0], "collectives")
     finally:
-        reductions = llm.apply_model(finish_collectives)
+        reductions = llm.collective_rpc("nano_finish_collectives")
     nf.require(
         sorted(row["rank"] for row in reductions) == [0, 1]
         and reductions[0]["calls"] == reductions[1]["calls"] > 0,
@@ -338,7 +362,7 @@ def main():
 
     expected = checkpoint_samples(MODEL)
     llm = LLM(**opts)
-    check_ranks(llm.apply_model(rank_evidence), expected)
+    check_ranks(llm.collective_rpc("nano_rank_evidence"), expected)
     q.check_tokenizer(llm.get_tokenizer())
     params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
     errors = replay(llm, params, baseline, depth=args.depth, traces=traces)

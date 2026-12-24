@@ -25,6 +25,8 @@ def test_only_eager_tp2():
     assert opts["tensor_parallel_size"] == 2 and opts["distributed_executor_backend"] == "mp"
     assert opts["enforce_eager"] and opts["max_num_seqs"] == 1 and not opts["enable_prefix_caching"]
     assert "speculative_config" not in opts
+    assert opts["worker_extension_cls"] == "scripts.nano_tp2_eager.NanoProbe"
+    assert not opts["enable_extensible_kv_cache"]
     for key in (*ENV, "VLLM_CDNA2_NANO_4K", "VLLM_CDNA2_NANO_GRAPH_4K", "HIP_VISIBLE_DEVICES"):
         with pytest.raises(RuntimeError):
             settings(ENV | {key: ""})
@@ -33,7 +35,7 @@ def test_only_eager_tp2():
 def test_two_matching_banks():
     left, right = (0, 3, b"a"), (1, 3, b"b")
     expected = [left, right]
-    check_ranks([right, left], expected)
+    check_ranks([list(right), list(left)], expected)
     for records in ([left], [right, right], [left, (1, 2, b"b")], [left, (1, 3, b"a")]):
         with pytest.raises(ValueError):
             check_ranks(records, expected)
@@ -108,15 +110,15 @@ def test_tp2_benchmark_checks_warmups_and_separates_events(monkeypatch):
         return expected["code"] | dict(ttft=0.5, decode_tps=5.0)
 
     def apply(fn):
-        calls.append(fn.__name__)
+        calls.append(fn)
         return [dict(rank=i, calls=28) for i in range(2)]
 
-    llm = SimpleNamespace(llm_engine=object(), apply_model=apply)
+    llm = SimpleNamespace(llm_engine=object(), collective_rpc=apply)
     monkeypatch.setattr(eager.nf, "generate", generate)
     result = eager.benchmark(llm, None, expected)
     assert len(result["scored"]) == 4
     assert result["scored"]["code-english-code"]["prompt_tps"]["median"] == 14
-    assert calls[-4:] == ["memory", "start_collectives", "collectives", "finish_collectives"]
+    assert calls[-4:] == ["nano_memory", "nano_start_collectives", "collectives", "nano_finish_collectives"]
     assert len(calls) == 18
     calls.clear()
     with pytest.raises(ValueError, match="Greedy mismatch"):
