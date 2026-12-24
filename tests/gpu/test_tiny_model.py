@@ -307,6 +307,22 @@ def test_tiny_looped_model_selected_tp_generates(tmp_path, pytestconfig):
         distributed_executor_backend="mp",
         disable_custom_all_reduce=True,
     )
+    if pytestconfig.getoption("--tp") == 2:
+
+        def probe(_model):
+            from vllm.distributed.communication_op import tensor_model_parallel_all_reduce
+            from vllm.distributed.parallel_state import (
+                get_tensor_model_parallel_rank,
+                get_tensor_model_parallel_world_size,
+            )
+
+            rank = get_tensor_model_parallel_rank()
+            value = torch.tensor([rank + 1.0], device="cuda")
+            total = tensor_model_parallel_all_reduce(value).item()
+            return rank, get_tensor_model_parallel_world_size(), torch.cuda.current_device(), total
+
+        assert sorted(llm.apply_model(probe)) == [(0, 2, 0, 3.0), (1, 2, 1, 3.0)]
+
     out = llm.generate(
         [{"prompt_token_ids": list(range(2, 130))}],
         SamplingParams(max_tokens=8, temperature=0, ignore_eos=True, detokenize=False),
