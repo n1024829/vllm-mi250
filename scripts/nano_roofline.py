@@ -88,13 +88,20 @@ def scenario(
     state = 24 * 64 * 128 * 4 + 3 * 16896 * 2
     # M2.32 target geometry: four recurrent blocks per request plus sparse pages and null block.
     cache_bytes = (1 + users * (4 + ceil(context / 1408))) * 1408 * 8 * 660
-    selected = min(context, 2048)
+    # Paged.select returns causal positions directly through TOP. The graph
+    # batches the ordered score/mix over a fixed capacity, even for masked keys.
+    # Index loads are masked to the live length, but all launched lanes execute.
+    graph = tp == users == 1 and 1 < context <= 4096
+    maximum = next(n for n in (128, 2048, 4096) if n >= context) if graph else context
+    index_reads = context if maximum > 2048 else 0
+    index_lanes = 8 * ceil(maximum / 8) if index_reads else 0
+    selected = min(2048, 1 << (max(16, maximum) - 1).bit_length())
     traffic = dict(
         dense=v["resident"] - 2 * v["lookup"] + users * 3072 * 2,
         expert_codes=v["codes"] * reads / EXPERTS / tp,
         expert_scales=v["scales"] * reads / EXPERTS / tp,
         recurrent=2 * users * 32 * state,
-        sparse=users * 8 * (context * 132 + selected * 528 + 660),
+        sparse=users * 8 * (index_reads * 132 + selected * 528 + 660),
         # Write and read the projected and activated W1, W2 partials and expanded KV.
         intermediate=users
         * (
@@ -105,7 +112,7 @@ def scenario(
     moved = sum(traffic.values())
     flops = users * (
         2 * (dense + expert // tp)
-        + 8 * (4 * 16 * 256 * selected + 2 * 4 * 128 * context)
+        + 8 * (4 * 16 * 256 * selected + 2 * 4 * 128 * index_lanes)
         + 32 * 24 * 64 * 128 * 4
     )
     # Two ranks exchange one FP32 [rows,10,768] partial per MoE layer before gains.
@@ -119,6 +126,9 @@ def scenario(
         device=device,
         users=users,
         context=context,
+        attention_width=selected,
+        index_rows_read=index_reads,
+        index_lanes=index_lanes,
         tp=tp,
         reuse=reuse,
         total_parameters=total,

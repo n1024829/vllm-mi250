@@ -27,9 +27,30 @@ def test_tp2_only_shards_routed_experts(users):
 
 
 def test_index_growth_continues_after_selection_saturates():
-    a, b = [scenario("MI210", 4, n)["traffic_bytes"] for n in (2048, 4096)]
-    assert b["sparse"] - a["sparse"] == 4 * 8 * 2048 * 132
+    a, b, c = [scenario("MI210", 4, n)["traffic_bytes"] for n in (2048, 2049, 4096)]
+    assert b["sparse"] - a["sparse"] == 4 * 8 * 2049 * 132
+    assert c["sparse"] - b["sparse"] == 4 * 8 * (4096 - 2049) * 132
     assert a["recurrent"] == b["recurrent"]
+
+
+@pytest.mark.parametrize(
+    "context,width,reads,lanes",
+    [
+        (128, 128, 0, 0),
+        (129, 2048, 0, 0),
+        (2048, 2048, 0, 0),
+        (2049, 2048, 2049, 4096),
+        (4097, 2048, 4097, 4104),
+    ],
+)
+def test_ordered_graph_and_index_boundaries(context, width, reads, lanes):
+    row = scenario("MI210", 1, context)
+    assert row["attention_width"] == width
+    assert row["index_rows_read"] == reads
+    assert row["index_lanes"] == lanes
+    assert row["traffic_bytes"]["sparse"] == 8 * (reads * 132 + width * 528 + 660)
+    if context == 129:
+        assert scenario("MI210", 2, context)["attention_width"] == 256
 
 
 def test_assumptions_and_capacity():

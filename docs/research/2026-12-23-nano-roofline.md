@@ -12,6 +12,10 @@ The target schema gives 95,192,439,007 logical parameters and 56,717,418,942 res
 
 The MI250 C1 ideal estimate is 5.17 ms. Fitting the remaining cost to the measured 89.61 ms gives a 17.33× scale factor with an assumed 10 µs replay. With the same factor the model projects **11.16, 19.77, 32.36, 48.09, 65.63 and 86.09 aggregate tokens/s** at 4K, uniform reuse, TP1 and increasing widths. These are sensitivity estimates. The 4K candidate does not serve those larger widths. Even C4 needs separate device evidence. Extra launches add an assumed 5 µs each. Scaling the same residual to every shape is unvalidated.
 
+## Sparse attention boundaries
+
+[Causal selection](../../src/vllm_cdna2/models/mistral5_nano/sparse.py) skips the index scan through 2,048 positions. At 2,049 the first scan reads all 2,049 live keys per layer. Masked lanes execute arithmetic without reading their keys. For a single TP1 decode at positions 2 through 4,096, assume a full 4K table and the [current graph capacities](../../src/vllm_cdna2/models/mistral5_nano/decode_graph.py) of 128, 2,048 and 4,096. Thus even position 129 incurs 2,048 ordered score and mix lanes. Other projections assume an eager ordered width rounded up to a power of two between 16 and 2,048. The model charges logical KV gathers including padding and ignores repeated-address cache hits. Compare the 128/129 and 2,048/2,049 boundaries separately when testing smaller capture buckets. The 4K calibration is unchanged.
+
 ## TP2
 
 The current [weight bank](../../src/vllm_cdna2/models/mistral5_nano/weights.py) shards routed W1 rows and W2 columns only. Cache, dense paths and the vocabulary remain replicated. Each rank exchanges 28 FP32 partial tensors of shape [users, 10, 768] before BF16 conversion and gain application. At C1 that is 860,160 bytes per rank. Use the per-rank payload divided by assumed effective link bandwidth plus 28 startups, with defaults of 100 GB/s and 5 µs. This assumes two peers and no overlap. Measure actual topology, collective bandwidth and startup before use. The TP1 ordered candidate forbids TP2. Do not select TP2 from this model.
