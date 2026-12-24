@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 from vllm_cdna2.io import read, save, sha
@@ -336,6 +337,16 @@ def benchmark(llm, params, expected):
     return dict(scored=report, memory=ranks, collectives=reductions)
 
 
+@contextmanager
+def managed_engine(factory, opts):
+    """Stop workers while their IPC resources and interpreter are still live."""
+    llm = factory(**opts)
+    try:
+        yield llm
+    finally:
+        llm.llm_engine.engine_core.shutdown(timeout=60)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("identity", type=Path)
@@ -350,6 +361,7 @@ def main():
     parser.add_argument("--benchmark", action="store_true")
     args = parser.parse_args()
     opts = settings(os.environ, args.depth)
+    os.environ.setdefault("VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS", "30")
     if args.row_w2:
         nf.require(args.ordered, "Row W2 requires --ordered")
         os.environ["VLLM_CDNA2_NANO_TP2_ROW_W2"] = "1"
@@ -386,32 +398,34 @@ def main():
     from vllm import LLM, SamplingParams
 
     expected = checkpoint_samples(MODEL, row_w2=args.row_w2)
-    llm = LLM(**opts)
-    check_ranks(llm.collective_rpc("nano_rank_evidence", args=(args.ordered,)), expected)
-    q.check_tokenizer(llm.get_tokenizer())
-    params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
-    errors = replay(llm, params, baseline, depth=args.depth, traces=traces)
-    print("TP2 short parity", errors, flush=True)
-    q.worker_inputs(KIT, MODEL, identity)
-    if args.depth:
-        windows = [
-            rollback.verify(serial, actual, len(nf.CASES[name][1]), len(baseline[name]["tokens"]), args.depth)
-            for name, serial, actual in zip(
-                list(nf.CASES) + list(reversed(nf.CASES)), control["traces"], traces, strict=True
-            )
-        ]
-        print("Nonterminal MTP windows", args.depth, acceptance(windows, args.depth), flush=True)
-    elif args.control:
-        nf.require(traces[:5] == traces[5:][::-1], "Serial state changed with request order")
-        save(args.control, dict(identity=args.digest, traces=traces))
-        print("Serial trace SHA256", sha(args.control), flush=True)
-    if args.benchmark:
-        from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
-
-        results = benchmark(llm, sampling(q.DECISIONS), extended)
+    with managed_engine(LLM, opts) as llm:
+        check_ranks(llm.collective_rpc("nano_rank_evidence", args=(args.ordered,)), expected)
+        q.check_tokenizer(llm.get_tokenizer())
+        params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
+        errors = replay(llm, params, baseline, depth=args.depth, traces=traces)
+        print("TP2 short parity", errors, flush=True)
         q.worker_inputs(KIT, MODEL, identity)
-        print("TP2 scored benchmark", args.depth, results, flush=True)
-    print("Nano eager TP2 ranks=2 cases=5 passes=2 max_score_errors", errors, flush=True)
+        if args.depth:
+            windows = [
+                rollback.verify(
+                    serial, actual, len(nf.CASES[name][1]), len(baseline[name]["tokens"]), args.depth
+                )
+                for name, serial, actual in zip(
+                    list(nf.CASES) + list(reversed(nf.CASES)), control["traces"], traces, strict=True
+                )
+            ]
+            print("Nonterminal MTP windows", args.depth, acceptance(windows, args.depth), flush=True)
+        elif args.control:
+            nf.require(traces[:5] == traces[5:][::-1], "Serial state changed with request order")
+            save(args.control, dict(identity=args.digest, traces=traces))
+            print("Serial trace SHA256", sha(args.control), flush=True)
+        if args.benchmark:
+            from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
+
+            results = benchmark(llm, sampling(q.DECISIONS), extended)
+            q.worker_inputs(KIT, MODEL, identity)
+            print("TP2 scored benchmark", args.depth, results, flush=True)
+        print("Nano eager TP2 ranks=2 cases=5 passes=2 max_score_errors", errors, flush=True)
 
 
 if __name__ == "__main__":

@@ -140,3 +140,20 @@ def test_ordered_rpc_requires_both_dispatch_settings(monkeypatch):
         with pytest.raises(ValueError, match="Wrong TP2 arithmetic"):
             eager.NanoProbe.nano_rank_evidence(probe, True)
     assert eager.NanoProbe.nano_rank_evidence(probe) is bank
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_engine_shutdown_on_success_and_score_failure(fail):
+    from contextlib import nullcontext
+
+    from scripts.nano_tp2_eager import managed_engine
+
+    calls = []
+    core = SimpleNamespace(shutdown=lambda *, timeout: calls.append(timeout))
+    llm = SimpleNamespace(llm_engine=SimpleNamespace(engine_core=core))
+    with pytest.raises(ValueError, match="drift") if fail else nullcontext():
+        with managed_engine(lambda: llm, {}) as engine:
+            assert engine is llm and not calls
+            if fail:
+                raise ValueError("drift")
+    assert calls == [60]
