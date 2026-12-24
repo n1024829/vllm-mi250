@@ -58,7 +58,8 @@ if [[ $action != worker ]]; then
     [[ $# -le 2 ]] || die 'Set MINI_MODEL and MINI_MTP in the environment'
     for tool in apptainer sbatch sinfo git python3; do command -v "$tool" >/dev/null || die "Missing $tool"; done
     sha=$(git rev-parse HEAD)
-    [[ -z $(git status --porcelain) ]] || die 'Use a clean checkout'
+    dirty=$(git status --porcelain) || die 'Could not verify checkout'
+    [[ -z $dirty ]] || die 'Use a clean checkout'
     pr=${MINI_PR:-8}
     [[ $pr =~ ^[1-9][0-9]*$ ]] || die 'Expected a positive numeric MINI_PR'
     head=$(git ls-remote --exit-code origin "refs/pull/$pr/head" | cut -f1)
@@ -112,8 +113,13 @@ PY
     [[ $action == submit ]] || exit 0
     run=$(mktemp -d "$root/m11-XXXXXXXX")
     git archive "$sha" > "$run/source.tar"
+    # Staging and hashing can take minutes. Pin the submitted launcher too,
+    # then recheck the remote draft immediately before the real submission.
+    git show "$sha:scripts/mini-slurm.sh" > "$run/worker.sh"
     (cd "$run" && sha256sum source.tar > source.sha256 && mkdir evidence)
-    job=$(sbatch "${args[@]}" --chdir="$run" --output="$run/slurm.log" "$PWD/scripts/mini-slurm.sh" \
+    head=$(git ls-remote --exit-code origin "refs/pull/$pr/head" | cut -f1)
+    [[ $head == "$sha" ]] || die "PR $pr changed during preflight"
+    job=$(sbatch "${args[@]}" --chdir="$run" --output="$run/slurm.log" "$run/worker.sh" \
           worker "$scope" "$sha" "$root" "$model" "$mtp" "$sif")
     echo "Submitted $job. Private run directory under the runtime root: ${run##*/}"
     exit 0

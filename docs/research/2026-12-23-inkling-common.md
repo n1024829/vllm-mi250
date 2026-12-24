@@ -6,7 +6,8 @@ point for Mini. The new wheel still needs its own evidence.
 
 The shared expert forward accepts an optional implementation supplied by
 the model. Mini reads the existing fusion flags at target construction,
-checks eligibility and loads its implementation only for enabled arms.
+checks tensor, pipeline and expert parallelism and loads its implementation
+only for enabled single-rank arms.
 Disabled or incompatible shapes still use the unfused forward. Keep the
 same profile and flags for the lifetime of each worker. The A kernel keeps
 the name `_mini_prepare` used by the separate [M1.6 profiler](https://github.com/n1024829/vllm-mi250/pull/24).
@@ -34,7 +35,7 @@ python -m pytest -q --tier draft_cpu tests/draft_cpu/test_inkling_common.py test
 python -m pytest -q --tier runtime_cpu tests/runtime_cpu/test_compiler.py
 ~~~
 
-The desktop checks passed for 59 CPU and 24 draft CPU cases. The array
+The desktop checks passed for 64 CPU and 24 draft CPU cases with Bash available. The array
 emulation compares all FP4 and FP8 codes, ties and adjacent FP32 values,
 seeded and adversarial BF16 rows against independent scalar references.
 The gate table covers all 65,536 bit patterns. Device lowering, actual
@@ -46,8 +47,10 @@ Use a clean checkout of the published draft SHA. Set `MINI_RUNTIME` to the
 private pr-night runtime root with the locked stock SIF, its digest, image
 identity and offline pytest wheels as in [M1.1](2026-12-22-mini-untuned-resolution.md).
 Set `R15_PR` to this draft's numeric PR number. The [launcher](../../scripts/mini-slurm.sh)
-compares the local SHA to that PR head. Omitting `MINI_PR` selects #8.
-The worker builds the candidate wheel and preserves scheduler visibility.
+compares the local SHA to that PR head and rechecks the head after staging.
+Omitting `MINI_PR` selects #8. The submitted worker and source archive come
+from the same commit. The worker builds the candidate wheel and preserves
+scheduler visibility.
 
 ~~~sh
 export MINI_PR="${R15_PR:?set R15_PR to the published draft number}" MINI_PARTITION=MI210

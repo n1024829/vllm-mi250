@@ -153,6 +153,17 @@ def test_dspark_control(mini_worker):
     mini_worker.install.assert_not_called()
 
 
+@pytest.mark.parametrize("axis", ["pipeline_parallel_size", "tensor_parallel_size"])
+def test_ordinary_fusion_requires_single_rank_even_with_local_experts(mini_worker, axis):
+    mini_worker.config.speculative_config = None
+    setattr(mini_worker.config.parallel_config, axis, 2)
+    worker = mini_worker.start("A", None)
+    assert worker["fusion_enabled"] is False
+    assert all(layer.mlp.expert_fusion is None for layer in mini_worker.layers)
+    mini_worker.install.assert_not_called()
+    mini_worker.table.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "arm,request_arm", [(None, "A"), ("A", "B"), ("activation", "activation"), ("A", ""), ("A", "A+B")]
 )

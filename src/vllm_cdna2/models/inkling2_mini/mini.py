@@ -65,7 +65,12 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         fusion = profile().fusion
         requested = os.environ.get("VLLM_CDNA2_DSPARK_FUSION")
         if fusion or requested is not None:
-            single_rank = all(layer.mlp.experts.ep_size == 1 for layer in self.model.layers)
+            parallel = vllm_config.parallel_config
+            single_rank = (
+                parallel.tensor_parallel_size == 1
+                and parallel.pipeline_parallel_size == 1
+                and all(layer.mlp.experts.ep_size == 1 for layer in self.model.layers)
+            )
             combined = enable_draft_fusion(vllm_config, fusion, requested, single_rank)
             enabled = single_rank and (vllm_config.speculative_config is None or combined)
             table = None
