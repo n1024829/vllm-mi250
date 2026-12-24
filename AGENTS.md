@@ -22,6 +22,8 @@ Automatic scoped repairs are allowed. Limit login-host work to four logical CPUs
 - Qualify GPU correctness, performance, memory and serving changes on representative hardware for the claimed workload, including opt-in paths, dependencies and profiles. Verify the changed path executed. CPU tests, compilation and short screens alone cannot qualify a full workload. Explain any GPU exemption for docs, tooling or CPU-only changes and cite original evidence for device claims.
 - Link dated results with the tested commit, image, wheel, hardware, settings, coverage, limits and rollback. Recheck affected tests after relevant code, configuration or integration changes. Documentation-only updates do not invalidate results. Check parity before timing and report both launch orders, median and spread. Require two clean passes and rollback before enabling a new model. Keep incomplete claims in draft.
 
+After GPU qualification work for a PR is complete, remove unnecessary Apptainer sandboxes, temporary rootfs directories and `.sif` images from the run directory. Keep evidence, logs, image hashes and build records; images remain rebuildable from the recorded commit.
+
 ## Privacy and anti-doxxing rules
 
 - **No PII:** Never include real names, personal email addresses, physical addresses, phone numbers or IP addresses in source code, tests, logs or documentation.
