@@ -112,7 +112,8 @@ def rank_evidence(target):
     for index, _, moe in layers():
         if not moe:
             continue
-        for part, rows, width in ((1, 2048, 768), (2, 768, 2048)):
+        w2 = (2, 384, 4096) if bank.row_w2 else (2, 768, 2048)
+        for part, rows, width in ((1, 2048, 768), w2):
             for suffix, divisor in (("weight", 2), ("weight_scale", 32)):
                 tensor = bank[f"layers.{index}.experts.w{part}.{suffix}"]
                 if (
@@ -126,18 +127,20 @@ def rank_evidence(target):
     return rank, count, sample.digest()
 
 
-def sample_halves(tensor, part):
+def sample_halves(tensor, part, *, row_w2=False):
     # Independently slice the publisher's packed matrix, without calling
     # the loader's shard helper. W2 splits packed columns, W1 splits rows.
     if part == 1:
         return tensor[:2048], tensor[2048:]
+    if part == 2 and row_w2:
+        return tensor[:384], tensor[384:]
     if part == 2:
         mid = tensor.shape[1] // 2
         return tensor[:, :mid], tensor[:, mid:]
     raise ValueError("Unexpected projection")
 
 
-def checkpoint_samples(model):
+def checkpoint_samples(model, *, row_w2=False):
     from contextlib import ExitStack
 
     from safetensors import safe_open
@@ -161,7 +164,7 @@ def checkpoint_samples(model):
                     if name not in files:
                         handle = safe_open(str(model / name), framework="pt", device="cpu")
                         files[name] = stack.enter_context(handle)
-                    halves = sample_halves(files[name].get_tensor(key), part)
+                    halves = sample_halves(files[name].get_tensor(key), part, row_w2=row_w2)
                     for digest, half in zip(samples, halves, strict=True):
                         update_sample(digest, half)
             count += 1
@@ -341,9 +344,15 @@ def main():
     parser.add_argument("--control", type=Path, help="Write serial traces or read them for MTP")
     parser.add_argument("--control-sha256")
     parser.add_argument("--ordered", action="store_true", help="Use ordered TP2 target arithmetic")
+    parser.add_argument(
+        "--row-w2", action="store_true", help="Split ordered W2 output rows and gather W1 activations"
+    )
     parser.add_argument("--benchmark", action="store_true")
     args = parser.parse_args()
     opts = settings(os.environ, args.depth)
+    if args.row_w2:
+        nf.require(args.ordered, "Row W2 requires --ordered")
+        os.environ["VLLM_CDNA2_NANO_TP2_ROW_W2"] = "1"
     if args.ordered:
         os.environ["VLLM_CDNA2_NANO_TP2_ORDERED"] = "1"
     traces = [] if args.control else None
@@ -376,12 +385,13 @@ def main():
 
     from vllm import LLM, SamplingParams
 
-    expected = checkpoint_samples(MODEL)
+    expected = checkpoint_samples(MODEL, row_w2=args.row_w2)
     llm = LLM(**opts)
     check_ranks(llm.collective_rpc("nano_rank_evidence", args=(args.ordered,)), expected)
     q.check_tokenizer(llm.get_tokenizer())
     params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
     errors = replay(llm, params, baseline, depth=args.depth, traces=traces)
+    print("TP2 short parity", errors, flush=True)
     q.worker_inputs(KIT, MODEL, identity)
     if args.depth:
         windows = [

@@ -246,6 +246,10 @@ class Nano(nn.Module):
 
             expert_layout(tiles)
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
+        rows = os.getenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
+        if rows not in ("0", "1") or (rows == "1" and ordered != "1"):
+            raise ValueError("Row-sharded W2 requires ordered Nano TP2")
+        self.model.row_w2 = rows == "1" and self.ordered_tp2
         metadata = os.getenv("VLLM_CDNA2_NANO_MTP_CACHE_METADATA", "0")
         if metadata not in ("0", "1") or (metadata == "1" and not cfg.num_speculative_tokens):
             raise ValueError("Nano MTP metadata reuse requires speculative decoding and a boolean flag")

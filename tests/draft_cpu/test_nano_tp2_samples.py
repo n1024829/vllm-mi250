@@ -41,3 +41,11 @@ def test_checkpoint_samples_read_scales_and_weights(tmp_path, monkeypatch):
     (tmp_path / "consolidated.safetensors.index.json").write_text(json.dumps({"weight_map": index}))
     records = [(rank, 1, digest.digest()) for rank, digest in enumerate(expected)]
     assert checkpoint_samples(tmp_path) == records
+
+
+def test_row_w2_preserves_complete_dot_products():
+    for width in (2048, 128):
+        packed = torch.arange(768 * width, dtype=torch.int64).view(768, width)
+        halves = sample_halves(packed, 2, row_w2=True)
+        assert all(t.shape == (384, width) for t in halves)
+        assert torch.equal(torch.cat(halves), packed)
