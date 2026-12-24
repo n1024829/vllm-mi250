@@ -37,6 +37,7 @@ def test_no_new_captures_under_mixed_widths():
     trace = [(rng.randint(1, 4), rng.choice([64, 129, 257, 512, 2049])) for _ in range(2000)]
     result = shortlist(iter(trace))
     a, b = result["control"], result["candidate"]
+    assert a["expanded_steps"] == b["expanded_steps"] == 0
     assert a["replays"] <= b["replays"] and a["head_captures"] == b["head_captures"]
     for key in ("warmups", "body_captures", "evictions", "peak_expanded_kv_bytes", "key_positions"):
         assert b[key] <= a[key]
@@ -48,7 +49,21 @@ def test_invalid_trace(event):
         shortlist([event])
 
 
-@pytest.mark.parametrize("widths", [(128, 4096), (256, 128, 2048, 4096), (257, 2048, 4096)])
+def test_aggregate_gain_cannot_hide_short_history_regression():
+    trace = [(1, 128), (1, 256), (1, 512)]
+    result = shortlist(trace)
+    tempting = replay(trace, (256, 512, 2048, 4096))
+    assert (
+        tempting["key_positions"] < result["candidate"]["key_positions"] < result["control"]["key_positions"]
+    )
+    assert tempting["expanded_steps"] == 1
+    assert result["candidate"]["expanded_steps"] == 0
+    assert replay(list(reversed(trace)), hold=True)["expanded_steps"] == 1
+
+
+@pytest.mark.parametrize(
+    "widths", [(128, 4096), (256, 128, 2048, 4096), (257, 2048, 4096), (128.0, 2048, 4096)]
+)
 def test_invalid_widths(widths):
     with pytest.raises(ValueError):
         replay([(1, 2)], widths)

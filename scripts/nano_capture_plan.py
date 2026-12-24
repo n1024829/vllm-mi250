@@ -16,7 +16,10 @@ def replay(trace, widths=BASELINE, *, hold=False):
     separate trace per engine lifetime, bank, stream and cache allocation.
     """
     if (
-        widths[-2:] != (2048, 4096)
+        type(hold) is not bool
+        or type(widths) is not tuple
+        or any(type(w) is not int for w in widths)
+        or widths[-2:] != (2048, 4096)
         or tuple(sorted(set(widths))) != widths
         or not set(widths[:-2]) <= set(OPTIONAL)
     ):
@@ -30,6 +33,7 @@ def replay(trace, widths=BASELINE, *, hold=False):
         evictions=0,
         replays=0,
         key_positions=0,
+        expanded_steps=0,
         peak_expanded_kv_bytes=0,
     )
     for active, length in trace:
@@ -56,6 +60,10 @@ def replay(trace, widths=BASELINE, *, hold=False):
         head_run += 1
         body_run += 1
         positions = rows * min(width, 2048)
+        # A lower aggregate can hide a regression on short histories, even
+        # when the trace's peak is smaller. Compare each step to its control.
+        control = next(n for n in BASELINE if length <= n)
+        stats["expanded_steps"] += min(width, 2048) > min(control, 2048)
         stats["key_positions"] += positions
         stats["peak_expanded_kv_bytes"] = max(stats["peak_expanded_kv_bytes"], positions * 512 * 4)
     if not rows:
@@ -72,7 +80,7 @@ def shortlist(trace):
         for extra in combinations(OPTIONAL, count):
             for hold in (False, True):
                 candidate = replay(trace, extra + (2048, 4096), hold=hold)
-                if any(
+                if candidate["expanded_steps"] or any(
                     candidate[k] > control[k]
                     for k in ("warmups", "body_captures", "evictions", "peak_expanded_kv_bytes")
                 ):
