@@ -1,7 +1,10 @@
 """Exercise the embedded child bootstrap without importing the real GPU runtime."""
 
 import builtins
+import os
 import re
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import mock_open
 
@@ -12,9 +15,13 @@ from scripts import pr_night
 REGISTRY = "vllm.model_executor.models.registry"
 
 
-def bootstrap(args, fail=False, tp2=False):
+def embedded_bootstrap():
     worker = pr_night.WORKER.read_text()
-    block = worker.split("<<'REGISTRY_BOOTSTRAP'\n", 1)[1].split("\nREGISTRY_BOOTSTRAP\n", 1)[0]
+    return worker.split("<<'REGISTRY_BOOTSTRAP'\n", 1)[1].split("\nREGISTRY_BOOTSTRAP\n", 1)[0]
+
+
+def bootstrap(args, fail=False, tp2=False):
+    block = embedded_bootstrap()
     imports = []
 
     def fake_import(name, *unused):
@@ -54,6 +61,64 @@ def test_tp2_spawn_only_and_fail_closed():
         assert not bootstrap(other, tp2=True)
     with pytest.raises(SystemExit, match="TP2 spawn bootstrap failed"):
         bootstrap(args, tp2=True, fail=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Slurm uses POSIX spawn")
+@pytest.mark.parametrize("mode", ["control", "enabled", "broken"])
+def test_real_spawn_imports_before_unpickling(tmp_path, mode):
+    # Let CPython construct its own command. Redirect only the marker into
+    # the test directory; neither the real torch nor a device is needed.
+    marker = tmp_path / "spawned"
+    block = embedded_bootstrap().replace('"/tmp/registry-bootstrap/spawned"', repr(str(marker)))
+    (tmp_path / "sitecustomize.py").write_text(block)
+    (tmp_path / "torch.py").write_text(
+        'raise ImportError("synthetic failure")' if mode == "broken" else "stand_in = True"
+    )
+    (tmp_path / "target.py").write_text(
+        """import sys
+from pathlib import Path
+
+# This module is imported while unpickling the process target.
+early = getattr(sys.modules.get("torch"), "stand_in", False)
+
+def record():
+    Path("observed").write_text(str(early))
+"""
+    )
+    (tmp_path / "parent.py").write_text(
+        """import multiprocessing
+import sys
+from target import record
+
+if __name__ == "__main__":
+    assert "torch" not in sys.modules
+    child = multiprocessing.get_context("spawn").Process(target=record)
+    child.start()
+    child.join(10)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        raise RuntimeError("spawn timed out")
+    sys.exit(child.exitcode)
+"""
+    )
+    env = dict(PYTHONPATH=str(tmp_path), PYTHONNOUSERSITE="1", PATH=os.defpath)
+    if mode != "control":
+        env["CDNA2_TP2_BOOTSTRAP"] = "1"
+    result = subprocess.run(
+        [sys.executable, "-B", "parent.py"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=20
+    )
+    observed = tmp_path / "observed"
+    if mode == "broken":
+        assert result.returncode != 0 and "TP2 spawn bootstrap failed" in result.stderr
+        assert not observed.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert observed.read_text() == str(mode == "enabled")
+    if mode == "enabled":
+        assert marker.read_text() == "torch-first\n"
+    else:
+        assert not marker.exists()
 
 
 def test_cpu_checks_and_package_install_precede_bootstrap():
