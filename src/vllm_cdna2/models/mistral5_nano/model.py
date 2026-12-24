@@ -44,7 +44,18 @@ def routed(w, p, shortcut, reduce):
         gains, ids = route(logits, w[p + "router_biases"])
     latent = w.linear(shortcut, p + "routed_expert_down_proj")
     mixed = reduce(w.partial(latent, ids, gains, p)).to(cpu.BF)
-    if w.tp == 2:
+    if w.tp == 2 and ordered and mixed.is_cuda:
+        from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+
+        # Match TP1 gain accumulation after the FP32 sharded reduction
+        # and its single BF16 rounding. Retain the full ten-slot tensor.
+        slots = mixed.contiguous()
+        mixed = torch.empty_like(latent)
+        width = latent.shape[1]
+        launch.ops.combine[(len(latent), (width + 255) // 256)](
+            slots, gains.contiguous(), mixed, H=width, B=256, **launch.OPTIONS
+        )
+    elif w.tp == 2:
         mixed = (mixed.float() * gains[..., None]).sum(1).to(cpu.BF)
     normed = (ordered or (stable if audit else cpu)).rms(mixed, w[p + "routed_expert_norm.weight"])
     return w.linear(normed, p + "routed_expert_up_proj"), ids

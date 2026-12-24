@@ -265,7 +265,10 @@ class Bank(nn.Module):
         from vllm_cdna2.models.mistral5_nano.ops import partial_w2
 
         launch.prepare(x, self.clamp, a)
-        launch.project(a, *up, ids, y1, "packed", repeat=10, routing=routing)
+        # Splitting W1 output channels leaves each dot product intact.
+        # Use the same ordered projector as TP1 for ungrouped verification.
+        run = self.ordered.project if self.ordered is not None and routing is None else launch.project
+        run(a, *up, ids, y1, "packed", repeat=10, routing=routing)
         launch.prepare(y1, self.clamp, hidden, activate=True)
         y2 = x.new_zeros((n, 10, x.size(1)), dtype=torch.float32)
         slots, owners, end = routing or (ids, ids, ids)
