@@ -98,3 +98,51 @@ def test_isolate_router_from_later_state_drift_without_leaking_ids():
         history.first_change(left, right, 5)
     with pytest.raises(ValueError, match="Incomplete"):
         history.first_change(left[:-1], left[:-1], 5)
+
+
+@pytest.mark.parametrize("tile", [1, 2, 3])
+def test_log_partition_survives_large_common_offset(tile):
+    h = torch.tensor([[2**40]], dtype=torch.bfloat16)
+    w = torch.tensor([[2**40], [-1], [2**40]], dtype=torch.bfloat16)
+    ids, scores, margins = history.project(h, w, tile=tile)
+    assert ids.item() == 0
+    assert scores.item() == pytest.approx(-math.log(2))
+    assert margins.item() == 0
+
+
+def test_recompute_clean_passes_and_trace_against_public_kit(tmp_path):
+    from vllm_cdna2.io import digest, save, sha
+
+    _, expected = history.mtp_replay.locked(history.Path("tests/fixtures/nano-4k"))
+    identity = "a" * 64
+    traces = {}
+    for name, row in expected.items():
+        path = tmp_path / f"states-{name}.json"
+        save(path, [])
+        traces[name] = sha(path)
+        for tag in ("trace", "long-0", "long-1"):
+            save(tmp_path / f"{tag}-{name}.json", row)
+    signature = digest({n: [r["tokens"], r["scores"], r["finish"]] for n, r in expected.items()})
+    clean = dict(digest=signature, errors={name: 0.0 for name in expected})
+    result = dict(
+        stage="complete", arm="target-1", settings={}, identity=identity, traces=traces, passes=[clean] * 2
+    )
+    path = tmp_path / "result.json"
+    save(path, result)
+    assert set(history.checked_control(tmp_path, identity, expected)) == set(expected)
+    for field, bad in (("digest", "b" * 64), ("errors", {n: False for n in expected})):
+        save(path, dict(result, passes=[{**clean, field: bad}] * 2))
+        with pytest.raises(ValueError, match="Inconsistent"):
+            history.checked_control(tmp_path, identity, expected)
+    save(path, result)
+    for tag in ("trace", "long-0", "long-1"):
+        p = tmp_path / f"{tag}-english.json"
+        save(p, dict(expected["english"], scores=[True] * 64))
+        with pytest.raises(ValueError, match="Invalid serial"):
+            history.checked_control(tmp_path, identity, expected)
+        save(p, expected["english"])
+    other = tmp_path / "duplicate"
+    other.mkdir()
+    (other / "result.json").hardlink_to(path)
+    with pytest.raises(ValueError, match="distinct"):
+        history.traces(tmp_path, other, identity)

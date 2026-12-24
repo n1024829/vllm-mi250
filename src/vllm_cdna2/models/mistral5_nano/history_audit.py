@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file
 
-from vllm_cdna2.io import digest, save, sha
+from vllm_cdna2.io import digest, read, save, sha
 from vllm_cdna2.models.mistral5 import mistral5_store as store
 from vllm_cdna2.models.mistral5_nano import layout, mtp_replay, reference_4k, rollback
 from vllm_cdna2.models.mistral5_nano.nano_full import CAP, CASES, compare, require
@@ -36,14 +36,18 @@ def project(hidden, weight, *, tile=1024):
     for start in range(0, len(weight), tile):
         logits = x @ weight[start : start + tile].double().T
         require(torch.isfinite(logits).all(), "Nonfinite independent readout")
-        z = torch.logaddexp(z, torch.logsumexp(logits, dim=1))
         peak, idx = logits.max(1)
+        # Store the log partition relative to the running maximum. Subtract
+        # before summing, so even a huge common logit cannot erase a tie.
+        new_best = torch.maximum(best, peak)
+        logits.sub_(new_best[:, None])
+        z = torch.logaddexp(z + (best - new_best), torch.logsumexp(logits, dim=1))
         # Visit in vocabulary order. An equal maximum leaves the lower ID in place.
         ids = torch.where(peak > best, idx + start, ids)
         logits.scatter_(1, idx[:, None], -torch.inf)
-        runner = torch.maximum(runner, torch.maximum(torch.minimum(best, peak), logits.amax(1)))
-        best = torch.maximum(best, peak)
-    return ids, best - z, best - runner
+        runner = torch.maximum(runner, torch.maximum(torch.minimum(best, peak), logits.amax(1) + new_best))
+        best = new_best
+    return ids, -z, best - runner
 
 
 def audit(hidden, weight, expected):
@@ -140,12 +144,38 @@ def first_change(left, right, prompt):
     return first
 
 
-def traces(reference, candidate, identity):
+def checked_control(folder, identity, expected):
+    states = rollback.controls(folder, identity)
+    result = read(folder / "result.json")
+    require(set(result["traces"]) == set(CASES), "Unexpected trace inventory")
+    for tag in ("trace", "long-0", "long-1"):
+        rows = {name: read(folder / f"{tag}-{name}.json") for name in CASES}
+        require(
+            all(
+                all(type(x) is int for x in row["tokens"])
+                and all(type(x) in (int, float) for x in row["scores"])
+                for row in rows.values()
+            ),
+            "Invalid serial values",
+        )
+        errors = compare(rows, expected, cap=reference_4k.DECISIONS)
+        if tag != "trace":
+            recorded = result["passes"][int(tag[-1])]
+            signature = digest({n: [r["tokens"], r["scores"], r["finish"]] for n, r in rows.items()})
+            require(
+                recorded["digest"] == signature and digest(recorded["errors"]) == digest(errors),
+                "Inconsistent serial pass",
+            )
+    return states
+
+
+def traces(reference, candidate, identity, kit=Path("tests/fixtures/nano-4k")):
     require(
-        fingerprint(identity) and reference.resolve() != candidate.resolve(),
+        fingerprint(identity) and not (reference / "result.json").samefile(candidate / "result.json"),
         "Need distinct serial runs and kit identity",
     )
-    left, right = [rollback.controls(folder, identity) for folder in (reference, candidate)]
+    _, expected = mtp_replay.locked(kit)
+    left, right = [checked_control(folder, identity, expected) for folder in (reference, candidate)]
     return dict(
         identity=identity,
         reference_sha256=sha(reference / "result.json"),
@@ -161,6 +191,8 @@ if __name__ == "__main__":
     modes = parser.add_subparsers(required=True)
     for fn, keys in ((readout, ("root", "kit", "capture")), (traces, ("reference", "candidate", "identity"))):
         sub = modes.add_parser(fn.__name__)
+        if fn is traces:
+            sub.add_argument("--kit", type=Path, default=Path("tests/fixtures/nano-4k"))
         sub.set_defaults(fn=fn)
         for key in keys:
             sub.add_argument(key, type=str if key == "identity" else Path)
