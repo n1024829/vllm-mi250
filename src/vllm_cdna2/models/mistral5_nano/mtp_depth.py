@@ -83,8 +83,12 @@ def opportunities(tokens, hidden, start, weights, cfg):
                     # Only the first KV row used the target hidden state. Keep it even
                     # on a miss. Later positions must replay with teacher states.
                     teacher = state[2]
+                # The first mismatch censors the remaining conditional hits.
+                # Avoid scoring draft-only suffixes that no policy can accept.
+                if state[0] != tokens[pos + len(proposed)]:
+                    break
             require(len(teacher) == pos, "Bad teacher cache length")
-            decision = spec.verify(proposed, tokens[pos + 1 : pos + width + 2])
+            decision = spec.verify(proposed, tokens[pos + 1 : pos + len(proposed) + 2])
             hits.append(decision.accepted)
     return hits
 
@@ -105,6 +109,7 @@ def simulate(histories, costs, depth=None):
     )
     require(
         costs
+        and all(type(k) is int for k in costs)
         and set(costs) == set(range(1, len(costs) + 1))
         and all(
             len(row) == 4 and all(type(c) in (int, float) and math.isfinite(c) and c > 0 for c in row)
@@ -142,6 +147,7 @@ def simulate(histories, costs, depth=None):
         else:
             k = min(depth, max(limits))
         elapsed += row[k]
+        require(math.isfinite(elapsed), "Nonfinite total batch time")
         widths[k] += 1
         rounds += 1
         carry = []
@@ -159,6 +165,7 @@ def simulate(histories, costs, depth=None):
                 carry.append((history, i))
         live = carry
     require(tokens == sum(len(h) + 1 for h in histories), "Missing target continuation")
+    require(math.isfinite(tokens / elapsed), "Nonfinite throughput")
     return dict(
         tokens=tokens,
         rounds=rounds,

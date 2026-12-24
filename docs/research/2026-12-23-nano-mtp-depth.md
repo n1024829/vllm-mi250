@@ -19,6 +19,8 @@ An optional JSON object maps consecutive live batch sizes starting at "1" to fou
 
 Each round uses a common maximum depth, clipped per request to leave room for the bonus. With a uniform Beta(1,1) prior per position, estimate conditional acceptance from matches and reached positions. A rejection censors later positions. Sum the successive survival probabilities plus one guaranteed token, add across live requests and choose the highest expected tokens per cost, preferring shallower ties. Compare against every fixed depth on identical FIFO traffic. This pooled policy can stay at depth zero without observing new evidence. It is a sensitivity study, with no deployment recommendation.
 
+The offline opportunity scan stops at the first mismatch for each starting position. Only the first teacher row survives. For seven immediate misses, this takes seven draft calls instead of 18. The simulator still charges the full scheduled width, including discarded proposals. This saves CPU replay work without assuming any device timing gain.
+
 ## Checks and limits
 
 [Forced tests](../../tests/draft_cpu/test_nano_mtp_depth.py) compare fixed schedules to the original greedy replay, preserve teacher state through rejected suffixes, and check all accepted prefixes against serial native convolution and FP32 GDP with poisoned discarded storage. A separate sampler uses pure conditional probability callbacks and two independently seeded, request-local generators. Cancelling discards tentative draws. On rejection only proposal draws through the rejected position survive. Interleaving four requests must reproduce serial draws and decisions. Mixed speculative metadata must fail the existing target graph slot check.

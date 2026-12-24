@@ -121,6 +121,32 @@ def test_greedy_opportunities_do_not_commit_predicted_states(monkeypatch):
         assert actual["proposed"] == reference["summary"]["proposed"]
 
 
+def test_immediate_misses_skip_unusable_draft_suffixes(monkeypatch):
+    tokens = list(range(10))
+    calls = []
+
+    def step(state, *args):
+        token, hidden, cache = state
+        assert hidden.argmax() == token
+        assert (cache or []) == list(range(1, token))
+        calls.append(token)
+        return None, (0, torch.full_like(hidden, torch.nan), (cache or []) + [token])
+
+    monkeypatch.setattr(depth.draft, "optimized_step", step)
+    cfg = {"dim": 10, "vocab_size": 10, "mtp": {"dsa": {"topk": 32}}}
+    hits = depth.opportunities(tokens, torch.eye(10)[1:], 1, {}, cfg)
+    assert calls == list(range(1, 8))
+    assert hits == [0] * 7
+    # The simulation still charges full padded rounds even when the oracle can stop early.
+    assert depth.simulate([hits], {1: [1] * 4}, 3)["proposed"] == 18
+
+
+@pytest.mark.parametrize("costs", [{True: [1] * 4}, {1: [1e308] * 4}, {1: [1e-320] * 4}])
+def test_invalid_cost_aggregates(costs):
+    with pytest.raises(ValueError):
+        depth.simulate([[0, 0]], costs, 0)
+
+
 def test_adaptive_uses_only_visited_rounds_and_conditionally_reached_counts():
     # With three speculative positions, a first miss gives no evidence on later positions.
     s = depth.simulate([[0] * 7], {1: [1] * 4}, 3)
