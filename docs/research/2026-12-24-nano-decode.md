@@ -85,3 +85,30 @@ outweighed the saved calls. Median decode fell 6.7–11.6% and peak allocation
 rose 1.68 GiB. First-token latency changed direction between orders.
 Disable speculation, unset `VLLM_CDNA2_NANO_MTP_GRAPH` and set
 `VLLM_CDNA2_NANO_GRAPH_4K=1` for the faster target-only control.
+
+## Job 12192 in launch order
+
+Wheel SHA-256 `bbfb2391b4251fb9855ca29305533080328aa65a2ec3f5f79f87188d5835e1e1`.
+
+| Arm | Prompt | Decode tokens/s | TTFT s | Prompt tokens/s | Peak GiB |
+|---|---|---:|---:|---:|---:|
+| batch-1 | english | 13.263 (13.262–13.267) | 0.717 (0.715–0.718) | 8.367 (8.354–8.390) | 55.922 |
+| batch-1 | code | 13.935 (13.935–13.936) | 0.821 (0.819–0.821) | 8.522 (8.522–8.544) | 55.922 |
+| mtp-1 | english | 11.674 (11.673–11.677) | 0.806 (0.802–0.812) | 7.443 (7.391–7.485) | 55.922 |
+| mtp-1 | code | 12.267 (12.265–12.268) | 0.930 (0.922–0.933) | 7.530 (7.504–7.589) | 55.922 |
+| mtp-2 | code | 12.291 (12.289–12.296) | 0.917 (0.916–0.922) | 7.636 (7.589–7.641) | 55.922 |
+| mtp-2 | english | 11.698 (11.696–11.702) | 0.798 (0.798–0.802) | 7.514 (7.481–7.515) | 55.922 |
+| batch-2 | code | 13.865 (13.862–13.867) | 0.910 (0.909–0.912) | 7.695 (7.671–7.702) | 55.922 |
+| batch-2 | english | 13.203 (13.201–13.205) | 0.798 (0.794–0.802) | 7.521 (7.484–7.553) | 55.922 |
+
+Job 12192 completed in 25m26s on one MI210 at
+`83a0e62336eadcef2bc372e4da4ec855620695ee`. Same runtime and checkpoint.
+Both variants used depth-one graph verification. The batched variant
+enabled `VLLM_CDNA2_NANO_MTP_BATCH_GDP=1` for all 32 recurrent blocks
+during capture. Both variants passed the five-prompt post-replay state
+audit and short and extended parity in both orders.
+
+Batching raised median decode throughput by 12.8–13.6% relative to serial
+graph MTP, at the same peak allocation. First-token latency was sensitive
+to order. This comparison does not measure a gain over graph-only decode.
+Unset the batch flag to restore serial projections.
