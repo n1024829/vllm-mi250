@@ -27,12 +27,16 @@ Claim a task by ID in a PR. Project GPU jobs on the AMD Slurm cluster need no pe
 
 ## M1 · Finalise Inkling 2 Mini DSpark
 
+- [x] M1.6 [Qualify Mini DSpark fusion A under normal scheduling](docs/research/2026-12-23-mini-fusion.md#mi210-qualification--24-december-2026) on `perf/m1.6-mini-fusion`. MI210 job `12027` passed both orders (C1 decode +4.8%, no first-token or C2/C4 regression); fusion remains opt-in/default off and MI250 repetition remains in M1.7.
+
 - [ ] M1.1 Resolve the [reproduced Mini drift](docs/research/2026-12-22-mini-untuned.md). Isolate BF16 probability rounding at layer 0 and the previous token's convolution history at layer 5. Forced unsplit still misses decision 6. Keep default unchanged. Require matching winners and gaps strictly below 0.02 nat at all 16 decisions, then repeat isolation and [in-process switching](https://github.com/n1024829/vllm-mi250/pull/20) in both orders. Repeat BF16 control and fusion in reverse order under normal scheduling.
   - Start with the [drift tests](tests/draft_cpu/test_mini_drift.py) on `feat/m1.1-mini-dspark-parity`. Compare target-only and DSpark runs on identical prefixes. Verify rejection recovery and restore the target-only path before advancing to M1.2 and M1.3.
-- [ ] M1.2 Test sustained multi-turn 256K histories, long answers and independent references. Separate shared-prefix traffic. Verify one MI250 die before measuring both.
+- [ ] M1.2 Test sustained multi-turn 256K histories, long answers and independent references. Separate shared-prefix traffic. Synthetic 256K chats and shared-prefix qualification [passed on one MI210 die](docs/research/2026-12-23-mini-histories.md#mi210-qualification--24-december-2026) in jobs `12025`/`12026`; MI250 repetition remains in M1.7. Longer natural answers, natural stopping, independent full-logit agreement and answer-quality grading remain open.
 - [ ] M1.3 Recheck probabilistic drafting and frozen-prefix rollback with identical C4 work. Investigate the 768-token prefill boundary and local/full attention spills. Keep mixed INT8 KV on hold.
 - [x] M1.4 [Retire the Mini tiled reader experiment](https://github.com/n1024829/vllm-mi250/pull/39#issuecomment-7943792835). All 112 comparisons matched, but width 16 ran at 0.50–0.75× control speed. Leave the loader and DSpark unchanged.
 - [ ] M1.7 Repeat the Mini M1.1, M1.2, M1.5 and M1.6 device qualification on one MI250 die when the MI250 partition returns. MI210 qualification was accepted for merge; record MI250 performance and partition-specific behavior before claiming them.
+
+- [x] M1.5 [Compare greedy and probabilistic Mini DSpark](docs/research/2026-12-23-mini-sampler.md#mi210-results--24-december-2026) with frozen-prefix replay, rejection recovery and matched C1/C4 inputs. MI210 job `12019` passed sampling/recovery and both orders wrote complete reports, but order 0 failed the first-token gate; retain greedy and change no default. MI250 repeat remains in M1.7.
 
 ## M2 · Mistral 5 Nano
 
@@ -62,7 +66,6 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 
 - [ ] M2.4 [Decode graphs](docs/research/2026-12-20-nano-decode-graphs.md) passed the integrated 4K run. Exercise additional length transitions, slot permutations, eviction and sustained memory use.
 - [ ] M2.5 [Ordered prefill](docs/research/2026-12-20-nano-prefill-4k.md) passed the integrated 4K run. Check the 256/257 boundary, masks, cache and routes on device.
-- [x] M2.35 [Verify synthetic Nano prefix snapshots and isolated continuation](docs/research/2026-12-23-nano-prefix.md) on CPU. Keep runtime prefix caching disabled.
 - [ ] M2.6 [Bounded performance runner](docs/research/2026-12-20-nano-performance-runner.md) ran both launch orders. Standalone fault handling remains open.
 - [x] M2.7 [Screen Nano optimisations in both orders](docs/research/2026-12-20-nano-screen-mi210.md).
 - [x] M2.8 [Qualify combined graph decode and prefill](docs/research/2026-12-20-nano-4k-combined.md) on the synthetic 4K boundary.
@@ -71,6 +74,7 @@ Prioritise M2.25. M2.26 can start at C1 while M2.19 establishes the C4 control.
 ### Nano CPU workstreams
 
 - [x] M2.20 [Screen GDP, sparse attention and packed expert projections offline](docs/research/2026-12-21-nano-kernel-search.md). The C1 and C4 shortlists supplied 24 distinct plans for M2.23.
+- [x] M2.35 [Verify synthetic Nano prefix snapshots and isolated continuation](docs/research/2026-12-23-nano-prefix.md) on CPU. Keep runtime prefix caching disabled.
 
 The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Claim each implementation separately. Keep the M2.8 qualification bundle unchanged.
 
@@ -79,7 +83,8 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [ ] M2.9 Reuse the wave64 prefill recurrence for single-token GDP decode. Compare readout, full recurrent state and slot reuse against the ordered path.
 - [ ] M2.10 Fuse masked softmax for sparse attention. Preserve the ordered exponential, short-row sums and eight-lane reduction.
 - [ ] M2.11 Fuse four-tap convolution and SiLU. Evaluate gated RMS normalisation separately, retaining the intermediate rounding points.
-- [ ] M2.12 Test wave64 MXFP4 expert projection tiles and reuse packed weights across prefill rows routed to the same expert. Preserve route order and four-way accumulation.
+- [x] M2.12 Test wave64 MXFP4 expert projection tiles and reuse packed weights across prefill rows routed to the same expert. Preserve route order and four-way accumulation. (claimed on perf/m2.12-nano-expert-reuse)
+  - MI210 job `12028` passed the tiled/subnormal, parity, rollback and changed-route checks; timing improved for decode8 and repeat512 in both orders but regressed for decode32, repeat17, skew32, disjoint17 and tail504, so tile16 and reuse-off defaults remain. Repeat the component qualification on one MI250 die when the MI250 partition returns; the pre-rebase `aa19d09` screen retained tile-16 ([results](docs/research/2026-12-21-mi210-followup-results.md), [current results](docs/research/2026-12-20-nano-expert-reuse.md#mi210-qualification--24-december-2026)).
 - [x] M2.24 [Separate Nano W1/W2 execution widths from 32-column storage](docs/research/2026-12-22-nano-adaptive.md) after M2.22. Adaptive 32/8 passed paired 4K qualification and rollback in both orders while retaining the fixed-layout prefill gain; opt-in unchanged.
 
 ## M3 · Mistral 5 Flash

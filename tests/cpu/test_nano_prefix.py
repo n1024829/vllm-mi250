@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from tests.helpers.nano_prefix import Namespace, Prefixes, Snapshot
@@ -69,3 +71,27 @@ def test_no_implicit_namespace_or_partial_publication():
         with pytest.raises(ValueError):
             store.publish(scope, tokens, ONE)
     assert store.used == 0
+
+
+def test_reject_mutable_envelope_even_with_immutable_payloads():
+    store = pool()
+    forged = SimpleNamespace(pages=TWO.pages, states=TWO.states, nbytes=0)
+    with pytest.raises(ValueError, match="mutable"):
+        store.publish(A, TOKENS, forged)
+    assert store.used == 0 and store.resume(A, TOKENS + (7,)) == (0, None)
+
+
+@pytest.mark.parametrize("already_present", [False, True])
+def test_late_completion_cannot_resurrect_retired_generation(already_present):
+    store = pool()
+    prefix = TOKENS[:16]
+    if already_present:
+        assert store.publish(A, prefix, ONE)
+    store.invalidate(A)
+    current = Namespace(A.tenant, "target-v2")
+    assert store.publish(current, prefix, ONE)
+    with pytest.raises(ValueError, match="Retired"):
+        store.publish(Namespace(A.tenant, A.build), TOKENS, TWO)
+    assert store.used == ONE.nbytes
+    assert store.resume(A, TOKENS + (1,)) == (0, None)
+    assert store.resume(current, TOKENS) == (16, ONE)

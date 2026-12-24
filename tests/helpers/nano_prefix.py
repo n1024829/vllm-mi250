@@ -42,19 +42,23 @@ class Prefixes:
         self.budget = budget
         self.used = 0
         self._entries = OrderedDict()
+        self._retired = set()
 
     @staticmethod
     def _validate(namespace, tokens):
-        if not isinstance(namespace, Namespace) or not (
+        if type(namespace) is not Namespace or not (
             type(tokens) is tuple and tokens and all(type(t) is int and 0 <= t < 262144 for t in tokens)
         ):
             raise ValueError("Expected scoped synthetic tokens")
 
     def publish(self, namespace, tokens, snapshot):
         self._validate(namespace, tokens)
+        if namespace in self._retired:
+            raise ValueError("Retired prefix generation")
         pages, tail = divmod(len(tokens), self.block)
         if (
             tail
+            or type(snapshot) is not Snapshot
             or type(snapshot.pages) is not tuple
             or type(snapshot.states) is not tuple
             or len(snapshot.pages) != pages * self.sparse_layers
@@ -91,6 +95,11 @@ class Prefixes:
         return 0, None
 
     def invalidate(self, namespace):
+        if type(namespace) is not Namespace:
+            raise ValueError("Prefix identity required")
+        # A completed producer may still hold a publication for this
+        # generation even if no indexed entries were present at eviction.
+        self._retired.add(namespace)
         for key in list(self._entries):
             if key[0] == namespace:
                 self.used -= self._entries.pop(key).nbytes
