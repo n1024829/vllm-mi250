@@ -61,6 +61,25 @@ def test_private_signatures(tmp_path, line, category):
     assert "example.com" not in json.dumps(report)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("oom_kill 0\noom_group_kill 0\nDetected 0 oom_kill events", []),
+        ("oom_kill 0\nHIP out of memory", ["device_memory"]),
+        ("oom_kill 12", ["host_memory"]),
+        ("oom_group_kill 1", ["host_memory"]),
+        ("oom-kill:constraint=CONSTRAINT_MEMCG", ["host_memory"]),
+    ],
+)
+def test_sigkill_does_not_imply_oom(tmp_path, text, expected):
+    path = tmp_path / "events"
+    path.write_text(text)
+    report = diagnose("FAILED", "0:9", log=path)
+    assert report["accounting"] == "interrupted"
+    assert report["hints"] == expected
+    assert not report["verified"]
+
+
 def test_llvm_abort_after_optional_import(tmp_path):
     path = tmp_path / "private.log"
     prefix = b"ImportError: optional extension unavailable\n"

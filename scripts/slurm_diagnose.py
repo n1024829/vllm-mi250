@@ -33,7 +33,13 @@ SIGNALS = {
     "dependency": r"DependencyNeverSatisfied|invalid dependency",
     "timeout": r"TimeoutExpired|TimeoutError|time limit exceeded|due to time limit",
     "interrupted": r"KeyboardInterrupt|InterruptedError|terminated by signal|SIG(?:TERM|KILL)",
-    "host_memory": r"oom[_ -]kill|cannot allocate memory|\bMemoryError:|exceeded.*memory limit",
+    # A memory.events dump includes zero counters too. A positive count is
+    # still only a hint: the counter can predate the failed step.
+    "host_memory": (
+        r"\b[1-9][0-9]*\s+oom[_ -]kill\s+event"
+        r"|\boom_(?:group_)?kill\s+[1-9][0-9]*\b"
+        r"|\boom-kill:|cannot allocate memory|\bMemoryError:|exceeded.*memory limit"
+    ),
     "device_memory": r"(?:HIP|CUDA) (?:error: )?out of memory|hipErrorOutOfMemory|torch\.OutOfMemoryError",
     "dependency_missing": r"ModuleNotFoundError|ImportError:|No matching distribution|command not found",
     "llvm_registry": (
