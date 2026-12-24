@@ -13,6 +13,10 @@ RECOVERY = {
     "host_memory": "Compare MaxRSS and cgroup limits. Reduce concurrent host workers.",
     "device_memory": "Check free HBM, cache reservation and peak scratch on the assigned die.",
     "dependency_missing": "Check the offline wheel inventory and imports in the pinned runtime.",
+    "llvm_registry": (
+        "Inspect the aborting subprocess and compare loaded LLVM libraries with the pinned runtime. "
+        "Check container and host library paths before retrying."
+    ),
     "build": "Compare checkout, installed wheel, manifest, offline report and checkpoint with the pins.",
     "device": "Check Slurm assignment, visibility variables and the device count and architecture.",
     "container": "Verify the SIF digest, Apptainer startup and read-only model and tokenizer binds.",
@@ -32,6 +36,10 @@ SIGNALS = {
     "host_memory": r"oom[_ -]kill|cannot allocate memory|\bMemoryError:|exceeded.*memory limit",
     "device_memory": r"(?:HIP|CUDA) (?:error: )?out of memory|hipErrorOutOfMemory|torch\.OutOfMemoryError",
     "dependency_missing": r"ModuleNotFoundError|ImportError:|No matching distribution|command not found",
+    "llvm_registry": (
+        r"CommandLine Error: Option '[^'\r\n]{1,256}' registered more than once!"
+        r"|LLVM ERROR: inconsistency in registered CommandLine options"
+    ),
     "build": (
         r"Wrong (?:manifest|Nano build|Nano revision|shard)|Changed kit file|Installed wheel differs|"
         r"Nano (?:kit .*|offline report) changed|Checkpoint digest mismatch|Screened source changed|"

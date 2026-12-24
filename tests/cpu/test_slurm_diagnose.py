@@ -36,6 +36,7 @@ def test_accounting_never_qualifies(state, code, reason, accounting):
         ("slurmstepd: Detected 1 oom_kill event", "host_memory"),
         ("torch.OutOfMemoryError: HIP out of memory", "device_memory"),
         ("ModuleNotFoundError: No module named foo", "dependency_missing"),
+        ("LLVM ERROR: inconsistency in registered CommandLine options", "llvm_registry"),
         ("ValueError: Wrong manifest checksum", "build"),
         ("Installed wheel differs at x.py", "build"),
         ("Expected 1 visible GPU(s)", "device"),
@@ -58,6 +59,20 @@ def test_private_signatures(tmp_path, line, category):
     assert report["hints"] == [category]
     assert report["actions"] == [RECOVERY["unknown"], RECOVERY[category]]
     assert "example.com" not in json.dumps(report)
+
+
+def test_llvm_abort_after_optional_import(tmp_path):
+    path = tmp_path / "private.log"
+    prefix = b"ImportError: optional extension unavailable\n"
+    path.write_bytes(
+        prefix
+        + b"x" * (8192 - len(prefix) - 10)
+        + b"CommandLine Error: Option 'private-option' registered more than once!\n"
+    )
+    report = diagnose("FAILED", "1:0", log=path)
+    assert report["hints"] == ["dependency_missing", "llvm_registry"]
+    assert report["accounting"] == "unknown" and report["verified"] is False
+    assert "private-option" not in json.dumps(report)
 
 
 def test_failures_take_priority_over_log_contents(tmp_path):
