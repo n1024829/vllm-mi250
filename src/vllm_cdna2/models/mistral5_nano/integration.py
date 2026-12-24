@@ -224,6 +224,11 @@ class Nano(nn.Module):
 
             expert_layout(tiles)
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
+        metadata = os.getenv("VLLM_CDNA2_NANO_MTP_CACHE_METADATA", "0")
+        if metadata not in ("0", "1") or (metadata == "1" and not cfg.num_speculative_tokens):
+            raise ValueError("Nano MTP metadata reuse requires speculative decoding and a boolean flag")
+        self.model.cache_mtp_metadata = metadata == "1" and not self.draft
+        self.model.mtp_metadata_hits = 0
         self.model.embed_tokens = None
         self.lm_head = None
         self.cache_layers = nn.ModuleDict()

@@ -132,7 +132,10 @@ def test_draft_shortcut_is_pre_attention():
 
 
 @pytest.mark.parametrize("accepted", [1, 2, 3, 4])
-def test_padded_gdp_uses_last_accepted_snapshot(accepted):
+@pytest.mark.parametrize("reuse", [False, True])
+def test_padded_gdp_uses_last_accepted_snapshot(accepted, reuse):
+    from functools import cache
+
     # Isolate scheduler addressing from projection arithmetic, which is
     # checked separately with all four snapshots of the real layer.
     backing = torch.arange(16.0).view(16, 1, 1).expand(-1, 6, 1).clone()
@@ -157,9 +160,36 @@ def test_padded_gdp_uses_last_accepted_snapshot(accepted):
 
     x = torch.arange(4.0).view(-1, 1)
     with patch.object(model, "gdp_window", window):
-        result = model.gdp(None, "", x, (conv, states), meta)
+        result = model.gdp(None, "", x, (conv, states), meta, cache(torch.Tensor.tolist) if reuse else None)
     assert result[:, 0].tolist() == [1, 2, 3, 0]
     assert states[ids, 0].tolist() == [11, 12, 10, 4]
     assert torch.equal(backing[1::2], original[1::2])
     assert torch.equal(backing[0], original[0])
     assert torch.equal(memory[1::2, 0], torch.arange(1.0, 16.0, 2))
+
+
+def test_mtp_metadata_reuse_is_local_to_one_forward(monkeypatch):
+    slots = torch.tensor([1, 2])
+    other = torch.tensor([3, 4])
+    values = []
+
+    def step(w, p, kind, moe, streams, pool, meta, reduce, host_rows):
+        values.append(host_rows(meta))
+        return streams
+
+    monkeypatch.setattr(model, "block", step)
+    monkeypatch.setattr(model, "layers", lambda: [(i, "M", False) for i in range(3)])
+    monkeypatch.setattr(model, "config", lambda: {"norm_eps": 1e-5})
+
+    class TestBank(SimpleNamespace):
+        def __getitem__(self, _key):
+            return None
+
+    w = TestBank(
+        cache_mtp_metadata=True, mtp_metadata_hits=0, ordered=SimpleNamespace(wide_read=lambda x, *_: x)
+    )
+    for pos in (1, 5):
+        slots[0] = pos
+        model.target(w, torch.ones((1, 1)), lambda i: (None, other if i == 2 else slots), None)
+    assert w.mtp_metadata_hits == 2
+    assert values == [[1, 2], [1, 2], [3, 4], [5, 2], [5, 2], [3, 4]]

@@ -1,5 +1,7 @@
 """Eager Nano text model shared by the isolated plugin and CPU replays."""
 
+from functools import cache
+
 import torch
 import torch.nn.functional as F
 
@@ -168,7 +170,7 @@ def gdp_window(w, a, x, conv, state):
     return w.linear(y.flatten(1), a + "wo"), history[1:], states
 
 
-def gdp(w, p, x, pool, meta):
+def gdp(w, p, x, pool, meta, host_rows=None):
     """Consume stock GDN metadata. Eager dispatch reads only request lengths and slots."""
     y = torch.zeros_like(x)
     if meta is None:
@@ -179,10 +181,11 @@ def gdp(w, p, x, pool, meta):
         slots = getattr(meta, prefix + "_state_indices_tensor")
         if slots is None:
             continue
-        offsets = getattr(meta, prefix + "_query_start_loc").tolist()
+        read = host_rows if speculative and host_rows is not None else torch.Tensor.tolist
+        offsets = read(getattr(meta, prefix + "_query_start_loc"))
         token_idx = getattr(meta, prefix + "_token_indx")
-        rows = slots.tolist()
-        accepted = meta.num_accepted_tokens.tolist() if speculative else None
+        rows = read(slots)
+        accepted = read(meta.num_accepted_tokens) if speculative else None
         initial = meta.has_initial_state if not speculative else None
         for i, (lo, hi) in enumerate(zip(offsets, offsets[1:])):
             if lo == hi:
@@ -220,7 +223,7 @@ def gdp(w, p, x, pool, meta):
     return y
 
 
-def block(w, p, kind, moe, streams, cache, meta, reduce):
+def block(w, p, kind, moe, streams, cache, meta, reduce, host_rows=None):
     routes = None
     math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
 
@@ -239,7 +242,7 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
 
             update = recurrent_one(w, p, x, cache, meta)
         else:
-            update = gdp(w, p, x, cache, meta) if kind == "M" else attention(w, p, x, cache, meta)
+            update = gdp(w, p, x, cache, meta, host_rows) if kind == "M" else attention(w, p, x, cache, meta)
         streams = write(update, "attention_connection")
     if moe or kind == "-":
         x = read("ffn_connection.reader", "ffn_norm")
@@ -254,10 +257,15 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
 
 
 def target(w, embeddings, lookup, reduce):
+    # GDN layers can share scheduler tensors. vLLM may refill the exact same
+    # tensors on the next step, so never retain these lists across forwards.
+    host_rows = cache(torch.Tensor.tolist) if getattr(w, "cache_mtp_metadata", False) else None
     streams = embeddings[:, None, :].expand(-1, 3, -1)
     for i, kind, moe in layers():
-        cache, meta = lookup(i) if kind != "-" else (None, None)
-        streams = block(w, f"layers.{i}.", kind, moe, streams, cache, meta, reduce)
+        pool, meta = lookup(i) if kind != "-" else (None, None)
+        streams = block(w, f"layers.{i}.", kind, moe, streams, pool, meta, reduce, host_rows)
+    if host_rows is not None:
+        w.mtp_metadata_hits += host_rows.cache_info().hits
     math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
     return math.wide_read(
         streams, w["wide_residual_readout.read_logit"], w["norm.weight"], config()["norm_eps"]
