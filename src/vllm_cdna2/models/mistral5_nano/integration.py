@@ -218,6 +218,15 @@ class Nano(nn.Module):
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
             self.decode_graph = DecodeGraph()
+        verify_graph = os.getenv("VLLM_CDNA2_NANO_MTP_GRAPH", "0")
+        if verify_graph not in ("0", "1") or (
+            verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens != 1)
+        ):
+            raise ValueError("Nano MTP graph requires the ordered depth-one target")
+        if verify_graph == "1" and self.candidate:
+            from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
+
+            self.decode_graph = DecodeGraph(verify=True)
         tiles = petit_tiles(candidate=self.candidate, draft=self.draft)
         if self.candidate:
             from vllm_cdna2.models.mistral5_nano.candidate import expert_layout

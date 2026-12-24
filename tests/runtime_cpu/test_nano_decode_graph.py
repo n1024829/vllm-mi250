@@ -46,7 +46,7 @@ def test_deep_mtp_requires_exact_opt_in(monkeypatch, flag, depth):
         check_binding(monkeypatch, "0", "1", depth, True, "0")
 
 
-def check_binding(monkeypatch, flag, base, depth, valid, prefill):
+def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=False):
     from vllm_cdna2.models.mistral5_nano import integration as api
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", base)
@@ -79,7 +79,9 @@ def check_binding(monkeypatch, flag, base, depth, valid, prefill):
             api.CDNA2NanoForCausalLM(vllm_config=cfg)
         return
     target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
-    if flag == "1":
+    if verify:
+        assert target.decode_graph.rows == 2
+    elif flag == "1":
         assert target.decode_graph.replay_count == 0
     else:
         assert target.decode_graph is None
@@ -128,3 +130,11 @@ def test_compile_graph_sparse_index():
         options=index_options(False),
     )
     assert compiled.asm["hsaco"]
+
+
+def test_verification_graph_requires_depth_one_ordered_target(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    check_binding(monkeypatch, "0", "1", 1, True, "0", verify=True)
+    for base, depth in (("0", 1), ("1", 0)):
+        with pytest.raises(ValueError, match="MTP graph"):
+            check_binding(monkeypatch, "0", base, depth, True, "0")

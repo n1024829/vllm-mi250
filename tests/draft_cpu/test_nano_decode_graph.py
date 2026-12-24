@@ -338,3 +338,56 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
     restarted = dg.DecodeGraph()
     restarted(t, x)
     assert restarted.replay_count == 0 and restarted.body is not g.body
+
+
+def test_verification_replay_selects_live_snapshot_and_writes_both_rows(engine, monkeypatch):
+    t = engine
+    g = dg.DecodeGraph(verify=True)
+    monkeypatch.setattr(g, "eligible_shape", lambda x: x.shape == (2, 1))
+    monkeypatch.setattr(g, "new_replay", lambda: Frozen(warmup=True))
+    t.pool = (torch.arange(16.0).view(4, 4, 1), torch.arange(4.0).view(4, 1))
+    t.m = NS(
+        num_prefills=0,
+        non_spec_state_indices_tensor=None,
+        spec_query_start_loc=torch.tensor([0, 2]),
+        spec_token_indx=torch.tensor([0, 1]),
+    )
+
+    def window(bank, prefix, x, history, state):
+        states = state + x.cumsum(0)
+        return states + history[0], torch.cat([history[1:], x]), states
+
+    monkeypatch.setattr(model, "gdp_window", window)
+    for step, (slots, incoming) in enumerate([([1, 2], 1), ([1, 2], 2), ([2, 3], 1), ([2, 3], 2)]):
+        t.m.spec_state_indices_tensor = torch.tensor([slots])
+        t.m.num_accepted_tokens = torch.tensor([incoming])
+        t.s = batch(10 + step)
+        t.s.ends = torch.tensor([9 + step, 10 + step], dtype=torch.int32)
+        t.s.requests = torch.zeros(2, dtype=torch.int32)
+        t.s.slots = torch.cat((t.s.slots - 1, t.s.slots))
+        x = torch.tensor([[2.0], [3.0]])
+        history = t.pool[0][slots[0], incoming - 1 : incoming + 2].clone()
+        state = t.pool[1][slots[incoming - 1]].clone()
+        expected, past, states = window(None, "", x, history, state)
+        result = g(t, x)
+        assert torch.equal(result, expected)
+        assert torch.equal(g.logits(t, result), t._eager_logits(expected))
+        assert torch.equal(t.pool[0][slots[0]], past)
+        assert torch.equal(t.pool[1][slots], states)
+    assert g.replay_count == g.head.calls == 3
+    t.m.num_accepted_tokens.fill_(3)
+    assert torch.equal(g(t, x), x) and t.eager == 1
+    assert g.replay_count == 3
+
+
+@pytest.mark.parametrize("slots", [[0, 1], [1, 1], [1, 3]])
+def test_verification_rejects_bad_snapshot_slots(slots):
+    meta = NS(
+        non_spec_state_indices_tensor=None,
+        spec_state_indices_tensor=torch.tensor([slots]),
+        spec_token_indx=None,
+        spec_query_start_loc=torch.tensor([0, 2]),
+        num_accepted_tokens=torch.tensor([1]),
+    )
+    with pytest.raises(ValueError, match="slots"):
+        ordered_graph.verification_slots(meta, 3)

@@ -9,7 +9,7 @@ from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, addre
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def capacity(lookup):
+def capacity(lookup, rows=1):
     """Reject profiling, padding and even a one-row prefill before any writes."""
     maximum = None
     seen = set()
@@ -23,7 +23,10 @@ def capacity(lookup):
             continue
         seen.add(id(meta))
         if kind == "M":
-            if meta.num_prefills or meta.num_decodes != 1 or meta.non_spec_state_indices_tensor is None:
+            if rows == 2:
+                if meta.num_prefills or meta.spec_state_indices_tensor is None:
+                    return None
+            elif meta.num_prefills or meta.num_decodes != 1 or meta.non_spec_state_indices_tensor is None:
                 return None
         else:
             prefilling = meta.is_prefilling
@@ -32,8 +35,13 @@ def capacity(lookup):
                 or prefilling.shape != (1,)
                 or prefilling.item()
                 or len(meta.table) != 1
-                or len(meta.ends) != 1
-                or not 1 < meta.ends.item() <= meta.maximum <= min(4096, pool.p * meta.table.size(1))
+                or len(meta.ends) != rows
+                or not 1 < meta.ends[0].item() <= meta.maximum - rows + 1
+                or meta.maximum > min(4096, pool.p * meta.table.size(1))
+                or (
+                    rows == 2
+                    and (meta.ends[1].item() != meta.ends[0].item() + 1 or meta.requests.tolist() != [0, 0])
+                )
                 or (maximum is not None and maximum != meta.maximum)
             ):
                 return None
@@ -50,12 +58,21 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self):
+    def __init__(self, *, verify=False):
+        self.rows = 2 if verify else 1
         self.replay_count = 0
         self.failed = False
         self.pending_head = False
         self.inputs = self.body = self.head = None
         self.owner = self.identity = None
+
+    def eligible_shape(self, x):
+        if self.rows == 1:
+            return single_row(x)
+        return x.shape == (2, 3072) and x.dtype == torch.bfloat16 and x.is_cuda
+
+    def new_replay(self):
+        return Replay(warmup=True, rows=2) if self.rows == 2 else Replay(warmup=True)
 
     def invalidate(self):
         if self.owner is not None:
@@ -74,7 +91,7 @@ class DecodeGraph:
         def eager():
             return model.target(bank, x, target.lookup, target.reduce)
 
-        eligible = single_row(x) and bank.observer is None
+        eligible = self.eligible_shape(x) and bank.observer is None
         if not eligible and self.owner is None:
             return eager()
         stream = torch.cuda.current_stream(x.device)
@@ -91,7 +108,7 @@ class DecodeGraph:
         ):
             raise ValueError("Expected ordered TP1 target")
         current = {i: target.lookup(i) for i, kind, _ in layers() if kind != "-"}
-        limit = capacity(current.__getitem__)
+        limit = capacity(current.__getitem__, self.rows)
         if limit is None:
             return eager()
         # Bank.load forbids weight reload. Pin the ordered tables and head too.
@@ -101,13 +118,13 @@ class DecodeGraph:
         if self.owner is None:
             self.owner = stream
             self.identity = identity
-            self.head = Replay(warmup=True)
+            self.head = self.new_replay()
         if self.inputs is None or self.inputs.limit != limit:
             # The vocabulary operation is independent of the attention width.
             if self.inputs is not None:
                 self.owner.synchronize()
-            self.inputs = Buffers(limit)
-            self.body = Replay(warmup=True)
+            self.inputs = Buffers(limit, rows=self.rows)
+            self.body = self.new_replay()
         try:
             prepared = self.inputs.update(current.__getitem__)
         except ValueError:
@@ -136,7 +153,7 @@ class DecodeGraph:
         if (
             not pending
             or target.model.observer is not None
-            or not single_row(hidden)
+            or not self.eligible_shape(hidden)
             or self.owner != torch.cuda.current_stream(hidden.device)
             or self.identity[2] != address(target.lm_head.weight)
         ):
