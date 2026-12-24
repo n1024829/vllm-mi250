@@ -14,6 +14,10 @@ import torch
         ("1", "1", 0, True, "0"),
         ("1", "0", 0, False, "0"),
         ("1", "1", 1, False, "0"),
+        ("0", "1", 2, True, "0"),
+        ("0", "1", 3, True, "0"),
+        ("1", "1", 2, False, "0"),
+        ("0", "1", 3, False, "1"),
         ("true", "1", 0, False, "0"),
         ("", "1", 0, False, "0"),
         ("1", "1", 0, True, "1"),
@@ -24,6 +28,25 @@ import torch
     ],
 )
 def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
+    if depth in (2, 3):
+        monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", str(depth))
+    else:
+        monkeypatch.delenv("VLLM_CDNA2_NANO_MTP_DEPTH", raising=False)
+    check_binding(monkeypatch, flag, base, depth, valid, prefill)
+
+
+@pytest.mark.parametrize("flag,depth", [(None, 2), ("3", 2), ("1", 1), ("2", 0), ("bad", 3)])
+def test_deep_mtp_requires_exact_opt_in(monkeypatch, flag, depth):
+    key = "VLLM_CDNA2_NANO_MTP_DEPTH"
+    if flag is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, flag)
+    with pytest.raises(ValueError, match="Nano 4K|MTP depth"):
+        check_binding(monkeypatch, "0", "1", depth, True, "0")
+
+
+def check_binding(monkeypatch, flag, base, depth, valid, prefill):
     from vllm_cdna2.models.mistral5_nano import integration as api
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", base)

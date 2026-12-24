@@ -173,7 +173,7 @@ def cache_is_zero(tensors):
     return not torch.stack(flags).any().item()
 
 
-def clear_state(engine, target, *, draft=None):
+def clear_state(engine, target, *, draft=None, depth=None):
     import torch
 
     from vllm_cdna2.models.mistral5_nano.layout import layers
@@ -185,6 +185,12 @@ def clear_state(engine, target, *, draft=None):
         and target.model.observer is None,
         "Cannot reset an active or draft model",
     )
+    if depth is None:
+        depth = int(draft is not None)
+    require(
+        type(depth) is int and depth in (0, 1, 2, 3) and bool(depth) == (draft is not None),
+        "Invalid draft cache depth",
+    )
     expected = {str(i): kind for i, kind, _ in layers() if kind != "-"}
     require(len(expected) == 40 and set(target.cache_layers) == set(expected), "Missing cache layers")
     tensors = []
@@ -193,7 +199,7 @@ def clear_state(engine, target, *, draft=None):
         if kind == "M":
             conv, memory = pool
             require(
-                conv.shape[1:] == (3 + int(draft is not None), 16896)
+                conv.shape[1:] == (3 + depth, 16896)
                 and memory.shape[1:] == (24, 64, 128)
                 and conv.dtype == torch.bfloat16
                 and memory.dtype == torch.float32,

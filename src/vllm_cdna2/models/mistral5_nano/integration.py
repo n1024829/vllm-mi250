@@ -186,14 +186,23 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        # The 4K qualification profile remains limited to one proposal.
+        # Deeper ordered verification is a separate, explicitly matched experiment.
+        deep = os.getenv("VLLM_CDNA2_NANO_MTP_DEPTH")
+        if deep is not None and (
+            flag != "1" or deep not in ("2", "3") or cfg.num_speculative_tokens != int(deep)
+        ):
+            raise ValueError("Expected matching ordered Nano MTP depth 2 or 3")
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096
-            or cfg.num_speculative_tokens > 1
+            or (cfg.num_speculative_tokens > 1 and deep is None)
             or cfg.scheduler_config.max_num_batched_tokens > 512
             or cfg.scheduler_config.max_num_seqs > 2
         ):
-            raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
+            raise ValueError(
+                "Nano 4K requires TP1, <=512 rows, <=2 requests and explicit opt-in above depth one"
+            )
         self.decode_graph = None
         from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
 
