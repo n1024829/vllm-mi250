@@ -54,8 +54,15 @@ export VLLM_ROCM_USE_AITER=0 VLLM_USE_RUST_FRONTEND=0 VLLM_NO_USAGE_STATS=1
 python -m scripts.nano_tp2_eager /private/identity.json "$IDENTITY_SHA256"
 ```
 
+Before engine startup, independently split expert zero's original W1 rows
+and packed W2 columns, including scales, in every routed layer. Compare
+the resulting two distinct digests with the loaded worker samples. This
+detects swapped or duplicated halves even when shapes match. It samples
+one expert per layer and does not replace full checkpoint verification.
+Keep all sample digests private.
+
 Require ranks 0 and 1, correct local W1/W2 and scale shapes in every
-routed layer, five locked prompts in forward and reverse order, exact
+routed layer, matching rank samples, five locked prompts in forward and reverse order, exact
 greedy IDs and finishes and every committed score within 0.10 nat.
 Require clean accounting and release. Preserve failures privately.
 Repeat with a fresh process under separate approval before any promotion.

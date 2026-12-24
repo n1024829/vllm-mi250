@@ -31,10 +31,14 @@ def test_only_eager_tp2():
 
 
 def test_two_matching_banks():
-    check_ranks([(1, 3), (0, 3)])
-    for records in ([(0, 3)], [(1, 3), (1, 3)], [(0, 0), (1, 0)], [(0, 3), (1, 2)]):
+    left, right = (0, 3, b"a"), (1, 3, b"b")
+    expected = [left, right]
+    check_ranks([right, left], expected)
+    for records in ([left], [right, right], [left, (1, 2, b"b")], [left, (1, 3, b"a")]):
         with pytest.raises(ValueError):
-            check_ranks(records)
+            check_ranks(records, expected)
+    with pytest.raises(ValueError):
+        check_ranks([(0, 3, b"b"), (1, 3, b"a")], expected)
 
 
 @pytest.mark.parametrize("fault", [None, "score", "token", "stop"])

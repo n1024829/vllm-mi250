@@ -1,6 +1,7 @@
 """Bounded two-MI210 Nano eager diagnostic. Never select the ordered 4K candidate."""
 
 import argparse
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -46,8 +47,12 @@ def settings(env):
     )
 
 
+def update_sample(digest, tensor):
+    digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+
+
 def rank_evidence(target):
-    """Execute inside each vLLM worker. Return only scalar metadata."""
+    """Check all bank shapes and fingerprint expert zero from each routed layer."""
     import torch
     from vllm.distributed.parallel_state import (
         get_tensor_model_parallel_rank,
@@ -68,6 +73,7 @@ def rank_evidence(target):
         or torch.cuda.current_device() != rank
     ):
         raise RuntimeError("Unexpected Nano worker")
+    sample = hashlib.sha256()
     count = 0
     for index, _, moe in layers():
         if not moe:
@@ -81,16 +87,58 @@ def rank_evidence(target):
                     or tensor.device.index != rank
                 ):
                     raise RuntimeError("Unexpected packed Nano shard")
+                update_sample(sample, tensor[0])
         count += 1
-    return rank, count
+    return rank, count, sample.digest()
 
 
-def check_ranks(records):
-    if len(records) != 2 or sorted(rank for rank, _ in records) != [0, 1]:
+def sample_halves(tensor, part):
+    # Independently slice the publisher's packed matrix, without calling
+    # the loader's shard helper. W2 splits packed columns, W1 splits rows.
+    if part == 1:
+        return tensor[:2048], tensor[2048:]
+    if part == 2:
+        mid = tensor.shape[1] // 2
+        return tensor[:, :mid], tensor[:, mid:]
+    raise ValueError("Unexpected projection")
+
+
+def checkpoint_samples(model):
+    from contextlib import ExitStack
+
+    from safetensors import safe_open
+
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    index = read(model / "consolidated.safetensors.index.json")["weight_map"]
+    samples = [hashlib.sha256(), hashlib.sha256()]
+    count = 0
+    with ExitStack() as stack:
+        files = {}
+        for layer, _, moe in layers():
+            if not moe:
+                continue
+            for part in (1, 2):
+                for suffix in ("weight", "weight_scale"):
+                    key = f"layers.{layer}.experts.0.w{part}.{suffix}"
+                    name = index[key]
+                    if not re.fullmatch(r"consolidated-0000[1-4]-of-00004\.safetensors", name):
+                        raise ValueError("Unexpected checkpoint shard")
+                    if name not in files:
+                        handle = safe_open(str(model / name), framework="pt", device="cpu")
+                        files[name] = stack.enter_context(handle)
+                    halves = sample_halves(files[name].get_tensor(key), part)
+                    for digest, half in zip(samples, halves, strict=True):
+                        update_sample(digest, half)
+            count += 1
+    return [(rank, count, value.digest()) for rank, value in enumerate(samples)]
+
+
+def check_ranks(records, expected):
+    if len(records) != 2 or sorted(rank for rank, _, _ in records) != [0, 1]:
         raise ValueError("Missing or duplicate rank")
-    counts = [count for _, count in records]
-    if counts[0] <= 0 or counts[0] != counts[1]:
-        raise ValueError("Incomplete expert banks")
+    if expected[0][1] <= 0 or expected[0][2] == expected[1][2] or sorted(records) != expected:
+        raise ValueError("Incomplete or mismatched expert banks")
 
 
 def replay(llm, params, baseline):
@@ -146,8 +194,9 @@ def main():
 
     from vllm import LLM, SamplingParams
 
+    expected = checkpoint_samples(MODEL)
     llm = LLM(**opts)
-    check_ranks(llm.apply_model(rank_evidence))
+    check_ranks(llm.apply_model(rank_evidence), expected)
     q.check_tokenizer(llm.get_tokenizer())
     params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
     errors = replay(llm, params, baseline)
