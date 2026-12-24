@@ -61,6 +61,51 @@ Leave scheduler device visibility intact and keep port 18080 free on the compute
 3. A missing `complete.json`, failed job or partial pair is incomplete. Preserve partial records privately, correct the cause and restart in a fresh directory. Stop on drift, device failure, missing evidence or changed weights. Cancel a stuck job with `scancel`, verify release with `squeue` and `sacct`, restore the previous image and restart with default settings. No production configuration changes here. Confirm exit `0:0`, successful Slurm accounting and an `inventory.json` with one supported MI210 gfx90a device, the job ID, build identity and locked checkpoint identity before attributing results.
 4. Keep evidence, logs, image hashes and build records private. After GPU qualification work for the PR is complete, remove unnecessary Apptainer sandboxes, temporary rootfs directories and `.sif` images from the run directory; images remain rebuildable from the recorded commit.
 
+## MI210 qualification · 25 December 2026
+
+Slurm job `12189` on `electra019` (`--partition=MI210`, 4 CPUs, 1 GPU) was submitted 2026-12-24T23:35:29, ran 2026-12-24T23:50:51–2026-12-25T00:11:58, and ended `COMPLETED` with exit `0:0` in 00:21:07. It tested clean commit `f89ea0e88e9b9ca6bff92c94457c12c0991e4b83`. The pinned SIF SHA-256 was `cc799fc32de283f9c9d39e9cb14d619172a47665f521aa9e51b129db27e33c03` (built from `f89ea0e`); the installed wheel SHA-256 from the build log was `7dcb5400a44dd5b19e5c91a8366e472284925449ddad56bf3809c5fd23f06056`.
+
+The job completed all eight fresh server starts (check, forward, reverse and trace at 512 and 1,024), 18 references, 144 timed streams and 16 Kineto traces. `inventory.json` recorded one AMD Instinct MI210 gfx90a device of 68,702,699,520 bytes, build SHA-256 `ac01aa43a2f2a4d736852fb13ee9302bbd58c82cd13dd1dfb736ef685685f7dc`, checkpoint revision `fcd43a4241eb71e9f56f5f4d4bb125438cc613d9`, worker eager target rank 0, BF16 KV, no draft or fusion and `graph_replay_verified: false`. Logs contained only the expected optional Mooncake import warnings and a harmless post-shutdown shared-memory cleanup warning in trace-512.
+
+The offline `python -m scripts.mini_profile review "$STUDY"` pass passed reconstruction of both orders, reference checks, saved-summary equality and traces. Its review JSON SHA-256 was `f060a1438be2ef85afe13e78a904d33ef670071585b4618e1f41316bc48047f2`; `complete.json` and `references.json` SHA-256s were `da91871e14c57f892b9b21b941fe7adb0b1a8c64d549a6a68674c72ee35fb40e` and `53c4146e7d895436d487d73f8cf488d8c2da36b7773ccbb2b3ac482e7d0c4a02b`. Review action: `retain default`. It reported eight warnings, limited to small positive reverse-order `tpot`/`elapsed` medians and order reversals at inputs 511 and 512.
+
+**Execution deviation.** The job executed in a persistent Apptainer sandbox (`runs/pr37/sandbox-f89ea0e`) unpacked from the exact pinned SIF on shared storage rather than directly from the SIF. The job still verified `sha256sum "$SIF"`; the Slurm log records commit `f89ea0e` and SIF `cc799f...`. Two earlier direct-SIF attempts on compute nodes, jobs `12182` and `12186`, failed during later server startups with missing extracted-sandbox files: `No module named 'tokenizers.tokenizers'` after 12m02s in reverse-1024, and `Could not find rocm library 'amd_comgr'` after 12m24s in trace-512. Both are consistent with compute-node `/tmp` cleanup of old-mtime files extracted from the SIF. Neither is a result; their partial evidence is preserved privately under `runs/pr37/attempts/12182` and `runs/pr37/attempts/12186`. The persistent sandbox prevented the failure in job `12189`.
+
+Each table cell gives the median and range in milliseconds of **1,024 budget minus 512 budget**. Negative means faster with 1,024. Six pairs contribute to each cell.
+
+**Forward launch order `[512, 1024]`**
+
+| Input tokens | Queue | Server prefill | Client first token | Client per output token after first | Client total |
+|---:|---:|---:|---:|---:|---:|
+| 511 | −0.00 (−0.00 to +0.00) | −0.16 (−0.41 to +0.17) | −0.17 (−2.97 to +0.79) | −2.91 (−2.97 to −1.60) | −20.21 (−21.08 to −14.16) |
+| 512 | −0.00 (−0.01 to +0.00) | −0.14 (−0.41 to −0.03) | −0.58 (−2.96 to +0.03) | −2.56 (−2.94 to −2.02) | −18.55 (−21.31 to −15.43) |
+| 513 | −0.00 (−0.00 to +0.01) | −23.36 (−23.79 to −22.78) | −23.35 (−23.77 to −19.56) | −15.18 (−15.41 to −14.45) | −128.53 (−131.39 to −122.88) |
+| 767 | −0.00 (−0.00 to −0.00) | −32.07 (−36.38 to −27.72) | −32.07 (−37.45 to −26.54) | −2.73 (−3.36 to −2.24) | −50.93 (−56.14 to −43.52) |
+| 768 | −0.00 (−0.00 to +0.00) | −34.04 (−38.46 to −29.36) | −31.89 (−38.96 to −29.99) | −2.53 (−3.26 to −2.45) | −49.71 (−59.38 to −48.18) |
+| 769 | −0.00 (−0.00 to +0.01) | −33.55 (−37.86 to −30.04) | −33.96 (−37.76 to −29.85) | −3.31 (−4.35 to −2.54) | −57.00 (−68.08 to −47.60) |
+
+**Reverse launch order `[1,024, 512]`**
+
+| Input tokens | Queue | Server prefill | Client first token | Client per output token after first | Client total |
+|---:|---:|---:|---:|---:|---:|
+| 511 | +0.00 (−0.01 to +0.01) | +0.10 (−0.28 to +0.38) | −0.26 (−2.14 to +0.85) | +1.06 (−0.62 to +1.98) | +7.23 (−6.46 to +14.01) |
+| 512 | +0.00 (−0.01 to +0.01) | +0.07 (−0.20 to +0.33) | −0.12 (−6.03 to +4.07) | +0.17 (−2.91 to +2.45) | +1.20 (−16.28 to +15.33) |
+| 513 | +0.00 (−0.00 to +0.00) | −23.32 (−23.64 to −22.60) | −20.07 (−23.15 to −18.44) | −12.37 (−13.06 to −9.46) | −106.42 (−111.55 to −88.65) |
+| 767 | +0.00 (−0.00 to +0.01) | −32.07 (−36.55 to −27.18) | −29.49 (−37.68 to −19.85) | −0.62 (−1.46 to +1.24) | −30.14 (−39.63 to −23.27) |
+| 768 | +0.00 (−0.00 to +0.00) | −33.91 (−38.30 to −29.65) | −31.52 (−35.77 to −27.28) | −0.17 (−0.64 to +0.72) | −31.79 (−35.13 to −30.70) |
+| 769 | −0.00 (−0.00 to +0.00) | −33.62 (−38.52 to −30.18) | −32.02 (−40.07 to −26.10) | −0.16 (−0.81 to +0.76) | −34.05 (−38.98 to −24.05) |
+
+The 16 Kineto traces recorded these summed prefill and decode kernel spans in milliseconds:
+
+| Budget | Prefill 511 | Prefill 512 | Prefill 513 | Prefill 767 | Prefill 768 | Prefill 769 | Decode 512 | Decode 768 |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 512 | 328.32 | 313.22 | 359.86 | 486.16 | 487.82 | 493.15 | 1059.16 | 1049.65 |
+| 1,024 | 311.40 | 312.18 | 316.40 | 452.26 | 451.39 | 457.19 | 1038.79 | 1054.61 |
+
+Scheduled steps matched: the 512 budget splits 513 as `[512, 1]` and 767/768/769 as `[512, 255/256/257]`; the 1,024 budget uses one chunk for all lengths. Inputs 511 and 512 use one chunk under both budgets. The traced workers recorded no graph launches.
+
+**Conclusion: retain the 512-token serving default.** Only 513–769 show repeatable first-token, prefill and total gains in both launch orders. At 511 and 512, reverse-order `tpot` and `elapsed` medians turn small positive and the order reverses, which requires keeping the default. These results make no MI250 claim; any MI250 comparison remains separate under M1.7. **Rollback:** keep the 512-token default and make no serving-default or production changes.
+
 ## Other unfinished tests
 
 For R1.14, run `python -m scripts.mini_profile review "$STUDY"` on the original private directory. This reconstructs both orders from the 144 streams, verifies references, re-parses 16 worker traces and checks the saved summaries. The command reports paired medians and ranges, order reversals and boundary regressions without copying prompts or generated IDs. Seven output intervals must fit inside the client clock after the first token. A favourable result only identifies a follow-up for review. Check successful Slurm accounting and inventory independently before attributing a change. Six pairs per length do not support a tail-latency claim. This analysis takes zero GPU minutes. To roll back, keep the original per-order reports and default budget.
