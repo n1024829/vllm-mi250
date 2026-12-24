@@ -94,3 +94,31 @@ def test_partial_acceptance_omits_censored_last_window_per_request():
     for windows in ([[partial]], [[full, partial]], [[dict(partial, committed=1), full]]):
         with pytest.raises(ValueError):
             acceptance(windows, 3)
+
+
+def test_tp2_benchmark_checks_warmups_and_separates_events(monkeypatch):
+    from scripts import nano_tp2_eager as eager
+
+    expected = {name: dict(tokens=[3] * 64, scores=[-0.1] * 64, finish="length") for name in CASES}
+    calls = []
+
+    def generate(engine, ids, tag, params, *, cap):
+        calls.append(tag)
+        assert cap == 64
+        return expected["code"] | dict(ttft=0.5, decode_tps=5.0)
+
+    def apply(fn):
+        calls.append(fn.__name__)
+        return [dict(rank=i, calls=28) for i in range(2)]
+
+    llm = SimpleNamespace(llm_engine=object(), apply_model=apply)
+    monkeypatch.setattr(eager.nf, "generate", generate)
+    result = eager.benchmark(llm, None, expected)
+    assert len(result["scored"]) == 4
+    assert result["scored"]["code-english-code"]["prompt_tps"]["median"] == 14
+    assert calls[-4:] == ["memory", "start_collectives", "collectives", "finish_collectives"]
+    assert len(calls) == 18
+    calls.clear()
+    with pytest.raises(ValueError, match="Greedy mismatch"):
+        eager.benchmark(llm, None, expected | {"english": expected["english"] | dict(tokens=[4] * 64)})
+    assert calls == ["warm-english"]

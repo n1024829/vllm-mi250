@@ -40,25 +40,25 @@ def inventory(model, plan, *, verify):
 
 def compare(observed, expected, *, cap=CAP):
     require(set(observed) == set(expected) == set(CASES), "Missing case")
-    errors = {}
-    for name, ref in expected.items():
-        row = observed[name]
-        ids = ref["tokens"]
-        require(
-            ids
-            and len(ids) <= cap
-            and all(type(i) is int and 0 <= i < 262144 for i in ids)
-            and 2 not in ids[:-1]
-            and (ids[-1] == 2 or len(ids) == cap)
-            and row["tokens"] == ids
-            and row["finish"] == ref["finish"] == ("stop" if ids[-1] == 2 else "length"),
-            "Greedy mismatch: " + name,
-        )
-        require(len(row["scores"]) == len(ref["scores"]) == len(ids), "Missing log probabilities")
-        gaps = [abs(x - y) for x, y in zip(row["scores"], ref["scores"], strict=True)]
-        require(all(math.isfinite(x) and x <= ATOL for x in gaps), "Score mismatch: " + name)
-        errors[name] = max(gaps)
-    return errors
+    return {name: compare_case(name, observed[name], ref, cap=cap) for name, ref in expected.items()}
+
+
+def compare_case(name, row, ref, *, cap=CAP):
+    ids = ref["tokens"]
+    require(
+        ids
+        and len(ids) <= cap
+        and all(type(i) is int and 0 <= i < 262144 for i in ids)
+        and 2 not in ids[:-1]
+        and (ids[-1] == 2 or len(ids) == cap)
+        and row["tokens"] == ids
+        and row["finish"] == ref["finish"] == ("stop" if ids[-1] == 2 else "length"),
+        "Greedy mismatch: " + name,
+    )
+    require(len(row["scores"]) == len(ref["scores"]) == len(ids), "Missing log probabilities")
+    gaps = [abs(x - y) for x, y in zip(row["scores"], ref["scores"], strict=True)]
+    require(all(math.isfinite(x) and x <= ATOL for x in gaps), "Score mismatch: " + name)
+    return max(gaps)
 
 
 def layer_observer(records, *, decisions=CAP):

@@ -210,6 +210,92 @@ def replay(llm, params, baseline, *, depth=0, traces=None):
     return errors
 
 
+def start_collectives(target):
+    import torch
+
+    original = target.reduce
+    events = []
+    target.tp2_events = events
+
+    def measured(partial_sum):
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        start.record()
+        total = original(partial_sum)
+        end.record()
+        events.append((start, end))
+        return total
+
+    target.reduce = measured
+
+
+def finish_collectives(target):
+    import torch
+
+    del target.reduce
+    events = target.tp2_events
+    del target.tp2_events
+    torch.cuda.synchronize()
+    return dict(
+        rank=target.model.rank,
+        calls=len(events),
+        target_reduce_ms=sum(start.elapsed_time(end) for start, end in events),
+    )
+
+
+def memory(target):
+    import torch
+
+    torch.cuda.synchronize()
+    return dict(
+        rank=target.model.rank,
+        allocated=torch.cuda.memory_allocated(),
+        peak_allocated=torch.cuda.max_memory_allocated(),
+        reserved=torch.cuda.memory_reserved(),
+    )
+
+
+def benchmark(llm, params, expected):
+    """Measure scored requests after parity. Keep event instrumentation out of latency samples."""
+    from statistics import median
+
+    def request(name, tag):
+        ids = nf.CASES[name][1]
+        row = nf.generate(llm.llm_engine, ids, tag, params, cap=q.DECISIONS)
+        # Compare each result immediately, before issuing another request.
+        nf.compare_case(name, row, expected[name], cap=q.DECISIONS)
+        nf.require(row["ttft"] > 0 and row["decode_tps"], "Missing timing")
+        return dict(ttft=row["ttft"], prompt_tps=len(ids) / row["ttft"], decode_tps=row["decode_tps"])
+
+    for name in q.TIMED:
+        request(name, "warm-" + name)
+    trials = {}
+    for order in (q.TIMED, q.TIMED[::-1]):
+        for repeat in range(q.REPEATS):
+            for name in order:
+                key = "-".join((*order, name))
+                trials.setdefault(key, []).append(request(name, f"{key}-{repeat}"))
+    report = {}
+    for key, samples in trials.items():
+        report[key] = {}
+        for metric in samples[0]:
+            values = [sample[metric] for sample in samples]
+            report[key][metric] = dict(median=median(values), low=min(values), high=max(values))
+    ranks = llm.apply_model(memory)
+    nf.require(sorted(row["rank"] for row in ranks) == [0, 1], "Missing memory sample")
+    llm.apply_model(start_collectives)
+    try:
+        request(q.TIMED[0], "collectives")
+    finally:
+        reductions = llm.apply_model(finish_collectives)
+    nf.require(
+        sorted(row["rank"] for row in reductions) == [0, 1]
+        and reductions[0]["calls"] == reductions[1]["calls"] > 0,
+        "Missing target reductions",
+    )
+    return dict(scored=report, memory=ranks, collectives=reductions)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("identity", type=Path)
@@ -217,6 +303,7 @@ def main():
     parser.add_argument("--depth", type=int, choices=range(4), default=0)
     parser.add_argument("--control", type=Path, help="Write serial traces or read them for MTP")
     parser.add_argument("--control-sha256")
+    parser.add_argument("--benchmark", action="store_true")
     args = parser.parse_args()
     opts = settings(os.environ, args.depth)
     traces = [] if args.control else None
@@ -229,7 +316,7 @@ def main():
     nf.require(sha(args.identity) == args.digest, "Wrong CPU input receipt")
     identity = read(args.identity)
     q.check_mount(MODEL)
-    baseline, _ = q.worker_inputs(KIT, MODEL, identity)
+    baseline, extended = q.worker_inputs(KIT, MODEL, identity)
 
     import torch
 
@@ -268,6 +355,12 @@ def main():
         nf.require(traces[:5] == traces[5:][::-1], "Serial state changed with request order")
         save(args.control, dict(identity=args.digest, traces=traces))
         print("Serial trace SHA256", sha(args.control), flush=True)
+    if args.benchmark:
+        from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
+
+        results = benchmark(llm, sampling(q.DECISIONS), extended)
+        q.worker_inputs(KIT, MODEL, identity)
+        print("TP2 scored benchmark", args.depth, results, flush=True)
     print("Nano eager TP2 ranks=2 cases=5 passes=2 max_score_errors", errors, flush=True)
 
 
