@@ -62,8 +62,10 @@ def test_reverse_replay_stops_at_first_drift(fault):
 
     llm = SimpleNamespace(generate=generate)
     if fault:
-        with pytest.raises(ValueError, match="mismatch"):
+        with pytest.raises(ValueError, match="mismatch on .* pass 2") as exc:
             replay(llm, None, baseline)
+        if fault == "score":
+            assert "step 1, absolute error 0.11" in str(exc.value)
         assert len(calls) == 6
     else:
         assert replay(llm, None, baseline) == [0, 0]
@@ -124,3 +126,17 @@ def test_tp2_benchmark_checks_warmups_and_separates_events(monkeypatch):
     with pytest.raises(ValueError, match="Greedy mismatch"):
         eager.benchmark(llm, None, expected | {"english": expected["english"] | dict(tokens=[4] * 64)})
     assert calls == ["warm-english"]
+
+
+def test_ordered_rpc_requires_both_dispatch_settings(monkeypatch):
+    from scripts import nano_tp2_eager as eager
+
+    bank = SimpleNamespace(ordered=object(), serial_projections=True)
+    probe = SimpleNamespace(get_model=lambda: SimpleNamespace(model=bank))
+    monkeypatch.setattr(eager, "rank_evidence", lambda target: target.model)
+    assert eager.NanoProbe.nano_rank_evidence(probe, True) is bank
+    for ordered, serial in [(None, True), (object(), False), (None, False)]:
+        bank.ordered, bank.serial_projections = ordered, serial
+        with pytest.raises(ValueError, match="Wrong TP2 arithmetic"):
+            eager.NanoProbe.nano_rank_evidence(probe, True)
+    assert eager.NanoProbe.nano_rank_evidence(probe) is bank

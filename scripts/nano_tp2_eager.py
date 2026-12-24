@@ -57,8 +57,13 @@ def settings(env, depth=0):
 class NanoProbe:
     """Expose only fixed diagnostics across the engine's serialization boundary."""
 
-    def nano_rank_evidence(self):
-        return rank_evidence(self.get_model())
+    def nano_rank_evidence(self, ordered=False):
+        target = self.get_model()
+        nf.require(
+            (target.model.ordered is not None) == ordered and target.model.serial_projections == ordered,
+            "Wrong TP2 arithmetic",
+        )
+        return rank_evidence(target)
 
     def nano_begin_trace(self, depth):
         begin_trace(self.get_model(), depth=depth)
@@ -227,9 +232,17 @@ def replay(llm, params, baseline, *, depth=0, traces=None):
                 finish=out.finish_reason,
             )
             ref = baseline[name]
-            nf.require(tokens == ref["tokens"] and out.finish_reason == ref["finish"], "Greedy mismatch")
-            for score, expected in zip(observed[name]["scores"], ref["scores"], strict=True):
-                nf.require(abs(score - expected) <= nf.ATOL, "Score mismatch")
+            nf.require(
+                tokens == ref["tokens"] and out.finish_reason == ref["finish"],
+                f"Greedy mismatch on {name} pass {len(errors) + 1}",
+            )
+            for step, (score, expected) in enumerate(
+                zip(observed[name]["scores"], ref["scores"], strict=True), 1
+            ):
+                nf.require(
+                    abs(score - expected) <= nf.ATOL,
+                    f"Score mismatch on {name} pass {len(errors) + 1} step {step}, absolute error {abs(score - expected):.6g}",
+                )
         errors.append(max(nf.compare(observed, baseline).values()))
     return errors
 
@@ -327,9 +340,12 @@ def main():
     parser.add_argument("--depth", type=int, choices=range(4), default=0)
     parser.add_argument("--control", type=Path, help="Write serial traces or read them for MTP")
     parser.add_argument("--control-sha256")
+    parser.add_argument("--ordered", action="store_true", help="Use ordered TP2 target arithmetic")
     parser.add_argument("--benchmark", action="store_true")
     args = parser.parse_args()
     opts = settings(os.environ, args.depth)
+    if args.ordered:
+        os.environ["VLLM_CDNA2_NANO_TP2_ORDERED"] = "1"
     traces = [] if args.control else None
     if args.depth:
         nf.require(args.control and sha(args.control) == args.control_sha256, "Wrong serial trace")
@@ -362,7 +378,7 @@ def main():
 
     expected = checkpoint_samples(MODEL)
     llm = LLM(**opts)
-    check_ranks(llm.collective_rpc("nano_rank_evidence"), expected)
+    check_ranks(llm.collective_rpc("nano_rank_evidence", args=(args.ordered,)), expected)
     q.check_tokenizer(llm.get_tokenizer())
     params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
     errors = replay(llm, params, baseline, depth=args.depth, traces=traces)

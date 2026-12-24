@@ -186,6 +186,19 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        ordered = os.getenv("VLLM_CDNA2_NANO_TP2_ORDERED", "0")
+        if ordered not in ("0", "1") or (
+            ordered == "1"
+            and (
+                self.tp != 2
+                or flag != "0"
+                or cfg.model_config.max_model_len > 256
+                or cfg.scheduler_config.max_num_batched_tokens > 64
+                or cfg.scheduler_config.max_num_seqs != 1
+            )
+        ):
+            raise ValueError("Ordered Nano TP2 requires one short request and the standard layout")
+        self.ordered_tp2 = ordered == "1" and not self.draft
         # The 4K qualification profile remains limited to one proposal.
         # Deeper ordered verification is a separate, explicitly matched experiment.
         deep = os.getenv("VLLM_CDNA2_NANO_MTP_DEPTH")
@@ -263,10 +276,14 @@ class Nano(nn.Module):
         if not self.draft:
             self.model.embed_tokens = Vocabulary(self.model["tok_embeddings.weight"])
             self.lm_head = Vocabulary(self.model["output.weight"])
-            if self.candidate:
+            if self.candidate or self.ordered_tp2:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
-                self.model.ordered = Ordered(self.model, prefill=self.prefill)
+                self.model.ordered = (
+                    Ordered(self.model, prefill=False, sharded=True)
+                    if self.ordered_tp2
+                    else Ordered(self.model, prefill=self.prefill)
+                )
                 self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()
@@ -285,7 +302,7 @@ class Nano(nn.Module):
         return self._eager_logits(hidden_states)
 
     def _eager_logits(self, hidden_states):
-        if self.candidate and len(hidden_states) > 1:
+        if (self.candidate or self.ordered_tp2) and len(hidden_states) > 1:
             return torch.cat([self._logits(row) for row in hidden_states.split(1)])
         return self._logits(hidden_states)
 
