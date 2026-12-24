@@ -209,3 +209,43 @@ def test_scrambled_sparse_rows_with_poisoned_padding_and_mixed_widths():
             lanes = [f32(lanes[j] + lanes[j + stride]) for j in range(stride)]
         scale = f32(1 / (reduce32(weights) if count < 8 else lanes[0]))
         assert probs[i, :count].tolist() == [f32(w * scale) for w in weights]
+
+
+def test_recurrent_owners_survive_permutation_cancellation_and_zero_keys():
+    # Axis-aligned keys turn the dense recurrence into exact scalar replacements.
+    # Repeated columns exercise ordered overwrite, even on slots reused midstream.
+    gen = torch.Generator().manual_seed(2099)
+    slots = torch.zeros(4, 64, 128)
+    owners = [0, 1, 2, 3]
+    reference = {i: torch.zeros(64, 128) for i in owners}
+    for tick in range(32):
+        if tick and tick % 5 == 0:
+            slot = tick % 4
+            del reference[owners[slot]]
+            owners[slot] = tick
+            slots[slot].zero_()
+            reference[tick] = torch.zeros(64, 128)
+        order = torch.randperm(4, generator=gen)[: 1 + tick % 4]
+        n = len(order)
+        q = torch.zeros(n, 128, dtype=torch.bfloat16)
+        keys = torch.zeros(n, 3, 128, dtype=torch.bfloat16)
+        values = torch.randint(-8, 9, (n, 3, 64), generator=gen).bfloat16()
+        beta = torch.ones(n, 3)
+        beta[:, 1] = 0.5
+        expected = []
+        for j, slot in enumerate(order.tolist()):
+            state = reference[owners[slot]]
+            col = (tick + slot) % 7
+            keys[j, :2, col] = 1
+            # The third key is zero, so its nonzero value has no effect.
+            state[:, col] = (values[j, 0].float() + values[j, 1].float()) / 2
+            if tick % 6:
+                q[j, col] = 1
+                expected.append(state[:, col] / math.sqrt(128))
+            else:
+                expected.append(torch.zeros(64))
+        y, updated = fp.recurrent(slots[order], q, keys, values, beta, torch.zeros(n))
+        assert torch.equal(y, torch.stack(expected).bfloat16())
+        slots[order] = updated
+        for slot, owner in enumerate(owners):
+            assert torch.equal(slots[slot], reference[owner])

@@ -232,7 +232,10 @@ def verify_streams(
     admitted = [x for r in schedule for x in r["slots"] if x["admitted"]]
     require(
         sorted(x["prompt_sha256"] for x in admitted) == sorted(digest(x["input_ids"]) for x in items)
-        and all(x["computed"] == (hits or 0) for x in admitted)
+        and all(
+            x["computed"] == (hits[x["prompt_sha256"]] if isinstance(hits, dict) else hits or 0)
+            for x in admitted
+        )
         and all(not r["preempted"] for r in schedule),
         "Wrong admissions, prefix or preemption",
     )
