@@ -21,6 +21,7 @@ node=$(hostname -s)
 awk '$1 == "MemAvailable:" && $3 == "kB" && $2 >= 33554432 {ok=1} END {exit !ok}' /proc/meminfo ||
     die 'Need 32 GiB free host memory'
 [[ $(git rev-parse HEAD) == "$head" ]] || die 'Unexpected checkout'
+[[ -z $(git status --porcelain) ]] || die 'Use a clean checkout'
 git show "$head:scripts/nano-tp2-parity.sh" | cmp -s - "$0" || die 'Worker differs from checkout'
 image=$(realpath -e "$2")
 wheel=$(realpath -e "$4")
