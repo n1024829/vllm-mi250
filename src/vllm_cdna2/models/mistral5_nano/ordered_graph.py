@@ -22,6 +22,14 @@ def check(ok, reason):
 
 
 def recurrent_one(bank, prefix, x, pool, indices):
+    if len(indices) > 1:
+        # Separate one-token histories. Never interpret peers as a draft window.
+        return torch.cat(
+            [
+                recurrent_one(bank, prefix, row, pool, slot)
+                for row, slot in zip(x.split(1), indices.split(1), strict=True)
+            ]
+        )
     conv, memory = pool
     history = conv.index_select(0, indices)[0]
     initial = memory.index_select(0, indices)[0]
@@ -31,20 +39,21 @@ def recurrent_one(bank, prefix, x, pool, indices):
     return y
 
 
-def slot(meta, count):
+def slot(meta, count, rows=1):
     indices = meta.non_spec_state_indices_tensor
     offsets = meta.non_spec_query_start_loc
     perm = meta.non_spec_token_indx
     initial = meta.has_initial_state
     check(
         meta.spec_state_indices_tensor is None
-        and indices.shape == (1,)
-        and offsets.tolist() == [0, 1]
-        and (perm is None or perm.tolist() == [0])
-        and (initial is None or initial.tolist() == [True]),
+        and indices.shape == (rows,)
+        and offsets.tolist() == list(range(rows + 1))
+        and (perm is None or perm.tolist() == list(range(rows)))
+        and (initial is None or initial.tolist() == [True] * rows),
         "Expected one live decode slot",
     )
-    check(0 < indices.item() < count, "Out-of-range recurrent slot")
+    ids = indices.tolist()
+    check(len(set(ids)) == rows and all(0 < i < count for i in ids), "Out-of-range recurrent slot")
     return indices.long()
 
 
@@ -53,7 +62,8 @@ def address(t):
 
 
 class Buffers:
-    def __init__(self, limit=128):
+    def __init__(self, limit=128, *, rows=1):
+        self.rows = rows
         self.limit = limit
         self.cache = {}
         self.pools = {}
@@ -81,16 +91,18 @@ class Buffers:
             if group == i:
                 if kind == "M":
                     check(len(pool[0]) == len(pool[1]), "Invalid recurrent pool")
-                    row = slot(meta, len(pool[0]))
+                    row = slot(meta, len(pool[0]), self.rows)
                     if i not in self.inputs:
                         self.inputs[i] = torch.empty_like(row)
                     self.inputs[i].copy_(row)
                 else:
                     check(
-                        len(meta.slots) == 1
-                        and len(meta.table) == 1
+                        len(meta.slots) == self.rows
+                        and len(meta.table) == self.rows
                         and 0 < meta.maximum <= min(self.limit, pool.p * meta.table.shape[1]),
-                        "Expected a short single-user paged batch",
+                        "Expected a short single-user paged batch"
+                        if self.rows == 1
+                        else "Expected a full paged decode batch",
                     )
                     src = meta.table, meta.slots, meta.requests, meta.ends
                     if i not in self.inputs:
@@ -117,14 +129,18 @@ class Buffers:
 
 
 class Replay:
-    def __init__(self, *, warmup=False):
+    def __init__(self, *, warmup=False, rows=1):
+        self.rows = rows
         self.warmup = warmup
         self.stream = None
         self.graph = None
         self.calls = 0
 
     def run(self, fn, x):
-        check(x.shape == (1, 3072) and x.dtype == torch.bfloat16 and x.is_cuda, "Expected a single Nano row")
+        check(
+            x.shape == (self.rows, 3072) and x.dtype == torch.bfloat16 and x.is_cuda,
+            "Unexpected Nano replay width",
+        )
         if self.stream is None:
             self.buffer = x.clone()
             self.stream = torch.cuda.Stream()

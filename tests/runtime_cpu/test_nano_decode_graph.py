@@ -119,3 +119,11 @@ def test_four_slot_eager_only(monkeypatch):
     for graph, depth, prefill in (("1", 0, "0"), ("0", 1, "0"), ("0", 0, "1")):
         with pytest.raises(ValueError, match="C4 isolation"):
             check_binding(monkeypatch, graph, "1", depth, True, prefill, slots=4)
+
+
+def test_four_slot_replay_requires_both_flags(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
+    with pytest.raises(ValueError, match="four-slot admission"):
+        check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+    check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)

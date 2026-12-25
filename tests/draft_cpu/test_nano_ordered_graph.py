@@ -104,3 +104,30 @@ def test_graph_refuses_observer_or_draft(graph):
     target.draft = True
     with pytest.raises(ValueError, match="target-only"), graph.replay(target):
         pass
+
+
+def test_permuted_live_slots(graph, monkeypatch):
+    def window(bank, p, x, past, state):
+        return x + state, past + x, state[None] + x
+
+    monkeypatch.setattr(graph.model, "gdp_window", window)
+    conv = torch.zeros(6, 3, 1)
+    memory = torch.arange(6.0)[:, None]
+    x = torch.arange(4.0)[:, None]
+    for ids in ([4, 2, 1, 3], [2, 5, 4, 1]):
+        meta = NS(
+            non_spec_state_indices_tensor=torch.tensor(ids),
+            spec_state_indices_tensor=None,
+            non_spec_query_start_loc=torch.arange(5),
+            non_spec_token_indx=None,
+            has_initial_state=torch.ones(4, dtype=torch.bool),
+        )
+        slots = graph.slot(meta, 6, 4)
+        expected = memory.clone()
+        expected[slots] += x
+        result = graph.recurrent_one(None, "", x, (conv, memory), slots)
+        assert torch.equal(memory, expected)
+        assert torch.equal(result, expected[slots])
+    meta.non_spec_state_indices_tensor[0] = 1
+    with pytest.raises(ValueError):
+        graph.slot(meta, 6, 4)
