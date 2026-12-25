@@ -6,9 +6,65 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+
+
+@pytest.mark.parametrize(
+    "env,error",
+    [
+        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_REUSE": "1"}, "expert layout"),
+        ({"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_PETIT_W1": "8"}, "Petit"),
+        ({"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_SINGLE": "32/8"}, "Petit"),
+        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_TILE": "8"}, "expert layout"),
+        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_MXFP4_FP16": "1"}, "FP16"),
+        (
+            {
+                "VLLM_CDNA2_NANO_MXFP4_GROUP": "1",
+                "VLLM_CDNA2_NANO_4K": "1",
+                "VLLM_CDNA2_NANO_GRAPH_4K": "1",
+                "VLLM_CDNA2_NANO_GATED_RMS": "1",
+            },
+            "fusion",
+        ),
+    ],
+)
+def test_ordered_rejects_new_flag_conflicts_before_tables(monkeypatch, env, error):
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import candidate
+
+    for name in (
+        candidate.MXFP4_STREAM,
+        candidate.MXFP4_GROUP,
+        "VLLM_CDNA2_NANO_EXPERT_TILE",
+        "VLLM_CDNA2_NANO_EXPERT_REUSE",
+        "VLLM_CDNA2_NANO_PETIT_W1",
+        "VLLM_CDNA2_NANO_PETIT_W2",
+        "VLLM_CDNA2_NANO_SINGLE",
+        "VLLM_CDNA2_NANO_MXFP4_FP16",
+        "VLLM_CDNA2_NANO_MXFP4_INT8",
+        "VLLM_CDNA2_NANO_4K",
+        "VLLM_CDNA2_NANO_GRAPH_4K",
+        "VLLM_CDNA2_NANO_CONV_SILU",
+        "VLLM_CDNA2_NANO_GATED_RMS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "AVX2")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    tiles = (
+        (8, 0)
+        if env.get("VLLM_CDNA2_NANO_PETIT_W1")
+        else (32, 32)
+        if env.get("VLLM_CDNA2_NANO_SINGLE")
+        else (0, 0)
+    )
+    bank = SimpleNamespace(draft=False, tp=1, tiles=tiles, values={}, device="cpu")
+    with pytest.raises(ValueError, match=error):
+        candidate.Ordered(bank, prefill=False)
 
 
 @pytest.mark.parametrize("name", ["stream", "groups"])

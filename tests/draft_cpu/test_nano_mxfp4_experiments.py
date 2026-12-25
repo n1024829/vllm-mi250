@@ -1,7 +1,6 @@
 """Opt-in M2.49/M2.59 switch, layout and route contracts."""
 
 from collections import Counter
-from types import SimpleNamespace as NS
 
 import pytest
 import torch
@@ -106,41 +105,6 @@ def test_mxfp4_layout_reads_fusion_env(monkeypatch):
     monkeypatch.setenv("VLLM_CDNA2_NANO_CONV_SILU", "1")
     with pytest.raises(ValueError, match="fusion"):
         mxfp4_layout((0, 0), None, 16, False)
-
-
-@pytest.mark.parametrize(
-    "env,error",
-    [
-        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_REUSE": "1"}, "expert layout"),
-        ({"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_PETIT_W1": "8"}, "Petit"),
-        ({"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_SINGLE": "32/8"}, "Petit"),
-        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_TILE": "8"}, "expert layout"),
-        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_MXFP4_FP16": "1"}, "FP16"),
-        (
-            {
-                "VLLM_CDNA2_NANO_MXFP4_GROUP": "1",
-                "VLLM_CDNA2_NANO_4K": "1",
-                "VLLM_CDNA2_NANO_GRAPH_4K": "1",
-                "VLLM_CDNA2_NANO_GATED_RMS": "1",
-            },
-            "fusion",
-        ),
-    ],
-)
-def test_ordered_rejects_new_flag_conflicts_before_tables(monkeypatch, env, error):
-    monkeypatch.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "AVX2")
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    tiles = (
-        (8, 0)
-        if env.get("VLLM_CDNA2_NANO_PETIT_W1")
-        else (32, 32)
-        if env.get("VLLM_CDNA2_NANO_SINGLE")
-        else (0, 0)
-    )
-    bank = NS(draft=False, tp=1, tiles=tiles, values={}, device="cpu")
-    with pytest.raises(ValueError, match=error):
-        candidate.Ordered(bank, prefill=False)
 
 
 @pytest.mark.parametrize("rows", [1, 2, 3, 4, 17, 32, 504, 512])
