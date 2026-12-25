@@ -345,9 +345,10 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
     assert restarted.replay_count == 0 and restarted.body is not g.body
 
 
-def test_verification_replay_selects_live_snapshot_and_writes_both_rows(engine, monkeypatch):
+@pytest.mark.parametrize("batch_reads", [True, False])
+def test_verification_replay_selects_live_snapshot_and_writes_both_rows(engine, monkeypatch, batch_reads):
     t = engine
-    g = dg.DecodeGraph(verify=True)
+    g = dg.DecodeGraph(verify=True, batch_reads=batch_reads)
     monkeypatch.setattr(g, "eligible_shape", lambda x: x.shape == (2, 1))
     monkeypatch.setattr(g, "new_replay", lambda: Frozen(warmup=True))
     t.pool = (torch.arange(16.0).view(4, 4, 1), torch.arange(4.0).view(4, 1))
@@ -573,3 +574,26 @@ def test_direct_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch
         for left, right in zip(reference, actual, strict=True):
             assert torch.equal(left, right)
         slots = slots[1:] + slots[:1]
+
+
+def test_packed_validation_rechecks_slots_and_prefill_every_step(engine, monkeypatch):
+    graph = dg.DecodeGraph(batch_reads=True)
+    x = torch.ones(1, 1)
+    original = torch.Tensor.cpu
+    copies = []
+
+    def copy(t):
+        copies.append(t.numel())
+        return original(t)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", copy)
+    graph(engine, x)
+    engine.m.non_spec_state_indices_tensor.fill_(2)
+    graph(engine, x)
+    assert graph.replay_count == 1
+    engine.m.non_spec_state_indices_tensor.fill_(0)
+    graph(engine, x)
+    assert engine.eager == 1
+    engine.s.is_prefilling.fill_(True)
+    graph(engine, x)
+    assert engine.eager == 2 and copies == [5] * 4

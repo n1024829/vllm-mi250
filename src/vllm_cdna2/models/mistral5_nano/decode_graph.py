@@ -5,11 +5,11 @@ import torch
 
 from vllm_cdna2.models.mistral5_nano import model
 from vllm_cdna2.models.mistral5_nano.layout import layers
-from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, address
+from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, address, live, validation_reader
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def capacity(lookup, rows=1, *, medium=False):
+def capacity(lookup, rows=1, *, medium=False, read=live):
     """Reject profiling, padding and even a one-row prefill before any writes."""
     maximum = None
     seen = set()
@@ -33,16 +33,17 @@ def capacity(lookup, rows=1, *, medium=False):
             if (
                 prefilling is None
                 or prefilling.shape != (1,)
-                or prefilling.item()
+                or read(prefilling).item()
                 or len(meta.table) != 1
                 or len(meta.ends) != rows
-                or not 1 < meta.ends[0].item() <= meta.maximum - rows + 1
+                or not 1 < read(meta.ends)[0].item() <= meta.maximum - rows + 1
                 or meta.maximum > min(4096, pool.p * meta.table.size(1))
                 or (
                     rows > 1
                     and (
-                        meta.ends.tolist() != list(range(meta.ends[0].item(), meta.ends[0].item() + rows))
-                        or meta.requests.tolist() != [0] * rows
+                        read(meta.ends).tolist()
+                        != list(range(read(meta.ends)[0].item(), read(meta.ends)[0].item() + rows))
+                        or read(meta.requests).tolist() != [0] * rows
                     )
                 )
                 or (maximum is not None and maximum != meta.maximum)
@@ -62,7 +63,8 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self, *, verify=False, medium=False):
+    def __init__(self, *, verify=False, medium=False, batch_reads=False):
+        self.batch_reads = batch_reads
         if medium and verify:
             raise ValueError("Medium bucket requires target only")
         self.medium = medium
@@ -117,7 +119,8 @@ class DecodeGraph:
         ):
             raise ValueError("Expected ordered TP1 target")
         current = {i: target.lookup(i) for i, kind, _ in layers() if kind != "-"}
-        limit = capacity(current.__getitem__, self.rows, medium=self.medium)
+        read = validation_reader(current, self.rows) if self.batch_reads else live
+        limit = capacity(current.__getitem__, self.rows, medium=self.medium, read=read)
         if limit is None:
             return eager()
         # Bank.load forbids weight reload. Pin the ordered tables and head too.
@@ -135,7 +138,7 @@ class DecodeGraph:
             self.inputs = Buffers(limit, rows=self.rows)
             self.body = self.new_replay()
         try:
-            prepared = self.inputs.update(current.__getitem__)
+            prepared = self.inputs.update(current.__getitem__, read)
         except ValueError:
             # Grouping, layout or backing storage changed, or no live slot.
             # No cache writes have been submitted yet.

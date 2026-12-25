@@ -140,7 +140,7 @@ def observe(target, depth):
         )
         stack.enter_context(patch.object(AsyncOutput, "get_output", output))
         stack.enter_context(patch.object(target, "forward", timed(target.forward, "target")))
-        for key in ("item", "tolist"):
+        for key in ("item", "tolist", "cpu"):
             stack.enter_context(patch.object(torch.Tensor, key, host_read(getattr(torch.Tensor, key), key)))
         yield data
     torch.cuda.synchronize()

@@ -228,13 +228,16 @@ class Nano(nn.Module):
         medium = os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0")
         if medium not in ("0", "1") or (medium == "1" and graph != "1"):
             raise ValueError("Nano graph 512 requires target-only graph replay")
+        reads = os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0")
+        verify_graph = os.getenv("VLLM_CDNA2_NANO_MTP_GRAPH", "0")
+        if reads not in ("0", "1") or (reads == "1" and graph != "1" and verify_graph != "1"):
+            raise ValueError("Nano graph metadata batching requires graph replay")
         if graph == "1":
             if not self.candidate or cfg.num_speculative_tokens:
                 raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph(medium=medium == "1")
-        verify_graph = os.getenv("VLLM_CDNA2_NANO_MTP_GRAPH", "0")
+            self.decode_graph = DecodeGraph(medium=medium == "1", batch_reads=reads == "1")
         if verify_graph not in ("0", "1") or (
             verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))
         ):
@@ -242,7 +245,7 @@ class Nano(nn.Module):
         if verify_graph == "1" and self.candidate:
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph(verify=cfg.num_speculative_tokens)
+            self.decode_graph = DecodeGraph(verify=cfg.num_speculative_tokens, batch_reads=reads == "1")
 
         from vllm_cdna2.models.mistral5_nano.candidate import expert_layout, fusion_layout, fusion_options
 

@@ -157,3 +157,9 @@ def test_medium_bucket_is_explicit_and_target_only(monkeypatch):
     check_binding(monkeypatch, "0", "1", 0, False, "0")
     monkeypatch.setenv(key, "true")
     check_binding(monkeypatch, "1", "1", 0, False, "0")
+
+
+def test_metadata_reads_require_graph(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_BATCH_READS", "1")
+    check_binding(monkeypatch, "1", "1", 0, True, "0")
+    check_binding(monkeypatch, "0", "1", 0, False, "0")
