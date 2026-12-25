@@ -143,3 +143,19 @@ Prefill variation exceeded the roughly 2.1 seconds saved in decode.
 MTP used another 1.604 GiB. The input repeats a token pattern and only
 16 unique IDs appeared among the 128 outputs. Keep the gain specific to
 this decode workload and check independent technical prose separately.
+
+## CPU reproducibility follow-up
+
+Offline job 12221 at `6079531ab560057b3f8cd7eca2bcaf6931f96073`
+used the other compute node and wheel SHA-256
+`9bb6f9136ee2dab8c628ed54e3369c9d82fb6580ac473b23be720a5cfe3e88ab`.
+OpenBLAS identified the default dispatch as Zen and the explicit AVX2
+choice as Haswell. Both matched the ordered GDP output and state on
+one synthetic shape. The unchanged oracle with Haswell produced the same
+reference SHA-256 as 12209,
+`4961f1a838a7a12e13cf3a9e58b21a467de4e8fbac59f355370fc68056a8fe6f`.
+Both runs matched the original eight decisions and scores exactly for
+every prompt. Both failed the sealed 64-token comparison. The dispatch
+change did not recover the [prior CPU history](2026-12-20-nano-mtp-replay.md).
+Keep the CPU capture gate closed until a matching original capture or
+a reproducible original environment is available.
