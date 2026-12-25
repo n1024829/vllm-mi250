@@ -1,6 +1,6 @@
 # Roadmap
 
-**Next result: reproduce the sealed Mistral 5 Nano greedy reference on two MI210s.** Verify startup and packed arithmetic independently, then run the real checkpoint. Track correct tokens, time to first token, decode rate, peak memory and rollback where applicable. Keep short diagnostics distinct from serving qualification.
+**Next results on MI210.** Repeat [TP2 generation and shutdown](https://github.com/n1024829/vllm-mi250/blob/ac61fb0281f9cc916921997a49100b4a9b2115c5/docs/research/2026-12-25-nano-tp2.md) on two GPUs. In parallel, measure [single-request Nano performance](#strata-experiments-for-nano) on one GPU with speculation disabled before comparing draft strategies.
 
 ## Mini and Mistral 5 ownership
 
@@ -15,12 +15,12 @@ Each contributor owns their tests, fixes and results and reviews the other's wor
 
 ### Active milestones
 
-| Priority | Owner | PR and existing branch | Next acceptance test |
+| Priority | Owner | PR or milestone | Next acceptance test |
 |---|---|---|---|
 | P0 | n1024829 | [#51](https://github.com/n1024829/vllm-mi250/pull/51) `fix/r1.21-tp2-spawn-order` | R1.10/R1.20/R1.21. Two ranks, communication and eight dummy tokens passed in 12168. Independent review remains. |
-| P0 | Mobocop | `dev/nano-decode-throughput` | M2.26. Increase single-request Nano decode tokens/s on MI210 over the ordered graph control with speculation off. Require exact greedy tokens and stops, log probabilities within 0.10 nat and a repeatable gain in both launch orders. Report TTFT and peak memory. |
-| P0 | n1024829 | [#55](https://github.com/n1024829/vllm-mi250/pull/55) `feat/m2.42-nano-tp2-eager` | M2.42 and M2.2. Match the sealed reference with real TP2 shards in both prompt orders. Measure whether speculative decoding improves throughput at fixed kernels with exact rollback. |
-| P1 | Mobocop | [#37](https://github.com/n1024829/vllm-mi250/pull/37) `feat/r1.14-paired-regressions` | M1.3/R1.14. Use the integrated Mini profiling harness. Verify MI210 compatibility, replay both budget orders and isolate regressions. Keep any MI250 comparison separate. |
+| P0 | Mobocop | [#56](https://github.com/n1024829/vllm-mi250/pull/56) merged · Nano kernels | M2.26 and [M2.47–M2.51](#mobocop-owns-profiling-kernels-and-memory-traffic). Profile one request, then compare projection, expert, prefill and attention kernels with speculation off. |
+| P0 | n1024829 | [#55](https://github.com/n1024829/vllm-mi250/pull/55) `feat/m2.42-nano-tp2-eager` | M2.42 and M2.2. Repeat TP2 after the shutdown fix. Run [M2.43–M2.46](#n1024829-owns-runtime-and-speculative-decoding) with target kernels fixed. |
+| P1 | Mobocop | [#37](https://github.com/n1024829/vllm-mi250/pull/37) merged · Mini profiling | M1.3/R1.14. Retain paired MI210 results for regression checks and keep MI250 comparisons separate. |
 
 ### Expert kernel handoff
 
@@ -102,11 +102,34 @@ The sections below retain the detailed backlog and historical results. The table
 - [x] M2.22 [Qualify lossless Nano W1 and W2 tiles on CPU, compile for gfx90a and one MI250 die](docs/research/2026-12-21-nano-petit-layout.md). Fixed 32/32 improved full-block and 4K prefill in both orders; single-row size remains opt-in for M2.24.
 - [ ] M2.3 Prepare the opt-in TP1 4K candidate and bounded qualification run. Includes the local M2.1 reference extension and M2.2 rollback fixtures.
 - [ ] M2.1 Extend independent traces past eight decisions per prompt. Isolate decay and routing differences.
-- [ ] M2.2 [CPU replay is complete](docs/research/2026-12-20-nano-mtp-replay.md). Prove native rollback before depth-one MTP timing. Gate depths two and three on acceptance and speed. Verify TP2 reduction order.
+- [ ] M2.2 **n1024829.** [CPU replay](docs/research/2026-12-20-nano-mtp-replay.md) passed. [TP1 job 12195](https://github.com/n1024829/vllm-mi250/blob/ac61fb0281f9cc916921997a49100b4a9b2115c5/docs/research/2026-12-24-nano-decode.md) found depth one helped one code prompt but slightly slowed English. [TP2 jobs 12197/12198](https://github.com/n1024829/vllm-mi250/blob/ac61fb0281f9cc916921997a49100b4a9b2115c5/docs/research/2026-12-25-nano-tp2.md) matched short greedy decisions and rejection recovery on #55. Repeat after the shutdown fix. TP2 MTP speed remains unmeasured. Gate deeper drafts on M2.44–M2.45.
+
+### Strata experiments for Nano
+
+Use the [Strata guide](https://github.com/Niko1221/Strata/blob/main/docs/NEMOCHONK.md) to choose experiments. [Section 7B](https://github.com/Niko1221/Strata/blob/main/docs/benchmarks/2026-12-17-nemochonk-nano-95b-rtx3090-pl280w.md) reports 72.32 decode tokens/s without speculation and 110.73 at MTP depth two on two RTX 3090s with CPU assistance, official BF16 + MXFP4 weights and 4,096 prompt tokens. Its [benchmark](https://github.com/Niko1221/Strata/blob/a31f10fdb4f18bf74977df2742d2ed0789386249/engine/src/nemochonk/nc_main.cpp) repeats a short passage. Treat these as external observations. Judge each change against a matched MI210 control.
+
+Start with one MI210, one request and the ordered graph. Test single-GPU speedups before tuning TP2 throughput. Keep TP2 correctness work running independently. Use the existing [handoff](#expert-kernel-handoff) between owners. Share the exact commit, fixtures, flags and sanitised results through GitHub. Adapt kernels to gfx90a wave64. Keep each experiment opt-in and preserve [publisher precision](docs/decisions/0001-preserve-publisher-precision.md).
+
+#### n1024829 owns runtime and speculative decoding
+
+- [ ] M2.43 **P0 · Establish comparable timings.** Extend M2.6 with short English and code, a repeated passage and independent natural prompts. Retain 4,088 + 8 for boundary checks and use 3,968 + 128 for sustained decode within 4K. Report prompt and output lengths, cache state, device prefill separately from host-inclusive TTFT, post-first-token rate and peak memory. Disable prefix reuse. A 4,096 + 128 comparison needs a larger validated context.
+- [ ] M2.44 **P0 · Reduce verification and rollback cost.** Extend M2.2 on #55. Reuse the existing depth-one GDP and convolution snapshots. Test a bounded on-device history for deeper batched verification. Measure snapshot copies, synchronisation and memory against the existing path. Commit only the accepted prefix. Check KV lengths, sparse index and next-token state against serial execution after rejection at each draft position, EOS, truncation and slot reuse. Prove depth one before advancing.
+- [ ] M2.45 **P1 · Choose draft depth from measured cost.** Review the [parked M2.36 work](https://github.com/n1024829/vllm-mi250/pull/36) and compare fixed depths zero, one and two with identical target kernels. Record nonterminal acceptance, committed tokens per step, draft, verify and rollback time, and net output tokens/s per workload. Test adaptive fallback to zero when speculation costs more than it saves. Require a repeatable win over target-only and compare against the best fixed depth on held-out prompts.
+- [ ] M2.46 **P1 · Limit host transfers.** Trace vocabulary selection and synchronisation first. If material, keep greedy selection on device and transfer only required IDs and scores. Preserve ties, stop handling, requested log probabilities and the existing full-output fallback. Measure bytes and synchronisations per token.
+
+#### Mobocop owns profiling, kernels and memory traffic
+
+- [ ] M2.47 **P0 · Account for full-step latency.** With speculation off, profile M2.43 prefill and decode separately. Compare ordered graph and the [merged GDP fusion](docs/research/2026-12-25-nano-decode-throughput.md) at supported settings. Report time, launches and memory traffic by projection, GDP, attention, experts and vocabulary, plus host gaps. Rank candidates by time spent per step and confirm gains in uninstrumented reruns.
+- [ ] M2.48 **P0 · Reduce projection launches.** Test six stacked GDP inputs and five sparse-attention inputs separately. Then isolate a single-row BF16 GEMV with parallel FP32 reductions against ordered accumulation. Check intermediate outputs, recurrent state and routes. Measure end-to-end decode with each switch alone before combining winners.
+- [ ] M2.49 **P0 · Stream packed experts.** Extend M2.12 and M2.24 with vectorised MXFP4 loads and in-register unpack for single-token W1 and W2. Separately test grouped BF16 matrix-core prefill with FP32 accumulation. Verify lossless codes and scales, routing, tails and skewed or disjoint expert sets. Report scratch and time for both phases.
+- [ ] M2.50 **P0 · Parallelise GDP prefill.** Compare chunked FP32 WY Householder updates with M2.5. Check output and final recurrent state at chunk boundaries and after the first decode step. Sweep chunk size and measure TTFT, scratch and prompt rate.
+- [ ] M2.51 **P1 · Reuse shared keys and values.** Extend M2.10 with tiled multi-query attention and a separate parallel top-2,048 index selection trial. Test ties, masks, mixed lengths and 2,048/2,049 positions. Verify selected indices and outputs before comparing decode latency and KV traffic.
+
+**Acceptance for both owners.** Verify dispatch and two clean passes with exact greedy IDs and stops, chosen-token log-probability error at most 0.10 nat and the existing state and route checks. Report medians and ranges in both launch orders and verify rollback with switches cleared. Keep numerical failures diagnostic. Component gains alone cannot qualify an integrated speedup.
 
 ### Next Nano GPU checks
 
-After the eager TP2 reference, use the completed M2.25 comparison to plan MI210 follow-ups. M2.26 can start at C1 while M2.19 establishes the C4 control.
+Use M2.43 and M2.47 to compare M2.26 single-request candidates on MI210 while M2.19 establishes the four-request control.
 
 - [x] M2.25 **Isolate the layout gain.** [Paired qualification](docs/research/2026-12-22-nano-layout-qualification.md) passed on one MI250 die, job 11900. [Fixed 32/32 tiles](docs/research/2026-12-21-nano-petit-layout.md) helped prefill but slowed single rows. [Adaptive 32/8](docs/research/2026-12-22-nano-adaptive.md) recovered single-row execution while retaining prefill and passed both orders and rollback. Compare row-major, fixed 32/32 and adaptive 32/8 on one MI250 die with identical graph and prefill settings.
   - Check full blocks and the [sealed 4K workload](docs/research/2026-12-22-qualification-inputs.md). Verify routes, slot isolation, dispatch, IDs, stops, HTTP and the 0.10 nat bound on two clean passes before timing. Report both orders, medians and ranges for first-token latency, decode and peak memory.
@@ -138,7 +161,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 - [ ] M2.9 Reuse the wave64 prefill recurrence for single-token GDP decode. Compare readout, full recurrent state and slot reuse against the ordered path.
 - [ ] M2.10 Fuse masked softmax for sparse attention. Preserve the ordered exponential, short-row sums and eight-lane reduction.
-- [ ] M2.11 Fuse four-tap convolution and SiLU. Evaluate gated RMS normalisation separately, retaining the intermediate rounding points.
+- [ ] M2.11 [Job 12200](docs/research/2026-12-25-nano-decode-throughput.md) qualified combined convolution/SiLU and gated RMS on short MI210 graph decode. Both flags remain off by default. Isolate their individual effects under M2.16 and measure longer prompts under M2.47. Keep the intermediate rounding points.
 - [x] M2.12 Test wave64 MXFP4 expert projection tiles and reuse packed weights across prefill rows routed to the same expert. Preserve route order and four-way accumulation.
   - MI210 job `12028` passed the tiled/subnormal, parity, rollback and changed-route checks; timing improved for decode8 and repeat512 in both orders but regressed for decode32, repeat17, skew32, disjoint17 and tail504, so tile16 and reuse-off defaults remain. Repeat the component qualification on one MI250 die when the MI250 partition returns; the pre-rebase `aa19d09` screen retained tile-16 ([results](docs/research/2026-12-21-mi210-followup-results.md), [current results](docs/research/2026-12-20-nano-expert-reuse.md#mi210-qualification--24-december-2026)).
 - [x] M2.24 [Separate Nano W1/W2 execution widths from 32-column storage](docs/research/2026-12-22-nano-adaptive.md) after M2.22. Adaptive 32/8 passed paired 4K qualification and rollback in both orders while retaining the fixed-layout prefill gain; opt-in unchanged.
