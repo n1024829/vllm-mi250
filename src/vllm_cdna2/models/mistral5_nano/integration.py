@@ -225,12 +225,15 @@ class Nano(nn.Module):
         graph = os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0")
         if graph not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_GRAPH_4K=0 or 1")
+        medium = os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0")
+        if medium not in ("0", "1") or (medium == "1" and graph != "1"):
+            raise ValueError("Nano graph 512 requires target-only graph replay")
         if graph == "1":
             if not self.candidate or cfg.num_speculative_tokens:
                 raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph()
+            self.decode_graph = DecodeGraph(medium=medium == "1")
         verify_graph = os.getenv("VLLM_CDNA2_NANO_MTP_GRAPH", "0")
         if verify_graph not in ("0", "1") or (
             verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))

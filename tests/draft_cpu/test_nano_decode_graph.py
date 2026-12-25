@@ -264,11 +264,16 @@ def test_failure_after_write_never_reruns(engine, monkeypatch):
     assert not g.replay_count and not t.eager and int(t.pages.keys.sum()) == 2
 
 
-@pytest.mark.parametrize("end", [127, 128, 129, 2047, 2048, 2049, 4095, 4096])
-def test_bucket_and_eager_selection_softmax_parity(engine, end):
+@pytest.mark.parametrize("end", [127, 128, 129, 511, 512, 513, 2047, 2048, 2049, 4095, 4096])
+@pytest.mark.parametrize("medium", [False, True])
+def test_bucket_and_eager_selection_softmax_parity(engine, end, medium):
     t = engine
     t.s = batch(end, True)
-    limit = dg.capacity(t.lookup)
+    limit = dg.capacity(t.lookup, medium=medium)
+    if 128 < end <= 512:
+        assert limit == (512 if medium else 2048)
+    if end == 513:
+        assert limit == 2048
     staged = ordered_graph.Buffers(limit).update(t.lookup)
     _, m = next(v for v in staged.values() if isinstance(v[1], sparse.Batch))
     pages = t.pages

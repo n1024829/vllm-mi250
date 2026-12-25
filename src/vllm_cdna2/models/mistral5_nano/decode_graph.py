@@ -9,7 +9,7 @@ from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, addre
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def capacity(lookup, rows=1):
+def capacity(lookup, rows=1, *, medium=False):
     """Reject profiling, padding and even a one-row prefill before any writes."""
     maximum = None
     seen = set()
@@ -51,7 +51,8 @@ def capacity(lookup, rows=1):
             maximum = meta.maximum
     # Keep short requests cheap, and avoid the indexer until sparse selection
     # is needed. Ordered attention uses live lengths for paired reductions.
-    return next(width for width in (128, TOP, 4096) if maximum <= width)
+    widths = (128, 512, TOP, 4096) if medium else (128, TOP, 4096)
+    return next(width for width in widths if maximum <= width)
 
 
 def single_row(x):
@@ -61,7 +62,10 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self, *, verify=False):
+    def __init__(self, *, verify=False, medium=False):
+        if medium and verify:
+            raise ValueError("Medium bucket requires target only")
+        self.medium = medium
         if verify not in (0, 1, 2):
             raise ValueError("Unsupported verification depth")
         self.rows = int(verify) + 1
@@ -113,7 +117,7 @@ class DecodeGraph:
         ):
             raise ValueError("Expected ordered TP1 target")
         current = {i: target.lookup(i) for i, kind, _ in layers() if kind != "-"}
-        limit = capacity(current.__getitem__, self.rows)
+        limit = capacity(current.__getitem__, self.rows, medium=self.medium)
         if limit is None:
             return eager()
         # Bank.load forbids weight reload. Pin the ordered tables and head too.

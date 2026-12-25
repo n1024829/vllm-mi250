@@ -148,3 +148,12 @@ def test_depth_two_direct_requires_batched_verification(monkeypatch):
         check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
     check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
+
+
+def test_medium_bucket_is_explicit_and_target_only(monkeypatch):
+    key = "VLLM_CDNA2_NANO_GRAPH_512"
+    monkeypatch.setenv(key, "1")
+    check_binding(monkeypatch, "1", "1", 0, True, "0")
+    check_binding(monkeypatch, "0", "1", 0, False, "0")
+    monkeypatch.setenv(key, "true")
+    check_binding(monkeypatch, "1", "1", 0, False, "0")
