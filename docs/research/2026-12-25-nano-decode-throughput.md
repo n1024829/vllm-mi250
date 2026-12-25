@@ -36,17 +36,23 @@ Invalid values or incompatible combinations fail before/at ordered target
 construction. Flags off preserves the existing control arithmetic, prefill,
 eager and speculation paths.
 
+MI210 full-model qualification tested both switches enabled together only.
+Individual-switch and combined CPU parity tests exist, but neither
+single-switch configuration is MI210 full-model qualified. Both switches remain
+default off.
+
 ## Graph-only dispatch
 
 The fused kernels are reached only inside a bounded `FusionDispatch` attached to
 `Ordered` when at least one switch is enabled. During single-row target-only
 graph body warmup and capture, `DecodeGraph` binds the body forward to the
 dispatch. Each activation requires exactly 32 convolution and 32 RMS calls (or
-zero for a disabled switch), rejects nested activation, clears `active` in
-`finally`, and marks the dispatch and graph failed on any count or runtime
-failure so a partial capture cannot fall back to eager or retry. Replays are
-counted from `Replay` call deltas and composed with the dispatch receipt
-(`warmups`, `captures`, `replays`, last-bound `calls`, expected flags).
+zero for a disabled switch), rejects nested activation, and clears `active` in
+`finally`. A failure inside the bounded fusion dispatch marks it failed, and any
+exception during graph warmup, capture or replay leaves the graph failed so a
+partial capture cannot fall back to eager or retry. Replays are counted from
+`Replay` call deltas and composed with the dispatch receipt (`warmups`,
+`captures`, `replays`, last-bound `calls`, expected flags).
 
 Prefill, multi-row, eager, observer, draft and unsupported-metadata paths never
 activate the dispatch and stay on the control path. Off arms create no dispatch
@@ -136,8 +142,13 @@ SIF SHA-256 was
 `74c605e4245949b7d3ee6298348515bc8a6cdfa63b301f3e7c7214cdb2ab6ab6`, kit wheel
 SHA-256 was `7e9a2615df1b9ef0565b69fae4d8650290193ddac6c161a56652ce913c052d8a`,
 and kit manifest SHA-256 was
-`c9c43dee2938c4bc21e818806147bfeecf059d8974c5f33c6becb97ee3f13be3`. Private
-artifacts remained under `runs/pr56/`; review JSON
+`c9c43dee2938c4bc21e818806147bfeecf059d8974c5f33c6becb97ee3f13be3`. Both wheel
+archives were 677,770 bytes built from `b0c5c19`; the build-log and kit wheel
+hashes differ only in archive/build metadata, and `run_4k.verify_wheel` verified
+the installed package files byte-match the kit wheel. Both hashes are recorded.
+The review JSON binds the wheel, manifest, identity and arm evidence; the tested
+revision, SIF, job ID and dates are recorded in the Slurm logs and this note.
+Private artifacts remained under `runs/pr56/`; review JSON
 `runs/pr56/review-b0c5c19.json` SHA-256 was
 `a54ba548803ca1d2eeeaed02899c28a3e4bce35768cb4fa4d7830e0f4a9e30e6`, summary
 SHA-256 was
@@ -145,8 +156,9 @@ SHA-256 was
 SHA-256 prefixes were `off-1 ffab6d4b`, `off-2 26a3a8a0`, `fusion-1 ea3445a9`
 and `fusion-2 5ad6bc84`.
 
-**Failed attempt (non-result).** Earlier job `12199` on `electra019` ran
-2026-12-25T00:57:17–01:14:27 and ended `FAILED` with exit `1:0` in 17:09. Arm
+**Failed attempt (non-result).** Earlier job `12199` on `electra019` was
+submitted 2026-12-25T00:57:17, started 2026-12-25T00:57:18 and ended
+2026-12-25T01:14:27, with `FAILED` exit `1:0` and elapsed 17:09. Arm
 `off-1` failed after engine load at the runner's first-request graph replay-delta
 gate because of an incorrect assumption about startup/warmup state. It is not a
 result; its partial evidence is preserved privately under
