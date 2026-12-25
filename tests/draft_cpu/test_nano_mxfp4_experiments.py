@@ -68,6 +68,19 @@ def test_mxfp4_options_reject_invalid(monkeypatch, name, bad):
         mxfp4_layout((0, 0), None, 16, False)
 
 
+def test_decode_coverage_and_subnormal_bit_logic():
+    from scripts import nano_mxfp4_qualify as qualify
+
+    raw = torch.arange(256, dtype=torch.uint8).reshape(2, 128)
+    scales = torch.arange(256, dtype=torch.uint8).reshape(16, 16)
+    assert qualify.decode_coverage(torch, raw, scales) == (16, 256)
+    bits = torch.tensor([0x0000, 0x0001, 0x007F, 0x0080, 0x3F80, 0x7FC0, 0xBF80, 0x8001], dtype=torch.int32)
+    decoded = bits.to(torch.int16).view(torch.bfloat16)
+    assert qualify.subnormal_word_count(torch, decoded) == 3
+    safe = torch.where(scales == 255, torch.tensor(127, dtype=torch.uint8), scales)
+    assert int(safe[15, 15]) == 127 and int(safe[0, 0]) == 0
+
+
 def test_mxfp4_layout_defaults_and_conflicts(monkeypatch):
     assert mxfp4_layout((0, 0), None, 16, False) == (False, False)
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")

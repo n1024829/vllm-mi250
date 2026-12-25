@@ -307,6 +307,20 @@ def timed_arm(torch, data, *, stream, groups, order):
     return samples, dispatch
 
 
+def decode_coverage(torch, raw, scales):
+    """Count distinct E2M1 nibble values and E8M0 scale codes without uint8 GPU bitwise ops."""
+    raw_i32 = raw.to(torch.int32)
+    codes = torch.stack((raw_i32 & 15, raw_i32 >> 4), dim=-1)
+    return int(torch.unique(codes).numel()), int(torch.unique(scales.to(torch.int32)).numel())
+
+
+def subnormal_word_count(torch, decoded):
+    """Count BF16 subnormal words using int32 bit operations supported on CUDA."""
+    words = decoded.contiguous().view(torch.int16).to(torch.int32) & 0xFFFF
+    mask = torch.logical_and((words & 0x7F80) == 0, (words & 0x007F) != 0)
+    return int(mask.to(torch.int32).sum())
+
+
 def decode_checks(torch, bank, device):
     from vllm_cdna2.models.mistral5 import mistral5_fast as fast
     from vllm_cdna2.models.mistral5_nano import mxfp4_probe
@@ -321,28 +335,33 @@ def decode_checks(torch, bank, device):
     for row in range(256):
         for group in range(k // 32):
             scales[row, group] = (row + group * 17) % 256
+    codes_checked, scale_codes_checked = decode_coverage(torch, raw, scales)
+    raw_cpu, scales_cpu = raw, scales
     raw, scales = raw.to(device), scales.to(device)
     out32 = mxfp4_probe.decode_words(raw, scales, 32)
     out128 = mxfp4_probe.decode_words(raw, scales, 128)
-    mismatch = int((out128.view(torch.int16) != out32.view(torch.int16)).sum())
+    mismatch = int((out128.view(torch.int16) != out32.view(torch.int16)).to(torch.int32).sum())
     require(mismatch == 0, "BK=128 decode differs from four BK=32 decodes")
-    safe = torch.where(scales == 255, torch.tensor(127, dtype=torch.uint8, device=device), scales)
-    oracle = fast._decode_pairs(raw.cpu(), safe.cpu()).to(device)
-    non255 = (scales != 255).repeat_interleave(32, dim=1)
-    cpu_mismatch = int((out128[non255].view(torch.int16) != oracle[non255].view(torch.int16)).sum())
+    safe = torch.where(scales_cpu == 255, torch.tensor(127, dtype=torch.uint8), scales_cpu)
+    oracle = fast._decode_pairs(raw_cpu, safe).to(device)
+    non255 = (scales_cpu != 255).repeat_interleave(32, dim=1).to(device)
+    is_255 = (scales_cpu == 255).repeat_interleave(32, dim=1).to(device)
+    cpu_mismatch = int(
+        (out128[non255].view(torch.int16) != oracle[non255].view(torch.int16)).to(torch.int32).sum()
+    )
     require(cpu_mismatch == 0, "Decode differs from CPU oracle")
-    require(bool(out128[~non255].isnan().all()), "Scale code 255 did not decode to NaN")
-    words = out128.view(torch.uint16)
-    subnormal_words = int((((words & 0x7F80) == 0) & ((words & 0x007F) != 0)).sum())
+    require(bool(out128[is_255].isnan().all()), "Scale code 255 did not decode to NaN")
+    subnormal_words = subnormal_word_count(torch, out128)
     require(subnormal_words > 0, "No subnormal decoded words")
     # A tail K with five 32-value groups exercises the non-128 tail path.
-    tail_raw = torch.arange(80, dtype=torch.uint8).reshape(1, 80).expand(16, 80).contiguous().to(device)
-    tail_scales = (
+    tail_raw_cpu = torch.arange(80, dtype=torch.uint8).reshape(1, 80).expand(16, 80).contiguous()
+    tail_scales_cpu = (
         torch.tensor([0, 1, 2, 127, 254], dtype=torch.uint8).reshape(1, 5).expand(16, 5).contiguous()
     )
-    tail_scales = tail_scales.to(device)
+    tail_raw = tail_raw_cpu.to(device)
+    tail_scales = tail_scales_cpu.to(device)
     tail_out = mxfp4_probe.decode_words(tail_raw, tail_scales, 32)
-    tail_oracle = fast._decode_pairs(tail_raw.cpu(), tail_scales.cpu()).to(device)
+    tail_oracle = fast._decode_pairs(tail_raw_cpu, tail_scales_cpu).to(device)
     require(
         torch.equal(tail_out.view(torch.int16), tail_oracle.view(torch.int16)),
         "Tail decode mismatch",
@@ -353,7 +372,7 @@ def decode_checks(torch, bank, device):
         scale_slice = scale_bank[0].contiguous()
         a = mxfp4_probe.decode_words(raw_slice, scale_slice, 32)
         b = mxfp4_probe.decode_words(raw_slice, scale_slice, 128)
-        mismatches = int((a.view(torch.int16) != b.view(torch.int16)).sum())
+        mismatches = int((a.view(torch.int16) != b.view(torch.int16)).to(torch.int32).sum())
         require(mismatches == 0, f"{name} full-shape decode mismatch")
         require(list(shape) == [raw_slice.size(0), raw_slice.size(1) * 2], f"{name} shape mismatch")
         return mismatches
@@ -361,8 +380,6 @@ def decode_checks(torch, bank, device):
     up, down, _ = bank
     w1_mismatch = full_shape("w1", up[0], up[1], (4096, 768))
     w2_mismatch = full_shape("w2", down[0], down[1], (768, 4096))
-    codes_checked = int(torch.unique(torch.stack((raw & 15, raw >> 4), dim=-1)).numel())
-    scale_codes_checked = int(torch.unique(scales).numel())
     require(codes_checked == 16 and scale_codes_checked == 256, "Incomplete decode coverage")
     return dict(
         all_e2m1_codes=True,
@@ -383,13 +400,14 @@ def decode_checks(torch, bank, device):
 
 
 def small_fallback(torch, device, table):
-    raw = torch.randint(0, 256, (512, 32, 48), dtype=torch.uint8, device=device)
-    scales = torch.randint(121, 128, (512, 32, 3), dtype=torch.uint8, device=device)
-    down_raw = torch.randint(0, 256, (512, 96, 16), dtype=torch.uint8, device=device)
-    down_scales = torch.randint(121, 128, (512, 96, 1), dtype=torch.uint8, device=device)
+    generator = torch.Generator().manual_seed(367)
+    raw = torch.randint(0, 256, (512, 32, 48), dtype=torch.uint8, generator=generator).to(device)
+    scales = torch.randint(121, 128, (512, 32, 3), dtype=torch.uint8, generator=generator).to(device)
+    down_raw = torch.randint(0, 256, (512, 96, 16), dtype=torch.uint8, generator=generator).to(device)
+    down_scales = torch.randint(121, 128, (512, 96, 1), dtype=torch.uint8, generator=generator).to(device)
     bank = ((raw, scales), (down_raw, down_scales), table)
     ids = torch.arange(10, dtype=torch.int32, device=device)[None]
-    x = torch.randn(1, 96, dtype=torch.bfloat16, device=device)
+    x = torch.randn(1, 96).bfloat16().to(device)
     gains = torch.full((1, 10), 0.316, dtype=torch.float32, device=device)
     scratch = (
         torch.empty_like(x),
@@ -435,12 +453,13 @@ def diff_stats(torch, actual, expected):
     a = actual.contiguous().view(torch.int16)
     b = expected.contiguous().view(torch.int16)
     mismatch = a != b
-    count = int(mismatch.sum())
-    first = int(mismatch.flatten().nonzero()[0]) if count else None
-    finite = torch.isfinite(actual) & torch.isfinite(expected)
+    mismatch_i32 = mismatch.to(torch.int32)
+    count = int(mismatch_i32.sum())
+    first = int(mismatch_i32.flatten().nonzero()[0]) if count else None
+    finite = torch.logical_and(torch.isfinite(actual), torch.isfinite(expected))
     delta = (actual.float() - expected.float()).abs()
     max_abs = float(torch.where(finite, delta, torch.zeros_like(delta)).max()) if bool(finite.any()) else None
-    nonfinite = int((mismatch & ~finite).sum())
+    nonfinite = int(torch.logical_and(mismatch, torch.logical_not(finite)).to(torch.int32).sum())
     return dict(
         mismatch_words=count,
         total_words=int(actual.numel()),

@@ -34,9 +34,11 @@ def decode_words(w, s, bk):
     if (
         not isinstance(w, torch.Tensor)
         or not isinstance(s, torch.Tensor)
-        or w.dtype != s.dtype != torch.uint8
+        or w.dtype != torch.uint8
+        or s.dtype != torch.uint8
         or w.ndim != 2
         or s.ndim != 2
+        or w.device != s.device
         or w.shape[0] % 16
         or not w.is_contiguous()
         or not s.is_contiguous()

@@ -29,8 +29,9 @@ def check_decode():
     for row in range(64):
         for group in range(4):
             scales[row, group] = (row * 4 + group) % 256
-    assert torch.unique(torch.stack((raw & 15, raw >> 4), dim=-1)).numel() == 16
-    assert torch.unique(scales).numel() == 256
+    raw_i32 = raw.to(torch.int32)
+    assert torch.unique(torch.stack((raw_i32 & 15, raw_i32 >> 4), dim=-1)).numel() == 16
+    assert torch.unique(scales.to(torch.int32)).numel() == 256
     out32 = probe.decode_words(raw, scales, 32)
     out128 = probe.decode_words(raw, scales, 128)
     assert torch.equal(out32.view(torch.int16), out128.view(torch.int16))
@@ -39,8 +40,9 @@ def check_decode():
     non255 = (scales != 255).repeat_interleave(32, dim=1)
     assert torch.equal(out128[non255].view(torch.int16), oracle[non255].view(torch.int16))
     assert bool(out128[~non255].isnan().all())
-    words = out128.view(torch.uint16)
-    assert int((((words & 0x7F80) == 0) & ((words & 0x007F) != 0)).sum()) > 0
+    words = out128.view(torch.int16).to(torch.int32) & 0xFFFF
+    mask = torch.logical_and((words & 0x7F80) == 0, (words & 0x007F) != 0)
+    assert int(mask.to(torch.int32).sum()) > 0
     tail_raw = torch.arange(80, dtype=torch.uint8).reshape(1, 80).expand(16, 80).contiguous()
     tail_scales = (
         torch.tensor([0, 1, 2, 127, 254], dtype=torch.uint8).reshape(1, 5).expand(16, 5).contiguous()
