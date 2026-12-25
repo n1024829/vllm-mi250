@@ -449,3 +449,23 @@ def test_native_rollback_requires_committed_state(key):
         row[key][0] = "stale"
     with pytest.raises(ValueError):
         rollback.verify(serial, actual, 6, 5, 1)
+
+
+@pytest.mark.parametrize("release,torch_release", [("0.35.0", "2.13.0"), ("0.36.0", "2.14.0")])
+def test_exact_runtime_pair(monkeypatch, release, torch_release):
+    from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
+
+    installed = release + "+rocm101"
+    cuda = NS(device_count=lambda: 1, get_device_properties=lambda _: NS(gcnArchName="gfx90a"))
+    torch = NS(cuda=cuda, version=NS(hip=True), __version__=torch_release + "+rocm10.1.0")
+    monkeypatch.setattr(worker, "version", lambda _: installed)
+    monkeypatch.setattr(worker.runtime, "rocm_build", lambda: installed)
+    monkeypatch.setattr(worker, "check_triton", lambda: "checked")
+    assert worker.check_environment(torch) == "checked"
+    monkeypatch.setattr(worker.runtime, "rocm_build", lambda: "0.37.0+rocm101")
+    with pytest.raises(RuntimeError):
+        worker.check_environment(torch)
+    monkeypatch.setattr(worker.runtime, "rocm_build", lambda: installed)
+    torch.__version__ = ("2.14.0" if release == "0.35.0" else "2.13.0") + "+rocm10.1.0"
+    with pytest.raises(RuntimeError):
+        worker.check_environment(torch)
