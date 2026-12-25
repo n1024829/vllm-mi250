@@ -240,11 +240,14 @@ class Nano(nn.Module):
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
             self.decode_graph = DecodeGraph(verify=True)
+
+        from vllm_cdna2.models.mistral5_nano.candidate import expert_layout, fusion_layout, fusion_options
+
+        fusion = fusion_options()
         tiles = petit_tiles(candidate=self.candidate, draft=self.draft)
         if self.candidate:
-            from vllm_cdna2.models.mistral5_nano.candidate import expert_layout
-
-            expert_layout(tiles)
+            tile, reuse, single = expert_layout(tiles)
+            fusion_layout(fusion, tiles, single, tile, reuse)
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         rows = os.getenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
         if rows not in ("0", "1") or (rows == "1" and ordered != "1"):

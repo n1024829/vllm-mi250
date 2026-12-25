@@ -136,12 +136,19 @@ class DecodeGraph:
         def forward(buf):
             return model.target(bank, buf, prepared.__getitem__, target.reduce)
 
+        fusion = getattr(bank.ordered, "fusion", None)
+        selected = fusion is not None and len(x) == 1
+        if selected:
+            forward = fusion.bind(forward)
         # Once warmup or replay begins, a failure can leave partial KV/GDP
         # writes. Never retry the same input eagerly, even on a clone failure.
         self.failed = True
         before = self.body.calls
         output = self.body.run(forward, x)
-        self.replay_count += self.body.calls - before
+        delta = self.body.calls - before
+        self.replay_count += delta
+        if selected:
+            fusion.note_replays(delta)
         self.pending_head = True
         self.failed = False
         return output
