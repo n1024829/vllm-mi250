@@ -22,6 +22,42 @@ job ended. The cause is unknown. Retry 12294 at the same revision
 repeats target / batched depth one / batched depth one / target.
 All four arms passed in 36m44s. See the [held-out TP2 results](2026-12-25-nano-tp2.md#held-out-code-and-edit).
 
+## Zero-proposal replay on the depth-one worker
+
+Job 12268 completed 0:0 in 26m11s on one MI210 at
+`4cfaa9e895b8b9e9dcd3df5c5d62e753f93ba069`. Image SHA-256
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`,
+wheel `d97ad23fa2cbbba2589c52c0e02acde2eb793c97264c40cd7fe2bcc298ff85f4`.
+Stock dynamic scheduling selected K=0 for a single request on the
+depth-one worker. The only treatment was `VLLM_CDNA2_NANO_MTP_ZERO_GRAPH=1`.
+Each 64-output replay trial executed 63 graph calls; controls executed
+zero. Separate traces reached zero proposals. Both replay arms matched
+serial state at all 40 layers for seven steps on each of five short
+cases, including incoming offset one at all 32 recurrent layers.
+All arms passed scored comparisons and stopped after one token on prose.
+
+Three warm trials per cell, median (minimum–maximum). Forward runs code
+then edit; reverse runs edit then code. Peak allocated memory rose from
+55.012 to 55.091 GiB.
+
+| Order | Mode | Case | Decode (tokens/s) | TTFT (s) | Elapsed (s) |
+| --- | --- | --- | ---: | ---: | ---: |
+| Forward | Stock | Code | 5.485 (5.469–5.486) | 0.706 (0.704–0.706) | 12.193 (12.189–12.223) |
+| Forward | Stock | Edit | 5.465 (5.448–5.467) | 1.270 (1.270–1.273) | 12.798 (12.793–12.836) |
+| Forward | Replay | Code | 12.774 (12.773–12.775) | 0.524 (0.523–0.525) | 5.456 (5.455–5.456) |
+| Forward | Replay | Edit | 12.769 (12.768–12.774) | 1.092 (1.092–1.095) | 6.026 (6.024–6.029) |
+| Reverse | Replay | Edit | 12.813 (12.812–12.817) | 1.027 (1.027–1.030) | 5.944 (5.943–5.947) |
+| Reverse | Replay | Code | 12.818 (12.815–12.822) | 0.493 (0.492–0.493) | 5.407 (5.406–5.409) |
+| Reverse | Stock | Edit | 5.685 (5.685–5.694) | 1.245 (1.245–1.246) | 12.327 (12.309–12.327) |
+| Reverse | Stock | Code | 5.671 (5.671–5.672) | 0.691 (0.691–0.692) | 11.800 (11.799–11.800) |
+
+The 2.25–2.34× decode gain applies only to the K=0 fallback on this
+worker. The final stock arm verified rollback with the flag disabled.
+Job 12304 at `2a6ef6b` will compare target-only, fixed depth one and
+adaptive selection in both orders. Require transitions after acceptance
+and rejection, serial state, exact tokens, score checks and reset.
+Keep target-only available and leave adaptive selection experimental.
+
 ## Sparse page offset comparison
 
 Job 12264 at `d8718cfbc82861393cb2ace05a5af68652fe5a74` stopped after
