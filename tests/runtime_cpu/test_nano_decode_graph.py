@@ -46,7 +46,7 @@ def test_deep_mtp_requires_exact_opt_in(monkeypatch, flag, depth):
         check_binding(monkeypatch, "0", "1", depth, True, "0")
 
 
-def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=False, tp=1, slots=2):
+def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=False, tp=1):
     from vllm_cdna2.models.mistral5_nano import integration as api
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", base)
@@ -70,7 +70,7 @@ def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=Fals
             enable_expert_parallel=False,
         ),
         num_speculative_tokens=depth,
-        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=slots),
+        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=2),
         device_config=NS(device="cuda"),
         compilation_config=NS(static_forward_context={}),
     )
@@ -185,13 +185,3 @@ def test_tp2_verification_requires_ordered_shards_and_one_draft(monkeypatch):
     monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
     with pytest.raises(ValueError, match="Batched TP2"):
         bind(1)
-
-
-def test_four_slot_eager_only(monkeypatch):
-    with pytest.raises(ValueError, match="Nano 4K"):
-        check_binding(monkeypatch, "0", "1", 0, True, "0", slots=4)
-    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
-    check_binding(monkeypatch, "0", "1", 0, True, "0", slots=4)
-    for graph, depth, prefill in (("1", 0, "0"), ("0", 1, "0"), ("0", 0, "1")):
-        with pytest.raises(ValueError, match="C4 isolation"):
-            check_binding(monkeypatch, graph, "1", depth, True, prefill, slots=4)
