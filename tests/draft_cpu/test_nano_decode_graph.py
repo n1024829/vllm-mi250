@@ -150,7 +150,9 @@ def setup_dispatch(engine, monkeypatch, mode):
     monkeypatch.setattr(Tables, "window", lambda *args, **kw: None)
     package = candidate.__package__ + "."
     monkeypatch.setitem(sys.modules, package + "prefill", NS(recurrent_chunk=object()))
-    monkeypatch.setitem(sys.modules, package + "prefill_attention", NS(attention_chunk=lambda *args: None))
+    monkeypatch.setitem(
+        sys.modules, package + "prefill_attention", NS(attention_chunk=lambda *args, **kwargs: None)
+    )
     monkeypatch.setitem(sys.modules, package + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
     monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
     pages = NS(draft=False, write=lambda *args: None, select=lambda m, *args: m.slots)

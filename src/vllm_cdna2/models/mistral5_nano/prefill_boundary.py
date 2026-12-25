@@ -222,6 +222,187 @@ def check_device(order, expected, enabled):
         same(f"{order} prefill={enabled} {label}", value, expected[label])
 
 
+def _length_pages(length, generator, *, zero_keys=False):
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import sparse
+
+    p = 256
+    blocks = (length + p - 1) // p
+    pages = sparse.Paged(torch.zeros(blocks + 1, p, sparse.page_bytes(False), dtype=torch.uint8), False)
+    table = torch.tensor([list(range(blocks, 0, -1))], dtype=torch.int32)
+    pos = torch.arange(length)
+    slots = table[0, pos // p].long() * p + pos % p
+    full = sparse.Batch(
+        table,
+        slots,
+        torch.zeros(length, dtype=torch.int32),
+        torch.arange(1, length + 1, dtype=torch.int32),
+        length,
+    )
+    if zero_keys:
+        key = torch.zeros(length, 128, dtype=torch.bfloat16)
+    else:
+        key = torch.randn(length, 128, generator=generator).bfloat16()
+    kv = torch.randn(length, 512, generator=generator).bfloat16()
+    pages.write(full, key, kv)
+    return pages, table, pos, slots, key, kv
+
+
+def _check_row(pages, table, positions, kv):
+    import torch
+
+    from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+
+    index = torch.tensor(positions, dtype=torch.long)
+    got = pages.kv[table[0, index // pages.p].long(), index % pages.p]
+    expected = cpu.fp8_rows(kv[index])
+    same("targeted cache", got, expected)
+
+
+def length_boundaries():
+    """Targeted 511/512/513 page, live-key, mask and 513-tail checks."""
+    import torch
+
+    from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+    from vllm_cdna2.models.mistral5_nano import candidate, sparse
+
+    for length in (511, 512, 513):
+        gen = torch.Generator().manual_seed(500 + length)
+        pages, table, pos, slots, key, kv = _length_pages(length, gen)
+        full = sparse.Batch(
+            table,
+            slots,
+            torch.zeros(length, dtype=torch.int32),
+            torch.arange(1, length + 1, dtype=torch.int32),
+            length,
+        )
+        decoded = cpu.unpack_rows(pages.kv[table[0, pos // pages.p].long(), pos % pages.p])
+        source = cpu.unpack_rows(cpu.fp8_rows(kv))
+        same(f"{length} cache", decoded, source)
+        pages.check(full)
+        m = sparse.Batch(
+            table,
+            slots[-1:].clone(),
+            torch.zeros(1, dtype=torch.int32),
+            torch.tensor([length], dtype=torch.int32),
+            length,
+        )
+        iq = torch.randn(1, 4, 128, generator=gen).bfloat16()
+        weights = torch.randn(1, 4, generator=gen).bfloat16()
+        ids = pages.select(m, iq, weights)
+        if ids[0, :length].tolist() != list(range(length)) or (ids[0, length:] != -1).any():
+            raise ValueError(f"{length} selection order")
+        count = min(sparse.TOP, 1 << (max(16, length) - 1).bit_length())
+        blocks, offsets, pad, live = candidate.locations(pages, m, ids, 0, count, packed=True)
+        expected_blocks = table[0, pos // pages.p].long()[None]
+        expected_offsets = (pos % pages.p).long()[None]
+        if (
+            pad.any()
+            or not live[0, :length].all()
+            or live[0, length:].any()
+            or not torch.equal(blocks[0, :length], expected_blocks[0])
+            or not torch.equal(offsets[0, :length], expected_offsets[0])
+        ):
+            raise ValueError(f"{length} causal mask or location order")
+        if length == 513:
+            # The single-row tail after a 512-row chunk still sees all live keys.
+            q = torch.randn(1, 16, 256, generator=gen).bfloat16()
+            y, selected = pages.forward(m, q, kv[-1:], iq, key[-1:], weights)
+            live = selected[0][selected[0] >= 0].long()
+            rows = pages.kv[table[0, live // pages.p].long(), live % pages.p]
+            k, v = cpu.unpack_rows(rows).chunk(2, -1)
+            ref = (q[0].float() @ k.T / 16).softmax(-1) @ v
+            same("513 tail attention", y[0], ref.to(cpu.BF))
+        _check_row(pages, table, sorted({0, 1, 255, 256, length - 1}), kv)
+    return (511, 512, 513)
+
+
+def sparse_length_boundaries():
+    """Targeted 2048/2049 selection, ties, live mask, cache and one-row outputs."""
+    import torch
+
+    from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+    from vllm_cdna2.models.mistral5_nano import candidate, sparse
+
+    for length in (2048, 2049):
+        gen = torch.Generator().manual_seed(2000 + length)
+        pages, table, pos, slots, key, kv = _length_pages(length, gen, zero_keys=True)
+        if length > sparse.TOP:
+            block = table[0, 2048 // pages.p].long()
+            offset = 2048 % pages.p
+            pages.keys[block, offset].fill_(56)
+            pages.scales[block, offset] = 1.0
+        m = sparse.Batch(
+            table,
+            slots[-1:].clone(),
+            torch.zeros(1, dtype=torch.int32),
+            torch.tensor([length], dtype=torch.int32),
+            length,
+        )
+        iq = torch.ones(1, 4, 128, dtype=torch.bfloat16)
+        weights = torch.ones(1, 4, dtype=torch.bfloat16)
+        ids = pages.select(m, iq, weights)
+        if length == 2048:
+            expected = list(range(2048))
+        else:
+            # Position 2048 wins; the earliest tied chronological positions
+            # fill the remaining shortlist positions and drop 2047.
+            expected = [2048, *range(2047)]
+        if ids[0].tolist() != expected:
+            raise ValueError(f"{length} sparse selection or tie order")
+        blocks, offsets, pad, live = candidate.locations(pages, m, ids, 0, sparse.TOP, packed=True)
+        chosen = ids[0].long()
+        if (
+            pad.any()
+            or not live.all()
+            or not torch.equal(blocks[0], table[0, chosen // pages.p].long())
+            or not torch.equal(offsets[0], chosen % pages.p)
+        ):
+            raise ValueError(f"{length} sparse live mask or locations")
+        if length > sparse.TOP:
+            bad = ids.clone()
+            bad[0, -1] = length
+            try:
+                candidate.locations(pages, m, bad, 0, sparse.TOP, packed=True)
+            except RuntimeError as exc:
+                if "causal" not in str(exc):
+                    raise
+            else:
+                raise ValueError(f"{length} accepted a future position")
+        positions = [0, 1, 255, 256, 511, 512, 2047] + ([2048] if length > sparse.TOP else [])
+        _check_row(pages, table, positions, kv)
+        # One zero-mean query with a deterministic positive last key checks the
+        # sparse mix against an independent CPU reference. Keep it to one row.
+        q = torch.randn(1, 16, 256, generator=gen).bfloat16()
+        key_last = torch.ones(1, 128, dtype=torch.bfloat16) if length > sparse.TOP else key[-1:]
+        if length > sparse.TOP:
+            # Preserve the deliberately high last index key while the value
+            # row is written again by Paged.forward.
+            last_block, last_offset = table[0, 2048 // pages.p].long(), 2048 % pages.p
+            pages.keys[last_block, last_offset].fill_(56)
+            pages.scales[last_block, last_offset] = 1.0
+        iq = torch.ones(1, 4, 128, dtype=torch.bfloat16)
+        weights = torch.ones(1, 4, dtype=torch.bfloat16)
+        y, selected = pages.forward(m, q, kv[-1:], iq, key_last, weights)
+        if length > sparse.TOP and selected[0, 0].item() != 2048:
+            # Writing the last key must not remove the late winner.
+            raise ValueError("2049 forward lost late selection")
+        live_ids = selected[0][selected[0] >= 0].long()
+        rows = pages.kv[table[0, live_ids // pages.p].long(), live_ids % pages.p]
+        k, v = cpu.unpack_rows(rows).chunk(2, -1)
+        ref = (q[0].float() @ k.T / 16).softmax(-1) @ v
+        same(f"{length} sparse attention", y[0], ref.to(cpu.BF))
+    return (2048, 2049)
+
+
+def run_lengths():
+    return dict(
+        lengths=length_boundaries(),
+        sparse=sparse_length_boundaries(),
+    )
+
+
 def run(device=False, stream=None):
     import torch
 

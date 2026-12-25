@@ -20,3 +20,13 @@ def test_reject_nonfinite_and_byte_drift():
             boundary.same("test", invalid, x)
     with pytest.raises(ValueError, match="order"):
         boundary.fixture("AA")
+
+
+def test_extended_live_key_selection_cache_and_mask_boundaries():
+    before = torch.get_num_threads()
+    try:
+        torch.set_num_threads(2)
+        result = boundary.run_lengths()
+    finally:
+        torch.set_num_threads(before)
+    assert result == {"lengths": (511, 512, 513), "sparse": (2048, 2049)}

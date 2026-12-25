@@ -19,6 +19,23 @@ def prefill_enabled():
     return flag == "1"
 
 
+PREFILL_TILES = (16, 32, 64, 128)
+
+
+def prefill_tile():
+    """Read the opt-in prefill query tile once; default 64 keeps the control."""
+    raw = os.getenv("VLLM_CDNA2_NANO_PREFILL_TILE")
+    if raw is None:
+        return 64
+    if raw not in ("16", "32", "64", "128"):
+        raise ValueError("Expected VLLM_CDNA2_NANO_PREFILL_TILE=16, 32, 64 or 128")
+    if os.getenv("VLLM_CDNA2_NANO_4K") != "1":
+        raise ValueError("Nano prefill tile requires VLLM_CDNA2_NANO_4K=1")
+    if not prefill_enabled():
+        raise ValueError("Nano prefill tile requires VLLM_CDNA2_NANO_PREFILL_4K=1")
+    return int(raw)
+
+
 def locations(pages, batch, selection, start, count, *, packed=False):
     """Read only this request's logical rows, never unused block-table entries."""
     end = start + len(selection)
@@ -294,8 +311,13 @@ class Ordered(Tables):
     wide_write = Tables.write
 
     def __init__(self, bank, *, prefill):
+        tile = prefill_tile()
         self.prefill = prefill
         self.prefill_count = 0
+        # The explicit switch owns its attribute; the unset/default control
+        # keeps no extra candidate attribute or counter.
+        if os.getenv("VLLM_CDNA2_NANO_PREFILL_TILE") is not None:
+            self.prefill_tile = tile
         from vllm_cdna2.models.mistral5_nano.ordered_device import rms
         from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
 
@@ -386,7 +408,9 @@ class Ordered(Tables):
         ):
             from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk
 
-            result = attention_chunk(pages, batch, q, ids, count, self.lut)
+            result = attention_chunk(
+                pages, batch, q, ids, count, self.lut, tile=getattr(self, "prefill_tile", 64)
+            )
             self.prefill_count += 1
             return result
         outputs = []

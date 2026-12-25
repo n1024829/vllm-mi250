@@ -52,6 +52,13 @@ def page_bytes(draft):
     return 1156 if draft else 660
 
 
+def index_mode():
+    mode = os.environ.get("VLLM_CDNA2_NANO_INDEX", "scalar")
+    if mode not in ("scalar", "mfma"):
+        raise ValueError("Expected VLLM_CDNA2_NANO_INDEX=scalar or mfma")
+    return mode
+
+
 class Paged:
     def __init__(self, cache, draft):
         if cache.ndim == 4 and cache.shape[1] == 1:
@@ -72,9 +79,7 @@ class Paged:
         self.cache = cache
         self.p = cache.shape[1]
         self.draft = draft
-        self.index_mode = os.environ.get("VLLM_CDNA2_NANO_INDEX", "scalar")
-        if self.index_mode not in ("scalar", "mfma"):
-            raise ValueError("Expected VLLM_CDNA2_NANO_INDEX=scalar or mfma")
+        self.index_mode = index_mode()
         raw = cache.flatten(1)
         self.keys = raw[:, : 128 * self.p].view(len(raw), self.p, 128)
         self.scales = raw[:, 128 * self.p : 132 * self.p].view(torch.float32)
