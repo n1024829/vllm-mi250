@@ -506,20 +506,24 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
     return _serve_args(trial, spec, max_model_len, retention, response_policy)
 
 
-def mini_dspark_command(sampler, length, *, bundled=False):
+def mini_dspark_command(sampler, length, *, bundled=False, tp=1):
     """Preserve the benchmark mount unless the 4K snapshot profile is requested."""
     from vllm_cdna2.models.inkling2_mini.mini_kv_dspark import SAMPLERS, WIDTHS
 
     if sampler not in SAMPLERS or type(length) is not int or length not in (4096, MINI_256K):
         raise ValueError("Expected a Mini DSpark sampler and supported context")
     long = length == MINI_256K
+    if type(tp) is not int or tp not in (1, 4, 8):
+        raise ValueError("Expected Mini DSpark TP1, TP4 or TP8")
+    if tp > 1 and long:
+        raise ValueError("Mini DSpark TP4/TP8 supports only the direct 4096-token profile, not 256K")
     if type(bundled) is not bool or (bundled and long):
         raise ValueError("Bundled Mini serving requires the 4096-token profile")
     trial = dict(
         runtime="plugin",
         mode="decode-graph",
         prefix_cache=long,
-        tp=1,
+        tp=tp,
         chunk_budget=4096 if long else 512,
         max_seqs=4,
         api_validation=True,

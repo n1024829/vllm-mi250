@@ -30,7 +30,7 @@ def geometry(row, width, padded, prefill, eligible):
 class RouteRecorder:
     """Installed at draft load, before FULL capture. Drain only on real worker returns."""
 
-    def __init__(self, layers, directory):
+    def __init__(self, layers, directory, *, output=None):
         import torch
 
         marker = read(directory / MARKER)
@@ -40,7 +40,7 @@ class RouteRecorder:
             or read(directory / FLAG) != {"start_sha256": digest(marker["start_id"])}
         ):
             raise ValueError("Capture requires a dedicated native engine")
-        self.path = directory / FILE
+        self.path = (directory if output is None else output) / FILE
         self.buffer = torch.full((48, 16, 8), -1, device=layers[0].mlp.gate.weight.device, dtype=torch.int32)
         self.stack = ExitStack()
         self.collect = self.stack.enter_context(capture_routes(layers, self.buffer, both=True))

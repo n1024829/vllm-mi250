@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from vllm_cdna2.io import canonical, digest, read, rows, save
+from vllm_cdna2.models.inkling2_mini.draft_evidence import worker_evidence
 
 MARKER = "draft-observe.json"
 SCHEDULE = "draft-schedule.jsonl"
@@ -151,7 +152,7 @@ def wait_for_returns(directory, phase, timeout=15, *, native_size=None):
 
 
 def _write(path, record):
-    # Each stream has exactly one writer in TP1. No raw request IDs or device reads.
+    # Each stream has one writer per rank. No raw request IDs or device reads.
     with path.open("a", encoding="utf-8") as f:
         f.write(canonical(record) + "\n")
 
@@ -270,9 +271,13 @@ def _instrument_scheduler(cls, directory, start):
     cls._update_after_schedule, cls.update_from_output = scheduled, completed
 
 
-def observe_worker(worker, directory):
+def observe_worker(worker, directory, *, output=None):
     """Wrap one instance. Preserve the fixed call stream byte for byte."""
     directory = Path(directory)
+    if output is None:
+        output = worker_evidence(worker, directory)[0]
+    else:
+        output = Path(output)
     start = _start(directory)
     if not start:
         return
@@ -355,7 +360,7 @@ def observe_worker(worker, directory):
         launches = getattr(worker, "_verifier_launches", None)
         if launches is not None:
             launches.flush()
-        _write(directory / WORKER, row)
+        _write(output / WORKER, row)
         return result
 
     worker.propose, worker._precompute_context_kv, worker._generate_draft = observed, storage, generated

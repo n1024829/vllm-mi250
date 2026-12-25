@@ -11,6 +11,34 @@ def mark(directory, start_id, phase):
     save(directory / "draft-phase.json", dict(start_id=start_id, phase=phase))
 
 
+def worker_evidence(worker, directory):
+    """Return this worker's single-writer evidence directory, rank and TP size.
+
+    TP1 keeps the historical root paths. TP4/TP8 write only under rank-{rank}/
+    and fail closed if the process rank cannot be established.
+    """
+    spec = getattr(worker, "speculative_config", None)
+    tp = getattr(getattr(spec, "target_parallel_config", None), "tensor_parallel_size", 1)
+    directory = Path(directory)
+    if type(tp) is not int or tp not in (1, 4, 8):
+        raise ValueError("Mini DSpark evidence supports TP1, TP4 or TP8")
+    if tp == 1:
+        return directory, None, tp
+    try:
+        from vllm.distributed import get_tensor_model_parallel_rank
+    except Exception as exc:
+        raise ValueError("Missing tensor-parallel rank for Mini DSpark evidence") from exc
+    try:
+        rank = get_tensor_model_parallel_rank()
+    except Exception as exc:
+        raise ValueError("Cannot establish tensor-parallel rank for Mini DSpark evidence") from exc
+    if type(rank) is not int or not 0 <= rank < tp:
+        raise ValueError("Invalid tensor-parallel rank for Mini DSpark evidence")
+    path = directory / f"rank-{rank}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path, rank, tp
+
+
 def classify(call, mode, width):
     """Keep pure prefill separate, including a prompt chunk exactly width tokens long."""
     n, sizes, prefill = call["num_reqs"], call["scheduled"], call["is_prefilling"]
@@ -128,8 +156,12 @@ class DraftExecution:
         # capture. _prepare_graph_replay precedes run_fullgraph in stock 0.35.
         self._execution = None
         directory = os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
-        active = directory and not kwargs.get("dummy_run", False) and not kwargs.get("is_profile", False)
-        phase = Path(directory) / "draft-phase.json" if active else None
+        root = Path(directory) if directory else None
+        output = worker_evidence(self, root)[0] if root is not None else None
+        active = (
+            root is not None and not kwargs.get("dummy_run", False) and not kwargs.get("is_profile", False)
+        )
+        phase = root / "draft-phase.json" if active else None
         marker = read(phase) if phase and (self._call_seq or phase.is_file()) else None
         result = super().propose(*args, **kwargs)
         if marker is not None:
@@ -155,7 +187,7 @@ class DraftExecution:
                 # The separate diagnostic needs to distinguish a successful
                 # context-only call (K=0) from a missing execution callback.
                 record["requested_steps"] = kwargs.get("num_speculative_tokens")
-            with (phase.parent / "draft-calls.jsonl").open("a", encoding="utf-8") as log:
+            with (output / "draft-calls.jsonl").open("a", encoding="utf-8") as log:
                 log.write(canonical(record) + "\n")
             self._call_seq += 1
         if self._execution and active:
@@ -168,7 +200,7 @@ class DraftExecution:
                 if self._execution not in self._observed:
                     self._observed.add(self._execution)
                     save(
-                        Path(directory) / "draft-execution.json",
+                        output / "draft-execution.json",
                         dict(
                             speculator=type(self).__name__,
                             modes=sorted(self._observed),
