@@ -114,3 +114,32 @@ that GPU continuation. The cause of CPU drift is unresolved.
 
 Do not replace sealed inputs with regenerated output. Omit the offline
 capture to return to the ordinary target check.
+
+## Depth one at the context limit
+
+Job 12217 above completed 0:0 in 48m20s with four fresh engines on one
+MI210. The same ordered target and scored settings as M2.43 were used.
+For MTP replace `VLLM_CDNA2_NANO_GRAPH_4K=1` with
+`VLLM_CDNA2_NANO_MTP_GRAPH=1` and `VLLM_CDNA2_NANO_MTP_BATCH_GDP=1`
+at depth one. Reverse those settings and disable speculation for rollback.
+
+All four engines matched the eager IDs, stops and scores exactly for
+4,088+8 and 3,968+128. Each MTP arm also passed five short serial cache
+audits and verified 32 batched GDP layers during graph capture. The
+sustained trials ran 67 warm verification replays versus 127 target-only
+replays. Replay counts alone do not measure nonterminal acceptance.
+
+Warm median (min–max) for three repetitions after a cold pass.
+
+| Engine | TTFT s | Decode tok/s | Elapsed s | Overall tok/s | Peak GiB |
+|---|---:|---:|---:|---:|---:|
+| Target 1 | 73.821 (73.748–73.828) | 11.067 (11.064–11.069) | 85.294 (85.226–85.303) | 1.501 (1.501–1.502) | 54.055 |
+| MTP 1 | 70.960 (70.924–70.995) | 13.619 (13.619–13.621) | 80.285 (80.249–80.320) | 1.594 (1.594–1.595) | 55.659 |
+| MTP 2 | 73.697 (73.624–73.771) | 13.592 (13.591–13.594) | 83.039 (82.967–83.116) | 1.541 (1.540–1.543) | 55.659 |
+| Target 2 | 69.419 (69.366–69.500) | 11.089 (11.087–11.091) | 80.869 (80.819–80.954) | 1.583 (1.581–1.584) | 54.055 |
+
+Decode improved 23.1% and 22.6%. Elapsed time changed −5.9% and +2.7%.
+Prefill variation exceeded the roughly 2.1 seconds saved in decode.
+MTP used another 1.604 GiB. The input repeats a token pattern and only
+16 unique IDs appeared among the 128 outputs. Keep the gain specific to
+this decode workload and check independent technical prose separately.
