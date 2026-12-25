@@ -96,7 +96,30 @@ class Tables:
     def write(self, streams, update, bank, key, limit):
         if limit != 0.1:
             raise ValueError("Unexpected retention")
-        return write(streams, update, self.writer[key])
+        gains = self.writer[key]
+        dispatch = getattr(self, "experiments", None)
+        if (
+            dispatch is not None
+            and dispatch.active
+            and dispatch.writer
+            and streams.is_cuda
+            and streams.shape == (1, 3, 3072)
+            and update.shape == (1, 3072)
+            and update.dtype in (torch.bfloat16, torch.float32)
+        ):
+            from vllm_cdna2.models.mistral5_nano.ordered_writer import launch
+
+            result = launch(streams, update, gains)
+            evidence = getattr(self, "evidence", None)
+            if evidence is not None:
+                evidence.record_residual(key, result)
+            dispatch.note("writer")
+            return result
+        result = write(streams, update, gains)
+        evidence = getattr(self, "evidence", None)
+        if evidence is not None:
+            evidence.record_residual(key, result)
+        return result
 
     def window(self, w, a, x, conv, state, *, prefill=None):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
@@ -105,14 +128,31 @@ class Tables:
             len(x) != 1 and not (getattr(w, "ordered", None) is self and 16 < len(x) <= 512)
         ):
             raise ValueError("Expected single-token GDP or ordered prefill")
-        raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
+        dispatch = getattr(self, "experiments", None)
+        stack_used = False
+        beta_logits = decay_logits = gate_logits = None
+        if dispatch is not None and dispatch.active and dispatch.stack and len(x) == 1 and x.is_cuda:
+            stacks = getattr(self, "gdp_stack", None)
+            if not isinstance(stacks, dict) or a not in stacks:
+                raise ValueError("Missing stacked GDP weights")
+            from vllm_cdna2.models.mistral5_nano.ordered_stack import project as stack_project
+
+            q_all, k_all, v_all, beta_logits, decay_logits, gate_logits = stack_project(x, stacks[a])
+            dispatch.note("stack")
+            raw = torch.cat((q_all, k_all, v_all), -1)
+            stack_used = True
+        else:
+            raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
         mixed, history = self._mix(conv, raw, kernel, release=prefill is not None)
         if prefill is not None:
             del raw
         q, k, v = mixed.split((3072, 9216, 4608), -1)
-        beta = self.beta[_index(w.linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
-        decay = self.decay[a][_index(w.linear(x, a + "w_decay")), self.head]
+        if not stack_used:
+            beta_logits = w.linear(x, a + "w_beta")
+            decay_logits = w.linear(x, a + "w_decay")
+        beta = self.beta[_index(beta_logits), self.beta_column].view(-1, 24, 3)
+        decay = self.decay[a][_index(decay_logits), self.head]
         # Only independent projections batch. Advance recurrence in order, keeping
         # just the last state for prefill. Multi-token verification uses window() per row.
         if prefill is not None:
@@ -130,7 +170,9 @@ class Tables:
                     divide=self.divide_readout,
                 )
                 outputs.append(y)
-        z = self._readout(outputs, w.linear(x, a + "wo_gate"), w[a + "o_norm.weight"].view(24, 64))
+        if not stack_used:
+            gate_logits = w.linear(x, a + "wo_gate")
+        z = self._readout(outputs, gate_logits, w[a + "o_norm.weight"].view(24, 64))
         return w.linear(z.view(len(x), -1), a + "wo"), history, state[None]
 
     def _mix(self, conv, raw, kernel, *, release=False):

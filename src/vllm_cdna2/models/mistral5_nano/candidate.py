@@ -84,6 +84,45 @@ def fusion_layout(options, tiles, single, tile, reuse):
         raise ValueError("Nano fusion requires default Petit, single and expert layout")
 
 
+EXPERIMENT_FLAGS = (
+    "VLLM_CDNA2_NANO_STACK_GDP",
+    "VLLM_CDNA2_NANO_FUSED_ROUTER",
+    "VLLM_CDNA2_NANO_FUSED_WRITER",
+)
+
+
+def experiment_enabled(name):
+    if name not in EXPERIMENT_FLAGS:
+        raise ValueError(f"Unknown Nano experiment flag: {name}")
+    flag = os.getenv(name, "0")
+    if flag not in ("0", "1"):
+        raise ValueError(f"Expected {name}=0 or 1")
+    if flag == "1":
+        if os.getenv("VLLM_CDNA2_NANO_4K") != "1":
+            raise ValueError(f"{name} requires VLLM_CDNA2_NANO_4K=1")
+        if os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1":
+            raise ValueError(f"{name} requires VLLM_CDNA2_NANO_GRAPH_4K=1")
+    return flag == "1"
+
+
+def experiment_options():
+    return tuple(experiment_enabled(name) for name in EXPERIMENT_FLAGS)
+
+
+def experiment_layout(options, tiles, single, tile, reuse, fusion=(False, False)):
+    if len(options) != len(EXPERIMENT_FLAGS):
+        raise ValueError("Incomplete Nano experiment options")
+    if any(options):
+        if any(fusion):
+            raise ValueError("Nano experiments require fusion disabled")
+        if mxfp4_options():
+            raise ValueError("Nano experiments conflict with Nano MXFP4 stream")
+        if sum(bool(value) for value in options) != 1:
+            raise ValueError("Nano experiments are independent; enable one at a time")
+        if any(tiles) or single is not None or tile != 16 or reuse:
+            raise ValueError("Nano experiments require default Petit, single and expert layout")
+
+
 class FusionDispatch:
     """Bounded fusion dispatch, active only while one graph body executes."""
 
@@ -270,12 +309,27 @@ class Ordered(Tables):
         stream = mxfp4_layout(bank.tiles, single, tile, self.expert_reuse, fusion=(fuse_conv, fuse_rms))
         if stream:
             self.expert_stream = True
+        experiment = experiment_options()
+        experiment_layout(experiment, bank.tiles, single, tile, self.expert_reuse, (fuse_conv, fuse_rms))
         super().__init__(bank.values, convolution="vector", reference_tail=True)
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
         self.divide_readout = True
         if fuse_conv or fuse_rms:
             self.fusion = FusionDispatch(conv=fuse_conv, rms=fuse_rms)
+        if any(experiment):
+            from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
+
+            stack, router, writer = experiment
+            self.experiments = ExperimentDispatch(stack=stack, router=router, writer=writer)
+            if stack:
+                from vllm_cdna2.models.mistral5_nano.ordered_stack import prepare as prepare_stack
+
+                stacks, info = prepare_stack(bank.values)
+                if info["layers"] != 32:
+                    raise ValueError("Incomplete Nano stacked GDP weights")
+                self.gdp_stack = stacks
+                self.experiments.set_resource("stack", info)
         self.rms = rms
         self.petit_dispatch = Counter()
         self.expert_dispatch = Counter()

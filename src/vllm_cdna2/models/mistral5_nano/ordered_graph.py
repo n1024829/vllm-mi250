@@ -28,6 +28,10 @@ def recurrent_one(bank, prefix, x, pool, indices):
     y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
     conv.index_copy_(0, indices, past[None])
     memory.index_copy_(0, indices, states)
+    ordered = getattr(bank, "ordered", None)
+    evidence = getattr(ordered, "evidence", None)
+    if evidence is not None:
+        evidence.record_recurrent(prefix, conv[indices[0], :3], memory[indices[0]], indices[0])
     return y
 
 
