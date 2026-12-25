@@ -220,6 +220,38 @@ def expert_layout(tiles):
     return tile, reuse, single
 
 
+MXFP4_STREAM = "VLLM_CDNA2_NANO_MXFP4_STREAM"
+
+
+def mxfp4_options():
+    """Read the M2.49 stream switch without importing kernels."""
+    stream = os.getenv(MXFP4_STREAM, "0")
+    if stream not in ("0", "1"):
+        raise ValueError(f"Expected {MXFP4_STREAM}=0 or 1")
+    return stream == "1"
+
+
+def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
+    """Fail closed on unsupported M2.49 combinations before weight loads."""
+    stream = mxfp4_options()
+    if not stream:
+        return False
+    if tiles != (0, 0) or single is not None:
+        raise ValueError("Nano MXFP4 stream requires default Petit and single layout")
+    if tile != 16 or reuse:
+        raise ValueError("Nano MXFP4 stream requires default expert layout")
+    from vllm_cdna2.models.mistral5_nano import arithmetic
+
+    mode = arithmetic.selected()
+    if mode is not None:
+        raise ValueError(f"Nano MXFP4 stream conflicts with {arithmetic.FLAGS[mode]}")
+    if fusion is None:
+        fusion = fusion_options()
+    if any(fusion):
+        raise ValueError("Nano MXFP4 stream conflicts with Nano fusion switches")
+    return stream
+
+
 class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
@@ -235,6 +267,9 @@ class Ordered(Tables):
         tile, self.expert_reuse, single = expert_layout(bank.tiles)
         fuse_conv, fuse_rms = fusion_options()
         fusion_layout((fuse_conv, fuse_rms), bank.tiles, single, tile, self.expert_reuse)
+        stream = mxfp4_layout(bank.tiles, single, tile, self.expert_reuse, fusion=(fuse_conv, fuse_rms))
+        if stream:
+            self.expert_stream = True
         super().__init__(bank.values, convolution="vector", reference_tail=True)
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
@@ -255,6 +290,7 @@ class Ordered(Tables):
             expert_tile=tile,
             reuse=self.expert_reuse,
             expert_dispatch=self.expert_dispatch,
+            stream=stream,
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
