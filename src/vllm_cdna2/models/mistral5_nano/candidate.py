@@ -220,6 +220,42 @@ def expert_layout(tiles):
     return tile, reuse, single
 
 
+MXFP4_STREAM = "VLLM_CDNA2_NANO_MXFP4_STREAM"
+MXFP4_GROUP = "VLLM_CDNA2_NANO_MXFP4_GROUP"
+
+
+def mxfp4_options():
+    """Read the two independent M2.49/M2.59 switches without importing kernels."""
+    stream = os.getenv(MXFP4_STREAM, "0")
+    group = os.getenv(MXFP4_GROUP, "0")
+    if stream not in ("0", "1"):
+        raise ValueError(f"Expected {MXFP4_STREAM}=0 or 1")
+    if group not in ("0", "1"):
+        raise ValueError(f"Expected {MXFP4_GROUP}=0 or 1")
+    return stream == "1", group == "1"
+
+
+def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
+    """Fail closed on unsupported M2.49/M2.59 combinations before weight loads."""
+    stream, group = mxfp4_options()
+    if not (stream or group):
+        return False, False
+    if tiles != (0, 0) or single is not None:
+        raise ValueError("Nano MXFP4 experiments require default Petit and single layout")
+    if tile != 16 or reuse:
+        raise ValueError("Nano MXFP4 experiments require default expert layout")
+    from vllm_cdna2.models.mistral5_nano import arithmetic
+
+    mode = arithmetic.selected()
+    if mode is not None:
+        raise ValueError(f"Nano MXFP4 experiments conflict with {arithmetic.FLAGS[mode]}")
+    if fusion is None:
+        fusion = fusion_options()
+    if any(fusion):
+        raise ValueError("Nano MXFP4 experiments conflict with Nano fusion switches")
+    return stream, group
+
+
 class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
@@ -235,6 +271,12 @@ class Ordered(Tables):
         tile, self.expert_reuse, single = expert_layout(bank.tiles)
         fuse_conv, fuse_rms = fusion_options()
         fusion_layout((fuse_conv, fuse_rms), bank.tiles, single, tile, self.expert_reuse)
+        stream, groups = mxfp4_layout(
+            bank.tiles, single, tile, self.expert_reuse, fusion=(fuse_conv, fuse_rms)
+        )
+        if stream or groups:
+            self.expert_stream = stream
+            self.expert_groups = groups
         super().__init__(bank.values, convolution="vector", reference_tail=True)
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
@@ -255,6 +297,8 @@ class Ordered(Tables):
             expert_tile=tile,
             reuse=self.expert_reuse,
             expert_dispatch=self.expert_dispatch,
+            stream=stream,
+            groups=groups,
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
@@ -263,7 +307,8 @@ class Ordered(Tables):
         # allocate grouping scratch or inspect route values on the host.
         # The returned int32 owners are sorted and int64 slots form a
         # permutation of 0..len-1 by construction from torch.sort.
-        if self.expert_reuse and 16 < len(ids) <= 512:
+        groups = getattr(self, "expert_groups", False)
+        if (self.expert_reuse and 16 < len(ids) <= 512) or (groups and 2 <= len(ids) <= 512):
             routes = torch.sort(ids.flatten(), stable=True)
             self.expert_dispatch["sort"] += 1
             return routes

@@ -209,13 +209,23 @@ class Nano(nn.Module):
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
             self.decode_graph = DecodeGraph()
-        from vllm_cdna2.models.mistral5_nano.candidate import expert_layout, fusion_layout, fusion_options
+        from vllm_cdna2.models.mistral5_nano.candidate import (
+            expert_layout,
+            fusion_layout,
+            fusion_options,
+            mxfp4_layout,
+            mxfp4_options,
+        )
 
         fusion = fusion_options()
         tiles = petit_tiles(candidate=self.candidate, draft=self.draft)
+        stream, groups = mxfp4_options()
+        if (stream or groups) and not self.candidate:
+            raise ValueError("Nano MXFP4 experiments require the ordered 4K target")
         if self.candidate:
             tile, reuse, single = expert_layout(tiles)
             fusion_layout(fusion, tiles, single, tile, reuse)
+            mxfp4_layout(tiles, single, tile, reuse, fusion=fusion)
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         self.model.embed_tokens = None
         self.lm_head = None

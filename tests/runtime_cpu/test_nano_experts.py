@@ -168,6 +168,40 @@ def test_sorted_route_metadata_accepts_valid_contract():
             "conflicts with Petit",
         ),
         ({"VLLM_CDNA2_NANO_SINGLE": "32/8"}, "requires W1/W2"),
+        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "yes"}, "MXFP4_STREAM"),
+        ({"VLLM_CDNA2_NANO_MXFP4_GROUP": "2"}, "MXFP4_GROUP"),
+        (
+            {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_PETIT_W1": "8"},
+            "default Petit",
+        ),
+        (
+            {"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_SINGLE": "32/8"},
+            "default Petit",
+        ),
+        (
+            {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_REUSE": "1"},
+            "default expert",
+        ),
+        (
+            {"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_EXPERT_TILE": "8"},
+            "default expert",
+        ),
+        (
+            {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_MXFP4_FP16": "1"},
+            "MXFP4_FP16",
+        ),
+        (
+            {"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_MXFP4_INT8": "1"},
+            "MXFP4_INT8",
+        ),
+        (
+            {
+                "VLLM_CDNA2_NANO_MXFP4_GROUP": "1",
+                "VLLM_CDNA2_NANO_GRAPH_4K": "1",
+                "VLLM_CDNA2_NANO_CONV_SILU": "1",
+            },
+            "fusion",
+        ),
     ],
 )
 def test_layout_conflict_before_bank_construction(monkeypatch, flags, match):
@@ -184,6 +218,12 @@ def test_layout_conflict_before_bank_construction(monkeypatch, flags, match):
         "VLLM_CDNA2_NANO_PETIT_W1",
         "VLLM_CDNA2_NANO_PETIT_W2",
         "VLLM_CDNA2_NANO_SINGLE",
+        "VLLM_CDNA2_NANO_CONV_SILU",
+        "VLLM_CDNA2_NANO_GATED_RMS",
+        "VLLM_CDNA2_NANO_MXFP4_STREAM",
+        "VLLM_CDNA2_NANO_MXFP4_GROUP",
+        "VLLM_CDNA2_NANO_MXFP4_FP16",
+        "VLLM_CDNA2_NANO_MXFP4_INT8",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
@@ -211,6 +251,46 @@ def test_layout_conflict_before_bank_construction(monkeypatch, flags, match):
         integration, "Bank", lambda *args, **kwargs: pytest.fail("Bank allocated before validation")
     )
     with pytest.raises(ValueError, match=match):
+        integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+@pytest.mark.parametrize("flag", ["VLLM_CDNA2_NANO_MXFP4_STREAM", "VLLM_CDNA2_NANO_MXFP4_GROUP"])
+def test_mxfp4_experiments_require_candidate_before_bank(monkeypatch, flag):
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import integration
+
+    for key in (
+        "VLLM_CDNA2_NANO_4K",
+        "VLLM_CDNA2_NANO_PREFILL_4K",
+        "VLLM_CDNA2_NANO_GRAPH_4K",
+        "VLLM_CDNA2_NANO_MXFP4_STREAM",
+        "VLLM_CDNA2_NANO_MXFP4_GROUP",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(flag, "1")
+    cfg = NS(
+        model_config=NS(enforce_eager=True, dtype=torch.bfloat16, max_model_len=4096),
+        cache_config=NS(enable_prefix_caching=False, use_replayssm=False),
+        parallel_config=NS(
+            pipeline_parallel_size=1,
+            decode_context_parallel_size=1,
+            prefill_context_parallel_size=1,
+            enable_expert_parallel=False,
+        ),
+        num_speculative_tokens=0,
+        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=2),
+        device_config=NS(device="cuda"),
+        compilation_config=NS(static_forward_context={}),
+    )
+    monkeypatch.setattr(torch.version, "hip", "test")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: NS(gcnArchName="gfx90a:sramecc+"))
+    monkeypatch.setattr(integration, "get_tensor_model_parallel_world_size", lambda: 1)
+    monkeypatch.setattr(integration, "get_tensor_model_parallel_rank", lambda: 0)
+    monkeypatch.setattr(
+        integration, "Bank", lambda *args, **kwargs: pytest.fail("Bank allocated before validation")
+    )
+    with pytest.raises(ValueError, match="ordered 4K target"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
 
 
