@@ -109,7 +109,7 @@ def test_tp2_benchmark_checks_warmups_and_separates_events(monkeypatch):
     def generate(engine, ids, tag, params, *, cap):
         calls.append(tag)
         assert cap == 64
-        return expected["code"] | dict(ttft=0.5, decode_tps=5.0)
+        return expected["code"] | dict(ttft=0.5, decode_tps=5.0, elapsed=13.1)
 
     def apply(fn):
         calls.append(fn)
@@ -126,6 +126,11 @@ def test_tp2_benchmark_checks_warmups_and_separates_events(monkeypatch):
     with pytest.raises(ValueError, match="Greedy mismatch"):
         eager.benchmark(llm, None, expected | {"english": expected["english"] | dict(tokens=[4] * 64)})
     assert calls == ["warm-english"]
+    pair = {"code": [1, 2], "edit": [1, 2, 3]}
+    results = eager.benchmark(llm, None, expected | {"edit": expected["code"]}, prompts=pair)
+    assert results["scored"]["edit-code-edit"]["elapsed"]["median"] == 13.1
+    with pytest.raises(ValueError, match="two short prompts"):
+        eager.benchmark(llm, None, expected, prompts=pair | {"edit": [1] * 65})
 
 
 def test_ordered_rpc_requires_both_dispatch_settings(monkeypatch):

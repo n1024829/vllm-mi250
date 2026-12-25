@@ -300,22 +300,34 @@ def memory(target):
     )
 
 
-def benchmark(llm, params, expected):
+def benchmark(llm, params, expected, *, prompts=None):
     """Measure scored requests after parity. Keep event instrumentation out of latency samples."""
     from statistics import median
 
+    if prompts is None:
+        prompts = {name: nf.CASES[name][1] for name in q.TIMED}
+    names = tuple(prompts)
+    nf.require(
+        len(names) == 2 and all(0 < len(ids) <= 64 for ids in prompts.values()), "Expected two short prompts"
+    )
+
     def request(name, tag):
-        ids = nf.CASES[name][1]
+        ids = prompts[name]
         row = nf.generate(llm.llm_engine, ids, tag, params, cap=q.DECISIONS)
         # Compare each result immediately, before issuing another request.
         nf.compare_case(name, row, expected[name], cap=q.DECISIONS)
         nf.require(row["ttft"] > 0 and row["decode_tps"], "Missing timing")
-        return dict(ttft=row["ttft"], prompt_tps=len(ids) / row["ttft"], decode_tps=row["decode_tps"])
+        return dict(
+            ttft=row["ttft"],
+            prompt_tps=len(ids) / row["ttft"],
+            decode_tps=row["decode_tps"],
+            elapsed=row["elapsed"],
+        )
 
-    for name in q.TIMED:
+    for name in names:
         request(name, "warm-" + name)
     trials = {}
-    for order in (q.TIMED, q.TIMED[::-1]):
+    for order in (names, names[::-1]):
         for repeat in range(q.REPEATS):
             for name in order:
                 key = "-".join((*order, name))
@@ -330,7 +342,7 @@ def benchmark(llm, params, expected):
     nf.require(sorted(row["rank"] for row in ranks) == [0, 1], "Missing memory sample")
     llm.collective_rpc("nano_start_collectives")
     try:
-        request(q.TIMED[0], "collectives")
+        request(names[0], "collectives")
     finally:
         reductions = llm.collective_rpc("nano_finish_collectives")
     nf.require(
@@ -373,11 +385,21 @@ def main():
         "--row-w2", action="store_true", help="Split ordered W2 output rows and gather W1 activations"
     )
     parser.add_argument("--benchmark", action="store_true")
+    parser.add_argument("--holdout", type=Path, help="Use the matched TP1 control from job 12248")
     parser.add_argument(
         "--batch-verify", action="store_true", help="Batch depth-one GDP verification projections"
     )
     args = parser.parse_args()
     opts = settings(os.environ, args.depth)
+    held = None
+    if args.holdout:
+        nf.require(
+            args.benchmark
+            and args.ordered
+            and sha(args.holdout) == "5b0e5027cd8f71a5ca00cfd69c5475d316c4c695d811b2b0fe33f747e90bb5f3",
+            "Wrong held-out TP1 control",
+        )
+        held = read(args.holdout)
     os.environ.setdefault("VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS", "30")
     if args.row_w2:
         nf.require(args.ordered, "Row W2 requires --ordered")
@@ -443,7 +465,23 @@ def main():
         if args.benchmark:
             from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
 
-            results = benchmark(llm, sampling(q.DECISIONS), extended)
+            if held is None:
+                results = benchmark(llm, sampling(q.DECISIONS), extended)
+            else:
+                texts = dict(
+                    prose="A beekeeper is moving three hives to an orchard in early spring. Explain how she can help the bees find their way back to their new home and why it matters.",
+                    code="Write Python code that groups a sorted sequence into maximal consecutive ranges. Include tests for empty and duplicate inputs.\n\ndef ranges(values):",
+                    edit="Rewrite this email in clear, friendly language. Keep every detail and give two alternative versions. The email reads: Due to changes in the booking schedule, the community room will be unavailable after noon on Friday. The reading group will instead meet in the garden at two, unless rain forces a move to the library.",
+                )
+                prompts = {k: llm.get_tokenizer().encode(v) for k, v in texts.items()}
+                nf.require(
+                    [len(prompts[k]) for k in ("code", "edit")] == [26, 63], "Holdout tokenization changed"
+                )
+                early = nf.generate(
+                    llm.llm_engine, prompts.pop("prose"), "held-stop", sampling(q.DECISIONS), cap=q.DECISIONS
+                )
+                nf.compare_case("prose", early, held["prose"], cap=q.DECISIONS)
+                results = benchmark(llm, sampling(q.DECISIONS), held, prompts=prompts)
             q.worker_inputs(KIT, MODEL, identity)
             after = check_windows(llm.collective_rpc("nano_batched_windows"), args.batch_verify)
             if args.batch_verify:
