@@ -6,7 +6,7 @@ For Nano, use the checkpoint’s native MTP head. For Inkling, use only the matc
 
 ## Mini and Mistral 5 ownership
 
-Use the [milestone workflow](CONTRIBUTING.md). Five open PRs maximum across both contributors, including drafts. Freeze new PRs during consolidation. Work on the branches below. A roadmap ID is a test or experiment within a milestone. No extra PR is needed for a fix, retry or speculative idea. Use only the MI210 partition for AMD Slurm jobs. Defer MI250-specific repeats without blocking MI210.
+Use [one PR per outcome](CONTRIBUTING.md#one-pr-per-outcome). Each PR groups its experiments, fixes, tests and evidence. Assign the PR to the owner below. The repository limit is five open PRs across both contributors, including drafts. Keep the next outcomes in assigned issues until a slot opens. Use MI210 only for AMD Slurm jobs. Defer MI250-specific repeats without blocking MI210.
 
 | Contributor | Integration and debugging | Optimisation |
 |---|---|---|
@@ -15,14 +15,28 @@ Use the [milestone workflow](CONTRIBUTING.md). Five open PRs maximum across both
 
 Each contributor owns their tests, fixes and results and reviews the other's work. Share runtime maintenance by failure location. The person who reproduces a shared failure owns the minimal fix unless handed over. Alternate unrelated maintenance. Keep one writer per branch. A separate operator can run a published commit without editing it. Confirm the operator and check Slurm before submitting. Independent CPU preparation may overlap. Keep the current two-GPU tests separate.
 
-### Active milestones
+### Active outcomes
 
-| Priority | Owner | PR or milestone | Next acceptance test |
-|---|---|---|---|
-| P0 | n1024829 | [#51](https://github.com/n1024829/vllm-mi250/pull/51) `fix/r1.21-tp2-spawn-order` | R1.10/R1.20/R1.21. Two ranks, communication and eight dummy tokens passed in 12168. Independent review remains. |
-| P0 | Mobocop | [#56](https://github.com/n1024829/vllm-mi250/pull/56) merged · Nano kernels | [M2.47–M2.51](#mobocop-owns-profiling-kernels-and-memory-traffic) and [M2.57–M2.61](#mobocop-kernel-experiments). Profile C1 and C4, then isolate overlap, routing, expert reuse and collective costs. |
-| P0 | n1024829 | [#55](https://github.com/n1024829/vllm-mi250/pull/55) `feat/m2.42-nano-tp2-eager` | Retain M2.42 parity. Extend [M2.43–M2.46](#n1024829-owns-runtime-and-speculative-decoding) with [M2.52–M2.56](#n1024829-runtime-experiments) and [R1.24](#vllm-release-compatibility). Own the external comparison and model-level validation. |
-| P1 | Mobocop | [#37](https://github.com/n1024829/vllm-mi250/pull/37) merged · Mini profiling | M1.3/R1.14. Retain paired MI210 results for regression checks and keep MI250 comparisons separate. |
+| Owner | Outcome and branch | Completion evidence |
+|---|---|---|
+| n1024829 | [#51](https://github.com/n1024829/vllm-mi250/pull/51) Restore two-rank startup · `fix/r1.21-tp2-spawn-order` | R1.10/R1.20/R1.21. Job 12168 passed rank, communication, dummy output and release checks. Complete independent review. |
+| n1024829 | [#55](https://github.com/n1024829/vllm-mi250/pull/55) Implement official Nano speculative decoding and verify TP2 generation · `feat/m2.42-nano-tp2-eager` | M2.42, M2.2, M2.43–M2.46, M2.54–M2.56. Compare native MTP with target-only, verify rejected drafts and report held-out timings in both orders. Keep the startup dependency separate. |
+| Mobocop | [#64](https://github.com/n1024829/vllm-mi250/pull/64) First round of decode fusion · `dev/nano-decode-fusion-1` | M2.47, M2.11, M2.16, M2.48 and M2.57–M2.58. Isolate switches against the ordered graph. Report single-request latency, rollback and which paths to keep. Use M2.26 controls where applicable. |
+| Mobocop | [#65](https://github.com/n1024829/vllm-mi250/pull/65) Optimise Nano prefill · `dev/nano-prefill` | M2.5, M2.50–M2.51 and M2.60. Use M2.47 prompt measurements. Compare time to first token, memory and the first decode state with fixed decode kernels. |
+
+### Assigned backlog
+
+The next available development slot goes to [#59](https://github.com/n1024829/vllm-mi250/issues/59). Link the assigned issue when opening its outcome PR. Preserve any existing experiments in #55 and carry forward their tested revisions. Keep new work on the appropriate branch once opened.
+
+| Owner | Queued outcome | Scope and handoff |
+|---|---|---|
+| n1024829 | [#59](https://github.com/n1024829/vllm-mi250/issues/59) Upgrade to vLLM 0.36 | R1.24. Reuse [static checks](https://github.com/n1024829/vllm-mi250/pull/55#issuecomment-8066800166). Qualify the plugin and rollback before replacing the runtime lock. |
+| n1024829 | [#60](https://github.com/n1024829/vllm-mi250/issues/60) Enable four concurrent requests | M2.53 admission, M2.19, M2.29, M2.33 and M2.4. Continue the [four-slot checks](https://github.com/n1024829/vllm-mi250/pull/55#issuecomment-8066900462). Hand verified slot controls to Mobocop. |
+| Mobocop | [#61](https://github.com/n1024829/vllm-mi250/issues/61) Optimise MXFP4 experts | M2.49 and M2.59. Verify codes and scales, routed projections and reuse. Measure the crossover from single rows to grouped execution. |
+| n1024829 | [#62](https://github.com/n1024829/vllm-mi250/issues/62) Extend context through 256K | M2.53 capacity and M2.32. Verify real allocation and independent long histories. Require #60 evidence for four-request claims. |
+| Mobocop | [#63](https://github.com/n1024829/vllm-mi250/issues/63) Optimise multi-GPU execution | M2.61. Compare collective waits and residual fusion against the verified two-rank controls from #51 and #55. |
+
+Keep M2.52 as a benchmark-only comparison under n1024829. Record any unsupported configuration separately. It does not gate MTP qualification. Mini serving and regression checks remain with Mobocop, including follow-up to [#37](https://github.com/n1024829/vllm-mi250/pull/37).
 
 ### Expert kernel handoff
 
@@ -79,7 +93,7 @@ The links below preserve original PR discussions, commits, evidence and procedur
 
 </details>
 
-The sections below retain the detailed backlog and historical results. The table above controls current priority and ownership. Historical PR links are evidence, not instructions to reopen work.
+The sections below retain the detailed backlog and historical results. The active outcomes and assigned backlog above control Nano ownership. Historical PR links are evidence, not instructions to reopen work.
 
 ## D1 · Container deployment
 
@@ -104,7 +118,7 @@ The sections below retain the detailed backlog and historical results. The table
 - [x] M2.22 [Qualify lossless Nano W1 and W2 tiles on CPU, compile for gfx90a and one MI250 die](docs/research/2026-12-21-nano-petit-layout.md). Fixed 32/32 improved full-block and 4K prefill in both orders; single-row size remains opt-in for M2.24.
 - [ ] M2.3 Prepare the opt-in TP1 4K candidate and bounded qualification run. Includes the local M2.1 reference extension and M2.2 rollback fixtures.
 - [ ] M2.1 Extend independent traces past eight decisions per prompt. Isolate decay and routing differences.
-- [ ] M2.2 **n1024829.** [TP2 job 12211](https://github.com/n1024829/vllm-mi250/blob/51c950f6256143c2a1c8b6b3eb662632960756ab/docs/research/2026-12-25-nano-tp2.md#matched-tp2-qualification) passed the short checks and four clean shutdowns on #55. Depth one lost all eight matched timings. [TP1 job 12217](https://github.com/n1024829/vllm-mi250/blob/51c950f6256143c2a1c8b6b3eb662632960756ab/docs/research/2026-12-25-nano-timings.md#depth-one-at-the-context-limit) improved decode on the repeating 3,968 + 128 case, with mixed elapsed times. Keep MTP opt-in. Measure natural text and code under M2.44–M2.45 before promoting a depth policy.
+- [ ] M2.2 **n1024829.** [TP2 job 12211](https://github.com/n1024829/vllm-mi250/blob/51c950f6256143c2a1c8b6b3eb662632960756ab/docs/research/2026-12-25-nano-tp2.md#matched-tp2-qualification) passed the short checks and four clean shutdowns on #55. Serial depth one lost all eight matched timings. [Job 12219 with batched verification](https://github.com/n1024829/vllm-mi250/pull/55#issuecomment-8066416234) improved scored 64-output decode by 5.6–15.7% against target-only on those short workloads. [TP1 job 12217](https://github.com/n1024829/vllm-mi250/blob/51c950f6256143c2a1c8b6b3eb662632960756ab/docs/research/2026-12-25-nano-timings.md#depth-one-at-the-context-limit) improved decode on the repeating 3,968 + 128 case, with mixed elapsed times. Keep MTP opt-in. Measure natural text and code under M2.44–M2.45 before promoting a depth policy.
 
 ### Strata experiments for Nano
 
@@ -133,7 +147,7 @@ Start with one MI210, one request and the ordered graph. Test single-GPU speedup
 
 **Use stock vLLM as the sole inference engine for deployment.** Keep scheduling, cache ownership, request lifecycle and serving in vLLM. Use the CDNA2 plugin’s model, attention and speculative decoding interfaces. External projects supply ideas and comparison data only. Do not add another backend, engine fork or request router. Keep their binaries, model conversions and dependencies out of the wheel, image, runtime and fallback paths.
 
-The following tasks extend the existing milestones. Keep [the same acceptance checks](#strata-experiments-for-nano) on all plugin candidates. Use the same kernel revision for speculation trials and turn speculation off for kernel comparisons. Compare against the local MI210 control. External throughput figures are hardware- and checkpoint-specific.
+The following tasks belong to the outcomes above. Keep [the same acceptance checks](#strata-experiments-for-nano) on all plugin candidates. Use the same kernel revision for speculation trials and turn speculation off for kernel comparisons. Compare against the local MI210 control. External throughput figures are hardware- and checkpoint-specific.
 
 #### n1024829 runtime experiments
 
@@ -181,7 +195,7 @@ Use M2.43 and M2.47 to compare M2.26 single-request candidates on MI210 while M2
 
 - [x] M2.20 [Screen GDP, sparse attention and packed expert projections offline](docs/research/2026-12-21-nano-kernel-search.md). The C1 and C4 shortlists supplied 24 distinct plans for M2.23.
 
-The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Use separate commits on the relevant milestone branch. Keep the M2.8 qualification bundle unchanged.
+The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 speculative replay and the four independent experiments below. Use separate commits on the relevant outcome branch. Keep the M2.8 qualification bundle unchanged.
 
 - [x] M2.23 [Screen all 24 Nano finalists on MI210 and one MI250 die](docs/research/2026-12-21-nano-finalists.md). Both devices advanced 24 C1 and 20 C4 plans in component tests. Serving qualification remains open.
 
