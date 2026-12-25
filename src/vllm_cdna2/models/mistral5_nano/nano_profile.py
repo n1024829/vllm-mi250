@@ -65,7 +65,7 @@ def analyse(events):
 
 
 @contextmanager
-def record_step(out):
+def record_step(out, *, runtime=False):
     import torch
 
     from vllm_cdna2.models.mistral5_nano import integration, model, weights
@@ -84,6 +84,20 @@ def record_step(out):
 
     torch.cuda.synchronize()
     with ExitStack() as stack:
+        if runtime:
+            from vllm.v1.core.sched.scheduler import Scheduler
+            from vllm.v1.worker.gpu.async_utils import AsyncOutput
+
+            from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay
+
+            for owner, name, label in (
+                (Scheduler, "schedule", "schedule"),
+                (Scheduler, "update_from_output", "commit"),
+                (AsyncOutput, "get_output", "output_wait"),
+                (Buffers, "update", "metadata"),
+                (Replay, "run", "replay"),
+            ):
+                stack.enter_context(patch.object(owner, name, scope(getattr(owner, name), label)))
         for owner, name in [
             (model, "gdp"),
             (model, "attention"),
@@ -103,7 +117,63 @@ def record_step(out):
                 torch.cuda.synchronize()
     path = out / "decode.private.json"
     prof.export_chrome_trace(str(path))
-    save(out / "profile.json", dict(trace_sha256=sha(path), **analyse(read(path)["traceEvents"])))
+    events = read(path)["traceEvents"]
+    report = analyse(events)
+    if runtime:
+        report["runtime"] = host_intervals(events)
+    save(out / "profile.json", dict(trace_sha256=sha(path), **report))
+
+
+def host_intervals(events):
+    """Report inclusive host intervals and the union outside traced GPU activity.
+
+    Include device copies and fills as well as kernels. Do not add overlapping
+    scheduler, metadata and runtime waits or equate uncovered time with savings.
+    """
+    categories = {"schedule", "commit", "output_wait", "metadata", "replay"}
+    intervals = defaultdict(list)
+    device = []
+    steps = []
+    for event in events:
+        if event.get("ph") != "X" or event.get("dur", 0) <= 0:
+            continue
+        a = event["ts"]
+        b = a + event["dur"]
+        if not (math.isfinite(a) and math.isfinite(b)):
+            raise ValueError("Nonfinite trace interval")
+        name = event["name"]
+        cat = event.get("cat")
+        if cat in ("kernel", "gpu_memcpy", "gpu_memset"):
+            device.append((a, b))
+        elif cat == "user_annotation":
+            if name == "nano/decode":
+                steps.append((a, b))
+            elif name.startswith("nano/") and name[5:] in categories:
+                intervals[name[5:]].append((a, b))
+        elif cat in ("hip_runtime", "cuda_runtime", "cuda_driver") and "Synchronize" in name:
+            intervals["sync"].append((a, b))
+        elif cat == "cpu_op" and name in ("aten::item", "aten::_local_scalar_dense"):
+            intervals["scalar"].append((a, b))
+    if len(steps) != 1 or not device:
+        raise ValueError("Missing decode or device activity")
+    lo, hi = steps[0]
+
+    def clip(spans):
+        return [(max(a, lo), min(b, hi)) for a, b in spans if a < hi and b > lo]
+
+    gpu = clip(device)
+    if not gpu:
+        raise ValueError("No device activity during decode")
+    busy = union(gpu)
+    host = {name: clip(spans) for name, spans in intervals.items()}
+    measured = [pair for spans in host.values() for pair in spans]
+    return dict(
+        device_us=busy,
+        uncovered_us=hi - lo - busy,
+        host_union_us=union(measured),
+        exposed_host_us=union(gpu + measured) - busy,
+        inclusive_us={name: union(spans) for name, spans in host.items()},
+    )
 
 
 def check_graph(replay, inputs, expected):
