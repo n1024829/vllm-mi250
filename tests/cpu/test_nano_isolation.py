@@ -70,3 +70,32 @@ def test_permuted_states():
     del batch[17]
     with pytest.raises(ValueError, match="Missing layers"):
         c.compare_states(serial, batch, steps=1)
+
+
+@pytest.mark.parametrize("count", [1, 2, 4])
+def test_host_timing(monkeypatch, count):
+    monkeypatch.setattr(c.worker, "sampling", lambda n: n)
+    live = {}
+
+    def add(rid, prompt, cap):
+        live[rid] = prompt["prompt_token_ids"]
+
+    steps = iter((1, 2, 3))
+
+    def step():
+        n = next(steps)
+        replies = []
+        for rid, ids in list(live.items()):
+            done = n == ids[0]
+            out = NS(token_ids=[1] * n, logprobs=[{1: NS(logprob=-1)}] * n, finish_reason="length")
+            replies.append(NS(request_id=rid, prompt_token_ids=ids, finished=done, outputs=[out]))
+            if done:
+                del live[rid]
+        return replies
+
+    e = NS(has_unfinished_requests=lambda: bool(live), add_request=add, step=step)
+    prompts = {str(i): [2 + i % 2] for i in range(count)}
+    refs = {k: dict(tokens=[1] * n, scores=[-1] * n, finish="length") for k, (n,) in prompts.items()}
+    row = c.timed_overlap(e, prompts, refs, "burst", clock=iter([10, 12, 13, 14]).__next__)
+    assert row["output_tps"] == sum(p[0] for p in prompts.values()) / (3 if count == 1 else 4)
+    assert all(v["ttft"] == 2 and v["decode_tps"] == 1 for v in row["users"].values())

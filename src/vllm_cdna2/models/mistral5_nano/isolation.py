@@ -144,3 +144,54 @@ def compare_states(serial, batch, steps=7):
                 sorted(frame) == sorted(one[layer][i][0] for one in serial),
                 f"State drift at {layer} step {i}",
             )
+
+
+def timed_overlap(engine, prompts, expected, tag, *, clock):
+    """Measure a scored burst from submission to host delivery, including queueing."""
+    require(len(prompts) in (1, 2, 4) and not engine.has_unfinished_requests(), "Invalid burst")
+    names = {f"{tag}-{name}": name for name in prompts}
+    stamps = {name: [] for name in prompts}
+    rows = {}
+    overlap = False
+    start = clock()
+    for rid, name in names.items():
+        engine.add_request(
+            rid, {"prompt_token_ids": prompts[name].copy()}, worker.sampling(len(expected[name]["tokens"]))
+        )
+    while engine.has_unfinished_requests():
+        batch = engine.step()
+        now = clock()
+        overlap |= len({r.request_id for r in batch if r.outputs[0].token_ids}) == len(names)
+        for reply in batch:
+            name = names[reply.request_id]
+            (out,) = reply.outputs
+            if not out.token_ids:
+                require(not reply.finished, "Unexpected empty completion")
+                continue
+            require(
+                name not in rows and len(out.token_ids) == len(stamps[name]) + 1, "Expected one new token"
+            )
+            stamps[name].append(now)
+            if reply.finished:
+                rows[name] = reply
+    require(overlap and rows.keys() == prompts.keys(), "Missing joint progress")
+    metrics = {}
+    for name, reply in rows.items():
+        require(list(reply.prompt_token_ids) == prompts[name], "Wrong input")
+        (out,) = reply.outputs
+        ids = list(out.token_ids)
+        q.check_pair(
+            dict(
+                tokens=ids,
+                finish=out.finish_reason,
+                scores=[float(d[t].logprob) for d, t in zip(out.logprobs, ids, strict=True)],
+            ),
+            expected[name],
+        )
+        times = stamps[name]
+        require(len(times) > 1 and times[-1] > times[0] >= start, "Missing decode interval")
+        metrics[name] = dict(
+            ttft=times[0] - start, decode_tps=(len(times) - 1) / (times[-1] - times[0]), tokens=len(times)
+        )
+    elapsed = max(t[-1] for t in stamps.values()) - start
+    return dict(users=metrics, elapsed=elapsed, output_tps=sum(map(len, stamps.values())) / elapsed)
