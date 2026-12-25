@@ -31,7 +31,14 @@ def recurrent_one(bank, prefix, x, pool, indices):
     ordered = getattr(bank, "ordered", None)
     evidence = getattr(ordered, "evidence", None)
     if evidence is not None:
-        evidence.record_recurrent(prefix, conv[indices[0], :3], memory[indices[0]], indices[0])
+        # Device index_select/select views are graph-capture safe; tensor-scalar
+        # indexing such as conv[indices[0]] is rejected during HIP capture.
+        evidence.record_recurrent(
+            prefix,
+            conv.index_select(0, indices)[0, :3],
+            memory.index_select(0, indices)[0],
+            indices,
+        )
     return y
 
 

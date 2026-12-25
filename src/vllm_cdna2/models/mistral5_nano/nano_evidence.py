@@ -80,7 +80,7 @@ class EvidenceRecorder:
         index = self.residual_index.get(key)
         if index is None:
             raise ValueError(f"Unknown residual evidence key: {key}")
-        self.residuals[index].copy_(result[0])
+        self.residuals[index : index + 1].copy_(result)
 
     def record_route(self, prefix, ids):
         if ids.shape != (1, TOP):
@@ -88,7 +88,7 @@ class EvidenceRecorder:
         index = self.route_index.get(prefix)
         if index is None:
             raise ValueError(f"Unknown route evidence layer: {prefix}")
-        self.route_rows[index].copy_(ids[0])
+        self.route_rows[index : index + 1].copy_(ids)
 
     def record_recurrent(self, prefix, conv_state, memory_state, slot):
         if conv_state.shape != CONV_SHAPE or memory_state.shape != MEMORY_SHAPE:
@@ -98,9 +98,13 @@ class EvidenceRecorder:
             raise ValueError(f"Unknown recurrent evidence layer: {prefix}")
         if slot.numel() != 1:
             raise ValueError("Expected one recurrent slot")
+        if slot.shape == ():
+            slot = slot.view(1)
+        elif slot.shape != (1,):
+            raise ValueError("Unexpected recurrent slot shape")
         self.conv[index].copy_(conv_state)
         self.memory[index].copy_(memory_state)
-        self.slots[index].copy_(slot.reshape(()))
+        self.slots[index : index + 1].copy_(slot)
 
     def begin_request(self):
         if self.current is not None:

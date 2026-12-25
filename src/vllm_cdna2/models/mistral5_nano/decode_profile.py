@@ -186,23 +186,49 @@ def unavailable(reason):
     return {"available": False, "reason": f"{type(reason).__name__}: {text}"}
 
 
-def capture_step(engine, reset, tag, *, prompt, max_tokens=2):
+def _consume_profile_rows(rows, tag, prompt, seen):
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Missing profiled output")
+    seen = list(seen)
+    for row in rows:
+        if row.request_id != tag or list(row.prompt_token_ids) != list(prompt):
+            raise ValueError("Unexpected profiled request output")
+        outputs = row.outputs
+        if not outputs:
+            raise ValueError("Missing profiled output")
+        (out,) = outputs
+        ids = list(out.token_ids)
+        if not ids or ids[: len(seen)] != seen:
+            raise ValueError("Unexpected profiled output prefix")
+        seen = ids
+    return seen
+
+
+def capture_step(engine, reset, tag, *, prompt, max_tokens=16):
     """Profile one graph-replayed decode step after timing and discard raw trace."""
     import torch
 
     from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
 
+    budget = max(8, int(max_tokens))
     added = False
     try:
         profiler = torch.profiler
         if profiler.ProfilerActivity.CUDA not in profiler.supported_activities():
             raise RuntimeError("HIP activity tracing unavailable")
         reset()
-        engine.add_request(tag, {"prompt_token_ids": list(prompt)}, sampling(max_tokens, scored=False))
+        engine.add_request(tag, {"prompt_token_ids": list(prompt)}, sampling(budget, scored=False))
         added = True
-        rows = engine.step()
-        if not rows or not engine.has_unfinished_requests():
-            raise ValueError("Profiled step did not leave a live decode request")
+        seen = []
+        # Prefill, then let the decode graph warm up and capture without tracing.
+        # A graph already captured during timing simply replays these steps.
+        for _ in range(3):
+            if not engine.has_unfinished_requests():
+                raise ValueError("Profile request finished before decode step")
+            rows = engine.step()
+            seen = _consume_profile_rows(rows, tag, prompt, seen)
+        if not engine.has_unfinished_requests():
+            raise ValueError("Profile request finished before decode step")
         with tempfile.TemporaryDirectory(prefix="nano-profile-") as folder:
             path = Path(folder) / "decode.trace.json"
             with profiler.profile(
@@ -219,15 +245,9 @@ def capture_step(engine, reset, tag, *, prompt, max_tokens=2):
                 raise ValueError("Kineto trace size outside bound")
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             events = json.loads(path.read_text(encoding="utf-8")).get("traceEvents")
-        rows = list(rows)
-        if not rows:
-            raise ValueError("Missing profiled output")
-        for row in rows:
-            if row.request_id != tag or not list(row.prompt_token_ids) == list(prompt):
-                raise ValueError("Unexpected profiled request output")
-            (out,) = row.outputs
-            if not list(out.token_ids) or not row.finished:
-                raise ValueError("Incomplete profiled decode step")
+        profiled = _consume_profile_rows(rows, tag, prompt, seen)
+        if len(profiled) <= len(seen):
+            raise ValueError("Profiled decode step emitted no token")
         summary = analyse_events(events)
         summary["trace_sha256"] = digest
         summary["trace_bytes"] = size
@@ -238,20 +258,18 @@ def capture_step(engine, reset, tag, *, prompt, max_tokens=2):
             raise
         return unavailable(exc)
     finally:
-        try:
-            if added and engine.has_unfinished_requests():
-                for _ in range(8):
-                    if not engine.has_unfinished_requests():
-                        break
-                    engine.step()
-                if engine.has_unfinished_requests() and hasattr(engine, "abort_request"):
-                    engine.abort_request([tag])
-        except BaseException:
-            if hasattr(engine, "abort_request"):
-                try:
-                    engine.abort_request([tag])
-                except BaseException:
-                    pass
+        abort = getattr(engine, "abort_request", None)
+        if added and engine.has_unfinished_requests():
+            if callable(abort):
+                abort([tag])
+            for _ in range(budget + 4):
+                if not engine.has_unfinished_requests():
+                    break
+                engine.step()
+            if engine.has_unfinished_requests() and callable(abort):
+                abort([tag])
+            if engine.has_unfinished_requests():
+                raise RuntimeError("Profile request was left active")
 
 
 def validate_profile(profile):

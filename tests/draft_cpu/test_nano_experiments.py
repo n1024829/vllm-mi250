@@ -196,7 +196,7 @@ def test_writer_fused_path_fallback_receipt_and_evidence(monkeypatch):
         result = dispatch.forward(body, capture=False)
     assert torch.equal(result, expected)
     assert len(calls) == 72 and dispatch.calls["writer"] == 72
-    assert len(recorded) == 72 and all(key == "z" for key, _ in recorded)
+    assert len(recorded) == 72 and all(key == "z" and torch.equal(value, expected) for key, value in recorded)
     # Outside an active graph body the control path is used and nothing new is counted.
     before = len(calls)
     control = tables.write(streams, update, None, "z", 0.1)
@@ -256,7 +256,12 @@ def test_router_fused_dispatch_and_fallback(monkeypatch):
             return x.float()
 
     dispatch = ExperimentDispatch(router=True)
-    ordered = NS(experiments=dispatch, rms=ordered_fp32.rms)
+    recorded_routes = []
+    ordered = NS(
+        experiments=dispatch,
+        rms=ordered_fp32.rms,
+        evidence=NS(record_route=lambda prefix, ids: recorded_routes.append((prefix, ids.clone()))),
+    )
     bank = Bank(ordered)
     shortcut = torch.zeros((1, 3072), dtype=cpu.BF)
 
@@ -271,9 +276,15 @@ def test_router_fused_dispatch_and_fallback(monkeypatch):
         assert result[0].shape == (1, 3072) and result[1].shape == (1, 10)
         assert counts == {"logits": 28, "fused": 28, "control": 0}
         assert dispatch.calls["router"] == 28
+        assert len(recorded_routes) == 28
+        assert all(
+            prefix == "layers.0." and ids.shape == (1, 10) and ids.dtype == torch.int32
+            for prefix, ids in recorded_routes
+        )
         # Outside active graph bodies the original ordered_route is used.
         model.routed(bank, "layers.0.", shortcut, lambda x: x)
         assert counts == {"logits": 29, "fused": 28, "control": 1}
+        assert len(recorded_routes) == 29
         # Off path has no experiment object and never calls the fused kernel.
         off_bank = Bank(NS(rms=ordered_fp32.rms))
         model.routed(off_bank, "layers.0.", shortcut, lambda x: x)
@@ -581,6 +592,11 @@ def test_evidence_recorder_first_final_and_reused_slots():
     assert first["steps"] == 2 and first["used_slots"] == [1] and first["reused_slots"] == []
     assert first["first"]["residual"] != first["final"]["residual"]
     assert first["route_digest"] == routes_digest(first["routes"])
+    assert torch.equal(recorder.residuals, torch.full_like(recorder.residuals, 2.0))
+    assert torch.equal(recorder.route_rows, torch.arange(10, dtype=torch.int32).expand(28, 10))
+    assert torch.equal(recorder.conv, torch.full_like(recorder.conv, 2.0))
+    assert torch.equal(recorder.memory, torch.full_like(recorder.memory, 2.0))
+    assert recorder.slots.tolist() == [1] * 32
 
     recorder.begin_request()
     step(2.0, 1)
@@ -630,3 +646,227 @@ def test_experiment_capture_failure_poisons_graph_without_eager_retry(monkeypatc
     with pytest.raises(RuntimeError, match="restart"):
         graph(target, x)
     assert calls["body"] == 2 and target.eager == 0
+
+
+def test_recurrent_evidence_uses_graph_safe_ops_and_committed_state(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import model, ordered_graph
+
+    class GuardTensor:
+        """Reject tensor-valued indexing while allowing supported device ops."""
+
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __getitem__(self, index):
+            parts = index if isinstance(index, tuple) else (index,)
+            if any(isinstance(part, torch.Tensor) for part in parts):
+                raise AssertionError("Tensor-valued indexing is not graph-capture safe")
+            return self.inner[index]
+
+        def index_select(self, dim, index):
+            return GuardTensor(self.inner.index_select(dim, index))
+
+        def index_copy_(self, dim, index, source):
+            self.inner.index_copy_(dim, index, source)
+            return self
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    conv = torch.zeros((4, 3, 16896), dtype=cpu.BF)
+    conv[2].fill_(7.0)
+    memory = torch.zeros((4, 24, 64, 128), dtype=torch.float32)
+    memory[2].fill_(3.0)
+    pool = (GuardTensor(conv), GuardTensor(memory))
+    indices = torch.tensor([2], dtype=torch.int64)
+    past = torch.randn((3, 16896)).bfloat16()
+    states = torch.randn((1, 24, 64, 128))
+    output = torch.randn((1, 3072)).bfloat16()
+
+    class Evidence:
+        calls = []
+
+        def record_recurrent(self, prefix, conv_state, memory_state, slot):
+            self.calls.append((prefix, conv_state.clone(), memory_state.clone(), slot.clone()))
+
+    evidence = Evidence()
+    bank = NS(ordered=NS(evidence=evidence))
+
+    def gdp_window(w, p, x, history, initial):
+        assert p == "layers.5.attention."
+        assert torch.equal(history, torch.full_like(history, 7.0))
+        assert torch.equal(initial, torch.full_like(initial, 3.0))
+        return output, past, states
+
+    monkeypatch.setattr(model, "gdp_window", gdp_window)
+    result = ordered_graph.recurrent_one(bank, "layers.5.", torch.zeros((1, 3072)), pool, indices)
+    assert result is output
+    assert torch.equal(conv[2], past) and torch.equal(memory[2], states[0])
+    assert not conv[0].any() and not conv[1].any() and not conv[3].any()
+    assert not memory[0].any() and not memory[1].any() and not memory[3].any()
+    assert len(evidence.calls) == 1
+    prefix, conv_state, memory_state, slot = evidence.calls[0]
+    assert prefix == "layers.5."
+    assert torch.equal(conv_state, past) and torch.equal(memory_state, states[0])
+    assert slot.shape == (1,) and slot.tolist() == [2]
+
+
+def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
+    import json
+    from pathlib import Path
+
+    from vllm_cdna2.models.mistral5_nano import decode_profile as dp
+
+    events = [
+        {"ph": "X", "cat": "user_annotation", "name": dp.STEP_LABEL, "ts": 0, "dur": 100},
+        {"ph": "X", "cat": "kernel", "name": "gemm_f16", "ts": 10, "dur": 20},
+    ]
+
+    class FakeProfile:
+        def __init__(self, *, fail=False):
+            self.fail = fail
+            self.path = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def export_chrome_trace(self, path):
+            self.path = Path(path)
+            if self.fail:
+                raise RuntimeError("export failed")
+            Path(path).write_text(json.dumps({"traceEvents": events}))
+
+    class FakeEngine:
+        def __init__(self, *, finish_on_profiled=False, abortable=True):
+            self.finish_on_profiled = finish_on_profiled
+            self.token_count = 0
+            self.active = False
+            self.budget = None
+            self.steps = 0
+            self.added = []
+            self.profiled = False
+            if not abortable:
+                self.abort_request = None
+
+        def add_request(self, tag, inputs, params):
+            self.tag = tag
+            self.prompt = list(inputs["prompt_token_ids"])
+            self.budget = params.max_tokens
+            self.added.append((tag, self.prompt, self.budget))
+            self.active = True
+            self.token_count = 0
+
+        def has_unfinished_requests(self):
+            return self.active
+
+        def step(self):
+            self.steps += 1
+            if not self.active:
+                raise AssertionError("step without active request")
+            self.token_count += 1
+            if self.finish_on_profiled and self.steps == 4:
+                self.active = False
+            elif self.token_count >= self.budget:
+                self.active = False
+            tokens = [100 + index for index in range(self.token_count)]
+            return [
+                NS(
+                    request_id=self.tag,
+                    prompt_token_ids=self.prompt,
+                    finished=not self.active,
+                    outputs=[NS(token_ids=tokens)],
+                )
+            ]
+
+        def abort_request(self, ids):
+            if getattr(self, "tag", None) in ids:
+                self.active = False
+
+    budgets = []
+    profile_calls = []
+    fail_profile = {"value": False}
+
+    def fake_sampling(cap, *, scored=True):
+        assert scored is False
+        budgets.append(cap)
+        return NS(max_tokens=cap, scored=scored)
+
+    class FakeActivity:
+        CPU = "cpu"
+        CUDA = "cuda"
+
+    class FakeProfiler:
+        record_function = staticmethod(lambda _name: __import__("contextlib").nullcontext())
+
+        @staticmethod
+        def profile(**_kwargs):
+            prof = FakeProfile(fail=fail_profile["value"])
+            profile_calls.append(prof)
+            return prof
+
+    monkeypatch.setitem(
+        sys.modules,
+        PACKAGE + "qualification_worker",
+        NS(sampling=fake_sampling),
+    )
+    fake_profiler = FakeProfiler()
+    fake_profiler.ProfilerActivity = FakeActivity
+    fake_profiler.supported_activities = lambda: [FakeActivity.CPU, FakeActivity.CUDA]
+    monkeypatch.setattr(torch, "profiler", fake_profiler)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+
+    resets = []
+    engine = FakeEngine()
+    prompt = [1, 2, 3, 4]
+    summary = dp.capture_step(
+        engine, lambda: resets.append(True), "profile-tag", prompt=prompt, max_tokens=16
+    )
+    assert resets == [True]
+    assert budgets == [16] and engine.added == [("profile-tag", prompt, 16)]
+    assert engine.steps == 4 and not engine.has_unfinished_requests()
+    assert profile_calls and profile_calls[0].path is not None and not profile_calls[0].path.exists()
+    assert summary["available"] is True and summary["kernel_count"] == 1
+    dp.validate_profile(summary)
+
+    # A profiled step that finishes the request is valid; finished is not required false.
+    engine = FakeEngine(finish_on_profiled=True)
+    summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is True
+    assert engine.steps == 4 and not engine.has_unfinished_requests()
+
+    # Without abort_request, cleanup drains the remaining budget before returning.
+    engine = FakeEngine(abortable=False)
+    summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=8)
+    assert summary["available"] is True
+    assert engine.steps == 8 and not engine.has_unfinished_requests()
+
+    # Profile export failure is marked unavailable and still leaves no live request.
+    fail_profile["value"] = True
+    engine = FakeEngine()
+    summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is False and "export failed" in summary["reason"]
+    assert not engine.has_unfinished_requests()
+    fail_profile["value"] = False
+
+    # A request ending before the decode step is unavailable, not silently profiled.
+    engine = FakeEngine()
+
+    def early_finish():
+        engine.steps += 1
+        engine.active = False
+        return [
+            NS(
+                request_id=engine.tag,
+                prompt_token_ids=engine.prompt,
+                finished=True,
+                outputs=[NS(token_ids=[100])],
+            )
+        ]
+
+    engine.step = early_finish
+    summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is False and "before decode step" in summary["reason"]
+    assert not engine.has_unfinished_requests()

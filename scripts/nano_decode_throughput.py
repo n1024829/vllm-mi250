@@ -1757,7 +1757,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, *, config=None, 
             evidence_clear,
             f"{arm}-profile",
             prompt=CASES_BY_NAME["english"][1],
-            max_tokens=2,
+            max_tokens=16,
         )
         progress("profile", update_peak=False)
         report["state_evidence"] = collect_state_evidence(
