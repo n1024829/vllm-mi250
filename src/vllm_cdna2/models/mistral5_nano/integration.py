@@ -206,15 +206,27 @@ class Nano(nn.Module):
             flag != "1" or deep not in ("2", "3") or cfg.num_speculative_tokens != int(deep)
         ):
             raise ValueError("Expected matching ordered Nano MTP depth 2 or 3")
+        four = os.getenv("VLLM_CDNA2_NANO_C4_EAGER", "0")
+        if four not in ("0", "1") or (
+            four == "1"
+            and (
+                not self.candidate
+                or cfg.num_speculative_tokens
+                or cfg.scheduler_config.max_num_seqs != 4
+                or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0") != "0"
+                or os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") != "0"
+            )
+        ):
+            raise ValueError("Nano C4 isolation requires four eager ordered target slots")
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096
             or (cfg.num_speculative_tokens > 1 and deep is None)
             or cfg.scheduler_config.max_num_batched_tokens > 512
-            or cfg.scheduler_config.max_num_seqs > 2
+            or cfg.scheduler_config.max_num_seqs > (4 if four == "1" else 2)
         ):
             raise ValueError(
-                "Nano 4K requires TP1, <=512 rows, <=2 requests and explicit opt-in above depth one"
+                "Nano 4K requires TP1, <=512 rows, allowed request count and explicit opt-in above depth one"
             )
         self.decode_graph = None
         from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled

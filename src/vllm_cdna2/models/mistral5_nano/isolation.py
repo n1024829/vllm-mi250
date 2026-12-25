@@ -1,0 +1,146 @@
+"""Eager four-request checks before enabling graph or speculation experiments."""
+
+from hashlib import sha256
+
+from vllm_cdna2.models.mistral5_nano import qualification as q
+from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
+from vllm_cdna2.models.mistral5_nano.nano_full import CASES, require
+
+NAMES = ("english", "code", "french", "maths")
+
+
+def drain_refill(engine, expected, names):
+    """Cancel live peers, let the survivor decode, then admit three distinct requests."""
+    live = {}
+    finished = set()
+
+    def add(name, tag):
+        rid = f"{tag}-{name}"
+        live[rid] = name
+        engine.add_request(
+            rid, {"prompt_token_ids": CASES[name][1].copy()}, worker.sampling(len(expected[name]["tokens"]))
+        )
+
+    def step():
+        seen = {}
+        for row in engine.step():
+            require(row.request_id in live, "Unexpected or cancelled output")
+            name = live[row.request_id]
+            (out,) = row.outputs
+            tokens = list(out.token_ids)
+            require(
+                list(row.prompt_token_ids) == CASES[name][1]
+                and tokens == expected[name]["tokens"][: len(tokens)],
+                "Refill isolation",
+            )
+            seen[row.request_id] = len(tokens)
+            if row.finished:
+                scores = [float(out.logprobs[i][v].logprob) for i, v in enumerate(tokens)]
+                q.check_pair(dict(tokens=tokens, scores=scores, finish=out.finish_reason), expected[name])
+                finished.add(live.pop(row.request_id))
+        return seen
+
+    for name in names:
+        add(name, "start")
+    for _ in range(32):
+        seen = step()
+        if len(live) == len(seen) == 4 and min(seen.values()) >= 4:
+            break
+    else:
+        raise ValueError("Missing four live requests")
+    keep = "start-english"
+    cancelled = [k for k in live if k != keep]
+    engine.abort_request(cancelled)
+    for k in cancelled:
+        del live[k]
+    last = seen[keep]
+    for _ in range(4):
+        now = step()
+        require(now.get(keep, 0) > last and keep in live, "Drain failed")
+        last = now[keep]
+    for name in reversed(names):
+        if name != "english":
+            add(name, "refill")
+    overlap = False
+    for _ in range(256):
+        if not engine.has_unfinished_requests():
+            break
+        now = step()
+        overlap |= len(now) == 4 and min(now.values()) > 0
+    require(
+        overlap and not live and not engine.has_unfinished_requests() and finished == set(names),
+        "Refill failed",
+    )
+    return dict(cancelled=len(cancelled), completed=sorted(finished), overlap=overlap)
+
+
+def accounting(target, torch):
+    torch.cuda.synchronize()
+    free, total = torch.cuda.mem_get_info()
+    cache = 0
+    for layer in target.cache_layers.values():
+        pool = layer.pool()
+        cache += sum(
+            t.numel() * t.element_size() for t in ((pool.cache,) if hasattr(pool, "cache") else pool)
+        )
+    peak = torch.cuda.max_memory_allocated()
+    reserved = torch.cuda.max_memory_reserved()
+    require(0 < cache <= peak <= reserved <= total and free > 0, "Invalid memory accounting")
+    return dict(
+        cache_bytes=cache,
+        peak_bytes=peak,
+        peak_reserved=reserved,
+        free_bytes=free,
+        total_bytes=total,
+        allocator_slack=torch.cuda.memory_reserved() - torch.cuda.memory_allocated(),
+        transient_high_water=max(0, peak - torch.cuda.memory_allocated()),
+    )
+
+
+def state_observer(records, users):
+    """Fingerprint final live rows of an unpadded eager decode step by layer."""
+    import torch
+
+    def observe(prefix, kind, streams, routes, pool, meta):
+        if kind == "-" or len(streams) != users:
+            return
+        if kind == "M":
+            require(meta.spec_state_indices_tensor is None and not meta.num_prefills, "Expected decode state")
+            slots = meta.non_spec_state_indices_tensor.tolist()
+            require(all(0 < i < len(pool[0]) for i in slots), "Invalid recurrent slot")
+        else:
+            slots = meta.slots.tolist()
+            require(all(0 <= i < len(pool.cache) * pool.p for i in slots), "Invalid KV slot")
+        require(len(slots) == len(set(slots)) == users, "Aliased cache slots")
+        hashes = []
+        for j, slot in enumerate(slots):
+            if kind == "M":
+                values = (pool[0][slot], pool[1][slot])
+            else:
+                page, offset = divmod(slot, pool.p)
+                values = (pool.keys[page, offset], pool.scales[page, offset], pool.kv[page, offset])
+            h = sha256()
+            for v in (streams[j], *values):
+                h.update(v.reshape(-1).contiguous().view(torch.uint8).cpu().numpy().tobytes())
+            if routes is not None:
+                h.update(routes[j].contiguous().view(torch.uint8).cpu().numpy().tobytes())
+            hashes.append(h.hexdigest())
+        records.setdefault(prefix, []).append(hashes)
+
+    return observe
+
+
+def compare_states(serial, batch, steps=7):
+    require(
+        len(serial) == 4 and len(batch) == 40 and all(set(one) == set(batch) for one in serial),
+        "Missing layers",
+    )
+    for layer, frames in batch.items():
+        require(
+            len(frames) == steps and all(len(one[layer]) == steps for one in serial), "Missing decode step"
+        )
+        for i, frame in enumerate(frames):
+            require(
+                sorted(frame) == sorted(one[layer][i][0] for one in serial),
+                f"State drift at {layer} step {i}",
+            )
