@@ -1,0 +1,53 @@
+# Nano single-request timings on MI210, 25 December 2026
+
+M2.43 on #55. One MI210, TP1, BF16 ordered target, speculation and prefix
+reuse off, no optional GDP fusions, standard prefill, 512-token chunks,
+4,096 context, greedy with two requested logprobs. Same checkpoint and
+runtime as the [TP2 study](2026-12-25-nano-tp2.md#configuration-and-evidence).
+
+- Job 12206 assumed two outputs. The route prompt returns EOS immediately.
+- Job 12208 at `3b836baeb89b8704babc4e3f93955a5e0362d4b4` completed all
+  eight eager controls, then rejected one async warm lookahead after EOS.
+  Wheel SHA-256 `009592c038309be0a8781583c7a3444b908c79e4c4d966292a9b17f17d8942f9`.
+- Job 12212 at `f725a662532f27bc390b9315561f7a9be66b61b0` verified the
+  control file hash and completed both graph orders in 35m23s, exit 0:0.
+  Wheel SHA-256 `daa6a39083438c99b882ec6ca33fe61c5f9c08464135bcb15edf50f86ba066eb`.
+  Run [workloads.run](../../src/vllm_cdna2/models/mistral5_nano/workloads.py)
+  with `VLLM_CDNA2_NANO_GRAPH_4K=1`. Clear it for eager rollback.
+
+English and code use sealed scores. Other cases compare with eager controls.
+Both boundary cases ignore EOS to fill exactly 4,096 positions. Every prompt
+and output digest and finish matched. Maximum score error was 0.000248 nat
+or less (0.10 limit). Route had a single output, no decode interval and
+exactly one pipelined warm replay, excluded from delivered tokens.
+
+F follows table order, R reverses the prompts in a fresh engine. Cold elapsed
+includes first graph use after invalidation per prompt. Warm cells show median
+(min–max) of three subsequent trials. Reset request caches each time.
+Device events cover target prefill forwards only. TTFT includes host work.
+Decode excludes the first output. Overall rate counts all outputs over
+request time. Peak allocated GiB includes the cache and cold trial.
+
+| Order | Case | In+out | Cold s | Device prefill ms | TTFT ms | Decode tok/s | Overall tok/s | Peak GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| F | english | 6+64 | 5.81 | 680.00 (679.68–680.25) | 694.04 (693.62–694.10) | 13.22 (13.22–13.22) | 11.72 (11.72–11.72) | 53.363 |
+| F | code | 7+64 | 5.83 | 783.17 (780.55–785.40) | 797.06 (794.38–799.30) | 13.22 (13.21–13.22) | 11.50 (11.50–11.51) | 53.363 |
+| F | weather | 18+64 | 5.54 | 373.17 (372.93–374.35) | 387.23 (386.96–388.54) | 13.22 (13.22–13.22) | 12.42 (12.42–12.42) | 53.363 |
+| F | library | 19+64 | 5.44 | 387.35 (386.96–387.57) | 401.87 (401.25–402.02) | 13.22 (13.22–13.22) | 12.38 (12.38–12.38) | 53.363 |
+| F | route | 26+1 | 0.65 | 472.77 (472.43–474.66) | 487.17 (487.15–733.62) | — | 2.05 (1.36–2.05) | 53.363 |
+| F | passage | 265+64 | 10.19 | 4102.09 (4093.84–4106.19) | 4117.13 (4108.82–4121.52) | 11.29 (11.29–11.29) | 6.60 (6.60–6.61) | 53.700 |
+| F | boundary | 4088+8 | 73.05 | 71439.72 (71418.83–71526.69) | 71522.99 (71502.04–71610.58) | 11.17 (11.17–11.17) | 0.11 (0.11–0.11) | 54.055 |
+| F | sustained | 3968+128 | 81.07 | 69399.53 (69398.57–69435.81) | 69482.76 (69481.85–69519.49) | 11.15 (11.15–11.15) | 1.58 (1.58–1.58) | 54.055 |
+| R | english | 6+64 | 5.99 | 840.07 (839.66–840.27) | 856.74 (856.45–857.07) | 13.13 (13.13–13.13) | 11.32 (11.31–11.32) | 53.363 |
+| R | code | 7+64 | 6.12 | 973.64 (971.29–974.29) | 990.17 (987.91–990.81) | 13.12 (13.12–13.12) | 11.05 (11.05–11.06) | 53.363 |
+| R | weather | 18+64 | 5.58 | 423.28 (423.15–423.60) | 439.80 (439.41–439.83) | 13.13 (13.13–13.13) | 12.22 (12.22–12.22) | 53.363 |
+| R | library | 19+64 | 5.59 | 436.29 (435.67–436.43) | 452.68 (452.65–453.05) | 13.12 (13.12–13.12) | 12.18 (12.18–12.18) | 53.363 |
+| R | route | 26+1 | 0.90 | 525.88 (524.75–527.78) | 544.12 (541.61–816.24) | — | 1.84 (1.23–1.85) | 53.363 |
+| R | passage | 265+64 | 10.54 | 4522.68 (4514.40–4531.02) | 4541.37 (4532.59–4549.57) | 11.24 (11.24–11.24) | 6.31 (6.30–6.31) | 53.700 |
+| R | boundary | 4088+8 | 76.59 | 75597.85 (75498.42–75617.60) | 75685.34 (75586.57–75705.61) | 11.14 (11.14–11.15) | 0.10 (0.10–0.10) | 54.055 |
+| R | sustained | 3968+128 | 85.81 | 73055.38 (73031.42–73107.43) | 73141.72 (73118.64–73193.82) | 11.08 (11.08–11.08) | 1.51 (1.51–1.51) | 54.055 |
+
+Long prefill dominates total request time. At 3,968+128 the two warm decode
+medians differ by less than 1%, while TTFT changes by about 5%. Compare
+both orders before attributing a gain to a change. The repeated passage
+is the next test for a 512-position capture bucket.
