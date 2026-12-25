@@ -1,6 +1,7 @@
 """Offline review and controller gates for the Nano prefill comparison."""
 
 import json
+from hashlib import sha256
 
 import pytest
 
@@ -682,3 +683,122 @@ def test_review_rejects_summary_config_mismatch(tmp_path):
     )
     with pytest.raises(ValueError, match="Summary config mismatch"):
         pc.review(tmp_path)
+
+
+class FakeRouteArray:
+    def __init__(self, rows, value):
+        self.shape = (rows, 10)
+        self._bytes = bytes((value + index) % 256 for index in range(rows * 10))
+
+    def tobytes(self):
+        return self._bytes
+
+
+class FakeRoutes:
+    def __init__(self, rows, value=0):
+        self.rows = rows
+        self.value = value
+
+    def __len__(self):
+        return self.rows
+
+    def detach(self):
+        return self
+
+    def contiguous(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def to(self, mask):
+        self.mask = mask
+        return self
+
+    def numpy(self):
+        return FakeRouteArray(self.rows, self.value)
+
+
+def test_route_observer_accepts_real_nano_layer_indices_and_is_deterministic():
+    from vllm_cdna2.models.mistral5_nano.layout import config
+
+    pattern = config()["hybrid_layer_pattern"]
+    non_e = {index for index, kind in enumerate(pattern) if kind != "E"}
+    expert_only = {index for index, kind in enumerate(pattern) if kind == "E"}
+    valid = pc.nano_layer_indices()
+    routed = pc.routed_layer_indices()
+    assert valid == non_e and 44 == len(valid) and valid.isdisjoint(expert_only)
+    assert routed <= valid and len(routed) == pc.ROUTED_LAYERS == 28
+    assert max(valid) == 71 and 71 in valid and 71 not in routed
+    assert {5, 41, 48, 66} <= routed
+    pc.check_layer_inventory()
+
+    observer, digest_state, state = pc.route_observer("int32")
+    for layer in sorted(routed):
+        observer(f"layers.{layer}.", "*", None, FakeRoutes(2, layer), None, None)
+    assert state == {"calls": 28, "rows": 56}
+    first = digest_state.hexdigest()
+
+    observer, digest_state, state = pc.route_observer("int32")
+    for layer in sorted(routed):
+        observer(f"layers.{layer}.", "*", None, FakeRoutes(2, layer), None, None)
+    assert digest_state.hexdigest() == first and state == {"calls": 28, "rows": 56}
+
+    # High non-E indices (including non-route layer 71) are valid layers.
+    for layer in (0, 41, 48, 66, 71):
+        observer, digest_state, state = pc.route_observer("int32")
+        observer(f"layers.{layer}.", "M", None, FakeRoutes(1, layer), None, None)
+        assert state == {"calls": 1, "rows": 1}
+
+    # Routes=None blocks (non-MoE layers) remain ignored without layer parsing.
+    observer, digest_state, state = pc.route_observer("int32")
+    observer("layers.71.", "-", None, None, None, None)
+    assert state == {"calls": 0, "rows": 0} and digest_state.hexdigest() == sha256().hexdigest()
+
+    # A changed route tensor changes the digest; calls and rows accumulate.
+    observer_a, digest_a, state_a = pc.route_observer("int32")
+    observer_a("layers.41.", "*", None, FakeRoutes(3, 1), None, None)
+    observer_a("layers.66.", "*", None, FakeRoutes(1, 2), None, None)
+    observer_b, digest_b, state_b = pc.route_observer("int32")
+    observer_b("layers.41.", "*", None, FakeRoutes(3, 1), None, None)
+    observer_b("layers.66.", "*", None, FakeRoutes(1, 3), None, None)
+    assert state_a == state_b == {"calls": 2, "rows": 4}
+    assert digest_a.hexdigest() != digest_b.hexdigest()
+
+
+def test_route_observer_rejects_invalid_and_expert_only_layers():
+    from vllm_cdna2.models.mistral5_nano.layout import config
+
+    pattern = config()["hybrid_layer_pattern"]
+    expert_only = [index for index, kind in enumerate(pattern) if kind == "E"]
+    assert expert_only and 6 in expert_only and 67 in expert_only
+    for index in expert_only:
+        observer, digest_state, state = pc.route_observer("int32")
+        with pytest.raises(ValueError, match="Unexpected observer layer"):
+            observer(f"layers.{index}.", "*", None, FakeRoutes(1, index), None, None)
+        assert state == {"calls": 0, "rows": 0} and digest_state.hexdigest() == sha256().hexdigest()
+    for prefix in ("layers.-1.", "layers.72.", "layers.999.", "layers.04x.", "layers.", "other.5."):
+        observer, digest_state, state = pc.route_observer("int32")
+        with pytest.raises(ValueError, match="Unexpected observer"):
+            observer(prefix, "*", None, FakeRoutes(1, 1), None, None)
+        assert state == {"calls": 0, "rows": 0} and digest_state.hexdigest() == sha256().hexdigest()
+
+
+def test_review_rejects_route_call_and_row_count_drift(tmp_path):
+    arms = build(tmp_path)
+    arms["candidate-1"]["parity"]["route"]["cases"]["english"]["route_calls"] += 1
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Wrong route call count"):
+        pc.review(tmp_path)
+
+    arms = build(tmp_path)
+    arms["candidate-2"]["parity"]["route"]["cases"]["maths"]["route_rows"] += 1
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Wrong route row count"):
+        pc.review(tmp_path)
+
+
+def test_layer_inventory_matches_routed_layers_for_all_cases():
+    assert pc.ROUTED_LAYERS == len(pc.routed_layer_indices()) == 28
+    assert 44 == len(pc.nano_layer_indices())
+    assert max(pc.nano_layer_indices()) == 71

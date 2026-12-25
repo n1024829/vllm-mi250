@@ -10,6 +10,7 @@ import statistics
 import subprocess
 import sys
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from vllm_cdna2.io import digest, read, save, sha
@@ -394,6 +395,7 @@ def validate_parity(row, arm, config):
 
     route = parity.get("route")
     require(isinstance(route, dict), f"Missing route observer: {arm}")
+    check_layer_inventory()
     require(
         isinstance(route.get("cases"), dict) and set(route["cases"]) == set(SEALED),
         f"Missing route cases: {arm}",
@@ -1056,23 +1058,51 @@ def run(
     return summary
 
 
+@lru_cache(maxsize=1)
+def nano_layer_indices():
+    """Actual non-expert Nano decoder layer indices from the hybrid pattern."""
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    return frozenset(index for index, _, _ in layers())
+
+
+@lru_cache(maxsize=1)
+def routed_layer_indices():
+    """Layer indices whose block routes tokens to experts."""
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    return frozenset(index for index, _, moe in layers() if moe)
+
+
+def check_layer_inventory():
+    require(len(routed_layer_indices()) == ROUTED_LAYERS, "Wrong routed layer count")
+    require(routed_layer_indices() <= nano_layer_indices(), "Routed layer outside decoder inventory")
+
+
 def route_observer(mask):
     from hashlib import sha256
 
+    valid_layers = nano_layer_indices()
+    check_layer_inventory()
     digest_state = sha256()
     state = {"calls": 0, "rows": 0}
 
     def observe(prefix, kind, streams, routes, cache, meta):
         if routes is None:
             return
-        layer = int(prefix.split(".")[1])
+        parts = prefix.split(".")
+        require(
+            len(parts) == 3 and parts[0] == "layers" and parts[2] == "" and parts[1].isdigit(),
+            "Unexpected observer prefix",
+        )
+        layer = int(parts[1])
+        require(layer in valid_layers, "Unexpected observer layer")
         digest_state.update(layer.to_bytes(4, "big", signed=True))
         values = routes.detach().contiguous().cpu().to(mask).numpy()
         digest_state.update(str(values.shape).encode())
         digest_state.update(values.tobytes())
         state["calls"] += 1
         state["rows"] += len(routes)
-        require(1 <= layer < 44, "Unexpected observer layer")
 
     return observe, digest_state, state
 
@@ -1427,6 +1457,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, candidate_tile, 
         parity["signature"] = parity["long"][0]["signature"]
         parity["repeatable"] = True
 
+        check_layer_inventory()
         route = {"cases": {}}
         route_digests = {}
         for name, (_, prompt) in CASES_BY_NAME.items():
