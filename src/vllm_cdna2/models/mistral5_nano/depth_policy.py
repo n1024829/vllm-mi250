@@ -98,3 +98,39 @@ def matched_order(arms, names=("english", "code")):
             tuple(sum(s.accepted[i] for s in samples) for i in range(depth)),
         )
     return result
+
+
+def admit(model, orders, *, remaining, env):
+    """Configure one fresh isolated TP1 worker. Never resize a live recurrent cache."""
+    from vllm_cdna2.models.mistral5_nano.qualification import settings
+
+    require(
+        env.get("VLLM_CDNA2_NANO_4K") == "1"
+        and env.get("VLLM_ENABLE_V1_MULTIPROCESSING") == "0"
+        and env.get("VLLM_CDNA2_NANO_EXPERT_TILE", "16") == "16"
+        and all(
+            env.get("VLLM_CDNA2_NANO_" + name, "0") == "0"
+            for name in (
+                "MTP_DIRECT",
+                "GRAPH_512",
+                "PREFILL_4K",
+                "BATCH_READS",
+                "CONV_SILU",
+                "GATED_RMS",
+                "EXPERT_REUSE",
+                "MTP_CACHE_METADATA",
+            )
+        ),
+        "Expected an isolated graph calibration profile",
+    )
+    depth = select(orders, remaining=remaining)
+    options = settings(model, int(depth > 0))
+    env.pop("VLLM_CDNA2_NANO_MTP_DEPTH", None)
+    if depth:
+        options["speculative_config"]["num_speculative_tokens"] = depth
+        if depth == 2:
+            env["VLLM_CDNA2_NANO_MTP_DEPTH"] = "2"
+    env["VLLM_CDNA2_NANO_GRAPH_4K"] = str(int(depth == 0))
+    env["VLLM_CDNA2_NANO_MTP_GRAPH"] = str(int(depth > 0))
+    env["VLLM_CDNA2_NANO_MTP_BATCH_GDP"] = str(int(depth > 0))
+    return depth, options

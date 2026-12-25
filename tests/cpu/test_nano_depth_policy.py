@@ -39,3 +39,25 @@ def test_matched_order_ignores_holdout_and_pools_time():
     trials["code"][0]["length"] = 13
     with pytest.raises(ValueError, match="lengths"):
         matched_order(arms)
+
+
+def test_admission_resets_deep_flags_on_fallback(tmp_path):
+    from vllm_cdna2.models.mistral5_nano.depth_policy import admit
+
+    env = {"VLLM_CDNA2_NANO_4K": "1", "VLLM_ENABLE_V1_MULTIPROCESSING": "0"}
+    fast = {
+        0: Evidence(100, 10, (), ()),
+        1: Evidence(100, 12, (100,), (80,)),
+        2: Evidence(100, 13, (100, 80), (80, 72)),
+    }
+    for budget, expected in [(64, 2), (2, 1), (1, 0)]:
+        depth, opts = admit(tmp_path, [fast, fast], remaining=budget, env=env)
+        assert depth == expected
+        assert opts.get("speculative_config", {}).get("num_speculative_tokens", 0) == expected
+        assert env["VLLM_CDNA2_NANO_GRAPH_4K"] == str(int(expected == 0))
+        assert (
+            env["VLLM_CDNA2_NANO_MTP_BATCH_GDP"] == env["VLLM_CDNA2_NANO_MTP_GRAPH"] == str(int(expected > 0))
+        )
+        assert env.get("VLLM_CDNA2_NANO_MTP_DEPTH") == ("2" if expected == 2 else None)
+    with pytest.raises(ValueError, match="isolated"):
+        admit(tmp_path, [fast, fast], remaining=64, env=env | {"VLLM_CDNA2_NANO_GRAPH_512": "1"})
