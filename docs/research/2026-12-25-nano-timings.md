@@ -84,3 +84,33 @@ Passage decode improved 12.9% and 13.0%. Total request time fell 5.2%
 and 6.6%. English decode changed −0.13% and +0.12%. Keep this opt-in
 for medium histories. Requests crossing the new boundary can pay another
 capture. Do not extrapolate to mixed traffic or MTP.
+
+## Independent vocabulary readout
+
+Job 12217 at `a3e87fb558eb9397ab524bce8f33e127540f3885`, wheel SHA-256
+`17612382b95b08b58d43e5cb23639ba6782977c82b35ec948ec36d41001e68df`,
+captured actual TP1 graph BF16 outputs on MI210 before timing. The capture
+checked each input ID, absolute position and row count. The CPU [audit](../../src/vllm_cdna2/models/mistral5_nano/history_audit.py)
+projected the final prompt and 63 decode rows per prompt against the full
+publisher head in FP64. It matched 320/320 sealed winners, five length
+finishes and all scores within 0.000282 nat. This independently checks
+readout given the GPU states, without independently regenerating them.
+
+The independent five-worker CPU regeneration in 12209 on
+`40c0dd73df595ba916f52a77a373145f5c54c954` used the same pinned runtime,
+AVX2 and one OpenBLAS thread per worker. Wheel SHA-256
+`fc7d08a2a6f04fb6d4e6f3dda8c84a31237093aa6f328754ce358a7980c2c290`.
+It passed the original short gate but failed the extended greedy gate.
+Each first divergence coincides with the smallest FP64 winner margin of
+that GPU continuation. The cause of CPU drift is unresolved.
+
+| Prompt | Minimum margin | Decision | First CPU token mismatch |
+|---|---:|---:|---:|
+| English | 0.028081 | 62 | 62 |
+| French | 0.031868 | 34 | 34 |
+| JSON | 0.024743 | 47 | 47 |
+| Code | 0.059354 | 5 | None |
+| Maths | 0.198087 | 3 | None |
+
+Do not replace sealed inputs with regenerated output. Omit the offline
+capture to return to the ordinary target check.
