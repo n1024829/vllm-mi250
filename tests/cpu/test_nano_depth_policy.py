@@ -79,3 +79,41 @@ def test_break_even_observations_reset_for_next_owner():
         gate.observe(3, 0.1)
     with pytest.raises(ValueError):
         gate.observe(2, float("nan"))
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_dynamic_budget_restores_on_terminal_and_failure(monkeypatch, fail):
+    from types import SimpleNamespace as NS
+
+    from vllm_cdna2.models.mistral5_nano import depth_policy, nano_full
+
+    scheduler = NS(dynamic_sd_lookup=[0, 1, 1], num_spec_tokens=1)
+    engine = NS(
+        engine_core=NS(engine_core=NS(scheduler=scheduler)),
+        has_unfinished_requests=lambda: False,
+        add_request=None,
+    )
+    gate = depth_policy.BreakEven(10, minimum=2)
+    clock = iter([1.0, 1.2, 1.4])
+    monkeypatch.setattr(depth_policy, "time", NS(perf_counter=lambda: next(clock)))
+
+    def simulate(proxy, *args, **kwargs):
+        assert gate.steps == 0
+        for n, budget in [(1, 1), (1, 1), (3, 1), (4, 0), (6, 0)]:
+            row = NS(request_id="r", outputs=[NS(token_ids=list(range(n)))], finished=n == 6)
+            engine.step = lambda row=row: [row]
+            assert proxy.step() == [row]
+            assert scheduler.dynamic_sd_lookup == [0, budget, 1]
+        if fail:
+            raise RuntimeError("interrupted")
+        return 6
+
+    monkeypatch.setattr(nano_full, "generate", simulate)
+    gate.observe(1, 1)
+    if fail:
+        with pytest.raises(RuntimeError, match="interrupted"):
+            depth_policy.adaptive_generate(engine, [], "r", None, gate=gate)
+    else:
+        assert depth_policy.adaptive_generate(engine, [], "r", None, gate=gate) == 6
+    assert scheduler.dynamic_sd_lookup == [0, 1, 1]
+    assert gate.steps == 2 and gate.committed == 3
