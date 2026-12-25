@@ -9,7 +9,6 @@ from vllm_cdna2.models.mistral5_nano.ordered_graph import (
     Buffers,
     Replay,
     address,
-    captured_slots,
     live,
     validation_reader,
 )
@@ -70,12 +69,9 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(
-        self, *, verify=False, medium=False, batch_reads=False, grouped=False, offsets=False, zero=False
-    ):
+    def __init__(self, *, verify=False, medium=False, batch_reads=False, offsets=False, zero=False):
         self.zero = zero
         self.offsets = offsets
-        self.grouped = grouped
         self.batch_reads = batch_reads
         if medium and verify:
             raise ValueError("Medium bucket requires target only")
@@ -158,8 +154,7 @@ class DecodeGraph:
             return eager()
 
         def forward(buf):
-            views = captured_slots(prepared, self.rows) if self.grouped else prepared
-            return model.target(bank, buf, views.__getitem__, target.reduce)
+            return model.target(bank, buf, prepared.__getitem__, target.reduce)
 
         fusion = getattr(bank.ordered, "fusion", None)
         selected = fusion is not None and len(x) == 1

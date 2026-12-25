@@ -569,7 +569,6 @@ def test_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch):
         expected = states + past[0]
         conv[slots[0]] = torch.cat((past[1:], x))
         memory[slots] = states
-        indices = ordered_graph.window_indices(indices, width)
         observed = ordered_graph.recurrent_one(bank, "", x, actual, indices)
         assert torch.equal(expected, observed)
         for left, right in zip(reference, actual, strict=True):
@@ -627,18 +626,3 @@ def test_zero_draft_step_consumes_previous_acceptance(engine, monkeypatch):
     assert g.replay_count == 3
     t.m.num_accepted_tokens.fill_(3)
     assert torch.equal(g(t, x), x) and t.eager == 1
-
-
-def test_capture_slots_share_only_identical_live_inputs():
-    a = torch.tensor([3, 1, 0])
-    b = a.clone()
-    sparse = object()
-    source = {0: ("p", a), 1: ("q", a), 2: ("r", b), 3: ("s", sparse)}
-    first = ordered_graph.captured_slots(source, 2)
-    assert first[0][1] is first[1][1] and first[0][1] is not first[2][1]
-    assert first[3][1] is sparse and first[1][0] == "q"
-    a[-1] = 1
-    second = ordered_graph.captured_slots(source, 2)
-    assert first[0][1].tolist() == second[2][1].tolist() == [3, 1, 0, 1, 2, 3]
-    assert second[0][1].tolist() == [3, 1, 1, 2, 3, 1]
-    assert source[0][1] is a

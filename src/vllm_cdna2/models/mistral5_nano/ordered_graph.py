@@ -21,31 +21,6 @@ def check(ok, reason):
         raise ValueError(reason)
 
 
-def window_indices(indices, width):
-    """Expand live slot metadata once per compatible group on the capture stream."""
-    check(width in (2, 3) and indices.shape == (width + 1,), "Invalid verification window")
-    slots, offset = indices[:width], indices[width:]
-    return torch.cat((slots, offset + torch.arange(3, device=indices.device), slots.index_select(0, offset)))
-
-
-def captured_slots(prepared, width):
-    """Expand only the live verification inputs, once per distinct buffer.
-
-    Called inside the captured forward. A replay reads new offsets from the
-    original buffers. Never retain expanded tensors between Python forwards.
-    """
-    shared = {}
-    result = {}
-    for i, (pool, meta) in prepared.items():
-        if isinstance(meta, torch.Tensor):
-            key = id(meta)
-            if key not in shared:
-                shared[key] = window_indices(meta, width)
-            meta = shared[key]
-        result[i] = pool, meta
-    return result
-
-
 def recurrent_one(bank, prefix, x, pool, indices):
     conv, memory = pool
     if len(x) == 1 and len(indices) == 3:
@@ -65,12 +40,9 @@ def recurrent_one(bank, prefix, x, pool, indices):
         # every replay, including when a draft was rejected in the last step.
         slots = indices[: len(x)]
         start = slots[:1]
-        if len(indices) == len(x) + 4:
-            rows, initial_slot = indices[len(x) : -1], indices[-1:]
-        else:
-            offset = indices[len(x) :]
-            rows = offset + torch.arange(3, device=indices.device)
-            initial_slot = slots.index_select(0, offset)
+        offset = indices[len(x) :]
+        rows = offset + torch.arange(3, device=indices.device)
+        initial_slot = slots.index_select(0, offset)
         history = conv.index_select(0, start)[0].index_select(0, rows)
         initial = memory.index_select(0, initial_slot)[0]
         y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)

@@ -10,7 +10,7 @@ traffic without a reproducible decode win. The direct write path was retired.
 Job 12277 at `2a6ef6bb3da9ceae0d72a0c5da506b2243b83467` passed
 963 CPU, 573 draft CPU and 352 runtime CPU tests. CPU wheel SHA-256:
 `a7021a80d345e35d9e11524912457eee22f97008aaa645e86bbe2e3bac28ba3d`.
-Single-MI210 job 12296 compares fixed depth one with and without
+Single-MI210 job 12296 compared fixed depth one with and without
 `VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS=1` in both orders. Require sharing
 across all 32 recurrent layers during capture and serial state parity.
 Leave the flag off for rollback.
@@ -231,5 +231,35 @@ control, grouped, grouped, control. The second pair reversed the prompt order.
 
 All eight decode medians regressed by 0.3–0.6%. Elapsed increased by
 15–126 ms, including TTFT. Retire the pre-replay path and unset
-`VLLM_CDNA2_NANO_MTP_GROUP_SLOTS`. Test expansion on the capture stream
-separately with `VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS=1`. Leave it off by default.
+`VLLM_CDNA2_NANO_MTP_GROUP_SLOTS`.
+
+## Capture-stream slot expansion
+
+Job 12296 completed 0:0 in 29m02s on one MI210 at
+`2a6ef6bb3da9ceae0d72a0c5da506b2243b83467`. Image SHA-256
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`,
+wheel `cf8272ab1a5bd9c180389a4c100918767e20ba52be26059cc76b8b4a3bf97d20`.
+All arms used fixed depth one. Both candidates shared four groups across
+32 recurrent layers during capture. Both controls observed no expansion.
+All four arms passed short and warm parity, serial state checks and the
+one-token route stop. Replay and head calls matched; code and library
+used 38 calls each, English 39 and weather 42. Peak allocation was
+54.967 GiB in both modes. Three warm trials per case; median (range).
+The reverse pair ran candidate first and reversed prompt order.
+
+| Order | Case | Control tokens/s | Candidate tokens/s | Change | TTFT (ms), control / candidate | Elapsed (s), control / candidate |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| forward | code | 13.872 (13.872–13.873) | 13.919 (13.916–13.921) | +0.336% | 927.155 (925.796–929.644) / 915.355 (915.295–917.239) | 5.469 (5.467–5.471) / 5.443 (5.441–5.443) |
+| forward | english | 13.209 (13.202–13.210) | 13.251 (13.249–13.251) | +0.318% | 807.241 (806.851–809.316) / 801.362 (800.846–802.185) | 5.578 (5.577–5.579) / 5.556 (5.555–5.557) |
+| forward | library | 13.869 (13.866–13.875) | 13.915 (13.913–13.915) | +0.327% | 452.622 (451.893–452.976) / 447.331 (447.165–447.893) | 4.995 (4.993–4.996) / 4.975 (4.975–4.975) |
+| forward | weather | 12.517 (12.516–12.518) | 12.554 (12.554–12.556) | +0.297% | 438.417 (438.075–439.072) / 434.240 (433.738–434.356) | 5.471 (5.471–5.473) / 5.452 (5.452–5.453) |
+| reverse | code | 13.864 (13.860–13.865) | 13.850 (13.850–13.850) | -0.098% | 927.591 (927.317–928.390) / 1033.891 (1031.601–1034.794) | 5.472 (5.472–5.473) / 5.583 (5.580–5.584) |
+| reverse | english | 13.198 (13.197–13.201) | 13.191 (13.189–13.192) | -0.054% | 807.222 (805.188–808.544) / 900.753 (900.027–900.806) | 5.581 (5.579–5.581) / 5.677 (5.676–5.678) |
+| reverse | library | 13.865 (13.862–13.865) | 13.849 (13.848–13.852) | -0.116% | 454.767 (454.491–454.920) / 485.138 (484.283–485.220) | 4.999 (4.999–4.999) / 5.034 (5.032–5.034) |
+| reverse | weather | 12.512 (12.509–12.513) | 12.499 (12.499–12.500) | -0.099% | 441.685 (441.427–442.657) / 472.190 (471.930–473.307) | 5.477 (5.477–5.478) / 5.512 (5.512–5.514) |
+
+Forward decode improved 0.30–0.34%, but reverse decode fell 0.05–0.12%
+and TTFT increased by 30–106 ms in reverse. Retire the option because the
+benefit did not repeat. Unset `VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS` for
+the per-layer control used in the final arm. Keep rotating dirty-slot
+checks on that retained path for both verification widths.
