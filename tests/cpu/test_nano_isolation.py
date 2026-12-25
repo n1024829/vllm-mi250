@@ -99,3 +99,27 @@ def test_host_timing(monkeypatch, count):
     row = c.timed_overlap(e, prompts, refs, "burst", clock=iter([10, 12, 13, 14]).__next__)
     assert row["output_tps"] == sum(p[0] for p in prompts.values()) / (3 if count == 1 else 4)
     assert all(v["ttft"] == 2 and v["decode_tps"] == 1 for v in row["users"].values())
+
+
+def test_mapped_cache_is_distinct_from_logical_views():
+    mapped = NS(physical_bytes=128, num_committed_blocks=2)
+    driver = NS(worker=NS(model_runner=NS(extensible_kv_cache=mapped)))
+    engine = NS(model_executor=NS(driver_worker=driver))
+    layer = NS(pool=lambda: NS(cache=NS(numel=lambda: 1024, element_size=lambda: 2)))
+    target = NS(cache_layers={1: layer})
+    torch = NS(
+        cuda=NS(
+            synchronize=lambda: None,
+            mem_get_info=lambda: (300, 1000),
+            max_memory_allocated=lambda: 500,
+            max_memory_reserved=lambda: 550,
+            memory_reserved=lambda: 510,
+            memory_allocated=lambda: 480,
+        )
+    )
+    result = c.accounting(target, torch, engine=engine)
+    assert result["logical_view_bytes"] == 2048
+    assert result["mapped_cache_bytes"] == 128
+    mapped.physical_bytes = 701
+    with pytest.raises(ValueError, match="committed cache"):
+        c.accounting(target, torch, engine=engine)

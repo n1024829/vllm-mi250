@@ -74,7 +74,7 @@ def drain_refill(engine, expected, names):
     return dict(cancelled=len(cancelled), completed=sorted(finished), overlap=overlap)
 
 
-def accounting(target, torch):
+def accounting(target, torch, *, engine):
     torch.cuda.synchronize()
     free, total = torch.cuda.mem_get_info()
     cache = 0
@@ -85,9 +85,20 @@ def accounting(target, torch):
         )
     peak = torch.cuda.max_memory_allocated()
     reserved = torch.cuda.max_memory_reserved()
-    require(0 < cache <= peak <= reserved <= total and free > 0, "Invalid memory accounting")
+    # Layer tensors can span an extensible virtual reservation. Their summed
+    # logical bytes do not measure committed physical memory.
+    runner = engine.model_executor.driver_worker.worker.model_runner
+    mapped = runner.extensible_kv_cache
+    require(
+        0 < cache and 0 < peak <= reserved <= total and free > 0 and mapped is not None,
+        "Invalid memory accounting",
+    )
+    physical = mapped.physical_bytes
+    require(0 < physical <= total - free and mapped.num_committed_blocks > 0, "Invalid committed cache")
     return dict(
-        cache_bytes=cache,
+        logical_view_bytes=cache,
+        mapped_cache_bytes=physical,
+        committed_blocks=mapped.num_committed_blocks,
         peak_bytes=peak,
         peak_reserved=reserved,
         free_bytes=free,
