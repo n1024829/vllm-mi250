@@ -149,6 +149,7 @@ def test_attention_tile_dispatch(monkeypatch, ordered):
 
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=attention_chunk))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
     batch = NS(maximum=4096, slots=range(17))
     pages = NS(draft=False, write=lambda *args: None, select=lambda *args: torch.empty(17, 2048))
     q = torch.zeros(17, 16, 256)
