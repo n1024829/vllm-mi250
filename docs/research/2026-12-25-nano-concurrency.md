@@ -35,3 +35,43 @@ spread and peak memory. Include short single-request performance. Publish
 the tested commit, wheel, image, job IDs and rollback result for Mobocop.
 Keep serving defaults unchanged. [#62](https://github.com/n1024829/vllm-mi250/issues/62)
 owns expansion beyond 4K.
+
+## Verified eager control
+
+On one MI210, stock 0.35.0, Nano revision `734979ee6f2e51b194a223139ce58b00f7a6dde2`,
+image `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`.
+Use ordered TP1, 512-token chunking, maximum length 4096, greedy scored output,
+fusion, prefix reuse, speculation and graphs off. Set `VLLM_CDNA2_NANO_4K=1`.
+Request four slots only with `VLLM_CDNA2_NANO_C4_EAGER=1`.
+
+12226 stopped on a stale observer before C4. 12233 missed the CPU dependency
+mount. 12235 passed 74 checks then aborted importing the runtime. 12238
+passed all 87 with Torch imported first. 12239 completed both orders in
+15m55s at `c8bf9e2a3d6276f8c0f6d2634fb766bfe623a8d3`, wheel
+`09e2bff53957d9a594a1fb222feeaad7a98d84f66fe5e08dc131604404b72a03`.
+All seven short decode steps matched the four solo fingerprint sets across
+40 cache layers, including routes where present. Exact tokens, finishes and
+the existing score tolerance passed, including three live cancellations,
+survivor progress, reversed refill, four 64-token requests and 4088+8
+alongside English, code and passage. The 53.08 GiB load left room for 700
+committed blocks (4.85 GiB), with 4.39/4.26 GiB device free after drain.
+Do not sum virtual views to estimate physical allocation.
+
+12242 completed 0:0 in 23m52s at `c33980df6496f04b2ca262813cf1613eac1bf101`,
+wheel `84ef9be47cec8876659d50a85da17e14da7b267049c3f9e628d6fddcab5d4147`.
+Each arm ran short and full warm checks before three untraced scored
+64-output bursts. C1 is English, C2 adds code, C4 adds French and maths.
+Medians with min–max follow. TTFT starts before the first admission and
+decode excludes the first token. Aggregate throughput includes prefill.
+The reverse two-slot worker had C4 disabled, confirming rollback.
+
+| Order | Users | TTFT s | Per-user decode t/s | Aggregate output t/s | Peak allocated GiB |
+|---|---:|---:|---:|---:|---:|
+| forward | 1 | 0.8369 (0.8359–0.8377) | 6.4307 (6.4303–6.4324) | 6.0183 (6.0182–6.0207) | 54.161 |
+| forward | 2 | 1.6948 (1.6944–1.6972) | 3.6624 (3.6546–3.6632) | 6.7736 (6.7597–6.7752) | 54.161 |
+| forward | 4 | 2.4862 (2.4779–2.4863) | 1.8021 (1.8001–1.8042) | 6.8367 (6.8295–6.8457) | 54.165 |
+| reverse | 4 | 2.4625 (2.4595–2.4629) | 1.8131 (1.8112–1.8132) | 6.8798 (6.8732–6.8810) | 54.165 |
+| reverse | 2 | 1.8968 (1.8922–1.9143) | 3.3103 (3.2837–3.3200) | 6.1175 (6.0664–6.1324) | 54.161 |
+| reverse | 1 | 0.9448 (0.9435–0.9493) | 5.6980 (5.6873–5.7385) | 5.3333 (5.3215–5.3677) | 54.161 |
+
+C4 increased aggregate throughput only 0.9% over C2 forward and 12.5% reverse. C1 and C2 slowed in the final worker. The prompt mix also changes with concurrency. Use these as capacity controls, not evidence of linear scaling. Disable the C4 flags and restart with two slots for rollback.
