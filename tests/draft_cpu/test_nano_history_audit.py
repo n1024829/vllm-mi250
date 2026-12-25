@@ -78,3 +78,27 @@ def test_log_partition_survives_large_common_offset(tile):
     assert ids.item() == 0
     assert scores.item() == pytest.approx(-math.log(2))
     assert margins.item() == 0
+
+
+def test_capture_owns_rows_and_checks_positions():
+    from types import SimpleNamespace as NS
+
+    hidden = torch.zeros(2, 4, dtype=torch.bfloat16)
+
+    def forward(ids, pos):
+        hidden.fill_(len(ids))
+        return hidden[: len(ids)]
+
+    target = NS(tp=1, decode_graph=NS(rows=1), forward=forward)
+    ref = dict(tokens=[6, 8], finish="length")
+
+    def request(end):
+        target.forward(input_ids=torch.tensor([1, 5]), positions=torch.tensor([0, 1]))
+        target.forward(torch.tensor([6]), torch.tensor([end]))
+        return ref
+
+    _, h = history.capture_target(target, lambda: request(2), [1, 5], ref)
+    assert h[:, 0].tolist() == [2, 2, 1] and target.forward is forward
+    with pytest.raises(ValueError, match="history"):
+        history.capture_target(target, lambda: request(1), [1, 5], ref)
+    assert target.forward is forward

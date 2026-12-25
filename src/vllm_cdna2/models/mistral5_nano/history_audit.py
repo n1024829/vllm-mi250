@@ -113,3 +113,34 @@ def readout(model: Path, kit: Path, capture: Path, output: Path):
     q.worker_inputs(kit, model, identity)
     save(output, dict(hidden=HIDDEN, revision=revision, stats=stats))
     return stats
+
+
+def capture_target(target, request, prompt, reference):
+    """Observe one unpadded graph target request outside timing. Do not retain GPU buffers."""
+    from unittest.mock import patch
+
+    require(target.tp == 1 and target.decode_graph.rows == 1, "Expected TP1 target graph")
+    original = target.forward
+    inputs, positions, outputs = [], [], []
+
+    def measured(input_ids, positions_arg=None, *args, **kwargs):
+        pos = kwargs.pop("positions", positions_arg)
+        require(input_ids is not None and pos is not None, "Missing input history")
+        inputs.append(input_ids.detach().clone())
+        positions.append(pos.detach().clone())
+        result = original(input_ids, pos, *args, **kwargs)
+        outputs.append(result.detach().clone())
+        return result
+
+    with patch.object(target, "forward", measured):
+        row = request()
+    expected = list(prompt) + reference["tokens"][:-1]
+    require(
+        row["tokens"] == reference["tokens"]
+        and row["finish"] == reference["finish"] == "length"
+        and torch.cat(inputs).tolist() == expected
+        and torch.cat(positions).tolist() == list(range(len(expected)))
+        and [len(t) for t in outputs] == [len(prompt)] + [1] * (len(reference["tokens"]) - 1),
+        "Unexpected target history",
+    )
+    return row, torch.cat(outputs).cpu()
