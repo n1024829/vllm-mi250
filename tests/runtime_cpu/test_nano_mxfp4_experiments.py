@@ -105,6 +105,100 @@ def test_mxfp4_interpreter():
     )
 
 
+def test_grouped_prefill_diagnostic_call_path(monkeypatch):
+    import torch
+
+    from scripts import nano_mxfp4_qualify as qualify
+    from vllm_cdna2.models.mistral5 import mistral5_launch
+
+    for name in (
+        qualify.STREAM,
+        "VLLM_CDNA2_NANO_MXFP4_FP16",
+        "VLLM_CDNA2_NANO_MXFP4_INT8",
+        "VLLM_CDNA2_NANO_CONV_SILU",
+        "VLLM_CDNA2_NANO_GATED_RMS",
+        "VLLM_CDNA2_NANO_4K",
+        "VLLM_CDNA2_NANO_GRAPH_4K",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    table = torch.zeros(1, dtype=torch.bfloat16)
+    bank = (
+        (torch.zeros((1, 8, 8), dtype=torch.uint8), torch.zeros((1, 8, 1), dtype=torch.uint8)),
+        (torch.zeros((1, 16, 8), dtype=torch.uint8), torch.zeros((1, 16, 4), dtype=torch.uint8)),
+        table,
+    )
+    real_configure = qualify.configure
+    targets = []
+
+    def configure_spy(torch, stream):
+        target = real_configure(torch, stream)
+        targets.append(target)
+        return target
+
+    calls = []
+
+    def fake_expert_block(
+        x,
+        ids,
+        gains,
+        up,
+        down,
+        table,
+        scratch,
+        out,
+        *,
+        routing=None,
+        projector=None,
+    ):
+        calls.append((routing, projector))
+        fill = 1.0 if projector is None else 0.0
+        if projector is not None:
+            targets[-1].expert_dispatch["tile16"] += 2
+        for tensor in (*scratch, out):
+            tensor.fill_(fill)
+
+    monkeypatch.setattr(qualify, "configure", configure_spy)
+    monkeypatch.setattr(mistral5_launch, "expert_block", fake_expert_block)
+    records = qualify.grouped_prefill_diagnostic(torch, bank)
+    assert len(records) == len(qualify.PREFILL_ROWS)
+    assert len(calls) == 2 * len(qualify.PREFILL_ROWS)
+    assert len(targets) == len(qualify.PREFILL_ROWS)
+    assert all(ordered[0] is None and ordered[1] is not None for ordered in calls[::2])
+    assert all(common[0] is not None and common[1] is None for common in calls[1::2])
+    assert [record["rows"] for record in records] == list(qualify.PREFILL_ROWS)
+    for record in records:
+        assert record["rows"] in qualify.PREFILL_ROWS
+        assert record["bm"] == (32 if record["rows"] >= 256 else 16)
+        assert record["path"] == "prefill"
+        assert record["dispatch"] == {"tile16": 2}
+        assert record["routing_bytes"] > 0
+        assert record["common_scratch_bytes"] > 0 and record["ordered_scratch_bytes"] > 0
+        for field in ("w1", "w2", "combined"):
+            stats = record[field]
+            assert stats["total_words"] > 0
+            assert stats["mismatch_words"] == stats["total_words"]
+            assert stats["first_mismatch_index"] == 0
+            assert stats["max_abs_error"] == 1.0
+            assert stats["nonfinite_mismatch"] == 0
+        assert record["production_candidate"] is False
+        assert record["wrapper_removed"] is True
+        assert record["ordered_preserved"] is True
+    diagnostic = {
+        "rows": [record["rows"] for record in records],
+        "records": records,
+        "production_candidate": False,
+        "wrapper_removed": True,
+        "ordered_preserved": True,
+        "decision": "rejected-for-production",
+        "peak_bytes": 1,
+    }
+    qualify.validate_prefill(diagnostic)
+    diagnostic["production_candidate"] = True
+    with pytest.raises(ValueError, match="rejected"):
+        qualify.validate_prefill(diagnostic)
+
+
 def test_projector_stream_dispatch_and_guards():
     import torch
 

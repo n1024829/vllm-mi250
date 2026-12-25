@@ -473,7 +473,7 @@ def grouped_prefill_diagnostic(torch, bank):
         ordered_out = torch.empty_like(data.x)
         common_out = torch.empty_like(data.x)
         ids, gains, x = data.ids.clone(), data.gains.clone(), data.x.clone()
-        ordered = configure(torch, False, False)
+        ordered = configure(torch, False)
         expert_block(
             data.x,
             data.ids,
