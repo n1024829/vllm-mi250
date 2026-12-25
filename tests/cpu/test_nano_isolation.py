@@ -123,3 +123,15 @@ def test_mapped_cache_is_distinct_from_logical_views():
     mapped.physical_bytes = 701
     with pytest.raises(ValueError, match="committed cache"):
         c.accounting(target, torch, engine=engine)
+
+
+def test_rows_can_move_only_between_steps():
+    serial = [{j: [[i], [i + 4]] for j in range(40)} for i in range(4)]
+    batch = {j: [[3, 1, 2, 0], [4, 5, 6, 7]] for j in range(40)}
+    c.compare_states(serial, batch, steps=2)
+    batch[17][1].reverse()
+    with pytest.raises(ValueError, match="State drift"):
+        c.compare_states(serial, batch, steps=2)
+    batch[17][1].pop()
+    with pytest.raises(ValueError, match="row count"):
+        c.compare_states(serial, batch, steps=2)

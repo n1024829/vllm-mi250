@@ -150,11 +150,18 @@ def compare_states(serial, batch, steps=7):
         require(
             len(frames) == steps and all(len(one[layer]) == steps for one in serial), "Missing decode step"
         )
-        for i, frame in enumerate(frames):
-            require(
-                sorted(frame) == sorted(one[layer][i][0] for one in serial),
-                f"State drift at {layer} step {i}",
-            )
+        require(
+            all(len(frame) == 4 for frame in frames)
+            and all(len(frame) == 1 for one in serial for frame in one[layer]),
+            "Invalid state row count",
+        )
+    # A scheduler may reorder users between steps. Within a step the same
+    # row must match one solo request across *all* layers, even if individual
+    # layers happen to have identical fingerprints for multiple requests.
+    for i in range(steps):
+        actual = [tuple(batch[layer][i][row] for layer in batch) for row in range(4)]
+        expected = [tuple(one[layer][i][0] for layer in batch) for one in serial]
+        require(sorted(actual) == sorted(expected), f"State drift at step {i}")
 
 
 def timed_overlap(engine, prompts, expected, tag, *, clock):
