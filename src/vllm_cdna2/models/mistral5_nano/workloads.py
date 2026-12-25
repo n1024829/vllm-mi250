@@ -73,7 +73,15 @@ def prefill_events(target, torch, length):
 def metrics(prompt, row, device_ms, peak):
     n = len(row["tokens"])
     ttft, elapsed = row["ttft"], row["elapsed"]
-    nf.require(n > 1 and elapsed > ttft > 0 and perf.positive(device_ms) and peak > 0, "Invalid timing")
+    single = n == 1 and row.get("finish") == "stop" and row["tokens"] == [2] and elapsed == ttft
+    nf.require(
+        (single or (n > 1 and elapsed > ttft))
+        and perf.positive(ttft)
+        and perf.positive(elapsed)
+        and perf.positive(device_ms)
+        and peak > 0,
+        f"Invalid timing n={n} elapsed={elapsed} ttft={ttft} device_ms={device_ms} peak={peak}",
+    )
     return dict(
         inputs=len(prompt),
         outputs=n,
@@ -81,7 +89,8 @@ def metrics(prompt, row, device_ms, peak):
         output_digest=digest(row["tokens"]),
         device_prefill_ms=device_ms,
         ttft=ttft,
-        decode_tps=(n - 1) / (elapsed - ttft),
+        decode_tps=None if single else (n - 1) / (elapsed - ttft),
+        finish=row.get("finish"),
         elapsed=elapsed,
         output_tps=n / elapsed,
         peak_bytes=peak,
@@ -135,7 +144,7 @@ def run(llm, target, refs, out, *, order, graph):
             if repeat:
                 perf.trial_dispatch("graph", name, len(row["tokens"]), before, perf.counters(target))
             elif graph:
-                nf.require(0 < replays < len(row["tokens"]), "Missing cold replay")
+                nf.require(replays == max(0, len(row["tokens"]) - 2), "Missing cold replay")
             sample = metrics(
                 ids, row, sum(a.elapsed_time(b) for a, b in events), torch.cuda.max_memory_allocated()
             )
@@ -148,5 +157,7 @@ def run(llm, target, refs, out, *, order, graph):
             samples.append(sample)
             print("workload", name, repeat, sample, flush=True)
         report[name] = samples
+        if not graph:
+            save(out.with_name("refs.json"), refs)
         save(out, report)
     return report

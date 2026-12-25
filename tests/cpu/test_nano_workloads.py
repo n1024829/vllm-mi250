@@ -34,3 +34,11 @@ def test_device_timer_stops_before_decode_and_restores_forward():
     with pytest.raises(ValueError, match="Incomplete"):
         with w.prefill_events(model, NS(cuda=cuda), 4):
             pass
+
+
+def test_immediate_eos_has_no_decode_interval():
+    row = dict(tokens=[2], finish="stop", ttft=0.25, elapsed=0.25)
+    sample = w.metrics([1, 4], row, 120, 2048)
+    assert sample["decode_tps"] is None and sample["output_tps"] == 4
+    with pytest.raises(ValueError):
+        w.metrics([1, 4], row | dict(tokens=[42]), 120, 2048)
