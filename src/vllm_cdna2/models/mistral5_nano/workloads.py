@@ -97,6 +97,17 @@ def metrics(prompt, row, device_ms, peak):
     )
 
 
+def warm_dispatch(name, row, before, after):
+    # With async scheduling an immediate EOS is already being consumed by
+    # one pipelined decode when the stop reaches the host. It earns no tokens.
+    n = len(row["tokens"])
+    if n == 1:
+        nf.require(row["finish"] == "stop" and row["tokens"] == [2], "Invalid terminal lookahead")
+        nf.require(list(after) == [before[0] + 1, before[1]], "Missing terminal lookahead")
+        return
+    perf.trial_dispatch("graph", name, n, before, after)
+
+
 def run(llm, target, refs, out, *, order, graph):
     import torch
 
@@ -142,7 +153,7 @@ def run(llm, target, refs, out, *, order, graph):
             error = check(name, row, ref, cap)
             replays = perf.counters(target)[0] - before[0]
             if repeat:
-                perf.trial_dispatch("graph", name, len(row["tokens"]), before, perf.counters(target))
+                warm_dispatch(name, row, before, perf.counters(target))
             elif graph:
                 nf.require(replays == max(0, len(row["tokens"]) - 2), "Missing cold replay")
             sample = metrics(

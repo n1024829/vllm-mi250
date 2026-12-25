@@ -42,3 +42,15 @@ def test_immediate_eos_has_no_decode_interval():
     assert sample["decode_tps"] is None and sample["output_tps"] == 4
     with pytest.raises(ValueError):
         w.metrics([1, 4], row | dict(tokens=[42]), 120, 2048)
+
+
+def test_immediate_stop_checks_one_pipelined_replay_without_crediting_it():
+    row = dict(tokens=[2], finish="stop")
+    w.warm_dispatch("route", row, (4, 0), (5, 0))
+    for after in [(4, 0), (6, 0), (5, 1)]:
+        with pytest.raises(ValueError):
+            w.warm_dispatch("route", row, (4, 0), after)
+    with pytest.raises(ValueError):
+        w.warm_dispatch("route", row | dict(tokens=[5]), (4, 0), (5, 0))
+    with pytest.raises(ValueError):
+        w.warm_dispatch("code", dict(tokens=[7, 8]), (4, 0), (6, 0))
