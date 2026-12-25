@@ -154,3 +154,89 @@ def observe(target, depth):
         outputs=steps,
         progress=opportunities(list(zip(widths, steps, strict=True)), depth),
     )
+
+
+def snapshot_bytes(depth, *, direct):
+    """Logical GPU reads + writes for 32 layers. Exclude indices and GDP arithmetic."""
+    require(type(depth) is int and depth in (1, 2), "Unsupported history depth")
+    conv = 16896 * 2
+    state = 24 * 64 * 128 * 4
+    rows = depth + 1
+    # Reading an accepted state and writing each candidate both use indexed copies.
+    select = 2 * (state + 3 * conv)
+    publish = 2 * (rows * state + (depth + 3) * conv)
+    temporary = 0 if direct else 2 * ((depth + 3) * conv + rows * state)
+    return 32 * (select + publish + temporary)
+
+
+def slot_cost(depth, *, direct):
+    """Replay only the real slot selection/publication with fixed replacement GDP results."""
+    from types import SimpleNamespace
+
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano.ordered_graph import recurrent_one
+
+    traffic = snapshot_bytes(depth, direct=direct)
+    width = depth + 1
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        slots = torch.arange(1, width + 2, device="cuda")
+        x = torch.empty(width, 1, device="cuda")
+        layers = []
+        for _ in range(32):
+            conv = torch.zeros((width + 1, depth + 3, 16896), device="cuda", dtype=torch.bfloat16)
+            memory = torch.zeros((width + 1, 24, 64, 128), device="cuda")
+            past = (
+                torch.arange(depth + 3, device="cuda", dtype=conv.dtype)[:, None]
+                .expand_as(conv[0])
+                .contiguous()
+            )
+            states = [torch.full_like(memory[0], i + 1) for i in range(width)]
+            layers.append(((conv, memory), past, states))
+
+        def one():
+            values = []
+            for pool, past, states in layers:
+
+                def window(bank, prefix, x, history, state, *, publish=None, past=past, states=states):
+                    if publish is not None:
+                        for i, tensor in enumerate(states):
+                            publish(i, tensor)
+                    return (history, state), past, torch.stack(states) if publish is None else None
+
+                bank = SimpleNamespace(ordered=SimpleNamespace(window=window), direct_mtp=direct)
+                values.append(recurrent_one(bank, "", x, pool, slots))
+            return values
+
+        slots[-1].zero_()
+        one()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            values = one()
+        samples = {}
+        for accepted in range(1, width + 1):
+            slots[-1].fill_(accepted - 1)
+            graph.replay()
+            ok = []
+            for (history, state), (_, past, states) in zip(values, layers, strict=True):
+                ok.extend(
+                    [
+                        (history == past[accepted - 1 : accepted + 2]).all(),
+                        (state == states[accepted - 1]).all(),
+                    ]
+                )
+            require(torch.stack(ok).all().item(), "Wrong selected prefix")
+            trials = []
+            for _ in range(7):
+                start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+                start.record()
+                for _ in range(10):
+                    graph.replay()
+                end.record()
+                end.synchronize()
+                trials.append(start.elapsed_time(end) / 10)
+            samples[str(accepted)] = trials
+    stream.synchronize()
+    return dict(logical_bytes=traffic, slot_ms=samples)

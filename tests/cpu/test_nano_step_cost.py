@@ -22,3 +22,11 @@ def test_padded_token_and_selected_scores_only():
     assert materialized_bytes(output) == dict(
         sampled_token_ids=8, num_sampled_tokens_np=4, logprobs=12, logprob_token_ids=12
     )
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_direct_state_traffic_omits_temporary_stack_and_convolution(depth):
+    from vllm_cdna2.models.mistral5_nano.step_cost import snapshot_bytes
+
+    saved = snapshot_bytes(depth, direct=False) - snapshot_bytes(depth, direct=True)
+    assert saved == 32 * 2 * ((depth + 1) * 24 * 64 * 128 * 4 + (depth + 3) * 16896 * 2)
