@@ -8,6 +8,8 @@ in token-level parity. Image blocks emit the bare `<|content_image|>` marker;
 `InklingMultiModalProcessor` inserts the per-patch placeholder run.
 """
 
+from importlib.metadata import version
+
 import pytest
 from PIL import Image
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
@@ -853,7 +855,11 @@ class TestInkling2Rendering:
         request = ChatCompletionRequest(
             model=INKLING2_TOKENIZER, messages=messages, tools=tools, **request_fields
         )
-        params = request.build_chat_params(None, "auto").with_defaults({"tools": tools})
+        if version("vllm").split("+")[0] == "0.35.0":
+            params = request.build_chat_params(None, "auto")
+        else:
+            params = request.build_chat_params()
+        params = params.with_defaults({"tools": tools})
         renderer = InklingRenderer.__new__(InklingRenderer)
         renderer._inkling_tokenizer = _HfBackedTmlTokenizer(
             FakeInkling2HfTokenizer(), split_special_tokens=True
