@@ -21,6 +21,7 @@ from vllm_cdna2.io import digest, read, rows, save
 from vllm_cdna2.models.inkling2 import dspark
 from vllm_cdna2.models.inkling2.precision import expert_formats
 from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
+from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 from vllm_cdna2.models.inkling2_mini import parity_check, spec_bench
 from vllm_cdna2.models.mistral5_nano import mini_4k
 
@@ -32,10 +33,16 @@ def spread(values):
     return dict(n=len(data), median=median(data), minimum=min(data), maximum=max(data))
 
 
-def preflight(out):
+def preflight(out, *, tp=1):
+    require(tp in (1, 4, 8), "Expected TP1, TP4 or TP8")
+    partition = os.getenv("SLURM_JOB_PARTITION")
     require(
-        os.getenv("SLURM_JOB_ID") and os.getenv("SLURM_JOB_PARTITION") in ("MI210", "MI250"),
-        "Run on one MI210 or MI250 Slurm allocation",
+        os.getenv("SLURM_JOB_ID")
+        and partition in (("MI210", "MI250") if tp == 1 else ("MI250",))
+        and (tp == 1 or os.getenv("SLURM_GPUS_ON_NODE") == str(tp)),
+        "Run on one MI210 or MI250 Slurm allocation"
+        if tp == 1
+        else "Run on one four- or eight-GPU MI250 allocation",
     )
     require(
         runtime.profile() == (True, None) and not os.getenv("VLLM_CDNA2_DSPARK_FUSION"),
@@ -46,27 +53,41 @@ def preflight(out):
     from vllm_cdna2.plugin import capability
 
     devices = capability(torch)
-    require(
-        len(devices) == 1
-        and devices[0]["supported"]
-        and ("MI210" in devices[0]["name"] or "MI250" in devices[0]["name"])
-        and runtime.check_version() == runtime.rocm_build(),
-        "Expected one pinned MI210 or MI250 gfx90a",
-    )
+    if tp == 1:
+        require(
+            len(devices) == 1
+            and devices[0]["supported"]
+            and ("MI210" in devices[0]["name"] or "MI250" in devices[0]["name"])
+            and runtime.check_version() == runtime.rocm_build(),
+            "Expected one pinned MI210 or MI250 gfx90a",
+        )
+    else:
+        require(
+            len(devices) == tp
+            and all(
+                device["supported"]
+                and "MI250" in device["name"]
+                and device.get("arch") == "gfx90a"
+                and device.get("bytes", 0) > 0
+                for device in devices
+            )
+            and runtime.check_version() == runtime.rocm_build(),
+            "Expected pinned MI250 gfx90a devices for every rank",
+        )
     out.mkdir(parents=True)
     identity = mini_4k.check(MODEL)
     lock = dspark.verify_draft(MODEL)
-    save(
-        out / "inventory.json",
-        dict(
-            job=os.environ["SLURM_JOB_ID"],
-            device=devices[0],
-            build=runtime.build_identity(),
-            checkpoint=identity,
-            mtp=lock["sha256"],
-            revision=dspark.REVISION,
-        ),
+    inventory = dict(
+        job=os.environ["SLURM_JOB_ID"],
+        device=devices[0],
+        build=runtime.build_identity(),
+        checkpoint=identity,
+        mtp=lock["sha256"],
+        revision=dspark.REVISION,
     )
+    if tp != 1:
+        inventory.update(tp=tp, devices=devices, allocation=dict(os.environ))
+    save(out / "inventory.json", inventory)
     directory = out / "teacher"
     with serve.serving(mini_4k.trial(MODEL), directory):
         result = serve.decode_consistency(directory, list(range(2, 130)))
@@ -74,10 +95,14 @@ def preflight(out):
     return identity
 
 
-def command(sampler, config=None):
+def command(sampler, config=None, *, tp=1):
+    require(tp in (1, 4, 8), "Expected TP1, TP4 or TP8")
     if config is None:
-        return serve.mini_dspark_command(sampler, 4096, bundled=True) + ["--generation-config", "vllm"]
-    require(config in ("mini-256k", "mini-shared-256k") and sampler == "probabilistic", "Wrong long profile")
+        return serve.mini_dspark_command(sampler, 4096, bundled=True, tp=tp) + ["--generation-config", "vllm"]
+    require(
+        tp == 1 and config in ("mini-256k", "mini-shared-256k") and sampler == "probabilistic",
+        "Wrong long profile",
+    )
     return [
         "vllm",
         "serve",
@@ -125,7 +150,8 @@ def process(directory, argv, env):
 
 
 @contextmanager
-def server(directory, identity, *, sampler="greedy", fusion=None, config=None, profile=False):
+def server(directory, identity, *, sampler="greedy", fusion=None, config=None, profile=False, tp=1):
+    require(tp in (1, 4, 8), "Expected TP1, TP4 or TP8")
     directory.mkdir()
     start = uuid.uuid4().hex
     obs.arm_native(directory, start)
@@ -142,9 +168,28 @@ def server(directory, identity, *, sampler="greedy", fusion=None, config=None, p
         VLLM_ROCM_USE_AITER="0",
     )
     if fusion:
-        require(fusion == "A" and sampler == "greedy" and config is None, "Wrong fusion profile")
+        require(
+            tp == 1 and fusion == "A" and sampler == "greedy" and config is None,
+            "Wrong fusion profile",
+        )
         env.update(VLLM_CDNA2_FUSION=fusion, VLLM_CDNA2_DSPARK_FUSION=fusion)
-    argv = command(sampler, config)
+    if tp != 1:
+        for key in (
+            "VLLM_CDNA2_DSPARK_VARIANT",
+            "VLLM_CDNA2_MINI_WIDTH",
+            "VLLM_CDNA2_MINI_KV_DSPARK",
+            "VLLM_CDNA2_MINI_INT8_KV",
+            "VLLM_CDNA2_FUSION",
+            "VLLM_CDNA2_DSPARK_FUSION",
+            "VLLM_CDNA2_TRAFFIC",
+            "VLLM_CDNA2_SLOT_DIAGNOSTIC",
+            "VLLM_CDNA2_CHUNK_DIAGNOSTIC",
+            "VLLM_CDNA2_LAYER_DIAGNOSTIC",
+            "VLLM_CDNA2_UNSPLIT_DIAGNOSTIC",
+            "VLLM_CDNA2_TEACHER_TILE_DIAGNOSTIC",
+        ):
+            env.pop(key, None)
+    argv = command(sampler, config, tp=tp)
     if profile:
         traces = directory.resolve() / "traces"
         traces.mkdir()
@@ -164,20 +209,45 @@ def server(directory, identity, *, sampler="greedy", fusion=None, config=None, p
         )
     save(directory / "command.json", argv)
     with process(directory, argv, env) as log, spec_bench.memory(directory):
-        trial = dict(mini_4k.trial(MODEL), method="dspark", mtp=str(MODEL))
+        trial = dict(mini_4k.trial(MODEL), method="dspark", mtp=str(MODEL), tp=tp)
         formats = expert_formats(
             read(MODEL / "hf_quant_config.json"),
             catalog.models()[catalog.MINI]["config"]["text_config"]["num_hidden_layers"],
         )
-        (worker,) = serve.worker_evidence(trial, directory, formats, runtime.rocm_build())
-        require(
-            worker["site_sha256"] == runtime.site_hash()
-            and worker["mini_fusion"] == fusion
-            and worker["fusion_enabled"] is bool(fusion)
-            and worker.get("dspark_fusion") == fusion
-            and read(directory / "draft.json") == dspark.expected_dispatch(),
-            "Wrong Mini build or draft dispatch",
+        workers = serve.worker_evidence(trial, directory, formats, runtime.rocm_build())
+        expected_joint = dict(
+            target="bf16",
+            sampler=sampler,
+            rejection="standard",
+            logits_shape=[4, 7, 200058] if sampler == "probabilistic" else None,
+            bound=dict(full=8, local=40, conv=48, draft=3),
+            layout=joint.layout("bf16", tp),
         )
+        for rank, record in enumerate(workers):
+            require(
+                record["site_sha256"] == runtime.site_hash()
+                and record["mini_fusion"] == fusion
+                and record["fusion_enabled"] is bool(fusion)
+                and record.get("dspark_fusion") == fusion
+                and record["kv"] == "bfloat16",
+                "Wrong Mini build or draft dispatch",
+            )
+            if tp == 1:
+                require(
+                    read(directory / "draft.json") == dspark.expected_dispatch(),
+                    "Wrong Mini build or draft dispatch",
+                )
+            else:
+                output = directory / f"rank-{rank}"
+                require(
+                    read(output / "draft.json") == dspark.expected_dispatch(),
+                    "Wrong Mini build or draft dispatch",
+                )
+                receipt = dict(expected_joint, rank=rank, tp=tp, status="verified")
+                require(
+                    read(output / "joint.json") == json.loads(json.dumps(receipt)),
+                    "Wrong per-rank KV or sampler receipt",
+                )
         yield start
         spec_bench.drain_graph_stats()
         text = log.read_text(encoding="utf8", errors="replace")
@@ -187,14 +257,29 @@ def server(directory, identity, *, sampler="greedy", fusion=None, config=None, p
             # suppressed. Verify the parsed worker config and BF16 worker evidence;
             # the runtime enforces cache bindings on the first live proposal.
             require(
-                "'draft_sample_method': 'probabilistic'" in text and worker["kv"] == "bfloat16",
+                "'draft_sample_method': 'probabilistic'" in text
+                and all(record["kv"] == "bfloat16" for record in workers),
                 "Missing live probabilistic worker",
             )
         needed = {}
-        for row in rows(directory / obs.WORKER):
-            if row["phase"] != "startup" and row["slots"] and all(s["incoming"] == 7 for s in row["slots"]):
-                width = str(8 * len(row["slots"]))
-                needed[width] = needed.get(width, 0) + 1
+        stream_paths = [directory] if tp == 1 else [directory / f"rank-{rank}" for rank in range(tp)]
+        rank_needed = []
+        for path in stream_paths:
+            rows_needed = {}
+            for row in rows(path / obs.WORKER):
+                if (
+                    row["phase"] != "startup"
+                    and row["slots"]
+                    and all(s["incoming"] == 7 for s in row["slots"])
+                ):
+                    width = str(8 * len(row["slots"]))
+                    rows_needed[width] = rows_needed.get(width, 0) + 1
+            rank_needed.append(rows_needed)
+        require(
+            rank_needed and all(item == rank_needed[0] for item in rank_needed[1:]),
+            "Inconsistent per-rank draft graph widths",
+        )
+        needed = rank_needed[0]
         save(directory / "graphs.json", counts)
         require(
             needed and all(counts.get(width, 0) >= count for width, count in needed.items()),
@@ -228,6 +313,7 @@ def cohort(
     fixed=True,
     hits=None,
     drain=False,
+    tp=1,
 ):
     """Record ordinary HTTP arrivals, then verify owner, graph and committed-stream receipts."""
     dspark_pair.mark(directory, start, phase)
@@ -270,7 +356,7 @@ def cohort(
     if callable(hits):
         hits = hits(result)
     proof = mini_dspark_bench.verify_streams(
-        directory, start, phase, items, result, seed, hits=hits, probe=drain
+        directory, start, phase, items, result, seed, hits=hits, probe=drain, tp=tp
     )
     save(directory / f"{phase}.json", proof)
     return result, proof

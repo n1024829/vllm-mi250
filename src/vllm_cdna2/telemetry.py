@@ -76,3 +76,24 @@ def summarize(samples):
         }
         for bus, values in devices.items()
     ]
+
+
+def map_ranks(samples, bdf_by_rank):
+    """Map sampled sysfs buses to TP ranks by normalized BDF without remapping."""
+    devices = {str(device["bus"]).strip().lower(): device for device in summarize(samples)}
+    ranks = {}
+    missing = []
+    expected_buses = set()
+    for rank, bdf in sorted(bdf_by_rank.items(), key=lambda item: int(item[0])):
+        key = str(bdf).strip().lower()
+        expected_buses.add(key)
+        if key in devices:
+            ranks[str(rank)] = {"rank": int(rank), "bdf": key, **devices[key]}
+        else:
+            missing.append(int(rank))
+    return {
+        "available": bool(devices),
+        "ranks": ranks,
+        "missing": missing,
+        "unmapped_buses": sorted(set(devices) - expected_buses),
+    }

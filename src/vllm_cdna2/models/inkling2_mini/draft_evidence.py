@@ -1,6 +1,7 @@
 """Record successful stock draft calls, separately from target FULL metrics."""
 
 import os
+import re
 from pathlib import Path
 
 from vllm_cdna2.io import canonical, read, rows, save, sha
@@ -39,6 +40,53 @@ def worker_evidence(worker, directory):
     return path, rank, tp
 
 
+ROOT_WORKER_FILES = (
+    "draft-calls.jsonl",
+    "draft-worker.jsonl",
+    "draft-execution.json",
+    "draft.json",
+    "joint.json",
+)
+
+
+def worker_directories(directory, tp=None):
+    """Validate and return the stream directories for TP1 or per-rank evidence.
+
+    TP1 stays at the evidence root and must not contain rank directories.
+    TP>1 keeps every worker stream under rank-{rank}/ and never mixes TP1 files
+    at the root. When ``tp`` is omitted, infer it from complete rank dirs.
+    """
+    directory = Path(directory)
+    rank_dirs = {}
+    if directory.is_dir():
+        for path in directory.iterdir():
+            match = re.fullmatch(r"rank-([0-9]+)", path.name)
+            if path.is_dir() and match:
+                rank = int(match.group(1))
+                if rank in rank_dirs or str(rank) != match.group(1):
+                    raise ValueError("Malformed per-rank DSpark evidence directory")
+                rank_dirs[rank] = path
+    if tp is None:
+        if not rank_dirs:
+            return [directory]
+        ranks = sorted(rank_dirs)
+        if ranks != list(range(len(ranks))):
+            raise ValueError("Incomplete per-rank DSpark evidence")
+        tp = len(ranks)
+    if type(tp) is not int or tp < 1:
+        raise ValueError("Expected a positive tensor-parallel size")
+    if tp == 1:
+        if rank_dirs:
+            raise ValueError("Unexpected per-rank evidence for TP1")
+        return [directory]
+    if sorted(rank_dirs) != list(range(tp)):
+        raise ValueError("Incomplete per-rank DSpark evidence")
+    for name in ROOT_WORKER_FILES:
+        if (directory / name).exists():
+            raise ValueError("Mixed TP1 and per-rank DSpark evidence")
+    return [rank_dirs[rank] for rank in range(tp)]
+
+
 def classify(call, mode, width):
     """Keep pure prefill separate, including a prompt chunk exactly width tokens long."""
     n, sizes, prefill = call["num_reqs"], call["scheduled"], call["is_prefilling"]
@@ -68,11 +116,11 @@ def classify(call, mode, width):
     return "serial" if n == 1 else "batched"
 
 
-def verify_calls(directory, start_id, mode, blocks, warmups, steps, width):
-    """Reconstruct successful serving calls, never counting a pre-ready warmup."""
+def _verify_calls_dir(directory, marker, start_id, mode, blocks, warmups, steps, width):
+    """Reconstruct one rank's delay, never counting a pre-ready warmup."""
     phases = ["recovery"] + [f"warmup-{i}" for i in range(warmups, 0, -1)]
     phases += [f"measured-{i}" for i in range(blocks)]
-    if read(directory / "draft-phase.json") != dict(start_id=start_id, phase=phases[-1]):
+    if marker != dict(start_id=start_id, phase=phases[-1]):
         raise ValueError("Stale or incomplete DSpark phase marker")
     path = directory / "draft-calls.jsonl"
     expected = "MiniDSparkSpeculator"
@@ -101,9 +149,11 @@ def verify_calls(directory, start_id, mode, blocks, warmups, steps, width):
     # engine counters count completed verification, not every proposal.
     if not min(serial) or measured < max(blocks, steps):
         raise ValueError("Missing DSpark verification calls")
-    if read(directory / "draft-execution.json") != dict(
-        speculator=expected, modes=sorted(lifetime), width=width
-    ):
+    if (directory / "draft-execution.json").is_file():
+        execution = read(directory / "draft-execution.json")
+    else:
+        execution = None
+    if execution != dict(speculator=expected, modes=sorted(lifetime), width=width):
         raise ValueError("Inconsistent DSpark lifetime execution")
     return dict(
         start_id=start_id,
@@ -116,7 +166,31 @@ def verify_calls(directory, start_id, mode, blocks, warmups, steps, width):
     )
 
 
-def verify_versioned(directory, start_id, mode, blocks, warmups, steps, width, *, version):
+def verify_calls(directory, start_id, mode, blocks, warmups, steps, width, *, tp=1):
+    """Reconstruct successful serving calls for TP1 or all TP ranks."""
+    directory = Path(directory)
+    marker_path = directory / "draft-phase.json"
+    if not marker_path.is_file():
+        raise ValueError("Stale or incomplete DSpark phase marker")
+    marker = read(marker_path)
+    directories = worker_directories(directory, tp)
+    summaries = [
+        _verify_calls_dir(rank_dir, marker, start_id, mode, blocks, warmups, steps, width)
+        for rank_dir in directories
+    ]
+    if tp == 1:
+        return summaries[0]
+    for summary in summaries[1:]:
+        if (
+            summary["by_phase"] != summaries[0]["by_phase"]
+            or summary["measured_serial"] != summaries[0]["measured_serial"]
+            or summary["lifetime_modes"] != summaries[0]["lifetime_modes"]
+        ):
+            raise ValueError("Inconsistent per-rank DSpark verification")
+    return {**summaries[0], "ranks": len(summaries), "rank_summaries": summaries}
+
+
+def verify_versioned(directory, start_id, mode, blocks, warmups, steps, width, *, version, tp=1):
     """Select only the recorder pinned before launch. Never retry a refusal."""
     from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
 
@@ -124,7 +198,9 @@ def verify_versioned(directory, start_id, mode, blocks, warmups, steps, width, *
     if type(version) is int and version == 1:
         if marker.exists() and read(marker).get("version") != 1:
             raise ValueError("DSpark proof version mismatch")
-        return verify_calls(directory, start_id, mode, blocks, warmups, steps, width)
+        return verify_calls(directory, start_id, mode, blocks, warmups, steps, width, tp=tp)
+    if tp != 1:
+        raise ValueError("DSpark proof v2 supports TP1 only")
     if (
         type(version) is not int
         or version != 2

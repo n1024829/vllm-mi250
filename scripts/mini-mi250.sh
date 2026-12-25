@@ -3,6 +3,8 @@
 #
 # Usage:
 #   bash scripts/mini-mi250.sh inventory
+#   bash scripts/mini-mi250.sh tp4
+#   bash scripts/mini-mi250.sh tp8
 #
 # Run from a clean checkout at HEAD_SHA. Required environment:
 #   HEAD_SHA       full 40-hex commit whose git archive is SOURCE_TAR
@@ -14,15 +16,18 @@
 #   WHEEL_SHA256   SHA-256 of WHEEL
 #   WEIGHTS        verified Mini/MTP snapshot directory (mounted read-only)
 #   ATTEMPT_ROOT   existing writable private root for fresh attempt directories
+# Optional for tp4/tp8:
+#   TP1_REFERENCE  supplied TP1 greedy reference artifact mounted read-only
 #
 # The payload verifies the allocation, archived commit, artifact digests and
 # clean source; creates $ATTEMPT_ROOT/$SLURM_JOB_ID/{evidence,scratch,run.log};
-# mounts only read-only source/model/wheel plus writable scratch/evidence; and
-# runs the offline inventory runner. Review the wrapper attempt with:
-#   python -m scripts.mini_mi250 review --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
+# mounts only read-only source/model/wheel/reference plus writable
+# scratch/evidence; and runs the offline inventory or TP device/engine gate.
+# Review a wrapper attempt with:
+#   python -m scripts.mini_mi250 review --gate inventory --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
+#   python -m scripts.mini_mi250 review --gate tp4 --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
 # Optional Slurm accounting JSON (slurm-accounting.json, sacct.json or
 # accounting.json) is discovered beside run.log or inside evidence/.
-# Later gates extend the single case arm.
 set -euo pipefail
 umask 077
 
@@ -31,12 +36,27 @@ die() {
     exit 2
 }
 
-[[ $# == 1 ]] || die 'Usage: mini-mi250.sh inventory'
+[[ $# == 1 ]] || die 'Usage: mini-mi250.sh inventory|tp4|tp8'
 gate=$1
 case "$gate" in
-inventory) ;;
-*) die 'Unsupported MI250 gate; expected inventory' ;;
+inventory | tp4 | tp8) ;;
+*) die 'Unsupported MI250 gate; expected inventory, tp4 or tp8' ;;
 esac
+
+has_unique_gpu_ids() {
+    local mask=$1 count=$2 id seen=' ' n=0
+    [[ $mask =~ ^[0-7](,[0-7])*$ ]] || return 1
+    local IFS=,
+    local -a ids
+    read -r -a ids <<<"$mask"
+    [[ ${#ids[@]} == "$count" ]] || return 1
+    for id in "${ids[@]}"; do
+        [[ $seen != *" $id "* ]] || return 1
+        seen+="$id "
+        n=$((n + 1))
+    done
+    [[ $n == "$count" ]]
+}
 
 for name in HEAD_SHA SOURCE_TAR SOURCE_SHA256 SIF SIF_SHA256 WHEEL WHEEL_SHA256 WEIGHTS ATTEMPT_ROOT; do
     [[ -n ${!name:-} ]] || die "Set $name"
@@ -56,13 +76,27 @@ node=$(hostname -s)
 if [[ -v SLURMD_NODENAME && $SLURMD_NODENAME != electra018 ]]; then
     die 'Expected electra018 Slurm node'
 fi
-[[ ${SLURM_GPUS_ON_NODE:-} == 8 && ${SLURM_JOB_GPUS:-} == 0,1,2,3,4,5,6,7 ]] ||
-    die 'Expected eight allocated GPUs'
-for key in SLURM_STEP_GPUS ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
-    if [[ -v $key && ${!key} != 0,1,2,3,4,5,6,7 ]]; then
-        die "Ambiguous or narrowed $key mask"
-    fi
-done
+case "$gate" in
+    inventory | tp8)
+        [[ ${SLURM_GPUS_ON_NODE:-} == 8 && ${SLURM_JOB_GPUS:-} == 0,1,2,3,4,5,6,7 ]] ||
+            die 'Expected eight allocated GPUs'
+        for key in SLURM_STEP_GPUS ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
+            if [[ -v $key && ${!key} != 0,1,2,3,4,5,6,7 ]]; then
+                die "Ambiguous or narrowed $key mask"
+            fi
+        done
+        ;;
+    tp4)
+        [[ ${SLURM_GPUS_ON_NODE:-} == 4 ]] || die 'Expected four allocated GPUs'
+        job_mask=${SLURM_JOB_GPUS:-}
+        has_unique_gpu_ids "$job_mask" 4 || die 'Expected four-GPU Slurm job mask'
+        for key in SLURM_STEP_GPUS ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
+            if [[ -v $key && ${!key} != "$job_mask" ]]; then
+                die "Ambiguous or narrowed $key mask"
+            fi
+        done
+        ;;
+esac
 
 command -v git >/dev/null || die 'Missing git'
 [[ $(git rev-parse HEAD) == "$HEAD_SHA" ]] || die 'Checkout HEAD differs from HEAD_SHA'
@@ -76,9 +110,15 @@ weights=$(realpath -e "$WEIGHTS") || die 'Missing weights directory'
 attempt_root=$(realpath -e "$ATTEMPT_ROOT") || die 'Missing attempt root'
 [[ -f $source_tar && -f $sif && -f $wheel && -d $weights && -d $attempt_root && -w $attempt_root ]] ||
     die 'Need readable source/SIF/wheel/weights and writable attempt root'
+reference=''
+if [[ -n ${TP1_REFERENCE:-} ]]; then
+    [[ $gate == tp4 || $gate == tp8 ]] || die 'TP1_REFERENCE is only valid for TP gates'
+    reference=$(realpath -e "$TP1_REFERENCE") || die 'Missing TP1 reference artifact'
+    [[ -f $reference ]] || die 'Missing TP1 reference artifact'
+fi
 wheel_name=${wheel##*/}
 [[ $wheel_name =~ ^vllm_cdna2-[a-zA-Z0-9_.-]+\.whl$ ]] || die 'Invalid wheel name'
-for path in "$source_tar" "$sif" "$wheel" "$weights" "$attempt_root"; do
+for path in "$source_tar" "$sif" "$wheel" "$weights" "$attempt_root" ${reference:+"$reference"}; do
     [[ $path != *[,:]* ]] || die 'Artifact path contains a bind separator'
 done
 
@@ -109,6 +149,9 @@ log="$attempt/run.log"
     echo "SIF $SIF_SHA256 $sif"
     echo "wheel $WHEEL_SHA256 $wheel_name"
     echo "model $weights"
+    if [[ -n $reference ]]; then
+        echo "reference $(sha256sum <"$reference")"
+    fi
 } | tee "$log"
 
 opts=(--cleanenv --rocm --no-home --net --network none --pwd /scratch
@@ -117,6 +160,9 @@ opts=(--cleanenv --rocm --no-home --net --network none --pwd /scratch
     -B "$wheel:/wheel/$wheel_name:ro"
     -B "$scratch:/scratch"
     -B "$evidence:/evidence")
+if [[ -n $reference ]]; then
+    opts+=(-B "$reference:/reference.json:ro")
+fi
 for key in SLURM_JOB_ID SLURM_JOB_PARTITION SLURM_JOB_NUM_NODES SLURM_NNODES SLURMD_NODENAME \
     SLURM_GPUS_ON_NODE SLURM_JOB_GPUS SLURM_STEP_GPUS ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES \
     CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL HEAD_SHA SOURCE_SHA256 SIF_SHA256 WHEEL_SHA256; do
@@ -140,15 +186,39 @@ export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PIP_NO_INDEX=1 PIP_DISABLE_P
 export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
 unset VLLM_CDNA2_FUSION VLLM_CDNA2_DSPARK_FUSION VLLM_CDNA2_DSPARK_VARIANT || true
 
-[[ $gate == inventory ]] || { echo "Unsupported gate $gate" >&2; exit 2; }
+case "$gate" in
+    inventory | tp4 | tp8) ;;
+    *) echo "Unsupported gate $gate" >&2; exit 2 ;;
+esac
 [[ $(sha256sum <"/wheel/$wheel_name") == "$wheel_sha  -" ]] || { echo 'Wheel changed' >&2; exit 2; }
 mkdir -p /scratch/repo /scratch/site /tmp/hf /tmp/vllm /tmp/cache /tmp/triton /tmp/inductor
 tar -xf /source.tar -C /scratch/repo
-[[ -f /scratch/repo/scripts/mini_mi250.py ]] || { echo 'Archive missing inventory runner' >&2; exit 2; }
+[[ -f /scratch/repo/scripts/mini_mi250.py ]] || { echo 'Archive missing gate runner' >&2; exit 2; }
 python -m pip install -q --no-index --no-deps --no-cache-dir --target /scratch/site "/wheel/$wheel_name"
 export PYTHONPATH="/scratch/site:/scratch/repo"
 export PATH="/scratch/site/bin:$PATH"
-python -m scripts.mini_mi250 inventory --model /model --output /evidence
+if [[ $gate == inventory ]]; then
+    python -m scripts.mini_mi250 inventory --model /model --output /evidence
+    exit $?
+fi
+tp=${gate#tp}
+export MASTER_ADDR=127.0.0.1
+export NCCL_SOCKET_IFNAME=lo GLOO_SOCKET_IFNAME=lo
+worker_rc=0
+python -m torch.distributed.run --nnodes=1 --nproc-per-node="$tp" --max-restarts=0 \
+    --rdzv-backend=c10d --rdzv-endpoint=127.0.0.1:0 --local-addr=127.0.0.1 \
+    /scratch/repo/scripts/mini_mi250.py worker --tp "$tp" --output /evidence/worker ||
+    worker_rc=$?
+engine_args=(tp --tp "$tp" --model /model --output /evidence)
+if [[ -f /reference.json ]]; then
+    engine_args+=(--reference /reference.json)
+fi
+engine_rc=0
+python -m scripts.mini_mi250 "${engine_args[@]}" || engine_rc=$?
+if [[ $engine_rc -ne 0 ]]; then
+    exit "$engine_rc"
+fi
+exit "$worker_rc"
 INNER
 rc=${PIPESTATUS[0]}
 set -e

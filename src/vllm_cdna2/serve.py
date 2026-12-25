@@ -686,17 +686,28 @@ def _serve_args(trial, spec, max_model_len, retention, response_policy, *, captu
 
 
 def worker_evidence(trial, output, formats, version):
+    tp = trial.get("tp")
+    if type(tp) is not int or tp < 1:
+        raise ValueError("Expected positive Mini tensor-parallel size")
+    output = Path(output)
+    expected = [f"worker-{rank}.json" for rank in range(tp)]
+    extra = (
+        sorted(path.name for path in output.glob("worker-*.json") if path.name not in expected)
+        if output.is_dir()
+        else []
+    )
     workers = []
-    for rank in range(trial["tp"]):
+    for rank in range(tp):
         record = read(output / f"worker-{rank}.json")
         if trial["tp"] == 2 and "nccl_p2p_disable" in trial:
-            expected = trial["nccl_p2p_disable"]
-            if record.get("nccl_p2p_disable") != (str(expected) if expected is not None else None):
+            expected_flag = trial["nccl_p2p_disable"]
+            if record.get("nccl_p2p_disable") != (str(expected_flag) if expected_flag is not None else None):
                 raise ValueError("Wrong worker transport")
         if record.get("method", "none") != method(trial):
             raise ValueError("Unexpected speculative method on Mini worker")
         if (
             record["vllm"] != version
+            or type(record.get("rank")) is not int
             or record["rank"] != rank
             or record["model"] != "vllm_cdna2.models.inkling2_mini.mini"
             or record["experts"] != "vllm_cdna2.models.inkling2.backend.moe"
@@ -716,6 +727,8 @@ def worker_evidence(trial, output, formats, version):
             ):
                 raise ValueError(f"Missing pass or dtype evidence on worker {rank}")
         workers.append(record)
+    if extra:
+        raise ValueError(f"Unexpected worker evidence file {extra[0]}")
     return workers
 
 

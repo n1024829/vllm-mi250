@@ -11,7 +11,7 @@ from tests.helpers.mini_kv_plan import check_worker
 from vllm_cdna2 import serve
 from vllm_cdna2.io import canonical, digest, read, rows, save
 from vllm_cdna2.models.inkling2 import dspark
-from vllm_cdna2.models.inkling2_mini import dspark_observe
+from vllm_cdna2.models.inkling2_mini import draft_evidence, dspark_observe
 from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
 SAMPLING = dict(
@@ -216,10 +216,51 @@ def verify_streams(
     depth=7,
     headroom=False,
     batch_policy=None,
+    tp=1,
 ):
     """Check actual admissions, ownership and both graph paths, including refilled slots."""
     n = len(items) if clients is None else clients
     require(n in (1, 2, 4) and n <= len(items) == len(result) and depth in (4, 7), "Wrong study load")
+    directories = draft_evidence.worker_directories(directory, tp)
+    call_order = (
+        "seq",
+        "phase",
+        "execution",
+        "requested_steps",
+        "speculator",
+        "query_width",
+        "num_reqs",
+        "scheduled",
+        "is_prefilling",
+        "has_prefill",
+        "draft_tokens",
+        "width",
+        "padded",
+        "decode_graph_eligible",
+    )
+    worker_order = (
+        "seq",
+        "phase",
+        "start_sha256",
+        "execution",
+        "requested_steps",
+        "replays",
+        "graph_reqs",
+        "generations",
+        "storage",
+    )
+
+    def collect(filename, keys):
+        streams = [rows(path / filename) for path in directories]
+        for stream in streams[1:]:
+            if len(stream) != len(streams[0]):
+                raise ValueError("Inconsistent per-rank DSpark evidence")
+            for left, right in zip(streams[0], stream, strict=True):
+                if any(left.get(key) != right.get(key) for key in keys):
+                    raise ValueError("Inconsistent per-rank DSpark evidence")
+                if "slots" in left and left["slots"] != right["slots"]:
+                    raise ValueError("Inconsistent per-rank DSpark slots")
+        return streams[0]
 
     def records(file):
         data = [r for r in rows(directory / file) if r["phase"] == phase]
@@ -244,11 +285,11 @@ def verify_streams(
     require(len(owners) == len(streams) == len(items), "Duplicate prompt or owner")
     positions = dict.fromkeys(owners, 0)
     active = {}
-    calls = [r for r in rows(directory / "draft-calls.jsonl") if r["phase"] == phase]
+    calls = [r for r in collect("draft-calls.jsonl", call_order + ("slots",)) if r["phase"] == phase]
     live, target, assigned = [], [], {}
     previous = {}
     verified, live_targets = [], []
-    workers = records(dspark_observe.WORKER)
+    workers = [r for r in collect(dspark_observe.WORKER, worker_order) if r["phase"] == phase]
     if headroom:
         from tests.helpers.mini_headroom import check_step
 

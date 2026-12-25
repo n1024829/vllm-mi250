@@ -11,7 +11,8 @@ import pytest
 
 from scripts import mini_mi250 as inv
 from vllm_cdna2 import runtime
-from vllm_cdna2.io import save
+from vllm_cdna2.io import digest, save, save_rows
+from vllm_cdna2.models.inkling2 import dspark
 
 ROOT = Path(__file__).resolve().parents[2]
 DEVICE_BYTES = 68_702_699_520
@@ -246,8 +247,8 @@ def complete_events():
     ]
 
 
-def rewrite_manifest(attempt):
-    inv._write_manifest(attempt, "inventory")
+def rewrite_manifest(attempt, gate="inventory"):
+    inv._write_manifest(attempt, gate)
 
 
 def make_attempt(tmp_path, *, package_source="amd-smi:oam_id", name="attempt"):
@@ -781,6 +782,446 @@ def test_cli_review_writes_deterministic_review(tmp_path):
     assert report["status"] == "fail" and report["action"] == "inventory-rejected"
 
 
+def proposal_provenance():
+    return {
+        "HEAD_SHA": "a" * 40,
+        "SOURCE_SHA256": "b" * 64,
+        "SIF_SHA256": "d" * 64,
+        "WHEEL_SHA256": "e" * 64,
+    }
+
+
+def tp_allocation_env(tp=4, mask=None):
+    if mask is None:
+        mask = inv.GPU_MASK if tp == 8 else "0,1,2,3"
+    return {
+        "SLURM_JOB_ID": "12345",
+        "SLURM_JOB_PARTITION": "MI250",
+        "SLURM_JOB_NUM_NODES": "1",
+        "SLURM_NNODES": "1",
+        "SLURMD_NODENAME": "electra018",
+        "SLURM_GPUS_ON_NODE": str(tp),
+        "SLURM_JOB_GPUS": mask,
+        "ROCR_VISIBLE_DEVICES": mask,
+    }
+
+
+def worker_env(tp=4, mask=None, rank=0, master_port="29500"):
+    return {
+        **tp_allocation_env(tp, mask),
+        "RANK": str(rank),
+        "LOCAL_RANK": str(rank),
+        "WORLD_SIZE": str(tp),
+        "LOCAL_WORLD_SIZE": str(tp),
+        "MASTER_ADDR": "127.0.0.1",
+        "MASTER_PORT": master_port,
+    }
+
+
+def tp_devices(tp=4):
+    return [
+        {
+            "index": index,
+            "arch": "gfx90a",
+            "name": "AMD Instinct MI250 OAM",
+            "bytes": DEVICE_BYTES,
+            "supported": True,
+        }
+        for index in range(tp)
+    ]
+
+
+def build_worker_rank(worker_dir, gate, tp, rank, allocation_env, devices, provenance, runtime_rec):
+    rank_dir = worker_dir / f"rank-{rank}"
+    rank_dir.mkdir(parents=True)
+    allocation = inv.validate_allocation(allocation_env, "electra018", gate=gate)
+    device = {
+        "schema_version": 1,
+        "tp": tp,
+        "rank": rank,
+        "index": rank,
+        "rocr_index": rank,
+        "placement": allocation["gpu_ids"][rank],
+        "name": devices[rank]["name"],
+        "arch": devices[rank]["arch"],
+        "bytes": devices[rank]["bytes"],
+        "supported": True,
+        "bdf": bdf(rank),
+        "unique_id": f"GPU-UID-{rank}",
+        "env": {
+            key: allocation["env"][key]
+            for key in (
+                "SLURM_JOB_ID",
+                "SLURM_JOB_PARTITION",
+                "SLURM_JOB_GPUS",
+                "SLURM_GPUS_ON_NODE",
+                "ROCR_VISIBLE_DEVICES",
+            )
+            if key in allocation["env"]
+        }
+        | {"ROCR_VISIBLE_DEVICES": allocation["env"].get("ROCR_VISIBLE_DEVICES")},
+    }
+    identity = {
+        "schema_version": 1,
+        "gate": gate,
+        "kind": "worker",
+        "status": "complete",
+        "failure": None,
+        "tp": tp,
+        "rank": rank,
+        "local_rank": rank,
+        "world_size": tp,
+        "local_world_size": tp,
+        "allocation": allocation,
+        "distributed": {
+            "RANK": str(rank),
+            "LOCAL_RANK": str(rank),
+            "WORLD_SIZE": str(tp),
+            "LOCAL_WORLD_SIZE": str(tp),
+        },
+        "provenance": provenance,
+        "runtime": runtime_rec,
+        "device": device,
+    }
+    save(rank_dir / "identity.json", identity)
+    save(rank_dir / "device.json", device)
+    collective_cases = []
+    for dtype, stage in inv.collective_case_specs(tp):
+        expected = [float(value) for value in inv.collective_expected(tp, stage)]
+        collective_cases.append(
+            {
+                "dtype": dtype,
+                "stage": stage,
+                "shape": [inv.COLLECTIVE_LANES],
+                "logical_lanes": inv.COLLECTIVE_LOGICAL_LANES,
+                "padded_lanes": inv.COLLECTIVE_PADDED_LANES,
+                "input": inv.collective_values(tp, rank, stage),
+                "expected": expected,
+                "observed": expected,
+                "exact": True,
+            }
+        )
+    save(
+        rank_dir / "collectives.json",
+        {"schema_version": 1, "tp": tp, "rank": rank, "cases": collective_cases},
+    )
+    attention_cases = []
+    for page, splits, window in inv.PAGED_ATTENTION_CASES:
+        expected = inv.attention_expected_values(page, splits, window)
+        attention_cases.append(
+            {
+                "page": page,
+                "splits": splits,
+                "window": window,
+                "expected": expected,
+                "observed": expected,
+                "null_page_zero": True,
+                "passed": True,
+            }
+        )
+    save(
+        rank_dir / "attention.json",
+        {"schema_version": 1, "tp": tp, "rank": rank, "cases": attention_cases},
+    )
+    events = [
+        {"event": "start", "gate": gate, "kind": "worker", "rank": rank},
+        {"event": "complete", "status": "complete"},
+    ]
+    (rank_dir / "events.jsonl").write_text(
+        "".join(json.dumps(event, sort_keys=True) + "\n" for event in events),
+        encoding="utf-8",
+    )
+    inv._write_manifest(rank_dir, gate)
+
+
+def tp_completion_rows():
+    props = inv.COHORT_SPECS
+    records = []
+    for index, (cohort, concurrency, repeat_base) in enumerate(props):
+        phase = f"measured-{index}"
+        for slot in range(concurrency):
+            case = f"{cohort}-{slot}"
+            prompt_name = f"{repeat_base}-{slot}" if repeat_base else case
+            prompt = inv.synthetic_prompt(prompt_name, length=64)
+            cap = inv.CAP_LENGTH
+            output = [7] * cap
+            records.append(
+                {
+                    "case": case,
+                    "cohort": cohort,
+                    "phase": phase,
+                    "concurrency": concurrency,
+                    "slot": slot,
+                    "repeat_of": f"{repeat_base}-{slot}" if repeat_base else None,
+                    "prompt_token_ids": prompt,
+                    "input_tokens": len(prompt),
+                    "cap": cap,
+                    "output_token_ids": output,
+                    "completion_tokens": cap,
+                    "finish_reason": "length",
+                    "done": True,
+                    "status": "pass",
+                    "error": None,
+                    "first_event_tokens": 1,
+                    "token_events": 4,
+                    "start": 1.0,
+                    "first": 2.0,
+                    "last": 3.0,
+                    "end": 4.0,
+                    "ttft_s": 1.0,
+                    "tpot_s": 0.01,
+                }
+            )
+    return records
+
+
+def build_schedule_and_workers(evidence, tp, start_id="start-id"):
+    markers = {"version": 3, "start_id": start_id, "smoke": False}
+    save(evidence / "draft-observe.json", markers)
+    save(
+        evidence / "draft-phase.json",
+        {"start_id": start_id, "phase": "measured-3", "observe_requested_steps": True},
+    )
+    schedule = []
+    stream = []
+    for index, (_cohort, concurrency, _repeat) in enumerate(inv.COHORT_SPECS):
+        phase = f"measured-{index}"
+        owners = [digest(f"{phase}-owner-{slot}") for slot in range(concurrency)]
+        schedule.append(
+            {
+                "start_sha256": digest(start_id),
+                "seq": index,
+                "phase": phase,
+                "returned": False,
+                "preempted": False,
+                "configured_steps": 7,
+                "skip_drafts": False,
+                "slots": [
+                    {
+                        "owner_sha256": owner,
+                        "admitted": True,
+                        "prompt_tokens": 64,
+                        "max_tokens": inv.CAP_LENGTH,
+                        "output_tokens": 0,
+                        "computed": 0,
+                        "width": 8,
+                        "incoming": 7,
+                        "placeholders": 0,
+                        "pending_steps": 1,
+                        "minimum": 0,
+                        "unused": False,
+                        "intermediate": False,
+                        "cap_guaranteed": False,
+                    }
+                    for owner in owners
+                ],
+            }
+        )
+        schedule.append(
+            {
+                "start_sha256": digest(start_id),
+                "seq": index,
+                "phase": phase,
+                "returned": True,
+                "slots": [
+                    {
+                        "owner_sha256": owner,
+                        "retired": False,
+                        "sampled": 3,
+                        "proposed": 7,
+                        "verified": 7,
+                        "computed": 3,
+                        "output_tokens": 3,
+                        "finish": None,
+                    }
+                    for owner in owners
+                ],
+            }
+        )
+        stream.append(
+            {
+                "start_id": start_id,
+                "phase": phase,
+                "seq": index,
+                "speculator": "MiniDSparkSpeculator",
+                "query_width": 8,
+                "requested_steps": 7,
+                "num_reqs": concurrency,
+                "scheduled": [8] * concurrency,
+                "is_prefilling": [False] * concurrency,
+                "has_prefill": False,
+                "draft_tokens": 7 * concurrency,
+                "width": 8 * concurrency,
+                "padded": 8 * concurrency,
+                "decode_graph_eligible": True,
+                "execution": "decode-graph",
+                "observe_requested_steps": True,
+            }
+        )
+    save_rows(evidence / "draft-schedule.jsonl", schedule)
+    for rank in range(tp):
+        rank_dir = evidence / f"rank-{rank}"
+        calls = []
+        workers = []
+        for row in stream:
+            owners = [digest(f"{row['phase']}-owner-{slot}") for slot in range(row["num_reqs"])]
+            calls.append(dict(row, seq=calls.__len__()))
+            workers.append(
+                {
+                    "start_sha256": digest(start_id),
+                    "seq": len(workers),
+                    "phase": row["phase"],
+                    "execution": "decode-graph",
+                    "requested_steps": 7,
+                    "replays": 1,
+                    "graph_reqs": row["num_reqs"],
+                    "generations": 0,
+                    "storage": [],
+                    "slots": [
+                        {
+                            "owner_sha256": owner,
+                            "slot": slot,
+                            "width": 8,
+                            "incoming": 7,
+                            "computed": 0,
+                            "prompt_tokens": 64,
+                        }
+                        for slot, owner in enumerate(owners)
+                    ],
+                }
+            )
+        save_rows(rank_dir / "draft-calls.jsonl", calls)
+        save_rows(rank_dir / "draft-worker.jsonl", workers)
+        save(
+            rank_dir / "draft-execution.json",
+            {"speculator": "MiniDSparkSpeculator", "modes": ["decode-graph"], "width": 8},
+        )
+
+
+def build_tp_evidence(evidence, tp=4, mask=None, reference=False):
+    gate = f"tp{tp}"
+    evidence.mkdir(parents=True)
+    allocation_env = tp_allocation_env(tp, mask)
+    prov_env = proposal_provenance()
+    provenance = inv.validate_provenance(prov_env)
+    runtime_rec = runtime_record()
+    allocation = inv.validate_allocation(allocation_env, "electra018", gate=gate)
+    devices = tp_devices(tp)
+    identity = {
+        "schema_version": 1,
+        "gate": gate,
+        "kind": "engine",
+        "status": "complete",
+        "failure": None,
+        "tp": tp,
+        "allocation": allocation,
+        "provenance": provenance,
+        "runtime": runtime_rec,
+        "checkpoint": checkpoint_record(),
+        "devices": devices,
+    }
+    save(evidence / "identity.json", identity)
+    events = [
+        {"event": "start", "gate": gate},
+        {"event": "progress", "gate": gate, "stage": "allocation"},
+        {"event": "complete", "status": "complete"},
+    ]
+    (evidence / "events.jsonl").write_text(
+        "".join(json.dumps(event, sort_keys=True) + "\n" for event in events),
+        encoding="utf-8",
+    )
+    worker_dir = evidence / "worker"
+    worker_dir.mkdir()
+    for rank in range(tp):
+        rank_env = allocation_env
+        build_worker_rank(worker_dir, gate, tp, rank, rank_env, devices, provenance, runtime_rec)
+    command = inv.expected_server_command(tp, 23456)
+    save(evidence / "server-command.json", command)
+    server_env = dict(inv.PINNED_SERVER_ENV_VALUES)
+    server_env["VLLM_CDNA2_EVIDENCE_DIR"] = str(evidence.resolve())
+    save(evidence / "server-config.json", inv.server_config_record(command, tp, server_env))
+    save(evidence / "startup.json", {"seconds": 12.5})
+    for rank in range(tp):
+        save(
+            evidence / f"worker-{rank}.json",
+            {
+                "rank": rank,
+                "method": "dspark",
+                "model": "vllm_cdna2.models.inkling2_mini.mini",
+                "experts": "vllm_cdna2.models.inkling2.backend.moe",
+                "loop_passes": 3,
+                "visits": inv.expected_mini_visits(),
+                "formats": list(inv.expected_mini_formats()),
+                "activation": "nvfp4/mxfp8",
+                "kv": "bfloat16",
+                "vllm": runtime_rec["check_version"],
+                "site_sha256": runtime_rec["site_hash"],
+                "mini_fusion": None,
+                "fusion_enabled": False,
+                "device_name": devices[rank]["name"],
+                "rocr": allocation_env["ROCR_VISIBLE_DEVICES"],
+            },
+        )
+        rank_dir = evidence / f"rank-{rank}"
+        rank_dir.mkdir(exist_ok=True)
+        # Existing rank directories from the draft receipt remain for worker streams.
+        save(rank_dir / "draft.json", dspark.expected_dispatch())
+        save(rank_dir / "joint.json", inv.expected_joint_receipt(tp, rank))
+    build_schedule_and_workers(evidence, tp)
+    save(evidence / "draft-evidence.json", inv.analyze_draft_evidence(evidence, tp))
+    records = tp_completion_rows()
+    save_rows(evidence / "requests.jsonl", records)
+    save(evidence / "completion-gate.json", inv.completion_summary(records))
+    logs = evidence / "logs"
+    logs.mkdir()
+    (logs / "server.log").write_text(
+        "| 8 | 8 | 0 | FULL | 2 |\n| 32 | 32 | 0 | FULL | 2 |\n", encoding="utf-8"
+    )
+    worker_summary = inv.validate_worker_phase(evidence / "worker", gate)
+    samples = []
+    for value in (1000, 2000):
+        samples.append(
+            {
+                "time": float(value),
+                "hbm_devices": [{"bus": bdf(rank), "used_bytes": value + rank} for rank in range(tp)],
+            }
+        )
+    save_rows(evidence / "hbm.jsonl", samples)
+    save(evidence / "memory.json", inv.build_memory_record(evidence, worker_summary))
+    save(evidence / "graphs.json", inv.build_graph_summary(evidence, tp))
+    if reference:
+        reference_doc = {
+            "schema_version": 1,
+            "cases": {
+                row["case"]: {
+                    "prompt_token_ids": row["prompt_token_ids"],
+                    "cap": row["cap"],
+                    "output_token_ids": row["output_token_ids"],
+                    "finish_reason": row["finish_reason"],
+                }
+                for row in records
+            },
+        }
+        ref_path = evidence.parent / "tp1-reference.json"
+        save(ref_path, reference_doc)
+        save(evidence / "parity.json", inv.build_parity_record(evidence, records, ref_path))
+    else:
+        save(evidence / "parity.json", inv.build_parity_record(evidence, records))
+    inv._write_manifest(evidence, gate)
+    return evidence
+
+
+def make_tp_attempt(tmp_path, *, tp=4, name="tp-attempt", wrapper=False, reference=False):
+    root = tmp_path / name
+    root.mkdir()
+    if wrapper:
+        (root / "scratch").mkdir()
+        (root / "run.log").write_text("tp run\n", encoding="utf-8")
+        (root / "scratch" / "site.txt").write_text("scratch\n", encoding="utf-8")
+    evidence = build_tp_evidence(root / "evidence", tp=tp, reference=reference)
+    return root if wrapper else evidence
+
+
 def test_cli_review_output_override(tmp_path):
     attempt = make_attempt(tmp_path)
     out = tmp_path / "review-copy.json"
@@ -805,3 +1246,772 @@ def test_cli_review_output_override(tmp_path):
     assert result.returncode == 0, result.stderr
     assert json.loads(out.read_text(encoding="utf-8"))["status"] == "pass"
     assert not (attempt / "review.json").exists()
+
+
+@pytest.mark.parametrize(
+    "tp,mask",
+    [(4, "0,1,2,3"), (4, "4,5,6,7"), (8, inv.GPU_MASK)],
+)
+def test_tp_allocation_accepts_subset_or_full_mi250(tp, mask):
+    env = tp_allocation_env(tp, mask)
+    result = inv.validate_allocation(env, "electra018", gate=f"tp{tp}")
+    assert result["gate"] == f"tp{tp}"
+    assert result["tp"] == tp
+    assert result["gpu_mask"] == mask
+    assert result["gpu_ids"] == [int(part) for part in mask.split(",")]
+    assert result["placement"] == [
+        {"rank": rank, "gpu_id": int(part)} for rank, part in enumerate(mask.split(","))
+    ]
+
+
+@pytest.mark.parametrize(
+    "tp,change",
+    [
+        (4, {"SLURM_GPUS_ON_NODE": "8"}),
+        (4, {"SLURM_GPUS_ON_NODE": "4", "SLURM_JOB_GPUS": "0,1,2"}),
+        (4, {"SLURM_GPUS_ON_NODE": "4", "SLURM_JOB_GPUS": "0,0,1,2"}),
+        (4, {"SLURM_GPUS_ON_NODE": "4", "SLURM_JOB_GPUS": "0,1,2,8"}),
+        (4, {"ROCR_VISIBLE_DEVICES": "0,1,2"}),
+        (4, {"HIP_VISIBLE_DEVICES": "0,1,2,3", "SLURM_JOB_GPUS": "4,5,6,7"}),
+        (4, {"SLURM_JOB_PARTITION": "MI210"}),
+        (4, {"SLURM_JOB_NUM_NODES": "2"}),
+        (8, {"SLURM_JOB_GPUS": "0,1,2,3"}),
+        (8, {"SLURM_GPUS_ON_NODE": "4"}),
+    ],
+)
+def test_tp_allocation_rejects_wrong_mask_or_context(tp, change):
+    env = tp_allocation_env(tp)
+    env.update(change)
+    with pytest.raises(ValueError):
+        inv.validate_allocation(env, "electra018", gate=f"tp{tp}")
+    with pytest.raises(ValueError):
+        inv.validate_allocation(env, "electra019", gate=f"tp{tp}")
+
+
+def test_tp4_rejects_masks_not_matching_job():
+    env = tp_allocation_env(4, "0,1,2,3")
+    env["CUDA_VISIBLE_DEVICES"] = "0,1,2,3,4"
+    with pytest.raises(ValueError):
+        inv.validate_allocation(env, "electra018", gate="tp4")
+    env = tp_allocation_env(4, "4,5,6,7")
+    env["ROCR_VISIBLE_DEVICES"] = "0,1,2,3"
+    with pytest.raises(ValueError):
+        inv.validate_allocation(env, "electra018", gate="tp4")
+
+
+@pytest.mark.parametrize("tp", [4, 8])
+def test_worker_environment_validation(tp):
+    record = inv.validate_worker_environment(worker_env(tp, rank=tp - 1), "electra018", tp=tp)
+    assert record["rank"] == tp - 1 and record["world_size"] == tp
+    for change in (
+        {"RANK": str(tp)},
+        {"LOCAL_RANK": "0" if tp - 1 else "1"},
+        {"WORLD_SIZE": str(tp * 2)},
+        {"LOCAL_WORLD_SIZE": str(tp * 2)},
+        {"MASTER_ADDR": "192.0.2.1"},
+        {"MASTER_PORT": "0"},
+        {"MASTER_PORT": "70000"},
+    ):
+        with pytest.raises(ValueError):
+            inv.validate_worker_environment({**worker_env(tp, rank=tp - 1), **change}, "electra018", tp=tp)
+
+
+def test_collective_vectors_are_exact_and_exercise_all_states():
+    for tp in (4, 8):
+        assert inv.collective_values(tp, 0, "restored") == inv.collective_values(tp, 0, "initial")
+        assert inv.collective_values(tp, 0, "changed") != inv.collective_values(tp, 0, "initial")
+        assert len({tuple(inv.collective_values(tp, rank, "initial")) for rank in range(tp)}) == tp
+        for rank in range(tp):
+            initial = inv.collective_values(tp, rank, "initial")
+            assert len(initial) == inv.COLLECTIVE_LANES
+            for dtype in inv.COLLECTIVE_DTYPES:
+                assert inv.canonical_collective_dtype(dtype) == dtype
+                values = inv.collective_values(tp, rank, "changed")
+                assert max(values) <= 255
+        for stage in inv.COLLECTIVE_STAGES:
+            expected = inv.collective_expected(tp, stage)
+            assert len(expected) == inv.COLLECTIVE_LANES
+            assert max(expected) <= 255
+            assert expected == [round(value) for value in expected]
+        assert inv.collective_expected(tp, "changed") != inv.collective_expected(tp, "initial")
+        assert inv.collective_expected(tp, "restored") == inv.collective_expected(tp, "initial")
+        assert len(inv.collective_case_specs(tp)) == 6
+
+
+def test_bf16_and_attention_expected_math():
+    assert inv.bf16_value(3.0) == 3.0
+    assert inv.bf16_value(1.0) == 1.0
+    raw = 2048 / 1032
+    assert inv.bf16_value(raw) != raw
+    for page, splits, window in inv.PAGED_ATTENTION_CASES:
+        expected = inv.attention_expected_values(page, splits, window)
+        assert expected == [inv.bf16_value(2048 / 1032 if window else 3072 / 1033), 3.0]
+    with pytest.raises(ValueError):
+        inv.attention_expected_values(8, 1, 0)
+
+
+def test_device_bdf_resolution_uses_unique_id_then_placement():
+    cards = [{"bdf": bdf(index), "unique_id": f"GPU-{index}"} for index in range(8)]
+    nodes = [{"bdf": bdf(index)} for index in range(8)]
+    assert inv.resolve_device_bdf(nodes, cards, 1, 4, [4, 5, 6, 7], "GPU-6") == bdf(6)
+    assert inv.resolve_device_bdf(nodes, cards, 1, 4, [4, 5, 6, 7]) == bdf(5)
+    with pytest.raises(ValueError):
+        inv.resolve_device_bdf([], [], 0, 4, [0, 1, 2, 3])
+
+
+def test_synthetic_prompts_are_deterministic_and_distinct():
+    first = inv.synthetic_prompt("c1-first-0")
+    assert first == inv.synthetic_prompt("c1-first-0")
+    assert first != inv.synthetic_prompt("c4-first-0")
+    assert len(first) == inv.PROMPT_TOKENS
+    assert all(0 <= token < 200058 for token in first)
+
+
+def test_completion_summary_accepts_valid_and_rejects_mutations():
+    records = tp_completion_rows()
+    summary = inv.completion_summary(records)
+    assert summary["status"] == "pass" and summary["recovery"] is True
+    assert [item["concurrency"] for item in summary["cohorts"]] == [1, 4, 1, 4]
+    mutations = [
+        lambda rows: rows[0].__setitem__("cap", inv.CAP_LENGTH + 1),
+        lambda rows: rows[0].__setitem__("finish_reason", "stop"),
+        lambda rows: rows[0].__setitem__("output_token_ids", rows[0]["output_token_ids"][:-1]),
+        lambda rows: rows[0].__setitem__("status", "failed"),
+        lambda rows: rows[2].__setitem__(
+            "output_token_ids", [rows[2]["output_token_ids"][0] + 1] + rows[2]["output_token_ids"][1:]
+        ),
+        lambda rows: rows.pop(),
+        lambda rows: rows[1].__setitem__("concurrency", 1),
+    ]
+    for mutate in mutations:
+        bad = copy.deepcopy(records)
+        mutate(bad)
+        with pytest.raises(ValueError):
+            inv.completion_summary(bad)
+
+
+def test_server_command_and_config_reject_drift():
+    command = inv.expected_server_command(4, 23456)
+    config = inv.server_command_config(command, 4)
+    assert config["port"] == 23456 and config["host"] == "127.0.0.1"
+    assert config["cudagraph_mode"] == "FULL_DECODE_ONLY"
+    assert config["prefill_cudagraph_capture_token_sizes"] == []
+    for index, bad in (
+        (command.index("--port") + 1, "18080x"),
+        (command.index("--host") + 1, "0.0.0.0"),
+        (command.index("--kv-cache-dtype") + 1, "int8"),
+        (command.index("--tensor-parallel-size") + 1, "8"),
+    ):
+        broken = list(command)
+        broken[index] = bad
+        with pytest.raises(ValueError):
+            inv.server_command_config(broken, 4)
+    with pytest.raises(ValueError):
+        inv.server_command_config(command[:-1], 4)
+
+
+def test_rank_memory_mapping_rejects_missing_or_mismatched_rank():
+    samples = [
+        {
+            "hbm_devices": [
+                {"bus": bdf(0), "used_bytes": 10},
+                {"bus": bdf(1), "used_bytes": 20},
+            ]
+        }
+    ]
+    mapped = inv.telemetry.map_ranks(samples, {"0": bdf(0), "1": bdf(1)})
+    assert mapped["available"] is True and mapped["missing"] == []
+    assert mapped["ranks"]["0"]["sampled_peak_bytes"] == 10
+    missing = inv.telemetry.map_ranks(samples, {"0": bdf(0), "1": bdf(3)})
+    assert missing["missing"] == [1]
+
+
+@pytest.mark.parametrize("tp", [4, 8])
+def test_review_accepts_valid_tp_attempt(tmp_path, tp):
+    attempt = make_tp_attempt(tmp_path, tp=tp)
+    result = inv.review_attempt(attempt, f"tp{tp}")
+    assert result["status"] == "pass", result["failures"]
+    assert result["action"] == f"tp{tp}-qualified"
+    assert result["failures"] == []
+    assert result["summary"]["tp"] == tp
+    assert result["summary"]["completion"]["recovery"] is True
+    assert result["summary"]["draft"]["scheduler"]["rejected"] > 0
+    assert result["summary"]["draft"]["scheduler"]["rollback_positions"] > 0
+    assert result["summary"]["parity"]["status"] == "not-compared"
+    assert any("parity" in line for line in result["non_results"])
+    assert any("TP1 greedy parity not compared" in warning for warning in result["warnings"])
+    assert result["summary"]["memory"]["available"] is True
+    assert result["summary"]["worker_phase"]["bdfs"] == [bdf(rank) for rank in range(tp)]
+    assert inv.review_attempt(attempt, f"tp{tp}") == result
+
+
+def test_review_tp_wrapper_attempt_root_and_accounting(tmp_path):
+    root = make_tp_attempt(tmp_path, wrapper=True)
+    result = inv.review_attempt(root, "tp4")
+    assert result["status"] == "pass", result["failures"]
+    assert inv.resolve_evidence(root) == (root / "evidence", root)
+    accounting = [{"JobID": "12345.batch", "Partition": "MI250", "State": "COMPLETED"}]
+    (root / "sacct.json").write_text(json.dumps(accounting), encoding="utf-8")
+    result = inv.review_attempt(root, "tp4")
+    assert result["status"] == "pass"
+    assert result["summary"]["slurm_accounting"]["location"] == "attempt_root"
+    assert "Slurm accounting evidence is not covered by manifest" in result["warnings"]
+    env = _subprocess_env()
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "scripts.mini_mi250",
+            "review",
+            "--gate",
+            "tp4",
+            "--attempt",
+            str(root),
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads((root / "review.json").read_text(encoding="utf-8"))["status"] == "pass"
+    assert not (root / "evidence" / "review.json").exists()
+
+
+def test_review_tp_reference_comparison(tmp_path):
+    attempt = make_tp_attempt(tmp_path, reference=True)
+    result = inv.review_attempt(attempt, "tp4")
+    assert result["status"] == "pass", result["failures"]
+    assert result["summary"]["parity"]["status"] == "matched"
+    assert not any("TP1 greedy parity not compared" in warning for warning in result["warnings"])
+
+
+def test_review_tp_parity_negative_mutations(tmp_path):
+    attempt = make_tp_attempt(tmp_path, reference=True)
+    mutate_json(
+        attempt / "reference.json",
+        lambda doc: doc["cases"]["c1-first-0"].__setitem__("output_token_ids", [99] * inv.CAP_LENGTH),
+    )
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+    second = make_tp_attempt(tmp_path, name="missing-ref", reference=True)
+    (second / "reference.json").unlink()
+    rewrite_manifest(second, "tp4")
+    assert inv.review_attempt(second, "tp4")["status"] == "fail"
+
+    third = make_tp_attempt(tmp_path, name="no-compare", reference=True)
+    mutate_json(third / "parity.json", lambda doc: doc.__setitem__("status", "not-compared"))
+    rewrite_manifest(third, "tp4")
+    assert inv.review_attempt(third, "tp4")["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda d: d.__setitem__("target", "int8"),
+        lambda d: d.__setitem__("sampler", "probabilistic"),
+        lambda d: d.__setitem__("rejection", "synthetic"),
+        lambda d: d.__setitem__("logits_shape", [4, 7, 200058]),
+        lambda d: d["bound"].__setitem__("conv", 47),
+        lambda d: d["layout"]["full"].__setitem__(1, [2, 32, 256]),
+        lambda d: d.__setitem__("rank", 1),
+        lambda d: d.__setitem__("tp", 8),
+        lambda d: d.__setitem__("status", "unverified"),
+    ],
+)
+def test_review_tp_joint_receipt_mutations_rejected(tmp_path, mutator):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(attempt / "rank-0" / "joint.json", mutator)
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "rank,mutator",
+    [
+        (0, lambda d: d.__setitem__("method", "none")),
+        (0, lambda d: d.__setitem__("formats", ["nvfp4"] * 24)),
+        (0, lambda d: d.__setitem__("kv", "int8")),
+        (0, lambda d: d.__setitem__("site_sha256", "0" * 64)),
+        (0, lambda d: d.__setitem__("fusion_enabled", True)),
+        (0, lambda d: d.__setitem__("dspark_fusion", None)),
+        (0, lambda d: d.__setitem__("device_name", "AMD Instinct MI210")),
+        (1, lambda d: d.__setitem__("rank", 0)),
+    ],
+)
+def test_review_tp_engine_worker_mutations_rejected(tmp_path, rank, mutator):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(attempt / f"worker-{rank}.json", mutator)
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "path,mutator",
+    [
+        ("rank-0/draft.json", lambda d: d.__setitem__("model", "WrongModel")),
+        ("worker/rank-0/identity.json", lambda d: d.__setitem__("rank", 1)),
+        ("worker/rank-0/identity.json", lambda d: d.__setitem__("kind", "engine")),
+        ("worker/rank-0/identity.json", lambda d: d.__setitem__("status", "failed")),
+        ("worker/rank-0/identity.json", lambda d: d.__setitem__("tp", 8)),
+        ("worker/rank-0/device.json", lambda d: d.__setitem__("bdf", "bad")),
+        ("worker/rank-0/device.json", lambda d: d.__setitem__("placement", 7)),
+        ("worker/rank-0/device.json", lambda d: d.__setitem__("arch", "gfx942")),
+        ("rank-0/draft-execution.json", lambda d: d.__setitem__("width", 16)),
+        ("server-config.json", lambda d: d["env"].__setitem__("HF_HUB_OFFLINE", "0")),
+        ("server-config.json", lambda d: d["env"].__setitem__("VLLM_CDNA2_DSPARK_FUSION", "A")),
+        ("server-config.json", lambda d: d.__setitem__("cudagraph_mode", "FULL")),
+        ("startup.json", lambda d: d.__setitem__("seconds", -1)),
+    ],
+)
+def test_review_tp_file_mutations_rejected(tmp_path, path, mutator):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(attempt / path, mutator)
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["cases"][0].__setitem__("observed", [0.0] * inv.COLLECTIVE_LANES),
+        lambda c: c["cases"][0].__setitem__("exact", False),
+        lambda c: c["cases"][0].__setitem__("input", [0] * inv.COLLECTIVE_LANES),
+        lambda c: c["cases"].pop(),
+        lambda c: c.__setitem__("rank", 1),
+        lambda c: c["cases"][2].__setitem__("expected", [0.0] * inv.COLLECTIVE_LANES),
+    ],
+)
+def test_review_tp_collective_mutations_rejected(tmp_path, mutate):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(attempt / "worker" / "rank-0" / "collectives.json", mutate)
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["cases"][0]["observed"].__setitem__(1, 1.0),
+        lambda c: c["cases"][0].__setitem__("null_page_zero", False),
+        lambda c: c["cases"][0].__setitem__("passed", False),
+        lambda c: c["cases"][0].__setitem__("window", 7),
+        lambda c: c["cases"].pop(),
+    ],
+)
+def test_review_tp_attention_mutations_rejected(tmp_path, mutate):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(attempt / "worker" / "rank-0" / "attention.json", mutate)
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+def test_review_tp_missing_or_failed_rank_evidence(tmp_path):
+    missing_worker = make_tp_attempt(tmp_path, name="missing-worker")
+    for path in sorted((missing_worker / "worker" / "rank-3").glob("*")):
+        path.unlink()
+    (missing_worker / "worker" / "rank-3").rmdir()
+    rewrite_manifest(missing_worker, "tp4")
+    assert inv.review_attempt(missing_worker, "tp4")["status"] == "fail"
+
+    missing_engine = make_tp_attempt(tmp_path, name="missing-engine")
+    for name in (
+        "draft.json",
+        "joint.json",
+        "draft-calls.jsonl",
+        "draft-worker.jsonl",
+        "draft-execution.json",
+    ):
+        (missing_engine / "rank-2" / name).unlink()
+    (missing_engine / "rank-2").rmdir()
+    rewrite_manifest(missing_engine, "tp4")
+    assert inv.review_attempt(missing_engine, "tp4")["status"] == "fail"
+
+    failed = tmp_path / "failed-tp"
+    failed.mkdir()
+    save(
+        failed / "identity.json",
+        {
+            "schema_version": 1,
+            "gate": "tp4",
+            "kind": "engine",
+            "status": "failed",
+            "failure": "ValueError: Worker mismatch",
+            "tp": 4,
+        },
+    )
+    (failed / "events.jsonl").write_text(
+        json.dumps({"event": "start", "gate": "tp4"})
+        + "\n"
+        + json.dumps({"event": "failed", "status": "failed", "failure": "ValueError: Worker mismatch"})
+        + "\n",
+        encoding="utf-8",
+    )
+    rewrite_manifest(failed, "tp4")
+    result = inv.review_attempt(failed, "tp4")
+    assert result["status"] == "fail" and result["action"] == "tp4-rejected"
+
+
+def test_review_tp_manifest_tamper_and_unlisted_files(tmp_path):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(attempt / "identity.json", lambda d: d["allocation"].__setitem__("job_id", "999"))
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+    rewrite_manifest(attempt, "tp4")
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+    extra = make_tp_attempt(tmp_path, name="extra")
+    (extra / "unlisted.txt").write_text("x\n", encoding="utf-8")
+    assert any("Unlisted" in item for item in inv.review_attempt(extra, "tp4")["failures"])
+
+    missing = make_tp_attempt(tmp_path, name="missing-manifest-file")
+    (missing / "graphs.json").unlink()
+    assert inv.review_attempt(missing, "tp4")["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda p: p.append({"case": "c1-first-0", "cohort": "c1-first"}),
+        lambda p: p[0].__setitem__("cap", 16),
+        lambda p: p[0].__setitem__("finish_reason", "stop"),
+        lambda p: p[0].__setitem__("output_token_ids", [8] * inv.CAP_LENGTH),
+        lambda p: p[2].__setitem__("output_token_ids", [9] * inv.CAP_LENGTH),
+        lambda p: p[1].__setitem__("status", "failed"),
+    ],
+)
+def test_review_tp_completion_mutations_rejected(tmp_path, mutate):
+    attempt = make_tp_attempt(tmp_path)
+    path = attempt / "requests.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    mutate(records)
+    save_rows(path, records)
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "path,mutate",
+    [
+        ("rank-0/draft-calls.jsonl", lambda rows: rows[-1].__setitem__("execution", "eager")),
+        ("rank-0/draft-calls.jsonl", lambda rows: rows.pop()),
+        ("rank-0/draft-worker.jsonl", lambda rows: rows[-1].__setitem__("replays", 0)),
+        ("rank-0/draft-worker.jsonl", lambda rows: rows[-1]["slots"][0].__setitem__("incoming", 0)),
+        ("draft-schedule.jsonl", lambda rows: rows[1]["slots"][0].__setitem__("sampled", 8)),
+        ("draft-schedule.jsonl", lambda rows: rows[1]["slots"][0].__setitem__("proposed", 6)),
+        ("draft-schedule.jsonl", lambda rows: rows[0].__setitem__("preempted", True)),
+        ("draft-schedule.jsonl", lambda rows: rows[1]["slots"][0].__setitem__("computed", 8)),
+        ("draft-observe.json", lambda doc: doc.__setitem__("version", 2)),
+        ("draft-phase.json", lambda doc: doc.__setitem__("start_id", "stale")),
+    ],
+)
+def test_review_tp_rollback_and_draft_mutations_rejected(tmp_path, path, mutate):
+    attempt = make_tp_attempt(tmp_path)
+    target = attempt / path
+    if target.suffix == ".jsonl":
+        records = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line]
+        mutate(records)
+        save_rows(target, records)
+        rewrite_manifest(attempt, "tp4")
+    else:
+        mutate_json(target, mutate)
+        rewrite_manifest(attempt, "tp4")
+    result = inv.review_attempt(attempt, "tp4")
+    assert result["status"] == "fail"
+
+
+def test_review_tp_zero_rejection_and_zero_rollback_rejected(tmp_path):
+    attempt = make_tp_attempt(tmp_path)
+    schedule = [
+        json.loads(line)
+        for line in (attempt / "draft-schedule.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    for row in schedule:
+        if not row["returned"]:
+            continue
+        for slot in row["slots"]:
+            slot["sampled"] = 8
+    save_rows(attempt / "draft-schedule.jsonl", schedule)
+    rewrite_manifest(attempt, "tp4")
+    result = inv.review_attempt(attempt, "tp4")
+    assert result["status"] == "fail"
+    assert any("rejection" in failure for failure in result["failures"])
+
+    rollback = make_tp_attempt(tmp_path, name="zero-rollback")
+    schedule = [
+        json.loads(line)
+        for line in (rollback / "draft-schedule.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    for row in schedule:
+        if not row["returned"]:
+            continue
+        for slot in row["slots"]:
+            slot["computed"] = 8
+    save_rows(rollback / "draft-schedule.jsonl", schedule)
+    rewrite_manifest(rollback, "tp4")
+    result = inv.review_attempt(rollback, "tp4")
+    assert result["status"] == "fail"
+    assert any("rollback" in failure for failure in result["failures"])
+
+
+def test_review_tp_draft_summary_must_match_recomputed(tmp_path):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(
+        attempt / "draft-evidence.json",
+        lambda d: d["scheduler"].__setitem__("rejected", 0),
+    )
+    rewrite_manifest(attempt, "tp4")
+    result = inv.review_attempt(attempt, "tp4")
+    assert result["status"] == "fail"
+    assert any("Draft evidence summary mismatch" in failure for failure in result["failures"])
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda g: g.__setitem__("observed", False),
+        lambda g: g["full_counts"].__setitem__("8", 1),
+        lambda g: g["needed"].__setitem__("8", 99),
+        lambda g: g["full_counts"].__setitem__("32", 0),
+    ],
+)
+def test_review_tp_graph_mutations_rejected(tmp_path, mutate):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(attempt / "graphs.json", mutate)
+    rewrite_manifest(attempt, "tp4")
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+def test_review_tp_graph_log_mutation_rejected(tmp_path):
+    attempt = make_tp_attempt(tmp_path)
+    (attempt / "logs" / "server.log").write_text("| 8 | 8 | 0 | FULL | 1 |\n", encoding="utf-8")
+    rewrite_manifest(attempt, "tp4")
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda m: m["ranks"].pop("3"),
+        lambda m: m["ranks"]["0"].__setitem__("sampled_peak_bytes", 0),
+        lambda m: m["ranks"]["0"].__setitem__("bdf", bdf(7)),
+        lambda m: m.__setitem__("available", True) or m.__setitem__("missing", [0]),
+        lambda m: m.__setitem__("available", "maybe"),
+    ],
+)
+def test_review_tp_memory_mutations_rejected(tmp_path, mutate):
+    attempt = make_tp_attempt(tmp_path)
+    mutate_json(attempt / "memory.json", mutate)
+    rewrite_manifest(attempt, "tp4")
+    assert inv.review_attempt(attempt, "tp4")["status"] == "fail"
+
+
+def test_review_tp_memory_unavailable_is_explicit(tmp_path):
+    attempt = make_tp_attempt(tmp_path)
+    save(
+        attempt / "memory.json",
+        {
+            "schema_version": 1,
+            "available": False,
+            "reason": "No sysfs HBM telemetry available",
+            "ranks": {},
+            "missing": [0, 1, 2, 3],
+        },
+    )
+    rewrite_manifest(attempt, "tp4")
+    result = inv.review_attempt(attempt, "tp4")
+    assert result["status"] == "pass", result["failures"]
+    assert result["summary"]["memory"]["available"] is False
+    assert any("per-rank HBM mapping unavailable" in warning for warning in result["warnings"])
+
+
+def test_tp_help_and_import_light():
+    env = _subprocess_env()
+    help_result = subprocess.run(
+        [sys.executable, "-m", "scripts.mini_mi250", "--help"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_result.returncode == 0
+    for command in ("inventory", "worker", "tp", "review"):
+        assert command in help_result.stdout
+    import_result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import scripts.mini_mi250; "
+            "assert not any(m in sys.modules for m in ('torch', 'vllm', 'transformers'))",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert import_result.returncode == 0, import_result.stderr
+
+
+def test_draft_evidence_tp_aggregation_helpers(tmp_path, monkeypatch):
+    from tests.cpu.test_mini_dspark import DraftWorker, direct_spec, draft_batch
+    from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
+
+    root = tmp_path / "evidence"
+    root.mkdir()
+    start = "start-id"
+    obs.arm(root, start)
+    save(root / "draft-phase.json", dict(start_id=start, phase="measured-0"))
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(root))
+    spec = direct_spec(tmp_path)
+    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = 4
+    ranks = {"rank": 0}
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.distributed",
+        type("Mod", (), {"get_tensor_model_parallel_rank": staticmethod(lambda: ranks["rank"])}),
+    )
+    for rank in range(4):
+        ranks["rank"] = rank
+        worker = DraftWorker()
+        worker.speculative_config = spec
+        obs.observe_worker(worker, root)
+        assert worker.propose(draft_batch(), num_speculative_tokens=7) == "ok"
+    from vllm_cdna2.models.inkling2_mini import draft_evidence
+
+    dirs = draft_evidence.worker_directories(root, 4)
+    assert [path.name for path in dirs] == [f"rank-{rank}" for rank in range(4)]
+    with pytest.raises(ValueError):
+        draft_evidence.worker_directories(root, 1)
+    with pytest.raises(ValueError):
+        draft_evidence.worker_directories(root, 8)
+
+
+def test_mini_live_command_tp_awareness():
+    from tests.helpers import mini_live
+
+    argv = mini_live.command("greedy", tp=4)
+    assert argv[argv.index("--tensor-parallel-size") + 1] == "4"
+    assert "--disable-custom-all-reduce" in argv
+    with pytest.raises(ValueError):
+        mini_live.command("probabilistic", "mini-256k", tp=4)
+    with pytest.raises(ValueError):
+        mini_live.command("greedy", tp=2)
+
+
+def test_serve_worker_evidence_rejects_extra_rank_files(tmp_path):
+    from vllm_cdna2 import serve
+
+    trial = {"tp": 1, "shape": {"loop_passes": 3}}
+    version = runtime.rocm_build()
+    row = {
+        "model": "vllm_cdna2.models.inkling2_mini.mini",
+        "experts": "vllm_cdna2.models.inkling2.backend.moe",
+        "vllm": version,
+        "formats": ("nvfp4", "mxfp8"),
+        "loop_passes": 3,
+        "rank": 0,
+    }
+    save(tmp_path / "worker-0.json", row)
+    assert len(serve.worker_evidence(trial, tmp_path, ("nvfp4", "mxfp8"), version)) == 1
+    save(tmp_path / "worker-1.json", dict(row, rank=1))
+    with pytest.raises(ValueError, match="Unexpected worker"):
+        serve.worker_evidence(trial, tmp_path, ("nvfp4", "mxfp8"), version)
+
+
+def test_dspark_observe_wait_for_returns_rank_dirs(tmp_path):
+    from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
+
+    root = tmp_path / "evidence"
+    root.mkdir()
+    start = "start-id"
+    obs.arm_native(root, start)
+    save(root / "draft-phase.json", {"start_id": start, "phase": "measured-0"})
+    owner = digest([start, "req"])
+    save_rows(
+        root / obs.SCHEDULE,
+        [
+            {
+                "start_sha256": digest(start),
+                "seq": 0,
+                "phase": "measured-0",
+                "returned": False,
+                "slots": [{"owner_sha256": owner, "admitted": True}],
+            },
+            {
+                "start_sha256": digest(start),
+                "seq": 0,
+                "phase": "measured-0",
+                "returned": True,
+                "slots": [{"owner_sha256": owner, "retired": False, "finish": "length"}],
+            },
+        ],
+    )
+    for rank in range(4):
+        rank_dir = root / f"rank-{rank}"
+        rank_dir.mkdir()
+        save_rows(rank_dir / obs.WORKER, [{"seq": 0, "phase": "measured-0"}])
+        save_rows(rank_dir / "draft-calls.jsonl", [{"seq": 0, "phase": "measured-0"}])
+    obs.wait_for_returns(root, "measured-0", timeout=0.2, native_size=1)
+    (root / "rank-3" / obs.WORKER).unlink()
+    with pytest.raises(ValueError):
+        obs.wait_for_returns(root, "measured-0", timeout=0.05, native_size=1)
+
+
+@pytest.mark.parametrize("tp,rank", [(4, 0), (4, 3), (8, 7)])
+def test_worker_identity_builder_matches_validator_contract(tmp_path, tp, rank):
+    environment = inv.validate_worker_environment(worker_env(tp, rank=rank), "electra018", tp=tp)
+    identity = inv.worker_identity_record(environment, tp)
+    assert identity["rank"] == identity["local_rank"] == rank
+    assert identity["world_size"] == identity["local_world_size"] == tp
+    allocation = environment["allocation"]
+    provenance = inv.validate_provenance(proposal_provenance())
+    runtime_rec = runtime_record()
+    device_env = {key: allocation["env"][key] for key in inv.ALLOCATION_KEYS if key in allocation["env"]}
+    identity.update(
+        status="complete",
+        failure=None,
+        provenance=provenance,
+        runtime=runtime_rec,
+        device={
+            "schema_version": 1,
+            "tp": tp,
+            "rank": rank,
+            "index": rank,
+            "rocr_index": rank,
+            "placement": allocation["gpu_ids"][rank],
+            "name": "AMD Instinct MI250 OAM",
+            "arch": "gfx90a",
+            "bytes": DEVICE_BYTES,
+            "supported": True,
+            "bdf": bdf(rank),
+            "unique_id": f"GPU-UID-{rank}",
+            "env": device_env,
+        },
+    )
+    summary = inv.validate_worker_identity(
+        identity,
+        f"tp{tp}",
+        rank,
+        root_provenance=provenance,
+        root_runtime=inv.validate_runtime(runtime_rec),
+        root_devices=tp_devices(tp),
+    )
+    assert summary["rank"] == rank and summary["bdf"] == bdf(rank)
+
+
+def test_worker_failure_path_emits_rank_identity_fields(tmp_path, monkeypatch):
+    environment = inv.validate_worker_environment(worker_env(4, rank=1), "electra018", tp=4)
+    monkeypatch.setattr(inv, "validate_worker_environment", lambda *args, **kwargs: environment)
+
+    def fail_provenance(_environment):
+        raise ValueError("bad provenance")
+
+    monkeypatch.setattr(inv, "validate_provenance", fail_provenance)
+    result = inv.worker(4, tmp_path / "workers")
+    assert result == 1
+    rank_dir = tmp_path / "workers" / "rank-1"
+    identity = json.loads((rank_dir / "identity.json").read_text(encoding="utf-8"))
+    assert identity["status"] == "failed"
+    assert identity["rank"] == identity["local_rank"] == 1
+    assert identity["world_size"] == identity["local_world_size"] == 4
+    assert identity["allocation"]["gpu_mask"] == "0,1,2,3"
+    assert inv.validate_manifest(rank_dir, "tp4") > 0
+    assert inv.validate_events(rank_dir, "failed")

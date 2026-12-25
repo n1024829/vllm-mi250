@@ -1,25 +1,34 @@
-"""Fail-closed MI250 Phase 1 inventory gate and offline attempt reviewer.
+"""Fail-closed MI250 Phase 1 inventory and TP4/TP8 gates with offline review.
 
-No torch, vLLM or transformers module is imported until the allocated GPU
-inventory path actually needs it. ``--help`` and ``review`` stay pure CPU.
+No torch, vLLM or transformers module is imported until a device worker or
+engine path actually needs it. ``--help`` and ``review`` stay pure CPU.
 """
 
 import argparse
+import concurrent.futures
 import json
+import math
 import os
 import platform
 import re
 import shutil
+import signal
 import socket
+import struct
 import subprocess
 import sys
+import threading
+import time
+import urllib.request
+import uuid
 from pathlib import Path
 
-from vllm_cdna2 import catalog, runtime
-from vllm_cdna2.io import append, read, save, sha
+from vllm_cdna2 import catalog, runtime, telemetry
+from vllm_cdna2.io import append, digest, read, rows, save, save_rows, sha
 
 SCHEMA_VERSION = 1
 GATE = "inventory"
+TP_GATES = ("tp4", "tp8")
 PINNED_REVISION = "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9"
 PINNED_TARGET_SHA256 = "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
 PINNED_MTP_SHA256 = "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"
@@ -32,6 +41,7 @@ EXPECTED_PACKAGES = 4
 EXPECTED_DIES_PER_PACKAGE = 2
 GPU_IDS = tuple(range(EXPECTED_GPU_COUNT))
 GPU_MASK = ",".join(str(index) for index in GPU_IDS)
+GATE_GPU_COUNTS = {"inventory": 8, "tp4": 4, "tp8": 8}
 ALL_PAIRS = tuple((a, b) for a in GPU_IDS for b in GPU_IDS if a < b)
 XGMI_LINK_TYPE = 11
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -135,8 +145,41 @@ BANDWIDTH_PACKAGE_SOURCES = {
 MAX_RAW_FILE_BYTES = 8 << 20
 
 
-def allocation_error(environment, hostname=None):
-    """Return why an allocation is not the expected eight-GPU MI250 job."""
+def gate_gpu_count(gate):
+    if gate not in GATE_GPU_COUNTS:
+        raise ValueError(f"Unsupported gate {gate}")
+    return GATE_GPU_COUNTS[gate]
+
+
+def gate_tp(gate):
+    if gate not in TP_GATES:
+        raise ValueError(f"Expected a TP gate, got {gate}")
+    return gate_gpu_count(gate)
+
+
+def parse_gpu_mask(value, count=None):
+    """Parse a comma-separated ROCr/Slurm GPU mask without reordering or remapping."""
+    if not isinstance(value, str) or not value or value.strip() != value:
+        raise ValueError("Malformed GPU mask")
+    parts = value.split(",")
+    if any(re.fullmatch(r"[0-7]", part) is None for part in parts):
+        raise ValueError("Malformed GPU mask")
+    ids = tuple(int(part) for part in parts)
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate GPU mask entry")
+    if count is not None and len(ids) != count:
+        raise ValueError("Unexpected GPU count in mask")
+    return ids
+
+
+def allocation_error(environment, hostname=None, gate=GATE, *, gpus=None):
+    """Return why an allocation is not the expected MI250 job for the gate."""
+    if gpus is None:
+        count = gate_gpu_count(gate)
+    else:
+        if type(gpus) is not int or gpus not in (4, 8):
+            raise ValueError("Expected four or eight GPUs")
+        count = gpus
     host = socket.gethostname().split(".")[0] if hostname is None else hostname
     if not re.fullmatch(r"[1-9][0-9]*", str(environment.get("SLURM_JOB_ID", ""))):
         return "Expected allocated Slurm job ID"
@@ -149,27 +192,106 @@ def allocation_error(environment, hostname=None):
         return "Expected electra018 host"
     if "SLURMD_NODENAME" in environment and environment["SLURMD_NODENAME"] != EXPECTED_HOSTNAME:
         return "Expected electra018 Slurm node"
-    if environment.get("SLURM_GPUS_ON_NODE") != str(EXPECTED_GPU_COUNT):
-        return "Expected eight allocated GPUs"
-    if environment.get("SLURM_JOB_GPUS") != GPU_MASK:
-        return "Expected unchanged eight-GPU Slurm job mask"
+    if count == 8:
+        if environment.get("SLURM_GPUS_ON_NODE") != str(EXPECTED_GPU_COUNT):
+            return "Expected eight allocated GPUs"
+        if environment.get("SLURM_JOB_GPUS") != GPU_MASK:
+            return "Expected unchanged eight-GPU Slurm job mask"
+        for key in OPTIONAL_MASK_KEYS:
+            if key in environment and environment[key] != GPU_MASK:
+                return f"Ambiguous or narrowed {key} mask"
+        return None
+    if environment.get("SLURM_GPUS_ON_NODE") != "4":
+        return "Expected four allocated GPUs"
+    try:
+        job_ids = parse_gpu_mask(environment.get("SLURM_JOB_GPUS"), 4)
+    except ValueError:
+        return "Expected four-GPU Slurm job mask and unchanged visibility"
     for key in OPTIONAL_MASK_KEYS:
-        if key in environment and environment[key] != GPU_MASK:
+        if key not in environment:
+            continue
+        try:
+            optional = parse_gpu_mask(environment[key], 4)
+        except ValueError:
+            return f"Ambiguous or narrowed {key} mask"
+        if optional != job_ids:
             return f"Ambiguous or narrowed {key} mask"
     return None
 
 
-def validate_allocation(environment, hostname=None):
+def validate_allocation(environment, hostname=None, gate=GATE, *, gpus=None):
     host = socket.gethostname().split(".")[0] if hostname is None else hostname
-    error = allocation_error(environment, host)
+    error = allocation_error(environment, host, gate, gpus=gpus)
     if error:
         raise ValueError(error)
     env = {key: environment[key] for key in ALLOCATION_KEYS if key in environment}
-    return {
+    record = {
         "job_id": env["SLURM_JOB_ID"],
         "partition": env["SLURM_JOB_PARTITION"],
         "hostname": host,
         "env": env,
+    }
+    if gpus is not None:
+        count = gpus
+        effective_gate = "tp4" if count == 4 else "tp8"
+    else:
+        count = gate_gpu_count(gate)
+        effective_gate = gate
+    if effective_gate in TP_GATES:
+        mask = env["SLURM_JOB_GPUS"]
+        ids = parse_gpu_mask(mask, count)
+        record.update(
+            gate=effective_gate,
+            tp=count,
+            gpu_count=count,
+            gpu_mask=mask,
+            gpu_ids=list(ids),
+            placement=[{"rank": rank, "gpu_id": gpu_id} for rank, gpu_id in enumerate(ids)],
+        )
+    return record
+
+
+def validate_worker_environment(environment, hostname=None, tp=4):
+    """Validate one single-node torchrun rank environment within a TP allocation."""
+    if type(tp) is not int or tp not in (4, 8):
+        raise ValueError("Expected TP4 or TP8")
+    gate = f"tp{tp}"
+    allocation = validate_allocation(environment, hostname, gate=gate)
+    values = {}
+    for key in ("RANK", "LOCAL_RANK", "WORLD_SIZE", "LOCAL_WORLD_SIZE"):
+        raw = environment.get(key)
+        if not isinstance(raw, str) or re.fullmatch(r"[0-9]+", raw) is None:
+            raise ValueError(f"Missing or invalid {key}")
+        values[key] = int(raw)
+    rank = values["RANK"]
+    if (
+        values["LOCAL_RANK"] != rank
+        or values["WORLD_SIZE"] != tp
+        or values["LOCAL_WORLD_SIZE"] != tp
+        or not 0 <= rank < tp
+    ):
+        raise ValueError("Expected one single-node local rank per assigned GPU")
+    distributed = {key: environment[key] for key in values if key in environment}
+    for key in ("MASTER_ADDR", "MASTER_PORT", "LOCAL_ADDR", "TORCHELASTIC_RUN_ID"):
+        if key in environment:
+            distributed[key] = environment[key]
+    if "MASTER_ADDR" in environment and environment["MASTER_ADDR"] not in (
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    ):
+        raise ValueError("Expected a loopback distributed master address")
+    if "MASTER_PORT" in environment and not re.fullmatch(r"[1-9][0-9]{0,4}", str(environment["MASTER_PORT"])):
+        raise ValueError("Invalid distributed master port")
+    if "MASTER_PORT" in environment and int(environment["MASTER_PORT"]) > 65535:
+        raise ValueError("Invalid distributed master port")
+    return {
+        "allocation": allocation,
+        "rank": rank,
+        "local_rank": values["LOCAL_RANK"],
+        "world_size": values["WORLD_SIZE"],
+        "local_world_size": values["LOCAL_WORLD_SIZE"],
+        "distributed": distributed,
     }
 
 
@@ -227,6 +349,243 @@ def validate_devices(devices, torch_count=None):
     if error:
         raise ValueError(error)
     return [dict(device) for device in devices]
+
+
+TP_COUNTS = {"full": 8, "local": 40, "draft": 3, "conv": 48}
+COLLECTIVE_LOGICAL_LANES = 8
+COLLECTIVE_PADDED_LANES = 8
+COLLECTIVE_LANES = COLLECTIVE_LOGICAL_LANES + COLLECTIVE_PADDED_LANES
+COLLECTIVE_STAGES = ("initial", "changed", "restored")
+COLLECTIVE_DTYPES = ("bfloat16", "float32")
+PAGED_ATTENTION_CASES = tuple(
+    (page, splits, window) for page in (16, 64) for splits in (1, 5) for window in (0, 1032)
+)
+PINNED_SERVER_ENV_VALUES = {
+    "VLLM_CDNA2_ENABLE": "1",
+    "VLLM_PLUGINS": "vllm_cdna2",
+    "VLLM_USE_RUST_FRONTEND": "0",
+    "VLLM_SERVER_DEV_MODE": "1",
+    "HF_HUB_OFFLINE": "1",
+    "VLLM_NO_USAGE_STATS": "1",
+    "VLLM_ROCM_USE_AITER": "0",
+    "VLLM_CDNA2_PROFILE": "default",
+}
+PINNED_SERVER_ENV_KEYS = tuple(PINNED_SERVER_ENV_VALUES) + ("VLLM_CDNA2_EVIDENCE_DIR",)
+FORBIDDEN_SERVER_ENV = (
+    "VLLM_CDNA2_FUSION",
+    "VLLM_CDNA2_DSPARK_FUSION",
+    "VLLM_CDNA2_DSPARK_VARIANT",
+    "VLLM_CDNA2_MINI_WIDTH",
+    "VLLM_CDNA2_MINI_KV_DSPARK",
+    "VLLM_CDNA2_MINI_INT8_KV",
+    "VLLM_CDNA2_CONV_TAIL",
+    "VLLM_CDNA2_MINI_SNAPSHOT",
+    "VLLM_BATCH_INVARIANT",
+    "VLLM_CDNA2_TRAFFIC",
+    "VLLM_CDNA2_SLOT_DIAGNOSTIC",
+    "VLLM_CDNA2_CHUNK_DIAGNOSTIC",
+    "VLLM_CDNA2_LAYER_DIAGNOSTIC",
+    "VLLM_CDNA2_UNSPLIT_DIAGNOSTIC",
+    "VLLM_CDNA2_TEACHER_TILE_DIAGNOSTIC",
+)
+TP_NON_RESULTS = [
+    "Phase 1 TP4/TP8 evidence covers only the direct 4096-token greedy profile on one MI250 node; "
+    "256K/512K/1M profiles, probabilistic sampling, topology choice and performance are not qualified.",
+]
+PROMPT_TOKENS = 1024
+CAP_LENGTH = 32
+GRAPH_DRAIN_SECONDS = 12.0
+STARTUP_TIMEOUT_SECONDS = 900.0
+REQUEST_TIMEOUT_SECONDS = 600.0
+COHORT_SPECS = (
+    ("c1-first", 1, None),
+    ("c4-first", 4, None),
+    ("c1-repeat", 1, "c1-first"),
+    ("c4-repeat", 4, "c4-first"),
+)
+
+
+def expected_mini_formats():
+    """Derive the locked Mini expert format per layer from the catalog lock."""
+    item = catalog.models()[catalog.MINI]
+    layers = item["config"]["text_config"]["num_hidden_layers"]
+    formats = [None] * layers
+    for group in item.get("quant_groups", []):
+        compute = group.get("compute")
+        if compute not in ("nvfp4", "mxfp8"):
+            continue
+        first = None
+        for name in group.get("examples", []):
+            match = re.search(r"\.layers\.(\d+)\.", name)
+            if match:
+                first = int(match.group(1))
+                break
+        tensors = group.get("tensors")
+        if first is None or type(tensors) is not int or tensors % 2:
+            raise ValueError("Malformed Mini quantisation group")
+        for layer in range(first, min(first + tensors // 2, layers)):
+            if formats[layer] is not None:
+                raise ValueError("Overlapping Mini expert format groups")
+            formats[layer] = compute
+    if any(fmt is None for fmt in formats):
+        raise ValueError("Incomplete Mini expert format lock")
+    return tuple(formats)
+
+
+def expected_mini_visits():
+    from vllm_cdna2.kernels.common.reference.numerics import visits
+
+    cfg = catalog.models()[catalog.MINI]["config"]["text_config"]
+    counts = [0] * cfg["num_hidden_layers"]
+    for layer, _ in visits(cfg):
+        counts[layer] += 1
+    return counts
+
+
+def expected_joint_receipt(tp, rank, sampler="greedy"):
+    from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
+
+    if sampler not in ("greedy", "probabilistic"):
+        raise ValueError("Unexpected sampler")
+    layout = json.loads(json.dumps(joint.layout("bf16", tp)))
+    return {
+        "target": "bf16",
+        "sampler": sampler,
+        "rejection": "standard",
+        "logits_shape": [4, 7, 200058] if sampler == "probabilistic" else None,
+        "bound": dict(TP_COUNTS),
+        "layout": layout,
+        "rank": rank,
+        "tp": tp,
+        "status": "verified",
+    }
+
+
+def canonical_collective_dtype(name):
+    if name in ("bfloat16", "bf16"):
+        return "bfloat16"
+    if name in ("float32", "fp32"):
+        return "float32"
+    raise ValueError("Expected BF16 or FP32 collective evidence")
+
+
+def collective_values(tp, rank, stage="initial"):
+    if type(tp) is not int or tp not in (4, 8):
+        raise ValueError("Expected TP4 or TP8")
+    if type(rank) is not int or not 0 <= rank < tp:
+        raise ValueError("Invalid tensor-parallel rank")
+    if stage not in COLLECTIVE_STAGES:
+        raise ValueError("Unknown collective stage")
+    values = []
+    for lane in range(COLLECTIVE_LANES):
+        if lane < COLLECTIVE_LOGICAL_LANES:
+            value = 1 + rank + (lane % 3)
+        else:
+            value = 1 + (tp - 1 - rank) + ((lane - COLLECTIVE_LOGICAL_LANES) % 3)
+        values.append(value)
+    if stage == "changed":
+        return [value + 1 for value in values]
+    return values
+
+
+def collective_expected(tp, stage="initial"):
+    samples = [collective_values(tp, rank, stage) for rank in range(tp)]
+    return [sum(sample[lane] for sample in samples) for lane in range(COLLECTIVE_LANES)]
+
+
+def collective_case_specs(tp):
+    if type(tp) is not int or tp not in (4, 8):
+        raise ValueError("Expected TP4 or TP8")
+    return [(dtype, stage) for dtype in COLLECTIVE_DTYPES for stage in COLLECTIVE_STAGES]
+
+
+def bf16_value(value):
+    """Round a Python float to IEEE bfloat16 (nearest, ties to even)."""
+    number = float(value)
+    bits = struct.unpack(">I", struct.pack(">f", number))[0]
+    if (bits & 0x7F800000) == 0x7F800000:
+        return number
+    rounded = bits + 0x7FFF + ((bits >> 16) & 1)
+    bits = rounded & 0xFFFF0000
+    return struct.unpack(">f", struct.pack(">I", bits))[0]
+
+
+def attention_expected_values(page, splits, window):
+    if (page, splits, window) not in PAGED_ATTENTION_CASES:
+        raise ValueError("Unexpected paged attention case")
+    raw = 2048 / 1032 if window else 3072 / 1033
+    return [bf16_value(raw), bf16_value(3.0)]
+
+
+def validate_tp_devices(devices, tp):
+    if not isinstance(devices, list) or len(devices) != tp:
+        raise ValueError(f"Expected {tp} visible TP devices")
+    indices = []
+    normalized = []
+    for device in devices:
+        if not isinstance(device, dict):
+            raise ValueError("Malformed TP device record")
+        index = device.get("index")
+        if type(index) is not int or not 0 <= index < tp:
+            raise ValueError("Malformed TP device index")
+        indices.append(index)
+        if device.get("arch") != "gfx90a" or device.get("supported") is not True:
+            raise ValueError("Expected supported gfx90a TP devices")
+        size = device.get("bytes")
+        if type(size) is not int or size <= 0:
+            raise ValueError("Expected positive TP visible memory")
+        name = device.get("name")
+        if not isinstance(name, str) or "MI250" not in name:
+            raise ValueError("Expected MI250 TP devices")
+        normalized.append(dict(device))
+    if sorted(indices) != list(range(tp)) or len(set(indices)) != tp:
+        raise ValueError("Expected unique zero-based TP device indices")
+    return normalized
+
+
+def collect_tp_devices(torch, tp):
+    from vllm_cdna2.plugin import capability
+
+    devices = capability(torch)
+    count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    if count != tp:
+        raise ValueError(f"Expected {tp} visible ROCm devices, observed {count}")
+    return validate_tp_devices(devices, tp)
+
+
+def resolve_device_bdf(kfd_nodes, drm_cards, rank, tp, mask_ids, unique_id=None):
+    """Resolve the BDF for one visible rank without silently remapping devices."""
+    if unique_id:
+        matches = [
+            normalize_bdf(card.get("bdf"))
+            for card in drm_cards
+            if meaningful(card.get("unique_id"))
+            and str(card["unique_id"]).strip().lower() == str(unique_id).strip().lower()
+        ]
+        matches = [value for value in matches if value]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError("Ambiguous BDF for device unique ID")
+    if len(mask_ids) != tp or not 0 <= rank < tp:
+        raise ValueError("Invalid device placement mask")
+    physical = mask_ids[rank]
+    if kfd_nodes:
+        if len(kfd_nodes) == EXPECTED_GPU_COUNT and physical < len(kfd_nodes):
+            bdf = normalize_bdf(kfd_nodes[physical].get("bdf"))
+            if bdf:
+                return bdf
+        if len(kfd_nodes) == tp and rank < len(kfd_nodes):
+            bdf = normalize_bdf(kfd_nodes[rank].get("bdf"))
+            if bdf:
+                return bdf
+    if drm_cards:
+        bdfs = sorted(bdf for bdf in (normalize_bdf(card.get("bdf")) for card in drm_cards) if bdf)
+        if len(bdfs) == EXPECTED_GPU_COUNT and physical < len(bdfs):
+            return bdfs[physical]
+        if len(bdfs) == tp and rank < len(bdfs):
+            return bdfs[rank]
+    raise ValueError("Cannot resolve visible device BDF")
 
 
 def read_optional_text(path, limit=MAX_RAW_FILE_BYTES):
@@ -1439,6 +1798,2009 @@ def inventory(model, output):
     return 0 if identity["status"] == "complete" else 1
 
 
+def collect_worker_device_identity(torch, rank, tp, environment, raw_dir):
+    devices = collect_tp_devices(torch, tp)
+    device = devices[rank]
+    torch.cuda.set_device(rank)
+    raw_dir = Path(raw_dir)
+    snapshot_kfd(raw_dir)
+    snapshot_drm(raw_dir)
+    kfd_nodes, _ = parse_kfd(raw_dir)
+    cards, _, _ = parse_drm(raw_dir)
+    drm_cards = []
+    for card in cards:
+        attrs = card.get("attrs") if isinstance(card.get("attrs"), dict) else {}
+        drm_cards.append(
+            {
+                "bdf": normalize_bdf(card.get("bdf")),
+                "unique_id": meaningful(attrs.get("unique_id")),
+            }
+        )
+    props = torch.cuda.get_device_properties(rank)
+    raw_uuid = getattr(props, "uuid", None)
+    unique_id = str(raw_uuid) if raw_uuid not in (None, "") else None
+    allocation = environment["allocation"]
+    bdf = resolve_device_bdf(
+        sorted(kfd_nodes, key=lambda node: node["node_id"]),
+        drm_cards,
+        rank,
+        tp,
+        allocation["gpu_ids"],
+        unique_id,
+    )
+    relevant_env = {
+        key: os.environ[key]
+        for key in (*ALLOCATION_KEYS, "RANK", "LOCAL_RANK", "WORLD_SIZE", "LOCAL_WORLD_SIZE", "MASTER_ADDR")
+        if key in os.environ
+    }
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "tp": tp,
+        "rank": rank,
+        "index": rank,
+        "rocr_index": rank,
+        "placement": allocation["gpu_ids"][rank],
+        "name": device["name"],
+        "arch": device["arch"],
+        "bytes": device["bytes"],
+        "supported": device["supported"],
+        "bdf": bdf,
+        "unique_id": unique_id,
+        "env": relevant_env,
+    }
+
+
+def _exercise_collectives(torch, rank, tp):
+    from datetime import timedelta
+
+    import torch.distributed as dist
+
+    cases = []
+    dist.init_process_group("nccl", timeout=timedelta(seconds=180))
+    try:
+        if dist.get_world_size() != tp or dist.get_rank() != rank:
+            raise ValueError("Unexpected distributed process group rank or size")
+        torch.cuda.set_device(rank)
+        for dtype_name, dtype in (("bfloat16", torch.bfloat16), ("float32", torch.float32)):
+            tensor = None
+            for stage in COLLECTIVE_STAGES:
+                values = collective_values(tp, rank, stage)
+                expected = [float(value) for value in collective_expected(tp, stage)]
+                fresh = torch.tensor(values, dtype=dtype, device=f"cuda:{rank}")
+                if tensor is None:
+                    tensor = fresh
+                else:
+                    tensor.copy_(fresh)
+                dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+                observed = [float(value) for value in tensor.cpu().tolist()]
+                exact = observed == expected
+                cases.append(
+                    {
+                        "dtype": dtype_name,
+                        "stage": stage,
+                        "shape": [COLLECTIVE_LANES],
+                        "logical_lanes": COLLECTIVE_LOGICAL_LANES,
+                        "padded_lanes": COLLECTIVE_PADDED_LANES,
+                        "input": values,
+                        "expected": expected,
+                        "observed": observed,
+                        "exact": exact,
+                    }
+                )
+        dist.barrier()
+    finally:
+        if dist.is_initialized():
+            dist.destroy_process_group()
+    return cases
+
+
+def _exercise_attention(torch, rank):
+    from vllm.v1.attention.ops.triton_reshape_and_cache_flash import (
+        triton_reshape_and_cache_flash,
+    )
+
+    from vllm_cdna2.kernels.common.attention import block_decode_attention
+
+    device = torch.device("cuda", rank)
+    cases = []
+    lengths = [1033, 9]
+    for page, splits, window in PAGED_ATTENTION_CASES:
+        pages = (lengths[0] + page - 1) // page
+        cache = torch.zeros(2 * pages + 1, 8, page, 256, dtype=torch.bfloat16, device=device)
+        k, v = cache.transpose(1, 2).split(128, -1)
+        table = torch.arange(1, 2 * pages + 1, dtype=torch.int32, device=device).view(2, pages)
+        slots = [page, page + 1024, page + 1032, -1, (pages + 1) * page, (pages + 1) * page + 8]
+        value = torch.tensor([1024, 1024, 1024, 999, 9, 18], device=device, dtype=torch.bfloat16)
+        value = value[:, None, None].expand(-1, 8, 128).contiguous()
+        scale = torch.ones(1, device=device)
+        triton_reshape_and_cache_flash(
+            torch.zeros_like(value),
+            value,
+            k,
+            v,
+            torch.tensor(slots, device=device),
+            "bfloat16",
+            scale,
+            scale,
+        )
+        null_page_zero = not bool(cache[0].count_nonzero().item())
+        q = torch.zeros(16, 24, 128, dtype=torch.bfloat16, device=device)
+        y = torch.empty(16, 3072, dtype=q.dtype, device=device)
+        block_decode_attention(
+            q,
+            k,
+            v,
+            y,
+            block_table=table,
+            cache_seqlens=torch.tensor(lengths, dtype=torch.int32, device=device),
+            cu_seqlens_q=torch.tensor([0, 8, 16], dtype=torch.int32, device=device),
+            block=8,
+            window=window,
+            num_splits=splits,
+        )
+        raw_expected = [2048 / 1032 if window else 3072 / 1033, 3.0]
+        expected = attention_expected_values(page, splits, window)
+        observed = []
+        passed = null_page_zero
+        for batch, target in enumerate(raw_expected):
+            rows_out = y[batch * 8 : (batch + 1) * 8]
+            if not torch.equal(rows_out, torch.full_like(rows_out, target)):
+                passed = False
+            observed.append(float(rows_out[0, 0].item()))
+        if observed != expected:
+            passed = False
+        cases.append(
+            {
+                "page": page,
+                "splits": splits,
+                "window": window,
+                "expected": expected,
+                "observed": observed,
+                "null_page_zero": null_page_zero,
+                "passed": passed,
+            }
+        )
+    return cases
+
+
+def worker_identity_record(environment, tp):
+    """Build the top-level worker identity from the validated rank environment."""
+    if type(tp) is not int or tp not in (4, 8):
+        raise ValueError("Expected TP4 or TP8 worker")
+    gate = f"tp{tp}"
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "gate": gate,
+        "kind": "worker",
+        "status": "failed",
+        "failure": None,
+        "tp": tp,
+        "rank": environment["rank"],
+        "local_rank": environment["local_rank"],
+        "world_size": environment["world_size"],
+        "local_world_size": environment["local_world_size"],
+        "allocation": environment["allocation"],
+        "distributed": environment["distributed"],
+    }
+
+
+def worker(tp, output):
+    if tp not in (4, 8):
+        raise ValueError("Expected TP4 or TP8 worker")
+    gate = f"tp{tp}"
+    out = Path(output)
+    rank = None
+    rank_dir = None
+    events = None
+    identity = None
+    stage = "environment"
+    try:
+        environment = validate_worker_environment(os.environ, tp=tp)
+        rank = environment["rank"]
+        out.mkdir(parents=True, exist_ok=True)
+        rank_dir = out / f"rank-{rank}"
+        if rank_dir.exists():
+            raise FileExistsError(f"Use a fresh worker rank directory: {rank_dir}")
+        rank_dir.mkdir(parents=True)
+        events = rank_dir / "events.jsonl"
+        identity = worker_identity_record(environment, tp)
+        append(events, {"event": "start", "gate": gate, "kind": "worker", "rank": rank})
+        append(events, {"event": "progress", "gate": gate, "stage": "allocation"})
+        stage = "provenance"
+        identity["provenance"] = validate_provenance(os.environ)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "runtime"
+        host_metadata = collect_host_metadata()
+        import torch
+
+        identity["runtime"] = collect_runtime_identity(torch, host_metadata)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "device"
+        device = collect_worker_device_identity(torch, rank, tp, environment, rank_dir / "raw")
+        save(rank_dir / "device.json", device)
+        identity["device"] = device
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "collectives"
+        cases = _exercise_collectives(torch, rank, tp)
+        save(
+            rank_dir / "collectives.json",
+            {"schema_version": SCHEMA_VERSION, "tp": tp, "rank": rank, "cases": cases},
+        )
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        if not all(case["exact"] for case in cases):
+            raise ValueError(f"Collective mismatch on rank {rank}")
+        stage = "attention"
+        attention = _exercise_attention(torch, rank)
+        save(
+            rank_dir / "attention.json",
+            {"schema_version": SCHEMA_VERSION, "tp": tp, "rank": rank, "cases": attention},
+        )
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        if not all(case["passed"] for case in attention):
+            raise ValueError(f"Paged attention mismatch on rank {rank}")
+        identity["status"] = "complete"
+        identity["failure"] = None
+        append(events, {"event": "complete", "status": "complete"})
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+        print(f"TP worker rank {rank} failed at {stage}: {failure}", file=sys.stderr)
+        if identity is not None:
+            identity["status"] = "failed"
+            identity["failure"] = failure
+            if events is not None:
+                append(
+                    events,
+                    {"event": "failed", "status": "failed", "stage": stage, "failure": failure},
+                )
+            save(rank_dir / "identity.json", identity)
+            _write_manifest(rank_dir, gate)
+        return 1
+    save(rank_dir / "identity.json", identity)
+    _write_manifest(rank_dir, gate)
+    return 0
+
+
+def _free_loopback_port():
+    while True:
+        with socket.socket() as port_check:
+            port_check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            port_check.bind(("127.0.0.1", 0))
+            port = port_check.getsockname()[1]
+        if port != 18080:
+            return port
+
+
+def _server_env(out, base):
+    env = dict(base)
+    env.update(PINNED_SERVER_ENV_VALUES)
+    env["VLLM_CDNA2_EVIDENCE_DIR"] = str(Path(out).resolve())
+    for key in FORBIDDEN_SERVER_ENV:
+        env.pop(key, None)
+    return env
+
+
+def _mark_phase(out, start_id, phase):
+    save(
+        Path(out) / "draft-phase.json",
+        {"start_id": start_id, "phase": phase, "observe_requested_steps": True},
+    )
+
+
+def _http_json(base, path, body=None, timeout=120):
+    request = urllib.request.Request(
+        base + path,
+        json.dumps(body).encode("utf-8") if body is not None else None,
+        {"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as stream:
+        payload = stream.read()
+        return json.loads(payload) if payload else None
+
+
+def _completion_request(base, prompt, cap, timeout=REQUEST_TIMEOUT_SECONDS):
+    body = {
+        "model": "mini-campaign",
+        "prompt": list(prompt),
+        "max_tokens": cap,
+        "temperature": 0,
+        "seed": 7,
+        "ignore_eos": True,
+        "stream": True,
+        "add_special_tokens": False,
+        "skip_special_tokens": False,
+        "return_token_ids": True,
+        "stream_options": {"include_usage": True},
+    }
+    start = time.perf_counter()
+    ids = []
+    events = []
+    times = []
+    prompt_ids = usage = finish = None
+    done = False
+    error = None
+    try:
+        request = urllib.request.Request(
+            base + "/v1/completions",
+            json.dumps(body).encode("utf-8"),
+            {"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            for line in response:
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    done = True
+                    break
+                chunk = json.loads(payload)
+                if chunk.get("error"):
+                    raise ValueError(str(chunk["error"]))
+                for choice in chunk.get("choices", []):
+                    if choice.get("index") != 0 or finish is not None or usage is not None:
+                        raise ValueError("Unexpected completion stream choice")
+                    if choice.get("prompt_token_ids") is not None:
+                        if prompt_ids is not None or choice["prompt_token_ids"] != list(prompt):
+                            raise ValueError("Completion prompt token sequence changed")
+                        prompt_ids = choice["prompt_token_ids"]
+                    part = choice.get("token_ids") or []
+                    if part:
+                        now = time.perf_counter()
+                        if any(type(token) is not int or not 0 <= token < 200058 for token in part):
+                            raise ValueError("Invalid completion token ID")
+                        events.append((now, len(part)))
+                        times.append(now)
+                        ids.extend(part)
+                    if choice.get("finish_reason"):
+                        finish = choice["finish_reason"]
+                if chunk.get("usage"):
+                    if not finish or usage is not None:
+                        raise ValueError("Premature or repeated completion usage")
+                    usage = chunk["usage"]
+        if not done:
+            raise ValueError("Missing completion stream terminator")
+        end = time.perf_counter()
+    except Exception as exc:
+        end = time.perf_counter()
+        error = f"{type(exc).__name__}: {exc}"
+    first = times[0] if times else None
+    last = times[-1] if times else None
+    complete = (
+        error is None
+        and done
+        and prompt_ids == list(prompt)
+        and finish == "length"
+        and len(ids) == cap
+        and isinstance(usage, dict)
+        and usage.get("prompt_tokens") == len(prompt)
+        and usage.get("completion_tokens") == len(ids)
+        and bool(events)
+    )
+    if not complete and error is None:
+        error = "Incomplete fixed-cap completion response"
+    return {
+        "prompt_token_ids": list(prompt),
+        "input_tokens": len(prompt),
+        "cap": cap,
+        "output_token_ids": ids,
+        "completion_tokens": len(ids),
+        "finish_reason": finish,
+        "done": done,
+        "status": "pass" if complete else "failed",
+        "error": error,
+        "first_event_tokens": events[0][1] if events else 0,
+        "token_events": len(events),
+        "start": start,
+        "first": first if first is not None else start,
+        "last": last if last is not None else (first if first is not None else start),
+        "end": end,
+        "ttft_s": first - start if first is not None else None,
+        "tpot_s": (last - first) / (len(ids) - 1)
+        if first is not None and last is not None and len(ids) > 1 and len(events) > 1
+        else None,
+    }
+
+
+def _run_completion_cohort(base, cohort, concurrency, repeat_base):
+    barrier = threading.Barrier(concurrency, timeout=60)
+
+    def send(slot):
+        case = f"{cohort}-{slot}"
+        prompt_name = f"{repeat_base}-{slot}" if repeat_base else case
+        prompt = synthetic_prompt(prompt_name)
+        barrier.wait()
+        row = _completion_request(base, prompt, CAP_LENGTH)
+        row.update(
+            case=case,
+            cohort=cohort,
+            concurrency=concurrency,
+            repeat_of=f"{repeat_base}-{slot}" if repeat_base else None,
+            slot=slot,
+        )
+        return row
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+        results = list(pool.map(send, range(concurrency)))
+    return sorted(results, key=lambda row: row["slot"])
+
+
+class _MemorySampler:
+    def __init__(self, out):
+        self.path = Path(out) / "hbm.jsonl"
+        self.stop_event = threading.Event()
+        self.thread = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while not self.stop_event.is_set():
+            try:
+                append(self.path, dict(time=time.time(), **telemetry.snapshot()))
+            except OSError:
+                pass
+            self.stop_event.wait(1.0)
+
+    def stop(self):
+        self.stop_event.set()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+
+
+def _prepare_tp_output(out, tp):
+    if tp not in (4, 8):
+        raise ValueError("Expected TP4 or TP8")
+    if out.exists():
+        if not out.is_dir():
+            raise FileExistsError(f"Use a fresh TP evidence directory: {out}")
+        existing = {path.name for path in out.iterdir()}
+        if not existing <= {"worker"}:
+            raise FileExistsError(f"Use a fresh TP evidence directory except worker phase: {out}")
+    else:
+        out.mkdir(parents=True)
+
+
+def tp_gate(tp, model, output, reference=None):
+    if tp not in (4, 8):
+        raise ValueError("Expected TP4 or TP8 gate")
+    gate = f"tp{tp}"
+    out = Path(output)
+    _prepare_tp_output(out, tp)
+    events = out / "events.jsonl"
+    identity = {
+        "schema_version": SCHEMA_VERSION,
+        "gate": gate,
+        "kind": "engine",
+        "status": "failed",
+        "failure": None,
+        "tp": tp,
+    }
+    append(events, {"event": "start", "gate": gate})
+    stage = "allocation"
+    try:
+        allocation = validate_allocation(os.environ, gate=gate)
+        identity["allocation"] = allocation
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "provenance"
+        identity["provenance"] = validate_provenance(os.environ)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "runtime"
+        host_metadata = collect_host_metadata()
+        import torch
+
+        identity["runtime"] = collect_runtime_identity(torch, host_metadata)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "checkpoint"
+        identity["checkpoint"] = verify_checkpoint(model)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "devices"
+        identity["devices"] = collect_tp_devices(torch, tp)
+        probe = dict(identity, status="complete", failure=None)
+        identity_summary = validate_tp_identity(probe, gate)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "worker"
+        worker_summary = validate_worker_phase(
+            out / "worker",
+            gate,
+            root_provenance=identity["provenance"],
+            root_runtime=identity_summary["runtime"],
+            root_devices=identity_summary["devices"],
+        )
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "server"
+        from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
+
+        start_id = uuid.uuid4().hex
+        obs.arm_native(out, start_id)
+        _mark_phase(out, start_id, "startup")
+        port = _free_loopback_port()
+        command = expected_server_command(tp, port)
+        save(out / "server-command.json", command)
+        env = _server_env(out, os.environ)
+        save(out / "server-config.json", server_config_record(command, tp, env))
+        logs_dir = out / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        log_path = logs_dir / "server.log"
+        base = f"http://127.0.0.1:{port}"
+        process = None
+        log_handle = None
+        sampler = _MemorySampler(out)
+        try:
+            log_handle = log_path.open("w", encoding="utf-8")
+            sampler.start()
+            process = subprocess.Popen(
+                command,
+                env=env,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            started = time.monotonic()
+            while True:
+                if process.poll() is not None:
+                    raise RuntimeError("Mini exited during startup; see logs/server.log")
+                try:
+                    _http_json(base, "/health", timeout=2)
+                except (OSError, ValueError):
+                    if time.monotonic() - started > STARTUP_TIMEOUT_SECONDS:
+                        raise TimeoutError("Mini startup deadline") from None
+                    time.sleep(2)
+                else:
+                    break
+            save(out / "startup.json", {"seconds": time.monotonic() - started})
+            append(events, {"event": "progress", "gate": gate, "stage": "server_ready"})
+            stage = "requests"
+            collected = []
+            from vllm_cdna2.models.inkling2_mini.dspark_observe import wait_for_returns
+
+            for index, (cohort, concurrency, repeat_base) in enumerate(COHORT_SPECS):
+                phase = f"measured-{index}"
+                _mark_phase(out, start_id, phase)
+                batch = _run_completion_cohort(base, cohort, concurrency, repeat_base)
+                for row in batch:
+                    row["phase"] = phase
+                collected.extend(batch)
+                save_rows(out / "requests.jsonl", collected)
+                wait_for_returns(out, phase, timeout=60, native_size=concurrency)
+            append(events, {"event": "progress", "gate": gate, "stage": stage})
+            time.sleep(GRAPH_DRAIN_SECONDS)
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+            if log_handle is not None:
+                log_handle.close()
+            sampler.stop()
+        stage = "receipts"
+        validate_engine_receipts(out, gate, identity_summary)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "draft"
+        draft_summary = analyze_draft_evidence(out, tp)
+        save(out / "draft-evidence.json", draft_summary)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "completion"
+        records = rows(out / "requests.jsonl")
+        summary = completion_summary(records)
+        save(out / "completion-gate.json", summary)
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "graphs"
+        graphs = build_graph_summary(out, tp)
+        save(out / "graphs.json", graphs)
+        if not graphs["observed"]:
+            raise ValueError("Missing target FULL replay counts")
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "memory"
+        memory = build_memory_record(out, worker_summary)
+        save(out / "memory.json", memory)
+        if memory.get("available") and memory.get("missing"):
+            raise ValueError("Incomplete per-rank HBM mapping")
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        stage = "parity"
+        parity = build_parity_record(out, records, reference)
+        save(out / "parity.json", parity)
+        if parity["status"] == "mismatch":
+            raise ValueError("TP1 reference parity mismatch")
+        append(events, {"event": "progress", "gate": gate, "stage": stage})
+        validate_worker_phase(
+            out / "worker",
+            gate,
+            root_provenance=identity["provenance"],
+            root_runtime=identity_summary["runtime"],
+            root_devices=identity_summary["devices"],
+        )
+        validate_engine_receipts(out, gate, identity_summary)
+        if analyze_draft_evidence(out, tp) != draft_summary:
+            raise ValueError("Draft evidence changed during validation")
+        if completion_summary(records) != summary:
+            raise ValueError("Completion evidence changed during validation")
+        validate_graphs(out, tp)
+        validate_memory(out, gate, worker_summary)
+        validate_parity(out, records)
+        identity["status"] = "complete"
+        identity["failure"] = None
+        append(events, {"event": "complete", "status": "complete"})
+        rc = 0
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+        identity["status"] = "failed"
+        identity["failure"] = failure
+        append(
+            events,
+            {"event": "failed", "status": "failed", "stage": stage, "failure": failure},
+        )
+        print(f"TP{tp} gate failed at {stage}: {failure}", file=sys.stderr)
+        rc = 1
+    save(out / "identity.json", identity)
+    _write_manifest(out, gate)
+    return rc
+
+
+def validate_tp_identity(record, gate):
+    if gate not in TP_GATES:
+        raise ValueError(f"Expected a TP gate, got {gate}")
+    tp = gate_gpu_count(gate)
+    if not isinstance(record, dict):
+        raise ValueError("Missing identity.json")
+    if record.get("schema_version") != SCHEMA_VERSION or record.get("gate") != gate:
+        raise ValueError("Invalid TP identity schema")
+    if record.get("kind") != "engine":
+        raise ValueError("Unexpected TP identity kind")
+    if record.get("tp") != tp:
+        raise ValueError("TP identity gate mismatch")
+    if record.get("status") != "complete":
+        raise ValueError(f"TP gate status is {record.get('status')!r}")
+    if record.get("failure") is not None:
+        raise ValueError("Complete TP gate records a failure")
+    allocation = record.get("allocation")
+    if not isinstance(allocation, dict) or not isinstance(allocation.get("env"), dict):
+        raise ValueError("Missing allocation record")
+    host = allocation.get("hostname")
+    if allocation_error(allocation["env"], host, gate=gate) is not None:
+        raise ValueError("Invalid allocation record")
+    expected_allocation = validate_allocation(allocation["env"], host, gate=gate)
+    for key in ("job_id", "partition", "hostname", "gpu_mask", "gpu_ids", "placement"):
+        if allocation.get(key) != expected_allocation.get(key):
+            raise ValueError(f"Allocation {key} mismatch")
+    if allocation.get("partition") != EXPECTED_PARTITION or host != EXPECTED_HOSTNAME:
+        raise ValueError("Allocation host or partition mismatch")
+    provenance = record.get("provenance")
+    if not isinstance(provenance, dict):
+        raise ValueError("Missing provenance pins")
+    for field, (_, pattern) in PROVENANCE_KEYS.items():
+        value = provenance.get(field)
+        if not isinstance(value, str) or pattern.fullmatch(value) is None:
+            raise ValueError(f"Invalid provenance {field}")
+    checkpoint = validate_checkpoint(record.get("checkpoint"))
+    runtime_summary = validate_runtime(record.get("runtime"))
+    devices = validate_tp_devices(record.get("devices"), tp)
+    return {
+        "job_id": allocation["job_id"],
+        "partition": allocation["partition"],
+        "hostname": host,
+        "tp": tp,
+        "gate": gate,
+        "head_sha": provenance["head_sha"],
+        "source_sha256": provenance["source_sha256"],
+        "sif_sha256": provenance["sif_sha256"],
+        "wheel_sha256": provenance["wheel_sha256"],
+        "checkpoint": checkpoint,
+        "runtime": runtime_summary,
+        "site_hash": record["runtime"]["site_hash"],
+        "devices": devices,
+        "allocation": {
+            "gpu_count": allocation["gpu_count"],
+            "gpu_mask": allocation["gpu_mask"],
+            "gpu_ids": allocation["gpu_ids"],
+            "placement": allocation["placement"],
+            "env": dict(allocation["env"]),
+        },
+    }
+
+
+def _require_hex(value, label):
+    if not isinstance(value, str) or HEX64.fullmatch(value) is None:
+        raise ValueError(f"Invalid {label}")
+
+
+def _validate_joint_receipt(record, tp, rank):
+    if not isinstance(record, dict):
+        raise ValueError(f"Missing rank-{rank}/joint.json")
+    expected = expected_joint_receipt(tp, rank)
+    layout = record.get("layout")
+    if not isinstance(layout, dict) or layout != expected["layout"]:
+        raise ValueError(f"Unexpected rank-{rank} joint layout")
+    for kind, shape in layout.items():
+        if (
+            not isinstance(shape, list)
+            or len(shape) != 2
+            or shape[0] != expected["layout"][kind][0]
+            or not isinstance(shape[1], list)
+            or shape[1] != expected["layout"][kind][1]
+        ):
+            raise ValueError(f"Unexpected rank-{rank} {kind} KV geometry")
+    for field, value in expected.items():
+        if field == "layout":
+            continue
+        if record.get(field) != value or type(record.get(field)) is not type(value):
+            raise ValueError(f"Unexpected rank-{rank} joint {field}")
+    if record.get("bound") != expected["bound"]:
+        raise ValueError(f"Unexpected rank-{rank} cache counts")
+    return {
+        "rank": rank,
+        "target": record["target"],
+        "sampler": record["sampler"],
+        "rejection": record["rejection"],
+        "bound": record["bound"],
+        "layout": record["layout"],
+        "status": record["status"],
+        "tp": tp,
+    }
+
+
+def validate_worker_device(record, gate, rank, allocation):
+    if not isinstance(record, dict):
+        raise ValueError(f"Missing rank-{rank} device identity")
+    if record.get("index") != rank or record.get("rocr_index") != rank:
+        raise ValueError(f"Rank-{rank} device index mismatch")
+    if record.get("placement") != allocation["gpu_ids"][rank]:
+        raise ValueError(f"Rank-{rank} placement mismatch")
+    if record.get("arch") != "gfx90a" or record.get("supported") is not True:
+        raise ValueError(f"Rank-{rank} device is not a supported gfx90a die")
+    if type(record.get("bytes")) is not int or record["bytes"] <= 0:
+        raise ValueError(f"Rank-{rank} device memory is invalid")
+    if not isinstance(record.get("name"), str) or "MI250" not in record["name"]:
+        raise ValueError(f"Rank-{rank} device is not an MI250 die")
+    bdf = normalize_bdf(record.get("bdf"))
+    if bdf is None:
+        raise ValueError(f"Rank-{rank} device BDF is missing or malformed")
+    env = record.get("env")
+    if not isinstance(env, dict):
+        raise ValueError(f"Rank-{rank} device environment is missing")
+    for key in ("SLURM_JOB_ID", "SLURM_JOB_PARTITION", "SLURM_JOB_GPUS", "SLURM_GPUS_ON_NODE"):
+        if env.get(key) != allocation["env"].get(key):
+            raise ValueError(f"Rank-{rank} device environment differs from allocation")
+    if env.get("ROCR_VISIBLE_DEVICES") != allocation["env"].get("ROCR_VISIBLE_DEVICES"):
+        raise ValueError(f"Rank-{rank} ROCr visibility differs from allocation")
+    return {
+        "rank": rank,
+        "placement": record["placement"],
+        "name": record["name"],
+        "arch": record["arch"],
+        "bytes": record["bytes"],
+        "bdf": bdf,
+        "rocr_visible_devices": env.get("ROCR_VISIBLE_DEVICES"),
+    }
+
+
+def validate_worker_identity(record, gate, rank, root_provenance=None, root_runtime=None, root_devices=None):
+    tp = gate_gpu_count(gate)
+    if not isinstance(record, dict):
+        raise ValueError(f"Missing rank-{rank} identity")
+    if record.get("schema_version") != SCHEMA_VERSION or record.get("gate") != gate:
+        raise ValueError(f"Invalid rank-{rank} schema")
+    if record.get("kind") != "worker":
+        raise ValueError(f"Invalid rank-{rank} kind")
+    if record.get("status") != "complete":
+        raise ValueError(f"Rank-{rank} status is {record.get('status')!r}")
+    if record.get("failure") is not None:
+        raise ValueError(f"Complete rank-{rank} records a failure")
+    if record.get("tp") != tp or record.get("rank") != rank:
+        raise ValueError(f"Rank-{rank} TP identity mismatch")
+    if (
+        record.get("local_rank") != rank
+        or record.get("world_size") != tp
+        or record.get("local_world_size") != tp
+    ):
+        raise ValueError(f"Rank-{rank} distributed identity mismatch")
+    allocation = record.get("allocation")
+    if not isinstance(allocation, dict) or not isinstance(allocation.get("env"), dict):
+        raise ValueError(f"Rank-{rank} allocation missing")
+    host = allocation.get("hostname")
+    if allocation_error(allocation["env"], host, gate=gate) is not None:
+        raise ValueError(f"Rank-{rank} allocation invalid")
+    expected_allocation = validate_allocation(allocation["env"], host, gate=gate)
+    for key in ("job_id", "partition", "hostname", "gpu_mask", "gpu_ids", "placement"):
+        if allocation.get(key) != expected_allocation.get(key):
+            raise ValueError(f"Rank-{rank} allocation {key} mismatch")
+    provenance = record.get("provenance")
+    if not isinstance(provenance, dict):
+        raise ValueError(f"Rank-{rank} provenance missing")
+    for field, (_, pattern) in PROVENANCE_KEYS.items():
+        value = provenance.get(field)
+        if not isinstance(value, str) or pattern.fullmatch(value) is None:
+            raise ValueError(f"Rank-{rank} provenance {field} invalid")
+        if root_provenance is not None and value != root_provenance.get(field):
+            raise ValueError(f"Rank-{rank} provenance differs from engine")
+    runtime_summary = validate_runtime(record.get("runtime"))
+    if root_runtime is not None and runtime_summary != root_runtime:
+        raise ValueError(f"Rank-{rank} runtime differs from engine")
+    device_summary = validate_worker_device(record.get("device"), gate, rank, expected_allocation)
+    if root_devices is not None:
+        if rank >= len(root_devices):
+            raise ValueError(f"Rank-{rank} has no engine device identity")
+        root = root_devices[rank]
+        device = record["device"]
+        if (
+            root.get("index") != rank
+            or root.get("arch") != device.get("arch")
+            or root.get("name") != device.get("name")
+            or root.get("bytes") != device.get("bytes")
+        ):
+            raise ValueError(f"Rank-{rank} device differs from engine identity")
+    return {
+        **device_summary,
+        "allocation": expected_allocation,
+        "runtime": runtime_summary,
+        "provenance": {key: provenance[key] for key in PROVENANCE_KEYS if key in provenance},
+    }
+
+
+def validate_collectives(record, tp, rank):
+    if not isinstance(record, dict):
+        raise ValueError(f"Missing rank-{rank} collective evidence")
+    if record.get("schema_version") != SCHEMA_VERSION or record.get("tp") != tp:
+        raise ValueError(f"Invalid rank-{rank} collective schema")
+    if record.get("rank") != rank:
+        raise ValueError(f"Rank-{rank} collective identity mismatch")
+    cases = record.get("cases")
+    expected_specs = collective_case_specs(tp)
+    if not isinstance(cases, list) or len(cases) != len(expected_specs):
+        raise ValueError(f"Incomplete rank-{rank} collective cases")
+    for case, (expected_dtype, stage) in zip(cases, expected_specs, strict=True):
+        if not isinstance(case, dict):
+            raise ValueError(f"Malformed rank-{rank} collective case")
+        try:
+            dtype = canonical_collective_dtype(case.get("dtype"))
+        except ValueError as exc:
+            raise ValueError(f"Invalid rank-{rank} collective dtype") from exc
+        if dtype != expected_dtype or case.get("stage") != stage:
+            raise ValueError(f"Unexpected rank-{rank} collective order or stage")
+        if (
+            case.get("shape") != [COLLECTIVE_LANES]
+            or case.get("logical_lanes") != COLLECTIVE_LOGICAL_LANES
+            or case.get("padded_lanes") != COLLECTIVE_PADDED_LANES
+        ):
+            raise ValueError(f"Unexpected rank-{rank} collective geometry")
+        values = collective_values(tp, rank, stage)
+        expected = [float(value) for value in collective_expected(tp, stage)]
+        if case.get("input") != values or case.get("expected") != expected:
+            raise ValueError(f"Rank-{rank} collective input or expected sum mismatch")
+        observed = case.get("observed")
+        if (
+            not isinstance(observed, list)
+            or len(observed) != COLLECTIVE_LANES
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in observed)
+            or [float(value) for value in observed] != expected
+        ):
+            raise ValueError(f"Rank-{rank} collective observed sum mismatch")
+        if case.get("exact") is not True:
+            raise ValueError(f"Rank-{rank} collective did not verify exactly")
+    return {
+        "rank": rank,
+        "cases": len(cases),
+        "dtypes": list(COLLECTIVE_DTYPES),
+        "stages": list(COLLECTIVE_STAGES),
+    }
+
+
+def validate_attention(record, tp, rank):
+    if not isinstance(record, dict):
+        raise ValueError(f"Missing rank-{rank} attention evidence")
+    if record.get("schema_version") != SCHEMA_VERSION or record.get("tp") != tp:
+        raise ValueError(f"Invalid rank-{rank} attention schema")
+    if record.get("rank") != rank:
+        raise ValueError(f"Rank-{rank} attention identity mismatch")
+    cases = record.get("cases")
+    if not isinstance(cases, list) or len(cases) != len(PAGED_ATTENTION_CASES):
+        raise ValueError(f"Incomplete rank-{rank} attention cases")
+    for case, (page, splits, window) in zip(cases, PAGED_ATTENTION_CASES, strict=True):
+        if not isinstance(case, dict):
+            raise ValueError(f"Malformed rank-{rank} attention case")
+        if (case.get("page"), case.get("splits"), case.get("window")) != (page, splits, window):
+            raise ValueError(f"Unexpected rank-{rank} attention case order")
+        expected = attention_expected_values(page, splits, window)
+        observed = case.get("observed")
+        if (
+            case.get("expected") != expected
+            or not isinstance(observed, list)
+            or len(observed) != len(expected)
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in observed)
+            or [float(value) for value in observed] != expected
+        ):
+            raise ValueError(f"Rank-{rank} attention expected/observed mismatch")
+        if case.get("null_page_zero") is not True or case.get("passed") is not True:
+            raise ValueError(f"Rank-{rank} attention null-page or boundary check failed")
+    return {"rank": rank, "cases": len(cases), "passed": True}
+
+
+def validate_worker_phase(worker_dir, gate, *, root_provenance=None, root_runtime=None, root_devices=None):
+    worker_dir = Path(worker_dir)
+    tp = gate_gpu_count(gate)
+    if not worker_dir.is_dir():
+        raise ValueError("Missing TP worker phase evidence")
+    names = sorted(path.name for path in worker_dir.iterdir())
+    expected = sorted(f"rank-{rank}" for rank in range(tp))
+    if names != expected:
+        raise ValueError("Missing or unexpected TP worker rank directories")
+    summaries = []
+    bdfs = []
+    for rank in range(tp):
+        rank_dir = worker_dir / f"rank-{rank}"
+        validate_manifest(rank_dir, gate)
+        manifest = read(rank_dir / "manifest.json")
+        required = {"identity.json", "device.json", "collectives.json", "attention.json", "events.jsonl"}
+        if not required <= set(manifest.get("files", {})):
+            raise ValueError(f"Rank-{rank} worker manifest is incomplete")
+        identity = read(rank_dir / "identity.json")
+        summary = validate_worker_identity(
+            identity,
+            gate,
+            rank,
+            root_provenance=root_provenance,
+            root_runtime=root_runtime,
+            root_devices=root_devices,
+        )
+        device = read(rank_dir / "device.json")
+        if device != identity.get("device"):
+            raise ValueError(f"Rank-{rank} device evidence differs from identity")
+        validate_events(rank_dir, identity.get("status"))
+        validate_collectives(read(rank_dir / "collectives.json"), tp, rank)
+        validate_attention(read(rank_dir / "attention.json"), tp, rank)
+        bdf = summary["bdf"]
+        if bdf in bdfs:
+            raise ValueError("Duplicate worker BDF across ranks")
+        bdfs.append(bdf)
+        summaries.append(summary)
+    return {
+        "ranks": summaries,
+        "bdfs": bdfs,
+        "placements": [item["placement"] for item in summaries],
+        "collectives": list(COLLECTIVE_DTYPES),
+        "attention_cases": len(PAGED_ATTENTION_CASES),
+    }
+
+
+def expected_server_command(tp, port):
+    from vllm_cdna2 import serve
+
+    command = list(serve.mini_dspark_command("greedy", 4096, bundled=True, tp=tp))
+    index = command.index("--port")
+    command[index + 1] = str(port)
+    return command
+
+
+def server_command_config(command, tp):
+    if not isinstance(command, list) or not command or any(not isinstance(part, str) for part in command):
+        raise ValueError("Malformed server command")
+    from vllm_cdna2 import serve
+
+    expected = list(serve.mini_dspark_command("greedy", 4096, bundled=True, tp=tp))
+    port_index = command.index("--port") if "--port" in command else -1
+    expected_index = expected.index("--port")
+    if port_index < 0 or port_index + 1 >= len(command):
+        raise ValueError("Missing server port")
+    try:
+        port = int(command[port_index + 1])
+    except ValueError as exc:
+        raise ValueError("Invalid server port") from exc
+    if not 1024 <= port <= 65535:
+        raise ValueError("Invalid isolated loopback port")
+    normalized = list(command)
+    normalized[port_index + 1] = "<port>"
+    reference = list(expected)
+    reference[expected_index + 1] = "<port>"
+    if normalized != reference:
+        raise ValueError("Server command differs from the pinned Mini DSpark command")
+
+    def flag(flag_name):
+        index = command.index(flag_name)
+        if index + 1 >= len(command):
+            raise ValueError(f"Missing value for {flag_name}")
+        return command[index + 1]
+
+    host = flag("--host")
+    if host != "127.0.0.1":
+        raise ValueError("Server must bind loopback 127.0.0.1")
+    spec = json.loads(flag("--speculative-config"))
+    compilation = json.loads(flag("--compilation-config"))
+    if (
+        spec.get("model") != "/model"
+        or spec.get("method") != "dspark"
+        or spec.get("num_speculative_tokens") != 7
+        or spec.get("draft_sample_method") != "greedy"
+        or spec.get("rejection_sample_method") != "standard"
+        or spec.get("use_local_argmax_reduction") is not False
+        or spec.get("kv_cache_dtype") != "bfloat16"
+        or spec.get("attention_backend") != "TRITON_ATTN"
+    ):
+        raise ValueError("Unexpected Mini DSpark speculative configuration")
+    if (
+        compilation.get("mode") != 0
+        or compilation.get("cudagraph_mode") != "FULL_DECODE_ONLY"
+        or compilation.get("prefill_cudagraph_capture_token_sizes") != []
+        or compilation.get("decode_cudagraph_capture_request_sizes") != [1, 2, 3, 4]
+    ):
+        raise ValueError("Unexpected decode-only graph configuration")
+    return {
+        "tp": tp,
+        "sampler": "greedy",
+        "max_model_len": 4096,
+        "bundled": True,
+        "host": host,
+        "port": port,
+        "prefix_cache": False,
+        "kv_cache_dtype": "bfloat16",
+        "disable_custom_all_reduce": True,
+        "mode": compilation["mode"],
+        "cudagraph_mode": compilation["cudagraph_mode"],
+        "prefill_cudagraph_capture_token_sizes": compilation["prefill_cudagraph_capture_token_sizes"],
+        "decode_cudagraph_capture_request_sizes": compilation["decode_cudagraph_capture_request_sizes"],
+        "speculative": spec,
+    }
+
+
+def server_config_record(command, tp, env):
+    fields = server_command_config(command, tp)
+    fields.update(
+        schema_version=SCHEMA_VERSION,
+        env={key: env.get(key) for key in PINNED_SERVER_ENV_KEYS},
+        forbidden_env={key: env.get(key) for key in FORBIDDEN_SERVER_ENV},
+    )
+    return fields
+
+
+def validate_server_evidence(evidence_dir, gate):
+    evidence_dir = Path(evidence_dir)
+    tp = gate_gpu_count(gate)
+    command_path = evidence_dir / "server-command.json"
+    config_path = evidence_dir / "server-config.json"
+    if not command_path.is_file():
+        raise ValueError("Missing server-command.json")
+    if not config_path.is_file():
+        raise ValueError("Missing server-config.json")
+    command = read(command_path)
+    recorded = read(config_path)
+    expected = server_command_config(command, tp)
+    if not isinstance(recorded, dict):
+        raise ValueError("Malformed server-config.json")
+    for key, value in expected.items():
+        if recorded.get(key) != value:
+            raise ValueError(f"Server config {key} mismatch")
+    env = recorded.get("env")
+    if not isinstance(env, dict):
+        raise ValueError("Missing server environment evidence")
+    for key, value in PINNED_SERVER_ENV_VALUES.items():
+        if env.get(key) != value:
+            raise ValueError(f"Server environment is not pinned: {key}")
+    evidence_value = env.get("VLLM_CDNA2_EVIDENCE_DIR")
+    if not isinstance(evidence_value, str) or not evidence_value.strip():
+        raise ValueError("Server evidence directory is not set")
+    for key in FORBIDDEN_SERVER_ENV:
+        if env.get(key) is not None:
+            raise ValueError(f"Forbidden server override set: {key}")
+    forbidden = recorded.get("forbidden_env")
+    if (
+        not isinstance(forbidden, dict)
+        or set(forbidden) != set(FORBIDDEN_SERVER_ENV)
+        or any(value is not None for value in forbidden.values())
+    ):
+        raise ValueError("Fusion or diagnostic override evidence is invalid")
+    return expected
+
+
+def synthetic_prompt(name, length=PROMPT_TOKENS):
+    if not isinstance(name, str) or not name or type(length) is not int or length < 1 or length > 4064:
+        raise ValueError("Invalid synthetic prompt request")
+    state = int(digest(name)[:8], 16) & 0xFFFFFFFF
+    tokens = []
+    for _ in range(length):
+        state = (1103515245 * state + 12345) & 0x7FFFFFFF
+        tokens.append(100 + (state % 199000))
+    return tokens
+
+
+def completion_summary(records):
+    if not isinstance(records, list) or not records:
+        raise ValueError("Missing completion requests")
+    cases = {}
+    repeats = {}
+    cohorts = {}
+    positions = {}
+    repeat_checks = []
+    for index, row in enumerate(records):
+        if not isinstance(row, dict):
+            raise ValueError("Malformed completion record")
+        case = row.get("case")
+        cohort = row.get("cohort")
+        if not isinstance(case, str) or not case or case in cases:
+            raise ValueError("Invalid or duplicate completion case")
+        if not isinstance(cohort, str) or not cohort:
+            raise ValueError("Missing completion cohort")
+        concurrency = row.get("concurrency")
+        if type(concurrency) is not int or concurrency not in (1, 4):
+            raise ValueError("Invalid completion concurrency")
+        prompt = row.get("prompt_token_ids")
+        if (
+            not isinstance(prompt, list)
+            or len(prompt) != row.get("input_tokens")
+            or not 1 <= len(prompt) <= 4064
+            or any(type(token) is not int or not 0 <= token < 200058 for token in prompt)
+        ):
+            raise ValueError("Invalid completion prompt tokens")
+        cap = row.get("cap")
+        if type(cap) is not int or cap < 1 or len(prompt) + cap > 4096:
+            raise ValueError("Invalid completion cap for the 4K profile")
+        output = row.get("output_token_ids")
+        finish_reason = row.get("finish_reason")
+        if (
+            row.get("status") != "pass"
+            or row.get("done") is not True
+            or row.get("error") is not None
+            or finish_reason != "length"
+            or not isinstance(output, list)
+            or len(output) != cap
+            or row.get("completion_tokens") != cap
+            or any(type(token) is not int or not 0 <= token < 200058 for token in output)
+            or row.get("first_event_tokens") != 1
+            or type(row.get("token_events")) is not int
+            or row["token_events"] < 1
+        ):
+            raise ValueError("Incomplete completion cap or stop evidence")
+        for key in ("start", "first", "last", "end"):
+            if type(row.get(key)) not in (int, float) or not math.isfinite(row[key]):
+                raise ValueError("Invalid completion timing evidence")
+        if not 0 <= row["start"] <= row["first"] <= row["last"] <= row["end"]:
+            raise ValueError("Completion timing order mismatch")
+        if cap > 1 and not row["first"] < row["last"]:
+            raise ValueError("Completion stream did not span decode")
+        key = (tuple(prompt), cap)
+        identity = (tuple(output), finish_reason)
+        if key in repeats and repeats[key] != identity:
+            raise ValueError("Non-deterministic repeated completion")
+        repeats[key] = identity
+        group = cohorts.setdefault(cohort, {"concurrency": concurrency, "cap": cap, "cases": []})
+        if group["concurrency"] != concurrency or group["cap"] != cap:
+            raise ValueError("Mixed cohort concurrency or cap")
+        group["cases"].append(case)
+        repeat_of = row.get("repeat_of")
+        if repeat_of is not None:
+            if not isinstance(repeat_of, str) or repeat_of not in cases:
+                raise ValueError("Repeat references a missing earlier case")
+            target = cases[repeat_of]
+            if (
+                target["prompt_token_ids"] != prompt
+                or target["cap"] != cap
+                or target["output_token_ids"] != output
+                or target["finish_reason"] != finish_reason
+            ):
+                raise ValueError("Repeat or recovery output differed")
+            repeat_checks.append({"case": case, "repeat_of": repeat_of, "matches": True})
+        cases[case] = row
+        positions[case] = index
+    cohort_records = []
+    for name, group in cohorts.items():
+        if len(group["cases"]) != group["concurrency"]:
+            raise ValueError("Incomplete C1 or C4 completion cohort")
+        prompts = {tuple(cases[case]["prompt_token_ids"]) for case in group["cases"]}
+        if len(prompts) != len(group["cases"]):
+            raise ValueError("Duplicate prompt within a completion cohort")
+        cohort_records.append(
+            {
+                "name": name,
+                "concurrency": group["concurrency"],
+                "cap": group["cap"],
+                "cases": group["cases"],
+            }
+        )
+    if not any(item["concurrency"] == 1 for item in cohort_records) or not any(
+        item["concurrency"] == 4 for item in cohort_records
+    ):
+        raise ValueError("Missing C1 or C4 completion cohort")
+    if not repeat_checks:
+        raise ValueError("Missing deterministic repeat or recovery evidence")
+    recovery = False
+    for check in repeat_checks:
+        target_case = check["repeat_of"]
+        repeat_pos = positions[check["case"]]
+        target_pos = positions[target_case]
+        target_concurrency = cases[target_case]["concurrency"]
+        if target_pos < repeat_pos and target_concurrency == 1:
+            if any(cases[other]["concurrency"] == 4 and positions[other] < repeat_pos for other in cases):
+                recovery = True
+    if not recovery:
+        raise ValueError("Missing C1 recovery after a C4 cohort")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "status": "pass",
+        "requests": len(records),
+        "cohorts": cohort_records,
+        "complete": True,
+        "exact_caps": True,
+        "stops": {"length": len(records)},
+        "deterministic": True,
+        "recovery": True,
+        "repeat_checks": repeat_checks,
+    }
+
+
+def analyze_draft_evidence(evidence_dir, tp):
+    from vllm_cdna2.models.inkling2_mini import draft_evidence
+
+    evidence_dir = Path(evidence_dir)
+    if tp not in (4, 8):
+        raise ValueError("Expected TP4 or TP8")
+    marker_path = evidence_dir / "draft-observe.json"
+    phase_path = evidence_dir / "draft-phase.json"
+    schedule_path = evidence_dir / "draft-schedule.jsonl"
+    if not marker_path.is_file() or not phase_path.is_file() or not schedule_path.is_file():
+        raise ValueError("Missing DSpark observation evidence")
+    marker = read(marker_path)
+    if (
+        not isinstance(marker, dict)
+        or marker.get("version") != 3
+        or marker.get("smoke") is not False
+        or not isinstance(marker.get("start_id"), str)
+        or not marker["start_id"]
+    ):
+        raise ValueError("Invalid DSpark native marker")
+    start_id = marker["start_id"]
+    phase_marker = read(phase_path)
+    if (
+        not isinstance(phase_marker, dict)
+        or phase_marker.get("start_id") != start_id
+        or not isinstance(phase_marker.get("phase"), str)
+        or not phase_marker["phase"]
+    ):
+        raise ValueError("Stale DSpark phase marker")
+    schedule = rows(schedule_path)
+    if not schedule:
+        raise ValueError("Empty DSpark scheduler evidence")
+    issued, returned = [], []
+    for event in schedule:
+        if not isinstance(event, dict) or type(event.get("returned")) is not bool:
+            raise ValueError("Malformed DSpark scheduler event")
+        (returned if event["returned"] else issued).append(event)
+    if not issued or len(issued) != len(returned):
+        raise ValueError("Incomplete DSpark scheduler events")
+    if [event.get("seq") for event in issued] != list(range(len(issued))):
+        raise ValueError("Missing or reordered DSpark scheduler issues")
+    if [event.get("seq") for event in returned] != list(range(len(returned))):
+        raise ValueError("Missing or reordered DSpark scheduler returns")
+    start_sha = digest(start_id)
+    for event in schedule:
+        if event.get("start_sha256") != start_sha:
+            raise ValueError("Stale DSpark scheduler start")
+        if not isinstance(event.get("phase"), str) or not event["phase"]:
+            raise ValueError("Missing DSpark scheduler phase")
+        slots = event.get("slots")
+        if not isinstance(slots, list) or not slots:
+            raise ValueError("Missing DSpark scheduler slots")
+    for event in issued:
+        if event.get("preempted") is not False or event.get("configured_steps") != 7:
+            raise ValueError("Unexpected DSpark scheduler preemption or depth")
+        if type(event.get("skip_drafts")) is not bool:
+            raise ValueError("Missing DSpark skip-drafts evidence")
+        for slot in event["slots"]:
+            if not isinstance(slot, dict):
+                raise ValueError("Malformed scheduled slot")
+            _require_hex(slot.get("owner_sha256"), "scheduled owner")
+            for key in ("prompt_tokens", "max_tokens", "output_tokens", "computed", "width", "incoming"):
+                if type(slot.get(key)) is not int or slot[key] < 0:
+                    raise ValueError(f"Invalid scheduled slot {key}")
+            if slot["width"] <= 0 or slot["incoming"] > 7 or slot["prompt_tokens"] <= 0:
+                raise ValueError("Invalid scheduled slot geometry")
+            for key in ("placeholders", "pending_steps", "minimum"):
+                if type(slot.get(key)) is not int or slot[key] < 0:
+                    raise ValueError(f"Invalid scheduled slot {key}")
+            for key in ("admitted", "unused", "intermediate", "cap_guaranteed"):
+                if type(slot.get(key)) is not bool:
+                    raise ValueError(f"Invalid scheduled slot {key}")
+    for event in returned:
+        for slot in event["slots"]:
+            if not isinstance(slot, dict):
+                raise ValueError("Malformed returned slot")
+            _require_hex(slot.get("owner_sha256"), "returned owner")
+            if (
+                type(slot.get("retired")) is not bool
+                or type(slot.get("sampled")) is not int
+                or slot["sampled"] < 0
+            ):
+                raise ValueError("Invalid returned slot")
+            for key in ("proposed", "verified"):
+                value = slot.get(key)
+                if value is not None and (type(value) is not int or not 0 <= value <= 7):
+                    raise ValueError(f"Invalid returned slot {key}")
+            if "computed" in slot and slot["computed"] is not None:
+                if type(slot["computed"]) is not int or slot["computed"] < 0:
+                    raise ValueError("Invalid returned computed position")
+
+    directories = draft_evidence.worker_directories(evidence_dir, tp)
+    rank_summaries = []
+    first_signatures = None
+    issue_phases = [event["phase"] for event in issued]
+    for rank, rank_dir in enumerate(directories):
+        calls_path = rank_dir / "draft-calls.jsonl"
+        workers_path = rank_dir / "draft-worker.jsonl"
+        execution_path = rank_dir / "draft-execution.json"
+        for path in (calls_path, workers_path, execution_path):
+            if not path.is_file():
+                raise ValueError(f"Missing rank-{rank} DSpark worker evidence")
+        calls = rows(calls_path)
+        workers = rows(workers_path)
+        if not calls or len(calls) != len(workers):
+            raise ValueError(f"Incomplete rank-{rank} DSpark worker calls")
+        if [row.get("seq") for row in calls] != list(range(len(calls))):
+            raise ValueError(f"Missing or reordered rank-{rank} DSpark calls")
+        if [row.get("seq") for row in workers] != list(range(len(workers))):
+            raise ValueError(f"Missing or reordered rank-{rank} DSpark workers")
+        execution = read(execution_path)
+        if (
+            not isinstance(execution, dict)
+            or execution.get("speculator") != "MiniDSparkSpeculator"
+            or execution.get("width") != 8
+            or not isinstance(execution.get("modes"), list)
+            or not execution["modes"]
+            or execution["modes"] != sorted(set(execution["modes"]))
+            or any(mode not in ("eager", "decode-graph") for mode in execution["modes"])
+            or "decode-graph" not in execution["modes"]
+        ):
+            raise ValueError(f"Invalid rank-{rank} DSpark lifetime execution")
+        call_signatures, worker_signatures = [], []
+        graph_calls = 0
+        for seq, (call, worker) in enumerate(zip(calls, workers, strict=True)):
+            if not isinstance(call, dict) or not isinstance(worker, dict):
+                raise ValueError(f"Malformed rank-{rank} DSpark call")
+            if (
+                call.get("start_id") != start_id
+                or call.get("seq") != seq
+                or not isinstance(call.get("phase"), str)
+                or not call["phase"]
+                or call.get("speculator") != "MiniDSparkSpeculator"
+                or call.get("query_width") != 8
+                or type(call.get("requested_steps")) is not int
+                or call["requested_steps"] not in (0, 7)
+            ):
+                raise ValueError(f"Invalid rank-{rank} DSpark call identity")
+            num_reqs = call.get("num_reqs")
+            scheduled = call.get("scheduled")
+            prefilling = call.get("is_prefilling")
+            if (
+                type(num_reqs) is not int
+                or num_reqs < 1
+                or not isinstance(scheduled, list)
+                or len(scheduled) != num_reqs
+                or any(type(value) is not int or value <= 0 for value in scheduled)
+                or type(call.get("width")) is not int
+                or call["width"] != sum(scheduled)
+                or type(call.get("padded")) is not int
+                or not call["width"] <= call["padded"] <= 512
+                or type(call.get("draft_tokens")) is not int
+                or not 0 <= call["draft_tokens"] <= 7 * num_reqs
+                or not isinstance(prefilling, list)
+                or len(prefilling) != num_reqs
+                or any(type(flag) is not bool for flag in prefilling)
+                or call.get("has_prefill") is not any(prefilling)
+                or type(call.get("decode_graph_eligible")) is not bool
+                or call.get("execution") not in (None, "eager", "decode-graph")
+            ):
+                raise ValueError(f"Malformed rank-{rank} DSpark call geometry")
+            if call["phase"] != "startup":
+                if call["requested_steps"] > 0:
+                    if call["execution"] not in ("eager", "decode-graph"):
+                        raise ValueError(f"Missing rank-{rank} DSpark execution")
+                    if (
+                        not (
+                            all(prefilling)
+                            and call["draft_tokens"] == 0
+                            and not call["decode_graph_eligible"]
+                        )
+                        and call["execution"] != "decode-graph"
+                    ):
+                        raise ValueError(f"Rank-{rank} DSpark fell back to eager decode")
+                    try:
+                        draft_evidence.classify(call, "decode-graph", 8)
+                    except ValueError as exc:
+                        raise ValueError(f"Invalid rank-{rank} DSpark call geometry") from exc
+                elif call["execution"] is not None:
+                    raise ValueError(f"Unexpected rank-{rank} context-only execution")
+            if (
+                worker.get("start_sha256") != start_sha
+                or worker.get("seq") != seq
+                or worker.get("phase") != call["phase"]
+                or worker.get("execution") != call["execution"]
+                or worker.get("requested_steps") != call["requested_steps"]
+                or type(worker.get("replays")) is not int
+                or worker["replays"] < 0
+                or type(worker.get("graph_reqs")) is not int
+                or worker["graph_reqs"] < 0
+                or type(worker.get("generations")) is not int
+                or worker["generations"] < 0
+                or not isinstance(worker.get("storage"), list)
+                or any(
+                    not isinstance(span, list)
+                    or len(span) != 2
+                    or any(type(value) is not int or value < 0 for value in span)
+                    for span in worker["storage"]
+                )
+            ):
+                raise ValueError(f"Invalid rank-{rank} DSpark worker record")
+            slots = worker.get("slots")
+            if not isinstance(slots, list) or len(slots) != num_reqs:
+                raise ValueError(f"Missing rank-{rank} DSpark worker slots")
+            for slot in slots:
+                if not isinstance(slot, dict):
+                    raise ValueError(f"Malformed rank-{rank} DSpark worker slot")
+                _require_hex(slot.get("owner_sha256"), "worker owner")
+                for key, low, high in (
+                    ("slot", 0, 15),
+                    ("width", 1, 512),
+                    ("incoming", 0, 7),
+                    ("computed", 0, 4095),
+                    ("prompt_tokens", 1, 4096),
+                ):
+                    value = slot.get(key)
+                    if type(value) is not int or not low <= value <= high:
+                        raise ValueError(f"Invalid rank-{rank} DSpark worker slot {key}")
+            if (
+                [slot["width"] for slot in slots] != scheduled
+                or sum(slot["incoming"] for slot in slots) != call["draft_tokens"]
+                or len({slot["owner_sha256"] for slot in slots}) != num_reqs
+            ):
+                raise ValueError(f"Rank-{rank} DSpark worker geometry differs from call")
+            if call["execution"] == "decode-graph" and call["requested_steps"] > 0:
+                if worker["replays"] != 1 or worker["graph_reqs"] != num_reqs or worker["generations"] != 0:
+                    raise ValueError(f"Rank-{rank} DSpark graph replay evidence mismatch")
+                graph_calls += 1
+            call_signatures.append(
+                (
+                    call.get("phase"),
+                    call["execution"],
+                    call["requested_steps"],
+                    num_reqs,
+                    tuple(scheduled),
+                    tuple(prefilling),
+                    call["has_prefill"],
+                    call["draft_tokens"],
+                    call["width"],
+                    call["padded"],
+                    call["decode_graph_eligible"],
+                )
+            )
+            worker_signatures.append(
+                (
+                    worker["phase"],
+                    worker["execution"],
+                    worker["requested_steps"],
+                    worker["replays"],
+                    worker["graph_reqs"],
+                    worker["generations"],
+                    tuple(tuple(span) for span in worker["storage"]),
+                    tuple(
+                        (
+                            slot["owner_sha256"],
+                            slot["slot"],
+                            slot["width"],
+                            slot["incoming"],
+                            slot["computed"],
+                            slot["prompt_tokens"],
+                        )
+                        for slot in slots
+                    ),
+                )
+            )
+        if first_signatures is None:
+            first_signatures = (call_signatures, worker_signatures)
+        elif first_signatures != (call_signatures, worker_signatures):
+            raise ValueError("Inconsistent per-rank DSpark worker streams")
+        nonstartup_phases = [call["phase"] for call in calls if call["phase"] != "startup"]
+        if nonstartup_phases != issue_phases:
+            raise ValueError(f"Rank-{rank} DSpark phases differ from scheduler")
+        if graph_calls < 1:
+            raise ValueError(f"Rank-{rank} lacks live DSpark decode-graph evidence")
+        rank_summaries.append(
+            {
+                "rank": rank,
+                "calls": len(calls),
+                "workers": len(workers),
+                "graph_calls": graph_calls,
+                "calls_sha256": sha(calls_path),
+                "workers_sha256": sha(workers_path),
+                "execution": execution,
+            }
+        )
+
+    issues_by_seq = {event["seq"]: event for event in issued}
+    verification_calls = 0
+    proposed = verified = accepted = rejected = 0
+    rollback_positions = 0
+    rollback_events = 0
+    for ret in returned:
+        issue = issues_by_seq.get(ret["seq"])
+        if issue is None:
+            raise ValueError("Returned DSpark event lacks an issue")
+        issue_slots = {slot["owner_sha256"]: slot for slot in issue["slots"]}
+        ret_slots = {slot["owner_sha256"]: slot for slot in ret["slots"]}
+        if len(issue_slots) != len(issue["slots"]) or len(ret_slots) != len(ret["slots"]):
+            raise ValueError("Duplicate owner in DSpark scheduler event")
+        if set(issue_slots) != set(ret_slots):
+            raise ValueError("DSpark return owners differ from issue")
+        call_verified = 0
+        for owner, row in ret_slots.items():
+            issued_slot = issue_slots[owner]
+            slot_proposed = row.get("proposed")
+            slot_verified = row.get("verified")
+            if slot_proposed is not None and slot_verified is not None:
+                if slot_verified > slot_proposed:
+                    raise ValueError("Verified DSpark drafts exceed proposals")
+            if "computed" in row and row["computed"] is not None:
+                delta = issued_slot["computed"] + issued_slot["width"] - row["computed"]
+                if delta < 0:
+                    raise ValueError("DSpark computed position advanced past scheduled width")
+                if delta > 0:
+                    rollback_positions += delta
+                    rollback_events += 1
+            if (
+                slot_proposed is not None
+                and slot_verified is not None
+                and slot_proposed == slot_verified
+                and slot_proposed > 0
+            ):
+                sampled = row["sampled"]
+                slot_accepted = max(0, min(slot_proposed, sampled - 1))
+                slot_rejected = slot_proposed - slot_accepted
+                proposed += slot_proposed
+                verified += slot_verified
+                accepted += slot_accepted
+                rejected += slot_rejected
+                call_verified += 1
+        if call_verified:
+            verification_calls += 1
+    if verification_calls < 1 or verified < 1:
+        raise ValueError("Missing DSpark verification evidence")
+    if rejected < 1:
+        raise ValueError("No DSpark draft rejection evidence observed")
+    if rollback_positions < 1 or rollback_events < 1:
+        raise ValueError("No DSpark rollback evidence observed")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "tp": tp,
+        "start_id": start_id,
+        "ranks": rank_summaries,
+        "scheduler": {
+            "schedule_sha256": sha(schedule_path),
+            "issues": len(issued),
+            "returns": len(returned),
+            "verification_calls": verification_calls,
+            "proposed": proposed,
+            "verified": verified,
+            "accepted": accepted,
+            "rejected": rejected,
+            "rollback_positions": rollback_positions,
+            "rollback_events": rollback_events,
+        },
+        "rejection_observed": True,
+        "rollback_observed": True,
+    }
+
+
+def parse_log_graph_counts(text):
+    counts = {}
+    for raw, padded, extra, count in re.findall(
+        r"\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(?:CUDAGraphMode\.)?FULL\s*\|\s*(\d+)\s*\|", text
+    ):
+        if int(padded) == int(raw) + int(extra) and int(count) > 0:
+            counts[raw] = counts.get(raw, 0) + int(count)
+    return counts
+
+
+def needed_draft_graph_widths(evidence_dir, tp):
+    evidence_dir = Path(evidence_dir)
+    per_rank = []
+    for rank in range(tp):
+        path = evidence_dir / f"rank-{rank}" / "draft-worker.jsonl"
+        if not path.is_file():
+            raise ValueError(f"Missing rank-{rank} draft-worker log for graph stats")
+        needed = {}
+        for row in rows(path):
+            if row.get("phase") == "startup":
+                continue
+            slots = row.get("slots") or []
+            if slots and all(isinstance(slot, dict) and slot.get("incoming") == 7 for slot in slots):
+                width = str(8 * len(slots))
+                needed[width] = needed.get(width, 0) + 1
+        per_rank.append(needed)
+    if not per_rank or any(item != per_rank[0] for item in per_rank[1:]) or not per_rank[0]:
+        raise ValueError("Missing or inconsistent per-rank draft graph widths")
+    return per_rank[0]
+
+
+def build_graph_summary(evidence_dir, tp):
+    evidence_dir = Path(evidence_dir)
+    needed = needed_draft_graph_widths(evidence_dir, tp)
+    log_path = evidence_dir / "logs" / "server.log"
+    if not log_path.is_file():
+        raise ValueError("Missing server log for graph replay evidence")
+    counts = parse_log_graph_counts(log_path.read_text(encoding="utf-8", errors="replace"))
+    observed = all(counts.get(width, 0) >= count for width, count in needed.items())
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "full_counts": counts,
+        "needed": needed,
+        "observed": observed,
+    }
+
+
+def validate_graphs(evidence_dir, tp):
+    evidence_dir = Path(evidence_dir)
+    path = evidence_dir / "graphs.json"
+    if not path.is_file():
+        raise ValueError("Missing graphs.json")
+    recorded = read(path)
+    expected = build_graph_summary(evidence_dir, tp)
+    if recorded != expected:
+        raise ValueError("Graph replay evidence mismatch")
+    if expected["observed"] is not True:
+        raise ValueError("Missing target FULL replay counts")
+    return expected
+
+
+def build_memory_record(evidence_dir, worker_summary):
+    evidence_dir = Path(evidence_dir)
+    bdfs = {str(rank): item["bdf"] for rank, item in enumerate(worker_summary["ranks"])}
+    hbm_path = evidence_dir / "hbm.jsonl"
+    samples = rows(hbm_path) if hbm_path.is_file() else []
+    mapped = telemetry.map_ranks(samples, bdfs)
+    if not mapped["available"]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "available": False,
+            "reason": "No sysfs HBM telemetry available",
+            "ranks": {},
+            "missing": list(range(len(bdfs))),
+        }
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "available": True,
+        "reason": None,
+        "ranks": mapped["ranks"],
+        "missing": mapped["missing"],
+        "unmapped_buses": mapped["unmapped_buses"],
+    }
+
+
+def validate_memory(evidence_dir, gate, worker_summary):
+    tp = gate_gpu_count(gate)
+    path = Path(evidence_dir) / "memory.json"
+    if not path.is_file():
+        raise ValueError("Missing memory.json")
+    record = read(path)
+    if not isinstance(record, dict) or record.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("Malformed memory evidence")
+    if record.get("available") is False:
+        if not isinstance(record.get("reason"), str) or not record["reason"].strip():
+            raise ValueError("Unavailable memory evidence lacks a reason")
+        if record.get("ranks") not in ({}, None):
+            raise ValueError("Unavailable memory evidence contains fabricated ranks")
+        return {"available": False, "reason": record["reason"]}
+    if record.get("available") is not True:
+        raise ValueError("Memory availability flag is not boolean")
+    if record.get("reason") is not None or record.get("missing") not in ([], None):
+        raise ValueError("Available memory evidence is incomplete")
+    ranks = record.get("ranks")
+    if not isinstance(ranks, dict) or set(ranks) != {str(rank) for rank in range(tp)}:
+        raise ValueError("Missing per-rank HBM mapping")
+    expected_bdfs = {str(rank): item["bdf"] for rank, item in enumerate(worker_summary["ranks"])}
+    summaries = []
+    for rank in range(tp):
+        entry = ranks[str(rank)]
+        if not isinstance(entry, dict):
+            raise ValueError("Malformed per-rank HBM mapping")
+        if entry.get("rank") != rank or normalize_bdf(entry.get("bdf")) != expected_bdfs[str(rank)]:
+            raise ValueError("Per-rank HBM BDF mapping mismatch")
+        if (
+            type(entry.get("samples")) is not int
+            or entry["samples"] <= 0
+            or type(entry.get("sampled_peak_bytes")) is not int
+            or entry["sampled_peak_bytes"] <= 0
+        ):
+            raise ValueError("Incomplete per-rank HBM samples")
+        summaries.append(
+            {
+                "rank": rank,
+                "bdf": entry["bdf"],
+                "samples": entry["samples"],
+                "sampled_peak_bytes": entry["sampled_peak_bytes"],
+            }
+        )
+    return {"available": True, "ranks": summaries, "unmapped_buses": record.get("unmapped_buses", [])}
+
+
+def load_reference(path):
+    path = Path(path)
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("Missing TP1 reference artifact")
+    raw = path.read_bytes()
+    source_sha = sha(path)
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        try:
+            document = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Malformed TP1 reference artifact") from exc
+    if isinstance(document, dict) and isinstance(document.get("cases"), dict):
+        entries = list(document["cases"].items())
+    elif isinstance(document, list):
+        entries = []
+        for row in document:
+            if not isinstance(row, dict):
+                raise ValueError("Malformed TP1 reference record")
+            case = row.get("case", row.get("prompt_id", row.get("id")))
+            if not isinstance(case, str) or not case:
+                raise ValueError("TP1 reference record lacks a case")
+            entries.append((case, row))
+    else:
+        raise ValueError("Malformed TP1 reference document")
+    cases = {}
+    for case, row in entries:
+        if not isinstance(case, str) or not case or not isinstance(row, dict) or case in cases:
+            raise ValueError("Invalid or duplicate TP1 reference case")
+        prompt = row.get("prompt_token_ids")
+        output = row.get("output_token_ids")
+        cap = row.get("cap", row.get("max_tokens"))
+        finish = row.get("finish_reason", row.get("finish"))
+        if (
+            not isinstance(prompt, list)
+            or not prompt
+            or any(type(token) is not int or not 0 <= token < 200058 for token in prompt)
+            or not isinstance(output, list)
+            or any(type(token) is not int or not 0 <= token < 200058 for token in output)
+            or type(cap) is not int
+            or cap < 1
+            or len(prompt) + cap > 4096
+            or finish not in ("length", "stop")
+            or (finish == "length" and len(output) != cap)
+            or (finish == "stop" and not 1 <= len(output) <= cap)
+        ):
+            raise ValueError(f"Malformed TP1 reference case {case}")
+        cases[case] = {
+            "prompt_token_ids": list(prompt),
+            "cap": cap,
+            "output_token_ids": list(output),
+            "finish_reason": finish,
+        }
+    if not cases:
+        raise ValueError("Empty TP1 reference artifact")
+    return {"schema_version": SCHEMA_VERSION, "cases": cases}, source_sha
+
+
+def request_case_digests(records):
+    cases = {}
+    for row in records:
+        case = row.get("case")
+        if not isinstance(case, str) or not case or case in cases:
+            raise ValueError("Invalid or duplicate completion case in parity input")
+        cases[case] = {
+            "prompt_sha256": digest(row["prompt_token_ids"]),
+            "cap": row["cap"],
+            "output_sha256": digest(row["output_token_ids"]),
+            "finish_reason": row["finish_reason"],
+        }
+    return cases
+
+
+def build_parity_record(evidence_dir, records, reference_path=None):
+    cases = request_case_digests(records)
+    if reference_path is None:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "status": "not-compared",
+            "reference": None,
+            "cases": cases,
+            "compared_cases": 0,
+            "mismatches": [],
+            "reason": "No TP1 reference artifact supplied; greedy parity versus TP1 is not established.",
+        }
+    normalized, source_sha = load_reference(reference_path)
+    reference_file = Path(evidence_dir) / "reference.json"
+    save(reference_file, normalized)
+    mismatches = []
+    matched = 0
+    reference_cases = normalized["cases"]
+    for case in sorted(set(cases) | set(reference_cases)):
+        if case not in reference_cases:
+            mismatches.append({"case": case, "reason": "missing-reference"})
+        elif case not in cases:
+            mismatches.append({"case": case, "reason": "extra-reference"})
+        else:
+            observed = next(row for row in records if row["case"] == case)
+            expected = reference_cases[case]
+            if (
+                observed["prompt_token_ids"] != expected["prompt_token_ids"]
+                or observed["cap"] != expected["cap"]
+                or observed["output_token_ids"] != expected["output_token_ids"]
+                or observed["finish_reason"] != expected["finish_reason"]
+            ):
+                mismatches.append({"case": case, "reason": "output-mismatch"})
+            else:
+                matched += 1
+    status = "matched" if not mismatches and matched == len(cases) else "mismatch"
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "status": status,
+        "reference": {
+            "file": "reference.json",
+            "sha256": sha(reference_file),
+            "source_sha256": source_sha,
+        },
+        "cases": cases,
+        "compared_cases": matched,
+        "mismatches": mismatches,
+        "reason": None if status == "matched" else "TP1 reference outputs differ",
+    }
+
+
+def validate_parity(evidence_dir, records):
+    evidence_dir = Path(evidence_dir)
+    path = evidence_dir / "parity.json"
+    if not path.is_file():
+        raise ValueError("Missing parity.json")
+    recorded = read(path)
+    if not isinstance(recorded, dict) or recorded.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("Malformed parity evidence")
+    if recorded.get("cases") != request_case_digests(records):
+        raise ValueError("Parity case digests mismatch requests")
+    status = recorded.get("status")
+    if status == "not-compared":
+        if (
+            recorded.get("reference") is not None
+            or recorded.get("compared_cases") != 0
+            or recorded.get("mismatches") != []
+            or not isinstance(recorded.get("reason"), str)
+            or not recorded["reason"].strip()
+        ):
+            raise ValueError("Invalid not-compared parity record")
+        if (evidence_dir / "reference.json").exists():
+            raise ValueError("Reference artifact present without parity comparison")
+        return {"status": "not-compared", "reason": recorded["reason"], "compared_cases": 0}
+    if status != "matched":
+        raise ValueError("TP1 reference parity failed or is incomplete")
+    reference_info = recorded.get("reference")
+    reference_path = evidence_dir / "reference.json"
+    if (
+        not isinstance(reference_info, dict)
+        or reference_info.get("file") != "reference.json"
+        or not reference_path.is_file()
+        or reference_info.get("sha256") != sha(reference_path)
+        or not isinstance(reference_info.get("source_sha256"), str)
+        or HEX64.fullmatch(reference_info["source_sha256"]) is None
+    ):
+        raise ValueError("Invalid parity reference artifact")
+    normalized, _ = load_reference(reference_path)
+    reference_cases = normalized["cases"]
+    if set(reference_cases) != {row["case"] for row in records}:
+        raise ValueError("Parity reference case set mismatch")
+    for row in records:
+        expected = reference_cases[row["case"]]
+        if (
+            row["prompt_token_ids"] != expected["prompt_token_ids"]
+            or row["cap"] != expected["cap"]
+            or row["output_token_ids"] != expected["output_token_ids"]
+            or row["finish_reason"] != expected["finish_reason"]
+        ):
+            raise ValueError("TP1 reference outputs differ from TP gate")
+    if (
+        recorded.get("mismatches") != []
+        or recorded.get("compared_cases") != len(records)
+        or recorded.get("reason") is not None
+    ):
+        raise ValueError("Inconsistent matched parity summary")
+    return {"status": "matched", "compared_cases": len(records), "reference_sha256": reference_info["sha256"]}
+
+
+def validate_engine_receipts(evidence_dir, gate, identity_summary):
+    from vllm_cdna2.models.inkling2 import dspark
+
+    evidence_dir = Path(evidence_dir)
+    tp = gate_gpu_count(gate)
+    server = validate_server_evidence(evidence_dir, gate)
+    startup_path = evidence_dir / "startup.json"
+    if not startup_path.is_file():
+        raise ValueError("Missing startup.json")
+    startup = read(startup_path)
+    if (
+        not isinstance(startup, dict)
+        or type(startup.get("seconds")) not in (int, float)
+        or not math.isfinite(startup["seconds"])
+        or startup["seconds"] < 0
+    ):
+        raise ValueError("Malformed startup evidence")
+    worker_files = sorted(path.name for path in evidence_dir.glob("worker-*.json"))
+    expected_files = sorted(f"worker-{rank}.json" for rank in range(tp))
+    if worker_files != expected_files:
+        raise ValueError("Missing or unexpected per-rank worker evidence")
+    formats = list(expected_mini_formats())
+    visits = expected_mini_visits()
+    expected_version = identity_summary["runtime"]["check_version"]
+    site_hash = identity_summary.get("site_hash")
+    allocation_env = identity_summary.get("allocation", {}).get("env", {})
+    worker_records = []
+    for rank in range(tp):
+        path = evidence_dir / f"worker-{rank}.json"
+        if path.is_symlink():
+            raise ValueError(f"Symlinked worker-{rank}.json")
+        record = read(path)
+        if not isinstance(record, dict):
+            raise ValueError(f"Malformed worker-{rank}.json")
+        if (
+            type(record.get("rank")) is not int
+            or record["rank"] != rank
+            or record.get("method") != "dspark"
+            or record.get("model") != "vllm_cdna2.models.inkling2_mini.mini"
+            or record.get("experts") != "vllm_cdna2.models.inkling2.backend.moe"
+            or record.get("loop_passes") != 3
+            or record.get("visits") != visits
+            or record.get("formats") != formats
+            or record.get("activation") != "nvfp4/mxfp8"
+            or record.get("kv") != "bfloat16"
+            or record.get("vllm") != expected_version
+            or record.get("site_sha256") != site_hash
+            or record.get("mini_fusion") is not None
+            or record.get("fusion_enabled") is not False
+            or "dspark_fusion" in record
+            or not isinstance(record.get("device_name"), str)
+            or "MI250" not in record["device_name"]
+            or record["device_name"] != identity_summary["devices"][rank]["name"]
+        ):
+            raise ValueError(f"Unexpected Mini backend, precision or agent on worker {rank}")
+        if (
+            "ROCR_VISIBLE_DEVICES" in allocation_env
+            and record.get("rocr") != allocation_env["ROCR_VISIBLE_DEVICES"]
+        ):
+            raise ValueError(f"Worker {rank} ROCr visibility mismatch")
+        worker_records.append(record)
+    rank_dir_names = sorted(
+        path.name
+        for path in evidence_dir.iterdir()
+        if path.is_dir() and re.fullmatch(r"rank-[0-9]+", path.name)
+    )
+    if rank_dir_names != sorted(f"rank-{rank}" for rank in range(tp)):
+        raise ValueError("Missing or unexpected per-rank DSpark evidence directories")
+    for name in draft_evidence_root_files():
+        if (evidence_dir / name).exists():
+            raise ValueError("TP evidence contains unexpected root TP1 worker file")
+    receipts = []
+    for rank in range(tp):
+        rank_dir = evidence_dir / f"rank-{rank}"
+        draft_path = rank_dir / "draft.json"
+        joint_path = rank_dir / "joint.json"
+        if not draft_path.is_file() or not joint_path.is_file():
+            raise ValueError(f"Missing rank-{rank} draft or cache receipt")
+        if read(draft_path) != dspark.expected_dispatch():
+            raise ValueError(f"Unexpected rank-{rank} draft dispatch")
+        receipts.append(_validate_joint_receipt(read(joint_path), tp, rank))
+        for name in ("draft-calls.jsonl", "draft-worker.jsonl", "draft-execution.json"):
+            path = rank_dir / name
+            if not path.is_file() or path.is_symlink():
+                raise ValueError(f"Missing rank-{rank} {name}")
+    return {
+        "server": server,
+        "workers": [
+            {"rank": rank, "device_name": record["device_name"], "method": record["method"]}
+            for rank, record in enumerate(worker_records)
+        ],
+        "receipts": receipts,
+    }
+
+
+def draft_evidence_root_files():
+    return ("draft.json", "joint.json", "draft-calls.jsonl", "draft-worker.jsonl", "draft-execution.json")
+
+
 def validate_manifest(attempt, gate):
     attempt = Path(attempt)
     path = attempt / "manifest.json"
@@ -1456,19 +3818,24 @@ def validate_manifest(attempt, gate):
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
         raise ValueError("Missing manifest file digests")
-    for name, digest in files.items():
+    for name, file_digest in files.items():
         if not isinstance(name, str) or name.startswith("/") or ".." in Path(name).parts:
             raise ValueError("Invalid manifest path")
-        if not isinstance(digest, str) or HEX64.fullmatch(digest) is None:
+        if not isinstance(file_digest, str) or HEX64.fullmatch(file_digest) is None:
             raise ValueError(f"Invalid manifest digest for {name}")
-    required = {"identity.json", "topology.json", "events.jsonl"}
+    if gate == GATE:
+        required = {"identity.json", "topology.json", "events.jsonl"}
+    elif gate in TP_GATES:
+        required = {"identity.json", "events.jsonl"}
+    else:
+        raise ValueError(f"Unsupported manifest gate {gate}")
     if not required <= set(files):
         raise ValueError("Manifest is missing required evidence files")
-    for name, digest in files.items():
+    for name, file_digest in files.items():
         path = attempt / name
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"Missing manifest evidence file {name}")
-        if sha(path) != digest:
+        if sha(path) != file_digest:
             raise ValueError(f"Manifest digest mismatch for {name}")
     ignored = {
         "manifest.json",
@@ -2048,7 +4415,136 @@ GATE_REVIEWERS = {
 }
 
 
+def review_tp_attempt(attempt, gate):
+    evidence_dir, attempt_root = resolve_evidence(attempt)
+    tp = gate_gpu_count(gate)
+    failures = []
+    warnings = []
+    summary = {"gate": gate, "tp": tp}
+    try:
+        manifest_count = validate_manifest(evidence_dir, gate)
+        summary["manifest_files"] = manifest_count
+    except Exception as exc:
+        failures.append(str(exc))
+    identity = None
+    identity_summary = None
+    try:
+        identity_path = evidence_dir / "identity.json"
+        if not identity_path.is_file():
+            raise ValueError("Missing identity.json")
+        identity = read(identity_path)
+        identity_summary = validate_tp_identity(identity, gate)
+        summary.update(identity_summary)
+    except Exception as exc:
+        failures.append(str(exc))
+    expected_status = identity.get("status") if isinstance(identity, dict) else None
+    try:
+        event_names = validate_events(evidence_dir, expected_status)
+        summary["events"] = event_names
+    except Exception as exc:
+        failures.append(str(exc))
+    worker_summary = None
+    if identity_summary is not None:
+        try:
+            worker_summary = validate_worker_phase(
+                evidence_dir / "worker",
+                gate,
+                root_provenance=identity.get("provenance"),
+                root_runtime=identity_summary["runtime"],
+                root_devices=identity_summary["devices"],
+            )
+            summary["worker_phase"] = worker_summary
+        except Exception as exc:
+            failures.append(str(exc))
+        try:
+            engine = validate_engine_receipts(evidence_dir, gate, identity_summary)
+            summary["server"] = engine["server"]
+            summary["engine_workers"] = engine["workers"]
+            summary["receipts"] = engine["receipts"]
+        except Exception as exc:
+            failures.append(str(exc))
+        try:
+            draft = analyze_draft_evidence(evidence_dir, tp)
+            draft_path = evidence_dir / "draft-evidence.json"
+            if not draft_path.is_file():
+                raise ValueError("Missing draft-evidence.json")
+            if read(draft_path) != draft:
+                raise ValueError("Draft evidence summary mismatch")
+            summary["draft"] = draft
+        except Exception as exc:
+            failures.append(str(exc))
+        records = None
+        requests_path = evidence_dir / "requests.jsonl"
+        try:
+            if not requests_path.is_file():
+                raise ValueError("Missing requests.jsonl")
+            records = rows(requests_path)
+            completion = completion_summary(records)
+            completion_path = evidence_dir / "completion-gate.json"
+            if not completion_path.is_file():
+                raise ValueError("Missing completion-gate.json")
+            if read(completion_path) != completion:
+                raise ValueError("Completion gate summary mismatch")
+            summary["requests"] = len(records)
+            summary["completion"] = completion
+        except Exception as exc:
+            failures.append(str(exc))
+        try:
+            graphs = validate_graphs(evidence_dir, tp)
+            summary["graphs"] = graphs
+        except Exception as exc:
+            failures.append(str(exc))
+        if worker_summary is not None:
+            try:
+                memory = validate_memory(evidence_dir, gate, worker_summary)
+                summary["memory"] = memory
+                if not memory["available"]:
+                    warnings.append(f"per-rank HBM mapping unavailable: {memory['reason']}")
+            except Exception as exc:
+                failures.append(str(exc))
+        if records is not None:
+            try:
+                parity = validate_parity(evidence_dir, records)
+                summary["parity"] = parity
+                if parity["status"] == "not-compared":
+                    warnings.append(f"TP1 greedy parity not compared: {parity['reason']}")
+            except Exception as exc:
+                failures.append(str(exc))
+        else:
+            failures.append("Cannot validate parity without completion requests")
+    try:
+        accounting = _validate_accounting(evidence_dir, attempt_root, summary)
+        summary["slurm_accounting"] = accounting
+        covered = (
+            accounting is not None
+            and accounting.get("location") == "evidence"
+            and sha_manifest_contains(evidence_dir, accounting["file"])
+        )
+        if accounting is not None and not covered:
+            warnings.append("Slurm accounting evidence is not covered by manifest")
+    except Exception as exc:
+        failures.append(str(exc))
+    passed = not failures
+    non_results = list(TP_NON_RESULTS)
+    if summary.get("parity", {}).get("status") == "not-compared":
+        non_results.append(
+            "TP1 greedy reference parity was not run or supplied; no TP1 parity claim is made."
+        )
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "gate": gate,
+        "status": "pass" if passed else "fail",
+        "action": f"{gate}-qualified" if passed else f"{gate}-rejected",
+        "summary": summary,
+        "warnings": sorted(set(warnings)),
+        "non_results": non_results,
+        "failures": failures,
+    }
+
+
 def review_attempt(attempt, gate=GATE):
+    if gate in TP_GATES:
+        return review_tp_attempt(attempt, gate)
     evidence_dir, attempt_root = resolve_evidence(attempt)
     reviewer = GATE_REVIEWERS.get(gate)
     if reviewer is None:
@@ -2138,15 +4634,32 @@ def main(argv=None):
     )
     inventory_parser.add_argument("--model", type=Path, required=True)
     inventory_parser.add_argument("--output", type=Path, required=True)
-    review_parser = subparsers.add_parser(
-        "review", help="Review an inventory attempt offline without torch or vLLM"
+    worker_parser = subparsers.add_parser(
+        "worker", help="Run one torchrun device/collective/attention TP worker rank"
     )
+    worker_parser.add_argument("--tp", type=int, choices=(4, 8), required=True)
+    worker_parser.add_argument("--output", type=Path, required=True)
+    tp_parser = subparsers.add_parser(
+        "tp", help="Run the direct 4K greedy TP engine gate on one MI250 allocation"
+    )
+    tp_parser.add_argument("--tp", type=int, choices=(4, 8), required=True)
+    tp_parser.add_argument("--model", type=Path, required=True)
+    tp_parser.add_argument("--output", type=Path, required=True)
+    tp_parser.add_argument("--reference", type=Path, help="Optional TP1 greedy reference artifact")
+    review_parser = subparsers.add_parser(
+        "review", help="Review an inventory or TP attempt offline without torch or vLLM"
+    )
+    review_parser.add_argument("--gate", choices=("inventory", "tp4", "tp8"), default="inventory")
     review_parser.add_argument("--attempt", type=Path, required=True)
     review_parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     if args.command == "inventory":
         return inventory(args.model, args.output)
-    result = review_attempt(args.attempt)
+    if args.command == "worker":
+        return worker(args.tp, args.output)
+    if args.command == "tp":
+        return tp_gate(args.tp, args.model, args.output, args.reference)
+    result = review_attempt(args.attempt, args.gate)
     target = args.output if args.output is not None else args.attempt / "review.json"
     save(target, result)
     print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))

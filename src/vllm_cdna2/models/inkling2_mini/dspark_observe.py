@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from vllm_cdna2.io import canonical, digest, read, rows, save
-from vllm_cdna2.models.inkling2_mini.draft_evidence import worker_evidence
+from vllm_cdna2.models.inkling2_mini.draft_evidence import worker_directories, worker_evidence
 
 MARKER = "draft-observe.json"
 SCHEDULE = "draft-schedule.jsonl"
@@ -123,12 +123,23 @@ def _drained(directory, phase, native_size=None):
         return False
     workers, calls = rows(directory / WORKER), rows(directory / "draft-calls.jsonl")
     phases = [s["phase"] for s in issued]
-    for stream in (workers, calls):
-        if [s["seq"] for s in stream] != list(range(len(stream))):
-            raise ValueError("Missing or reordered DSpark call")
-        if [s["phase"] for s in stream if s["phase"] != "startup"] != phases:
+    directories = worker_directories(directory)
+    counts = None
+    for stream_dir in directories:
+        stream_workers = workers if stream_dir == directory else rows(stream_dir / WORKER)
+        stream_calls = calls if stream_dir == directory else rows(stream_dir / "draft-calls.jsonl")
+        for stream in (stream_workers, stream_calls):
+            if [s["seq"] for s in stream] != list(range(len(stream))):
+                raise ValueError("Missing or reordered DSpark call")
+            if [s["phase"] for s in stream if s["phase"] != "startup"] != phases:
+                return False
+        if len(stream_workers) != len(stream_calls):
             return False
-    return len(workers) == len(calls)
+        if counts is None:
+            counts = len(stream_workers)
+        elif len(stream_workers) != counts:
+            return False
+    return True
 
 
 def wait_for_returns(directory, phase, timeout=15, *, native_size=None):
