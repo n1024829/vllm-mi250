@@ -531,3 +531,40 @@ def test_off_path_has_no_fusion_dispatch(engine, monkeypatch):
     second = t.decode_graph(t, x)
     assert torch.equal(t.decode_graph(t, x), second)
     assert t.decode_graph.replay_count == 2
+
+
+@pytest.mark.parametrize("width", [2, 3])
+def test_direct_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch):
+    def window(bank, prefix, x, past, state, *, publish=None):
+        states = state + x.cumsum(0)
+        if publish is not None:
+            for i, snapshot in enumerate(states):
+                publish(i, snapshot)
+        return states + past[0], torch.cat((past[1:], x)), states if publish is None else None
+
+    monkeypatch.setattr(model, "gdp_window", window)
+    bank = NS(ordered=NS(window=window))
+    x = torch.arange(1, width + 1, dtype=torch.float32)[:, None]
+    slots = [3, 1, 2][:width]
+    reference = (
+        torch.arange(5 * (width + 2), dtype=torch.float32).reshape(5, width + 2, 1),
+        torch.arange(5.0)[:, None],
+    )
+    actual = tuple(t.clone() for t in reference)
+    for accepted in [1, width, *range(1, width + 1), 1]:
+        meta = NS(
+            non_spec_state_indices_tensor=None,
+            spec_state_indices_tensor=torch.tensor([slots]),
+            spec_token_indx=None,
+            spec_query_start_loc=torch.tensor([0, width]),
+            num_accepted_tokens=torch.tensor([accepted]),
+        )
+        indices = ordered_graph.verification_slots(meta, 5, width)
+        bank.direct_mtp = False
+        expected = ordered_graph.recurrent_one(bank, "", x, reference, indices)
+        bank.direct_mtp = True
+        observed = ordered_graph.recurrent_one(bank, "", x, actual, indices)
+        assert torch.equal(expected, observed)
+        for left, right in zip(reference, actual, strict=True):
+            assert torch.equal(left, right)
+        slots = slots[1:] + slots[:1]

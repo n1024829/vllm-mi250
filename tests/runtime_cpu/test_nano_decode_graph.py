@@ -80,7 +80,7 @@ def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=Fals
         return
     target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
     if verify:
-        assert target.decode_graph.rows == 2
+        assert target.decode_graph.rows == depth + 1
     elif flag == "1":
         assert target.decode_graph.replay_count == 0
     else:
@@ -138,3 +138,13 @@ def test_verification_graph_requires_depth_one_ordered_target(monkeypatch):
     for base, depth in (("0", 1), ("1", 0)):
         with pytest.raises(ValueError, match="MTP graph"):
             check_binding(monkeypatch, "0", base, depth, True, "0")
+
+
+def test_depth_two_direct_requires_batched_verification(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", "2")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DIRECT", "1")
+    with pytest.raises(ValueError, match="Direct snapshots"):
+        check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
+    check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)

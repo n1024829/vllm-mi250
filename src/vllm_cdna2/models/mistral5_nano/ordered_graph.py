@@ -23,17 +23,29 @@ def check(ok, reason):
 
 def recurrent_one(bank, prefix, x, pool, indices):
     conv, memory = pool
-    if len(x) == 2:
+    if len(x) in (2, 3):
         # Keep slot selection on device. The incoming offset can change on
         # every replay, including when a draft was rejected in the last step.
-        slots, offset = indices[:2], indices[2:]
+        slots, offset = indices[: len(x)], indices[len(x) :]
         start = slots[:1]
         rows = offset + torch.arange(3, device=indices.device)
-        history = conv.index_select(0, start)[0].index_select(0, rows)
+        direct = getattr(bank, "direct_mtp", False)
+        history = conv[start, rows] if direct else conv.index_select(0, start)[0].index_select(0, rows)
         initial = memory.index_select(0, slots.index_select(0, offset))[0]
-        y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
+        if direct:
+            # Read the accepted prefix before overwriting any of its slots.
+            # A captured index_copy uses live device indices on every replay.
+            def publish(i, state):
+                memory.index_copy_(0, slots[i : i + 1], state.unsqueeze(0))
+
+            y, past, _ = bank.ordered.window(
+                bank, prefix + "attention.", x, history, initial, publish=publish
+            )
+        else:
+            y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
         conv.index_copy_(0, start, past[None])
-        memory.index_copy_(0, slots, states)
+        if not direct:
+            memory.index_copy_(0, slots, states)
         return y
     history = conv.index_select(0, indices)[0]
     initial = memory.index_select(0, indices)[0]
@@ -60,22 +72,23 @@ def slot(meta, count):
     return indices.long()
 
 
-def verification_slots(meta, count):
+def verification_slots(meta, count, rows=2):
     indices = meta.spec_state_indices_tensor
     perm = meta.spec_token_indx
     check(
         meta.non_spec_state_indices_tensor is None
         and indices is not None
-        and indices.shape == (1, 2)
-        and meta.spec_query_start_loc.tolist() == [0, 2]
-        and (perm is None or perm.tolist() == [0, 1])
+        and rows in (2, 3)
+        and indices.shape == (1, rows)
+        and meta.spec_query_start_loc.tolist() == [0, rows]
+        and (perm is None or perm.tolist() == list(range(rows)))
         and meta.num_accepted_tokens.shape == (1,),
-        "Expected one two-row verification request",
+        "Expected one complete verification request",
     )
-    left, right = indices[0].tolist()
+    slots = indices[0].tolist()
     accepted = meta.num_accepted_tokens.item()
-    check(0 < left < count and 0 < right < count and left != right, "Invalid verification slots")
-    check(accepted in (1, 2), "Invalid incoming acceptance")
+    check(len(set(slots)) == rows and all(0 < slot < count for slot in slots), "Invalid verification slots")
+    check(1 <= accepted <= rows, "Invalid incoming acceptance")
     return torch.cat((indices[0], meta.num_accepted_tokens - 1)).long()
 
 
@@ -113,9 +126,9 @@ class Buffers:
             if group == i:
                 if kind == "M":
                     check(len(pool[0]) == len(pool[1]), "Invalid recurrent pool")
-                    if self.rows == 2:
-                        check(pool[0].shape[1] == 4, "Expected depth-one convolution")
-                        row = verification_slots(meta, len(pool[0]))
+                    if self.rows > 1:
+                        check(pool[0].shape[1] == self.rows + 2, "Wrong verification convolution width")
+                        row = verification_slots(meta, len(pool[0]), self.rows)
                     else:
                         row = slot(meta, len(pool[0]))
                     if i not in self.inputs:

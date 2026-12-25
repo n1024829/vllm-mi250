@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Instance-local replay for single-row ordered target decode on an eager host."""
+"""Instance-local replay for ordered target decode and bounded verification on an eager host."""
 
 import torch
 
@@ -23,7 +23,7 @@ def capacity(lookup, rows=1):
             continue
         seen.add(id(meta))
         if kind == "M":
-            if rows == 2:
+            if rows > 1:
                 if meta.num_prefills or meta.spec_state_indices_tensor is None:
                     return None
             elif meta.num_prefills or meta.num_decodes != 1 or meta.non_spec_state_indices_tensor is None:
@@ -39,8 +39,11 @@ def capacity(lookup, rows=1):
                 or not 1 < meta.ends[0].item() <= meta.maximum - rows + 1
                 or meta.maximum > min(4096, pool.p * meta.table.size(1))
                 or (
-                    rows == 2
-                    and (meta.ends[1].item() != meta.ends[0].item() + 1 or meta.requests.tolist() != [0, 0])
+                    rows > 1
+                    and (
+                        meta.ends.tolist() != list(range(meta.ends[0].item(), meta.ends[0].item() + rows))
+                        or meta.requests.tolist() != [0] * rows
+                    )
                 )
                 or (maximum is not None and maximum != meta.maximum)
             ):
@@ -59,7 +62,9 @@ class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
     def __init__(self, *, verify=False):
-        self.rows = 2 if verify else 1
+        if verify not in (0, 1, 2):
+            raise ValueError("Unsupported verification depth")
+        self.rows = int(verify) + 1
         self.replay_count = 0
         self.failed = False
         self.pending_head = False
@@ -69,10 +74,10 @@ class DecodeGraph:
     def eligible_shape(self, x):
         if self.rows == 1:
             return single_row(x)
-        return x.shape == (2, 3072) and x.dtype == torch.bfloat16 and x.is_cuda
+        return x.shape == (self.rows, 3072) and x.dtype == torch.bfloat16 and x.is_cuda
 
     def new_replay(self):
-        return Replay(warmup=True, rows=2) if self.rows == 2 else Replay(warmup=True)
+        return Replay(warmup=True, rows=self.rows) if self.rows > 1 else Replay(warmup=True)
 
     def invalidate(self):
         if self.owner is not None:

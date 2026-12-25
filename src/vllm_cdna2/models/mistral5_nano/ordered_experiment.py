@@ -98,7 +98,7 @@ class Tables:
             raise ValueError("Unexpected retention")
         return write(streams, update, self.writer[key])
 
-    def window(self, w, a, x, conv, state, *, prefill=None, verify=False):
+    def window(self, w, a, x, conv, state, *, prefill=None, verify=False, publish=None):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
 
         owned = getattr(w, "ordered", None) is self
@@ -143,13 +143,15 @@ class Tables:
                     divide=self.divide_readout,
                 )
                 outputs.append(y)
-                if verify:
+                if publish is not None:
+                    publish(i, state)
+                elif verify:
                     snapshots.append(state)
         z = self._readout(outputs, linear(x, a + "wo_gate"), w[a + "o_norm.weight"].view(24, 64))
         return (
             linear(z.view(len(x), -1), a + "wo"),
             history,
-            torch.stack(snapshots) if verify else state[None],
+            None if publish is not None else torch.stack(snapshots) if verify else state[None],
         )
 
     def _mix(self, conv, raw, kernel, *, release=False):

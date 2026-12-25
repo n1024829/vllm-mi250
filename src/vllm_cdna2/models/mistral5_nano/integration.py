@@ -233,13 +233,13 @@ class Nano(nn.Module):
             self.decode_graph = DecodeGraph()
         verify_graph = os.getenv("VLLM_CDNA2_NANO_MTP_GRAPH", "0")
         if verify_graph not in ("0", "1") or (
-            verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens != 1)
+            verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))
         ):
-            raise ValueError("Nano MTP graph requires the ordered depth-one target")
+            raise ValueError("Nano MTP graph requires ordered depth one or two")
         if verify_graph == "1" and self.candidate:
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph(verify=True)
+            self.decode_graph = DecodeGraph(verify=cfg.num_speculative_tokens)
 
         from vllm_cdna2.models.mistral5_nano.candidate import expert_layout, fusion_layout, fusion_options
 
@@ -262,6 +262,10 @@ class Nano(nn.Module):
         if batch not in ("0", "1") or (batch == "1" and (flag != "1" or not cfg.num_speculative_tokens)):
             raise ValueError("Batched Nano GDP requires ordered speculative decoding")
         self.model.batch_mtp_gdp = batch == "1" and self.candidate
+        direct = os.getenv("VLLM_CDNA2_NANO_MTP_DIRECT", "0")
+        if direct not in ("0", "1") or (direct == "1" and (batch != "1" or verify_graph != "1")):
+            raise ValueError("Direct snapshots require batched Nano graph verification")
+        self.model.direct_mtp = direct == "1" and self.candidate
         self.model.mtp_batched_windows = 0
         self.model.embed_tokens = None
         self.lm_head = None

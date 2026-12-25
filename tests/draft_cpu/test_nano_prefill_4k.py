@@ -177,7 +177,8 @@ def test_batched_gdp_selects_one_window_with_all_snapshots(ordered, monkeypatch,
     bank = NS(ordered=ordered, batch_mtp_gdp=True, mtp_batched_windows=0)
     calls = []
 
-    def window(self, bank, name, x, past, state, *, verify=False):
+    def window(self, bank, name, x, past, state, *, verify=False, publish=None):
+        assert publish is None
         calls.append((len(x), verify))
         states = state + x.cumsum(0)
         return states, torch.cat([past, x])[1:], states

@@ -275,7 +275,7 @@ class Ordered(Tables):
             return routes
         return None
 
-    def window(self, w, a, x, conv, state):
+    def window(self, w, a, x, conv, state, *, publish=None):
         if 16 < len(x) <= 512 and self.prefill and not torch.cuda.is_current_stream_capturing():
             from vllm_cdna2.models.mistral5_nano.prefill import recurrent_chunk
 
@@ -287,7 +287,7 @@ class Ordered(Tables):
         if not 1 < len(x) <= 4:
             raise ValueError("Invalid speculation width")
         if getattr(w, "batch_mtp_gdp", False):
-            result = super().window(w, a, x, conv, state, verify=True)
+            result = super().window(w, a, x, conv, state, verify=True, publish=publish)
             w.mtp_batched_windows += 1
             return result
         # Keep every accepted-prefix snapshot, even when only one row commits.
