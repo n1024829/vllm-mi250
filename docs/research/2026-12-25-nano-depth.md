@@ -3,7 +3,7 @@
 **Use depth one selectively.** It helped code and library in both orders,
 but weather was slower. Depth two committed more tokens per step and lost
 to target-only on all four prompts. Direct snapshot writes reduced logical
-traffic without a reproducible decode win. Keep all paths opt-in.
+traffic without a reproducible decode win. The direct write path was retired.
 
 ## Controls and receipts
 
@@ -14,7 +14,7 @@ separate diagnostics. Each delivered 64 outputs except route, which passed
 immediate EOS and has no decode rate. Reuse the target-only settings for
 zero. For one use the [depth-one settings](2026-12-25-nano-timings.md#depth-one-at-the-context-limit).
 For two set `VLLM_CDNA2_NANO_MTP_DEPTH=2` and two speculative tokens.
-Direct adds `VLLM_CDNA2_NANO_MTP_DIRECT=1` to depth one. Unset the extra
+On the tested revisions direct added `VLLM_CDNA2_NANO_MTP_DIRECT=1` to depth one. Current builds reject this flag. Unset the extra
 switches and restart at depth zero for rollback.
 
 - 12210 at `e95c05431c0049619b4444cbc7a3f448eb7bf294` stopped after

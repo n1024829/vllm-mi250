@@ -53,23 +53,11 @@ def recurrent_one(bank, prefix, x, pool, indices):
             offset = indices[len(x) :]
             rows = offset + torch.arange(3, device=indices.device)
             initial_slot = slots.index_select(0, offset)
-        direct = getattr(bank, "direct_mtp", False)
-        history = conv[start, rows] if direct else conv.index_select(0, start)[0].index_select(0, rows)
+        history = conv.index_select(0, start)[0].index_select(0, rows)
         initial = memory.index_select(0, initial_slot)[0]
-        if direct:
-            # Read the accepted prefix before overwriting any of its slots.
-            # A captured index_copy uses live device indices on every replay.
-            def publish(i, state):
-                memory.index_copy_(0, slots[i : i + 1], state.unsqueeze(0))
-
-            y, past, _ = bank.ordered.window(
-                bank, prefix + "attention.", x, history, initial, publish=publish
-            )
-        else:
-            y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
+        y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
         conv.index_copy_(0, start, past[None])
-        if not direct:
-            memory.index_copy_(0, slots, states)
+        memory.index_copy_(0, slots, states)
         return y
     history = conv.index_select(0, indices)[0]
     initial = memory.index_select(0, indices)[0]

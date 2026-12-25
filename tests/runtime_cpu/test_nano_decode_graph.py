@@ -144,14 +144,14 @@ def test_verification_graph_requires_depth_one_ordered_target(monkeypatch):
             check_binding(monkeypatch, "0", base, depth, True, "0")
 
 
-def test_depth_two_direct_requires_batched_verification(monkeypatch):
+def test_retired_snapshot_switch_fails_closed(monkeypatch):
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", "2")
-    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DIRECT", "1")
-    with pytest.raises(ValueError, match="Direct snapshots"):
-        check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
     check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DIRECT", "1")
+    with pytest.raises(ValueError, match="Direct snapshots were retired"):
+        check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
 
 
 def test_medium_bucket_is_explicit_and_target_only(monkeypatch):

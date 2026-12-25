@@ -540,14 +540,10 @@ def test_off_path_has_no_fusion_dispatch(engine, monkeypatch):
 
 
 @pytest.mark.parametrize("width", [2, 3])
-@pytest.mark.parametrize("direct, grouped", [(True, False), (False, True), (True, True)])
-def test_direct_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch, direct, grouped):
-    def window(bank, prefix, x, past, state, *, publish=None):
+def test_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch):
+    def window(bank, prefix, x, past, state):
         states = state + x.cumsum(0)
-        if publish is not None:
-            for i, snapshot in enumerate(states):
-                publish(i, snapshot)
-        return states + past[0], torch.cat((past[1:], x)), states if publish is None else None
+        return states + past[0], torch.cat((past[1:], x)), states
 
     monkeypatch.setattr(model, "gdp_window", window)
     bank = NS(ordered=NS(window=window))
@@ -567,11 +563,13 @@ def test_direct_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch
             num_accepted_tokens=torch.tensor([accepted]),
         )
         indices = ordered_graph.verification_slots(meta, 5, width)
-        bank.direct_mtp = False
-        expected = ordered_graph.recurrent_one(bank, "", x, reference, indices)
-        bank.direct_mtp = direct
-        if grouped:
-            indices = ordered_graph.window_indices(indices, width)
+        conv, memory = reference
+        past = conv[slots[0], accepted - 1 : accepted + 2].clone()
+        states = memory[slots[accepted - 1]].clone() + x.cumsum(0)
+        expected = states + past[0]
+        conv[slots[0]] = torch.cat((past[1:], x))
+        memory[slots] = states
+        indices = ordered_graph.window_indices(indices, width)
         observed = ordered_graph.recurrent_one(bank, "", x, actual, indices)
         assert torch.equal(expected, observed)
         for left, right in zip(reference, actual, strict=True):

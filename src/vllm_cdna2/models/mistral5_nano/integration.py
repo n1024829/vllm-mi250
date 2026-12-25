@@ -293,10 +293,8 @@ class Nano(nn.Module):
         ):
             raise ValueError("Batched TP2 verification requires ordered row W2 at depth one")
         self.model.batch_mtp_gdp = (batch == "1" and self.candidate) or (paired == "1" and self.ordered_tp2)
-        direct = os.getenv("VLLM_CDNA2_NANO_MTP_DIRECT", "0")
-        if direct not in ("0", "1") or (direct == "1" and (batch != "1" or verify_graph != "1")):
-            raise ValueError("Direct snapshots require batched Nano graph verification")
-        self.model.direct_mtp = direct == "1" and self.candidate
+        if os.getenv("VLLM_CDNA2_NANO_MTP_DIRECT", "0") != "0":
+            raise ValueError("Direct snapshots were retired after qualification")
         self.model.mtp_batched_windows = 0
         self.model.embed_tokens = None
         self.lm_head = None

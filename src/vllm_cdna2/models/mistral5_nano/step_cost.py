@@ -180,7 +180,7 @@ def snapshot_bytes(depth, *, direct):
     return 32 * (select + publish + temporary)
 
 
-def slot_cost(depth, *, direct):
+def slot_cost(depth):
     """Replay only the real slot selection/publication with fixed replacement GDP results."""
     from types import SimpleNamespace
 
@@ -188,7 +188,7 @@ def slot_cost(depth, *, direct):
 
     from vllm_cdna2.models.mistral5_nano.ordered_graph import recurrent_one
 
-    traffic = snapshot_bytes(depth, direct=direct)
+    traffic = snapshot_bytes(depth, direct=False)
     width = depth + 1
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -211,13 +211,10 @@ def slot_cost(depth, *, direct):
             values = []
             for pool, past, states in layers:
 
-                def window(bank, prefix, x, history, state, *, publish=None, past=past, states=states):
-                    if publish is not None:
-                        for i, tensor in enumerate(states):
-                            publish(i, tensor)
-                    return (history, state), past, torch.stack(states) if publish is None else None
+                def window(bank, prefix, x, history, state, *, past=past, states=states):
+                    return (history, state), past, torch.stack(states)
 
-                bank = SimpleNamespace(ordered=SimpleNamespace(window=window), direct_mtp=direct)
+                bank = SimpleNamespace(ordered=SimpleNamespace(window=window))
                 values.append(recurrent_one(bank, "", x, pool, slots))
             return values
 
