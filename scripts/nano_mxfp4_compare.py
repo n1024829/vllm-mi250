@@ -1,8 +1,8 @@
-"""Bounded full-model paired MI210 comparison for Nano MXFP4 optics.
+"""Bounded full-model paired MI210 comparison for the Nano MXFP4 stream path.
 
-Fresh processes test ordered control and the opt-in stream/group/both arms in
-symmetric ABBA order with 4K graph decode and selected prefill workloads.
-``review`` is offline and fails closed. No serving defaults are changed.
+Fresh processes test ordered control and the opt-in stream arm in ABBA order
+with 4K graph decode and selected prefill workloads. ``review`` is offline and
+fails closed. No serving defaults are changed.
 """
 
 import argparse
@@ -19,12 +19,8 @@ from pathlib import Path
 from vllm_cdna2.io import digest, read, save, sha
 
 STREAM = "VLLM_CDNA2_NANO_MXFP4_STREAM"
-GROUP = "VLLM_CDNA2_NANO_MXFP4_GROUP"
-ARMS = ("off-1", "stream-1", "group-1", "both-1", "both-2", "group-2", "stream-2", "off-2")
-ORDERS = (
-    ("off-1", "stream-1", "group-1", "both-1"),
-    ("both-2", "group-2", "stream-2", "off-2"),
-)
+ARMS = ("off-1", "stream-1", "stream-2", "off-2")
+ORDERS = (("off-1", "stream-1"), ("stream-2", "off-2"))
 TIMED = ("english", "code")
 CASES = ("english", "french", "code", "maths", "json")
 ATOL = 0.10
@@ -35,7 +31,7 @@ CLEARS = 29
 PARITY_CLEARS = 17
 TIMING_CLEARS = 12
 HEX = re.compile(r"[0-9a-f]{64}")
-ALLOWED_COUNTERS = {"tile16", "stream", "groups", "sort"}
+ALLOWED_COUNTERS = {"tile16", "stream"}
 
 
 def require(ok, reason):
@@ -45,20 +41,17 @@ def require(ok, reason):
 
 def expected_flags(arm):
     require(arm in ARMS, f"Unknown arm: {arm}")
-    stream = arm.startswith("stream") or arm.startswith("both")
-    group = arm.startswith("group") or arm.startswith("both")
+    stream = arm.startswith("stream")
     return {
         "VLLM_CDNA2_NANO_4K": "1",
         "VLLM_CDNA2_NANO_GRAPH_4K": "1",
         "VLLM_CDNA2_NANO_PREFILL_4K": "1",
         STREAM: "1" if stream else "0",
-        GROUP: "1" if group else "0",
     }
 
 
 def arm_modes(arm):
-    flags = expected_flags(arm)
-    return {"stream": flags[STREAM] == "1", "group": flags[GROUP] == "1"}
+    return expected_flags(arm)[STREAM] == "1"
 
 
 def number(value):
@@ -92,7 +85,6 @@ def snapshot(target):
         "prefill_count": prefill,
         "expert_dispatch": counters,
         "stream_attr": bool(getattr(ordered, "expert_stream", False)),
-        "groups_attr": bool(getattr(ordered, "expert_groups", False)),
     }
 
 
@@ -114,11 +106,7 @@ def check_snapshot_state(snapshot_value, arm):
         "Invalid expert dispatch snapshot",
     )
     modes = arm_modes(arm)
-    require(
-        snapshot_value.get("stream_attr") is modes["stream"]
-        and snapshot_value.get("groups_attr") is modes["group"],
-        "Wrong MXFP4 dispatch attributes",
-    )
+    require(snapshot_value.get("stream_attr") is modes, "Wrong MXFP4 dispatch attributes")
 
 
 def check_dispatch(arm, record, first):
@@ -312,10 +300,7 @@ def validate_mx_dispatch(row, arm):
     dispatch = row.get("dispatch")
     require(isinstance(dispatch, dict), f"Missing dispatch summary: {arm}")
     modes = arm_modes(arm)
-    require(
-        dispatch.get("stream") is modes["stream"] and dispatch.get("group") is modes["group"],
-        f"Wrong dispatch mode: {arm}",
-    )
+    require(dispatch.get("stream") is modes, f"Wrong dispatch mode: {arm}")
     counters = dispatch.get("counters")
     require(
         isinstance(counters, dict)
@@ -323,21 +308,11 @@ def validate_mx_dispatch(row, arm):
         and all(type(v) is int and v >= 0 for v in counters.values()),
         f"Invalid final counters: {arm}",
     )
-    if modes["stream"]:
+    if modes:
         require(counters.get("stream", 0) > 0, f"Missing stream dispatch: {arm}")
     else:
         require(counters.get("stream", 0) == 0, f"Unexpected stream dispatch: {arm}")
-    if modes["group"]:
-        require(
-            counters.get("groups", 0) > 0 and counters.get("sort", 0) > 0, f"Missing group dispatch: {arm}"
-        )
-    else:
-        require(
-            counters.get("groups", 0) == 0 and counters.get("sort", 0) == 0,
-            f"Unexpected group dispatch: {arm}",
-        )
-    require(dispatch.get("stream_attr") is modes["stream"], f"Wrong stream attribute: {arm}")
-    require(dispatch.get("groups_attr") is modes["group"], f"Wrong group attribute: {arm}")
+    require(dispatch.get("stream_attr") is modes, f"Wrong stream attribute: {arm}")
     require(
         type(dispatch.get("prefill_count")) is int and dispatch["prefill_count"] > 0,
         f"Missing prefill: {arm}",
@@ -519,7 +494,7 @@ def review(outdir):
             f"Rollback arm has experimental counters: {row['arm']}",
         )
         require(
-            row["dispatch"]["stream_attr"] is False and row["dispatch"]["groups_attr"] is False,
+            row["dispatch"]["stream_attr"] is False,
             f"Rollback arm has experimental attributes: {row['arm']}",
         )
     require(
@@ -621,7 +596,6 @@ def component_gate(path):
             "Grouped prefill candidate must remain rejected",
         )
     stream_modes = result.get("stream", {})
-    group_modes = result.get("groups", {})
     stream_pairs = {}
     for entry in stream_modes.get("timings", []):
         off = entry.get("off", {}).get("median_ms")
@@ -629,24 +603,9 @@ def component_gate(path):
         if number(off) and number(on):
             stream_pairs[entry.get("order")] = (off, on)
     retain_stream = set(stream_pairs) == {"01", "10"} and all(on < off for off, on in stream_pairs.values())
-    retain_group = False
-    for case in group_modes.get("cases", []):
-        medians = {}
-        for entry in case.get("timings", []):
-            off = entry.get("off", {}).get("median_ms")
-            on = entry.get("on", {}).get("median_ms")
-            if number(off) and number(on):
-                medians[entry.get("order")] = (off, on)
-        if all(on < off for off, on in medians.values()) and set(medians) == {"01", "10"}:
-            retain_group = True
-    gate = {
-        "stream": retain_stream,
-        "group": retain_group,
-        "retained": [name for name, keep in (("stream", retain_stream), ("group", retain_group)) if keep],
-    }
-    if not gate["retained"]:
-        raise ValueError("Component evidence rejected both flags; skip full-model qualification")
-    return gate
+    if not retain_stream:
+        raise ValueError("Component evidence rejected stream; skip full-model qualification")
+    return {"stream": retain_stream, "retained": ["stream"]}
 
 
 def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT, component=None):
@@ -732,9 +691,7 @@ def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT, compo
             summary["order"].append(arm)
             summary["arm_peak_bytes"][arm] = result["peak_bytes"]
             save(out / "summary.json", summary)
-        summary["defaults_retained"] = all(
-            arm_modes(arm) == {"stream": False, "group": False} for arm in ARMS if arm.startswith("off")
-        )
+        summary["defaults_retained"] = all(arm_modes(arm) is False for arm in ARMS if arm.startswith("off"))
     except BaseException as exc:
         summary.update(status="failed", failure=f"{type(exc).__name__}: {exc}")
         save(out / "summary.json", summary)
@@ -839,10 +796,9 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
     require(layout.single_widths((0, 0)) is None, "Expected default single layout")
     require(candidate.expert_options() == (16, False), "Expected default expert layout")
     require(candidate.fusion_options() == (False, False), "Fusion must stay off")
-    require(candidate.mxfp4_options() == (modes["stream"], modes["group"]), "Wrong MXFP4 options")
+    require(candidate.mxfp4_options() is modes, "Wrong MXFP4 options")
     require(
-        candidate.mxfp4_layout((0, 0), None, 16, False, fusion=(False, False))
-        == (modes["stream"], modes["group"]),
+        candidate.mxfp4_layout((0, 0), None, 16, False, fusion=(False, False)) is modes,
         "MXFP4 layout validation failed",
     )
     compiler = worker.check_environment(torch)
@@ -925,11 +881,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
             "Draft present",
         )
         ordered = target.model.ordered
-        require(
-            bool(getattr(ordered, "expert_stream", False)) is modes["stream"]
-            and bool(getattr(ordered, "expert_groups", False)) is modes["group"],
-            "Wrong MXFP4 target attributes",
-        )
+        require(bool(getattr(ordered, "expert_stream", False)) is modes, "Wrong MXFP4 target attributes")
         require(getattr(ordered, "fusion", None) is None, "Fusion dispatch present")
         graph = target.decode_graph
         graph.invalidate()
@@ -1152,11 +1104,9 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
         require(len(report["clears"]) == CLEARS, "Wrong total cache clear count")
         final = snapshot(target)
         report["dispatch"] = {
-            "stream": modes["stream"],
-            "group": modes["group"],
+            "stream": modes,
             "counters": final["expert_dispatch"],
             "stream_attr": final["stream_attr"],
-            "groups_attr": final["groups_attr"],
             "prefill_count": final["prefill_count"],
             "graph_replays": final["graph_replays"],
             "requests": PARITY_CLEARS,

@@ -219,9 +219,9 @@ class Nano(nn.Module):
 
         fusion = fusion_options()
         tiles = petit_tiles(candidate=self.candidate, draft=self.draft)
-        stream, groups = mxfp4_options()
-        if (stream or groups) and not self.candidate:
-            raise ValueError("Nano MXFP4 experiments require the ordered 4K target")
+        stream = mxfp4_options()
+        if stream and not self.candidate:
+            raise ValueError("Nano MXFP4 stream requires the ordered 4K target")
         if self.candidate:
             tile, reuse, single = expert_layout(tiles)
             fusion_layout(fusion, tiles, single, tile, reuse)

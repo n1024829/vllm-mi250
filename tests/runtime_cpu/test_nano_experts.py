@@ -169,13 +169,12 @@ def test_sorted_route_metadata_accepts_valid_contract():
         ),
         ({"VLLM_CDNA2_NANO_SINGLE": "32/8"}, "requires W1/W2"),
         ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "yes"}, "MXFP4_STREAM"),
-        ({"VLLM_CDNA2_NANO_MXFP4_GROUP": "2"}, "MXFP4_GROUP"),
         (
             {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_PETIT_W1": "8"},
             "default Petit",
         ),
         (
-            {"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_SINGLE": "32/8"},
+            {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_SINGLE": "32/8"},
             "default Petit",
         ),
         (
@@ -183,7 +182,7 @@ def test_sorted_route_metadata_accepts_valid_contract():
             "default expert",
         ),
         (
-            {"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_EXPERT_TILE": "8"},
+            {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_TILE": "8"},
             "default expert",
         ),
         (
@@ -191,12 +190,12 @@ def test_sorted_route_metadata_accepts_valid_contract():
             "MXFP4_FP16",
         ),
         (
-            {"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_MXFP4_INT8": "1"},
+            {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_MXFP4_INT8": "1"},
             "MXFP4_INT8",
         ),
         (
             {
-                "VLLM_CDNA2_NANO_MXFP4_GROUP": "1",
+                "VLLM_CDNA2_NANO_MXFP4_STREAM": "1",
                 "VLLM_CDNA2_NANO_GRAPH_4K": "1",
                 "VLLM_CDNA2_NANO_CONV_SILU": "1",
             },
@@ -221,7 +220,6 @@ def test_layout_conflict_before_bank_construction(monkeypatch, flags, match):
         "VLLM_CDNA2_NANO_CONV_SILU",
         "VLLM_CDNA2_NANO_GATED_RMS",
         "VLLM_CDNA2_NANO_MXFP4_STREAM",
-        "VLLM_CDNA2_NANO_MXFP4_GROUP",
         "VLLM_CDNA2_NANO_MXFP4_FP16",
         "VLLM_CDNA2_NANO_MXFP4_INT8",
     ):
@@ -254,8 +252,7 @@ def test_layout_conflict_before_bank_construction(monkeypatch, flags, match):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
 
 
-@pytest.mark.parametrize("flag", ["VLLM_CDNA2_NANO_MXFP4_STREAM", "VLLM_CDNA2_NANO_MXFP4_GROUP"])
-def test_mxfp4_experiments_require_candidate_before_bank(monkeypatch, flag):
+def test_stream_requires_candidate_before_bank(monkeypatch):
     import torch
 
     from vllm_cdna2.models.mistral5_nano import integration
@@ -265,10 +262,9 @@ def test_mxfp4_experiments_require_candidate_before_bank(monkeypatch, flag):
         "VLLM_CDNA2_NANO_PREFILL_4K",
         "VLLM_CDNA2_NANO_GRAPH_4K",
         "VLLM_CDNA2_NANO_MXFP4_STREAM",
-        "VLLM_CDNA2_NANO_MXFP4_GROUP",
     ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MXFP4_STREAM", "1")
     cfg = NS(
         model_config=NS(enforce_eager=True, dtype=torch.bfloat16, max_model_len=4096),
         cache_config=NS(enable_prefix_caching=False, use_replayssm=False),

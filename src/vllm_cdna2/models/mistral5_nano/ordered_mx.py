@@ -172,81 +172,6 @@ def _expert_stream(
 
 
 @triton.jit
-def _expert_groups(
-    X,
-    W,
-    S,
-    Owners,
-    Slots,
-    Y,
-    K: tl.constexpr,
-    N: tl.constexpr,
-    REPEAT: tl.constexpr,
-    B: tl.constexpr,
-):
-    """Decode one weight group and apply it to up to four contiguous routes."""
-    i = tl.program_id(0).to(tl.int64)
-    routes = tl.num_programs(0).to(tl.int64)
-    owner = tl.load(Owners + i).to(tl.int64)
-    previous = tl.load(Owners + i - 1, mask=i > 0, other=-1).to(tl.int64)
-    if (i % 4 != 0) & (owner == previous):
-        return
-    end = tl.minimum(((i // 4) + 1) * 4, routes)
-
-    j1 = i + 1
-    member1 = j1 < end
-    owner1 = tl.load(Owners + j1, mask=member1, other=-1).to(tl.int64)
-    member1 = member1 & (owner1 == owner)
-    slot1 = tl.load(Slots + j1, mask=member1, other=0).to(tl.int64)
-    valid1 = member1 & (slot1 >= 0) & (slot1 < routes)
-
-    j2 = i + 2
-    member2 = member1 & (j2 < end)
-    owner2 = tl.load(Owners + j2, mask=member2, other=-1).to(tl.int64)
-    member2 = member2 & (owner2 == owner)
-    slot2 = tl.load(Slots + j2, mask=member2, other=0).to(tl.int64)
-    valid2 = member2 & (slot2 >= 0) & (slot2 < routes)
-
-    j3 = i + 3
-    member3 = member2 & (j3 < end)
-    owner3 = tl.load(Owners + j3, mask=member3, other=-1).to(tl.int64)
-    member3 = member3 & (owner3 == owner)
-    slot3 = tl.load(Slots + j3, mask=member3, other=0).to(tl.int64)
-    valid3 = member3 & (slot3 >= 0) & (slot3 < routes)
-
-    slot0 = tl.load(Slots + i).to(tl.int64)
-    valid0 = (slot0 >= 0) & (slot0 < routes)
-    rows = tl.program_id(1) * B + tl.arange(0, B)
-    names = owner * N + rows[:, None]
-    acc0 = tl.full((B, 4), 0.0, tl.float32)
-    acc1 = tl.full((B, 4), 0.0, tl.float32)
-    acc2 = tl.full((B, 4), 0.0, tl.float32)
-    acc3 = tl.full((B, 4), 0.0, tl.float32)
-    for start in range(0, K, 32):
-        w = _weights(W, S, names, start, K, B, 32, "packed")
-        if valid0:
-            a0 = tl.load(X + slot0 // REPEAT * K + start + tl.arange(0, 32))
-            acc0 = _accumulate(acc0, w, a0, B)
-        if valid1:
-            a1 = tl.load(X + slot1 // REPEAT * K + start + tl.arange(0, 32))
-            acc1 = _accumulate(acc1, w, a1, B)
-        if valid2:
-            a2 = tl.load(X + slot2 // REPEAT * K + start + tl.arange(0, 32))
-            acc2 = _accumulate(acc2, w, a2, B)
-        if valid3:
-            a3 = tl.load(X + slot3 // REPEAT * K + start + tl.arange(0, 32))
-            acc3 = _accumulate(acc3, w, a3, B)
-    if valid0:
-        tl.store(Y + slot0 * N + rows, _finish(acc0, B))
-    if valid1:
-        tl.store(Y + slot1 * N + rows, _finish(acc1, B))
-    if valid2:
-        tl.store(Y + slot2 * N + rows, _finish(acc2, B))
-    if valid3:
-        tl.store(Y + slot3 * N + rows, _finish(acc3, B))
-
-
-@triton.jit
 def _expert_pairs(
     X,
     W,
@@ -316,7 +241,6 @@ def projector(
     reuse=False,
     expert_dispatch=None,
     stream=False,
-    groups=False,
 ):
     if four and not experts:
         raise ValueError("Four-lane accumulation is specific to the expert bmm")
@@ -330,12 +254,12 @@ def projector(
         raise ValueError("Expected ordered four-way expert options")
     if expert_tile != 16 and (any(tiles) or single is not None):
         raise ValueError("Expert tile width conflicts with Petit tiles")
-    if not isinstance(stream, bool) or not isinstance(groups, bool):
-        raise ValueError("Expected boolean MXFP4 experiment switches")
-    if (stream or groups) and not (experts and four):
-        raise ValueError("MXFP4 experiments require the ordered four-way expert bmm")
-    if (stream or groups) and (any(tiles) or single is not None or expert_tile != 16 or reuse):
-        raise ValueError("MXFP4 experiments require default Petit, single and expert layout")
+    if not isinstance(stream, bool):
+        raise ValueError("Expected boolean MXFP4 stream switch")
+    if stream and not (experts and four):
+        raise ValueError("MXFP4 stream requires the ordered four-way expert bmm")
+    if stream and (any(tiles) or single is not None or expert_tile != 16 or reuse):
+        raise ValueError("MXFP4 stream requires default Petit, single and expert layout")
     layout_dispatch = dispatch if any(tiles) else None
     if expert_dispatch is not None:
         m2_dispatch = expert_dispatch
@@ -365,15 +289,8 @@ def projector(
             valid = w.shape == (512, n, k // 2) and s.shape == (512, n, k // 32)
         else:
             valid = w.shape[-2:] == (n, k) and s.shape[-2:] == (n, k // 32)
-        route_allowed = packed and ((reuse and 16 < len(ids) <= 512) or (groups and 2 <= len(ids) <= 512))
-        if groups and packed and not 1 <= len(ids) <= 512:
-            raise ValueError("Grouped projection supports one to 512 rows")
-        if groups and packed and len(ids) > 1 and routing is None:
-            raise ValueError("Grouped projection requires sorted expert routes")
-        if groups and packed and len(ids) > 1 and n % 16:
-            raise ValueError("Grouped projection expects complete 16-column output tiles")
         if (
-            (routing is not None and not route_allowed)
+            (routing is not None and not (reuse and packed and 16 < len(ids) <= 512))
             or not 1 <= len(out) <= max_rows * (10 if packed else 1)
             or k % 32
             or n % 8
@@ -419,38 +336,22 @@ def projector(
                     )
                 ):
                     raise ValueError("Invalid sorted expert routes")
-                if groups:
-                    _expert_groups[(len(out), n // 16)](
-                        x,
-                        w,
-                        s,
-                        owners,
-                        slots,
-                        out,
-                        k,
-                        n,
-                        repeat,
-                        16,
-                        **options,
-                    )
-                    name = "groups"
-                else:
-                    _expert_pairs[(len(out), n // width)](
-                        x,
-                        w,
-                        s,
-                        owners,
-                        slots,
-                        out,
-                        k,
-                        n,
-                        repeat,
-                        width,
-                        bool(tile),
-                        0,
-                        **options,
-                    )
-                    name = "pairs"
+                _expert_pairs[(len(out), n // width)](
+                    x,
+                    w,
+                    s,
+                    owners,
+                    slots,
+                    out,
+                    k,
+                    n,
+                    repeat,
+                    width,
+                    bool(tile),
+                    0,
+                    **options,
+                )
+                name = "pairs"
             else:
                 if stream and len(ids) == 1 and not tile and not adaptive and n % 16 == 0 and k % 128 == 0:
                     _expert_stream[(len(out), n // 16)](

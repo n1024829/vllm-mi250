@@ -36,10 +36,6 @@ def sample(values):
     }
 
 
-def dispatch(rows, stream, groups, count):
-    return qualify.expected_dispatch(rows, stream, groups, count)
-
-
 def stream_timing(order, on_ratio=0.9):
     return {
         "workload": "block",
@@ -49,18 +45,6 @@ def stream_timing(order, on_ratio=0.9):
         "dispatch": {
             "off": {"tile16": 2 * COUNT},
             "on": {"stream": 2 * COUNT},
-        },
-    }
-
-
-def group_timing(order, rows, on_ratio=0.9):
-    return {
-        "order": order,
-        "off": sample(SAMPLES),
-        "on": sample([v * on_ratio for v in SAMPLES]),
-        "dispatch": {
-            "off": {"tile16": 2 * COUNT},
-            "on": dispatch(rows, False, True, COUNT),
         },
     }
 
@@ -90,43 +74,6 @@ def make_result():
         "peak_bytes": 1000,
         "scratch_bytes": 10000,
     }
-    cases = []
-    for rows in qualify.ROWS:
-        for pattern in qualify.PATTERNS:
-            on_dispatch = dispatch(rows, False, True, 1)
-            routing_bytes = rows * 10 * 12
-            cases.append(
-                {
-                    "rows": rows,
-                    "pattern": pattern,
-                    "matches": {"slots": rows * 10, "distinct": 10, "max_run": rows},
-                    "parity": {
-                        "off_on_off": [{"tile16": 2}, on_dispatch, {"tile16": 2}],
-                        "exact": True,
-                        "nonmutation": True,
-                    },
-                    "changed_restored_routes": {
-                        "changed_differs": True,
-                        "changed_exact": True,
-                        "restored_equal": True,
-                        "nonmutation": True,
-                        "dispatch": {
-                            "changed_off": {"tile16": 2},
-                            "changed_on": on_dispatch,
-                            "restored_off": {"tile16": 2},
-                            "restored_on": on_dispatch,
-                        },
-                    },
-                    "sort_count": 1 if rows > 1 else 0,
-                    "routing_bytes": routing_bytes,
-                    "scratch_bytes": 100000 + routing_bytes,
-                    "peak_bytes": 2000 + rows,
-                    "timings": [
-                        group_timing("01", rows),
-                        group_timing("10", rows),
-                    ],
-                }
-            )
     prefill = []
     for rows in qualify.PREFILL_ROWS:
         bm = 32 if rows >= 256 else 16
@@ -140,7 +87,6 @@ def make_result():
         prefill.append(
             {
                 "rows": rows,
-                "pattern": "recorded",
                 "bm": bm,
                 "path": "prefill",
                 "dispatch": {"tile16": 2},
@@ -180,7 +126,6 @@ def make_result():
             "w2_full_mismatch_words": 0,
         },
         "stream": stream,
-        "groups": {"cases": cases, "peak_bytes": 3000},
         "grouped_prefill": {
             "rows": [record["rows"] for record in prefill],
             "records": prefill,
@@ -192,7 +137,7 @@ def make_result():
         },
         "rollback": {
             "status": "passed",
-            "flags": {qualify.STREAM: "0", qualify.GROUP: "0"},
+            "flags": {qualify.STREAM: "0"},
             "defaults_retained": True,
             "ordered_dispatch": [{"tile16": 2}] * 3,
             "exact": True,
@@ -212,10 +157,9 @@ def test_review_accepts_complete_component_evidence(tmp_path):
     write(tmp_path, result)
     report = qualify.review(tmp_path)
     assert report["status"] == "passed" and report["action"] == "component-evidence-valid"
-    assert report["summary"]["group_cases"] == len(qualify.ROWS) * len(qualify.PATTERNS)
     assert report["summary"]["prefill_rows"] == list(qualify.PREFILL_ROWS)
     assert report["summary"]["defaults_retained"] is True
-    assert len(report["summary"]["crossover"]) == len(qualify.ROWS) * len(qualify.PATTERNS)
+    assert report["summary"]["stream_orders"] == ["01", "10"]
 
 
 @pytest.mark.parametrize(
@@ -238,18 +182,13 @@ def test_review_accepts_complete_component_evidence(tmp_path):
         (lambda r: r["stream"]["timings"][0]["stream"].update(median_ms=999.0), "median"),
         (lambda r: r["stream"]["timings"][0].update(dispatch={"off": {"tile16": 2}, "on": {}}), "dispatch"),
         (lambda r: r["stream"].update(peak_bytes=0), "peak memory"),
-        (lambda r: r["groups"]["cases"].pop(), "sweep"),
-        (lambda r: r["groups"]["cases"][0].update(sort_count=1), "sort count"),
-        (lambda r: r["groups"]["cases"][0]["parity"].update(exact=False), "parity failed"),
-        (lambda r: r["groups"]["cases"][1]["timings"][0]["on"].update(range_ms=[0, 1]), "range"),
-        (lambda r: r["groups"]["cases"][1].update(scratch_bytes=10), "scratch"),
         (lambda r: r["grouped_prefill"].update(production_candidate=True), "rejected"),
         (lambda r: r["grouped_prefill"].update(wrapper_removed=False), "wrapper"),
         (lambda r: r["grouped_prefill"]["records"][0].update(bm=32), "scratch"),
         (lambda r: r["grouped_prefill"]["records"][0]["combined"].update(mismatch_words=-1), "stats"),
         (lambda r: r["grouped_prefill"]["records"][0]["combined"].update(first_mismatch_index=None), "stats"),
         (lambda r: r["rollback"].update(defaults_retained=False), "Defaults"),
-        (lambda r: r["rollback"].update(flags={qualify.STREAM: "1", qualify.GROUP: "0"}), "restored"),
+        (lambda r: r["rollback"].update(flags={qualify.STREAM: "1"}), "restored"),
         (lambda r: r["rollback"].update(ordered_dispatch=[{"stream": 2}] * 3), "dispatch changed"),
         (lambda r: r["stream"].update(scratch_bytes=0), "scratch"),
     ],
@@ -281,26 +220,20 @@ def test_review_requires_events_and_valid_json(tmp_path):
         qualify.review(tmp_path / "missing")
 
 
-def test_component_gate_selects_timing_winners(tmp_path):
+def test_component_gate_requires_stream_timing_win(tmp_path):
     result = make_result()
     write(tmp_path, result)
     gate = compare.component_gate(tmp_path)
-    assert gate["stream"] is True and gate["group"] is True
-    assert gate["retained"] == ["stream", "group"]
+    assert gate == {"stream": True, "retained": ["stream"]}
 
     slow = copy.deepcopy(result)
     for entry in slow["stream"]["timings"]:
         entry["stream"]["samples_ms"] = [v * 2 for v in SAMPLES]
         entry["stream"]["median_ms"] = statistics.median(entry["stream"]["samples_ms"])
         entry["stream"]["range_ms"] = [min(entry["stream"]["samples_ms"]), max(entry["stream"]["samples_ms"])]
-    for case in slow["groups"]["cases"]:
-        for entry in case["timings"]:
-            entry["on"]["samples_ms"] = [v * 2 for v in SAMPLES]
-            entry["on"]["median_ms"] = statistics.median(entry["on"]["samples_ms"])
-            entry["on"]["range_ms"] = [min(entry["on"]["samples_ms"]), max(entry["on"]["samples_ms"])]
     slow_dir = tmp_path / "slow"
     slow_dir.mkdir()
     write(slow_dir, slow)
     qualify.review(slow_dir)
-    with pytest.raises(ValueError, match="skip full-model"):
+    with pytest.raises(ValueError, match="rejected stream"):
         compare.component_gate(slow_dir)

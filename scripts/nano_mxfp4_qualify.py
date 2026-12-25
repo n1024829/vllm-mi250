@@ -1,4 +1,4 @@
-"""M2.49/M2.59 synthetic Nano MXFP4 component qualification and offline review.
+"""M2.49 synthetic Nano MXFP4 stream qualification and offline review.
 
 No model checklist or serving path is needed. ``run`` executes only on one
 allocated MI210 gfx90a die; ``review`` is offline and fails closed.
@@ -19,10 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 STREAM = "VLLM_CDNA2_NANO_MXFP4_STREAM"
-GROUP = "VLLM_CDNA2_NANO_MXFP4_GROUP"
-FLAGS = (STREAM, GROUP)
-ROWS = (1, 2, 3, 4, 17, 32, 504, 512)
-PATTERNS = ("recorded", "skewed", "disjoint")
+FLAGS = (STREAM,)
 PREFILL_ROWS = (8, 17, 32, 64, 128, 256, 512)
 WARM, TRIALS = 2, 5
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -63,26 +60,9 @@ def summary(values):
     )
 
 
-def route_ids(torch, rows, pattern):
+def route_ids(torch, rows):
     ten = torch.arange(10, dtype=torch.int32)
-    if pattern == "recorded":
-        return torch.stack([ten.roll(i) for i in range(rows)])
-    if pattern == "skewed":
-        return torch.stack([torch.cat((ten[:5], 5 + (ten[5:] + 5 * i) % 165)) for i in range(rows)])
-    if pattern == "disjoint":
-        return torch.arange(rows * 10, dtype=torch.int32).reshape(rows, 10) * 17 % 170
-    raise ValueError(f"Unknown route pattern: {pattern}")
-
-
-def route_summary(torch, ids):
-    owners = ids.flatten().sort().values
-    counts = torch.bincount(owners.to(torch.int64), minlength=170)
-    return dict(
-        slots=int(ids.numel()),
-        distinct=int((counts > 0).sum()),
-        max_run=int(counts.max()),
-        repeated_pairs=int((owners[::2] == owners[1::2]).sum()) if len(owners) % 2 == 0 else 0,
-    )
+    return torch.stack([ten.roll(i) for i in range(rows)])
 
 
 def banks(torch, device, latent=768, hidden=4096):
@@ -110,11 +90,11 @@ def fixture_tensors(torch, rows, k, device):
     return x, gains
 
 
-def fixture(torch, bank, rows, pattern):
+def fixture(torch, bank, rows):
     up, down, table = bank
     device = table.device
     n, k = up[0].size(1), down[0].size(1)
-    ids = route_ids(torch, rows, pattern)
+    ids = route_ids(torch, rows)
     require(ids.min() >= 0 and ids.max() < 170, "Uninitialised expert")
     x, gains = fixture_tensors(torch, rows, k, device)
     scratch = (
@@ -125,8 +105,6 @@ def fixture(torch, bank, rows, pattern):
     )
     return SimpleNamespace(
         rows=rows,
-        pattern=pattern,
-        matches=route_summary(torch, ids),
         ids=ids.to(device),
         gains=gains,
         x=x,
@@ -136,7 +114,7 @@ def fixture(torch, bank, rows, pattern):
     )
 
 
-def configure(torch, stream, groups):
+def configure(torch, stream):
     from vllm_cdna2.models.mistral5_nano.candidate import (
         Ordered,
         mxfp4_layout,
@@ -145,19 +123,17 @@ def configure(torch, stream, groups):
     from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
 
     os.environ[STREAM] = "1" if stream else "0"
-    os.environ[GROUP] = "1" if groups else "0"
-    require(mxfp4_options() == (stream, groups), "Wrong MXFP4 switches")
+    require(mxfp4_options() is stream, "Wrong MXFP4 stream switch")
     require(
-        mxfp4_layout((0, 0), None, 16, False, fusion=(False, False)) == (stream, groups),
+        mxfp4_layout((0, 0), None, 16, False, fusion=(False, False)) is stream,
         "Default layout was rejected",
     )
     target = object.__new__(Ordered)
     target.expert_reuse = False
     target.expert_dispatch = Counter()
     target.petit_dispatch = Counter()
-    if stream or groups:
-        target.expert_stream = stream
-        target.expert_groups = groups
+    if stream:
+        target.expert_stream = True
     target.project = projector(
         experts=True,
         panels=True,
@@ -165,7 +141,6 @@ def configure(torch, stream, groups):
         max_rows=512,
         expert_dispatch=target.expert_dispatch,
         stream=stream,
-        groups=groups,
     )
     return target
 
@@ -207,16 +182,14 @@ def check_inputs(torch, data, ids, gains, x):
     require(torch.equal(data.x, x), "Activation mutated")
 
 
-def expected_dispatch(rows, stream, groups, count=1):
-    if stream and rows == 1:
+def expected_dispatch(stream, count=1):
+    if stream:
         return {"stream": 2 * count}
-    if groups and rows > 1:
-        return {"sort": count, "groups": 2 * count}
     return {"tile16": 2 * count}
 
 
-def run_once(torch, data, *, stream=False, groups=False, expect=None):
-    target = configure(torch, stream, groups)
+def run_once(torch, data, *, stream=False, expect=None):
+    target = configure(torch, stream)
     for tensor in (*data.scratch, data.out):
         tensor.fill_(float("nan"))
     execute(target, data)
@@ -225,16 +198,14 @@ def run_once(torch, data, *, stream=False, groups=False, expect=None):
     return snapshot_outputs(torch, data), dict(target.expert_dispatch)
 
 
-def parity_outputs(torch, data, *, stream=False, groups=False):
+def parity_outputs(torch, data, *, stream=False):
     original = outputs = None
     dispatch = []
     for enabled in (False, True, False):
         if original is None:
             original = (data.ids.clone(), data.gains.clone(), data.x.clone())
-        expect = expected_dispatch(data.rows, stream, groups) if enabled else {"tile16": 2}
-        outputs, counts = run_once(
-            torch, data, stream=enabled and stream, groups=enabled and groups, expect=expect
-        )
+        expect = expected_dispatch(stream) if enabled else {"tile16": 2}
+        outputs, counts = run_once(torch, data, stream=enabled and stream, expect=expect)
         check_inputs(torch, data, *original)
         if not dispatch:
             reference = outputs
@@ -244,7 +215,7 @@ def parity_outputs(torch, data, *, stream=False, groups=False):
     return reference, dispatch
 
 
-def changed_restored(torch, data, reference, *, stream=False, groups=False):
+def changed_restored(torch, data, reference, *, stream=False):
     ids, gains, x = data.ids.clone(), data.gains.clone(), data.x.clone()
     before = data.ids.clone()
     rotated = torch.roll(before, 1, dims=1)
@@ -257,8 +228,7 @@ def changed_restored(torch, data, reference, *, stream=False, groups=False):
         torch,
         data,
         stream=stream,
-        groups=groups,
-        expect=expected_dispatch(data.rows, stream, groups),
+        expect=expected_dispatch(stream),
     )
     check_inputs(torch, data, rotated, gains, x)
     require(words_equal(torch, changed_off, changed_on), "Changed route parity failed")
@@ -270,8 +240,7 @@ def changed_restored(torch, data, reference, *, stream=False, groups=False):
         torch,
         data,
         stream=stream,
-        groups=groups,
-        expect=expected_dispatch(data.rows, stream, groups),
+        expect=expected_dispatch(stream),
     )
     check_inputs(torch, data, ids, gains, x)
     require(words_equal(torch, restored_off, restored_on), "Restored route parity failed")
@@ -285,14 +254,14 @@ def changed_restored(torch, data, reference, *, stream=False, groups=False):
     )
 
 
-def timed_arm(torch, data, *, stream, groups, order):
+def timed_arm(torch, data, *, stream, order):
     ids, gains, x = data.ids.clone(), data.gains.clone(), data.x.clone()
     samples = {}
     dispatch = {}
     for flag in order:
         enabled = flag == "1"
         arm = "on" if enabled else "off"
-        target = configure(torch, enabled and stream, enabled and groups)
+        target = configure(torch, enabled and stream)
         for _ in range(WARM):
             execute(target, data)
         torch.cuda.synchronize()
@@ -305,11 +274,7 @@ def timed_arm(torch, data, *, stream, groups, order):
             end.synchronize()
             times.append(start.elapsed_time(end))
         require(all(positive(t) for t in times), "Bad event time")
-        expect = (
-            expected_dispatch(data.rows, stream, groups, WARM + TRIALS)
-            if enabled
-            else {"tile16": 2 * (WARM + TRIALS)}
-        )
+        expect = expected_dispatch(stream, WARM + TRIALS) if enabled else {"tile16": 2 * (WARM + TRIALS)}
         require(target.expert_dispatch == expect, f"Unexpected timed dispatch {target.expert_dispatch}")
         check_inputs(torch, data, ids, gains, x)
         samples[arm] = times
@@ -427,8 +392,6 @@ def small_fallback(torch, device, table):
     )
     data = SimpleNamespace(
         rows=1,
-        pattern="tail",
-        matches=route_summary(torch, ids.cpu()),
         ids=ids,
         gains=gains,
         x=x,
@@ -449,7 +412,6 @@ def parity_fallback(torch, data):
             torch,
             data,
             stream=enabled,
-            groups=False,
             expect={"tile16": 2},
         )
         check_inputs(torch, data, ids, gains, x)
@@ -487,7 +449,7 @@ def grouped_prefill_diagnostic(torch, bank):
 
     records = []
     for rows in PREFILL_ROWS:
-        data = fixture(torch, bank, rows, "recorded")
+        data = fixture(torch, bank, rows)
         bm = 32 if rows >= 256 else 16
         slots, owners, end = m5.route_tiles(data.ids.flatten().tolist(), 512, bm)
         routing = (
@@ -543,7 +505,6 @@ def grouped_prefill_diagnostic(torch, bank):
         records.append(
             dict(
                 rows=rows,
-                pattern=data.pattern,
                 bm=bm,
                 path="prefill",
                 dispatch=dict(ordered.expert_dispatch),
@@ -672,7 +633,7 @@ def run_gpu(outdir):
         emit_event(event="decode", **result["decode"])
 
         # M2.49 single-token stream parity, rollback, fallback and timings.
-        stream_data = fixture(torch, bank, 1, "recorded")
+        stream_data = fixture(torch, bank, 1)
         stream_ref, stream_parity = parity_outputs(torch, stream_data, stream=True)
         stream_changed = changed_restored(torch, stream_data, stream_ref, stream=True)
         stream_fallback = small_fallback(torch, device, bank[2])
@@ -680,7 +641,7 @@ def run_gpu(outdir):
         torch.cuda.reset_peak_memory_stats()
         stream_timings = []
         for order in ("01", "10"):
-            samples, dispatch = timed_arm(torch, stream_data, stream=True, groups=False, order=order)
+            samples, dispatch = timed_arm(torch, stream_data, stream=True, order=order)
             stream_timings.append(
                 dict(
                     workload="block",
@@ -702,49 +663,6 @@ def run_gpu(outdir):
         emit_event(event="stream", **result["stream"])
         del stream_data
 
-        # M2.59 repeated-expert groups sweep across rows, route shapes and rollback.
-        group_cases = []
-        for rows in ROWS:
-            for pattern in PATTERNS:
-                data = fixture(torch, bank, rows, pattern)
-                torch.cuda.reset_peak_memory_stats()
-                ref, dispatch = parity_outputs(torch, data, groups=True)
-                changed = changed_restored(torch, data, ref, groups=True)
-                routing_bytes = data.rows * 10 * (4 + 8)
-                scratch_bytes = (
-                    sum(t.numel() * t.element_size() for t in (*data.scratch, data.out)) + routing_bytes
-                )
-                timings = []
-                for order in ("01", "10"):
-                    samples, tdisp = timed_arm(torch, data, stream=False, groups=True, order=order)
-                    timings.append(
-                        dict(
-                            order=order,
-                            off=summary(samples["off"]),
-                            on=summary(samples["on"]),
-                            dispatch=tdisp,
-                        )
-                    )
-                case = dict(
-                    rows=rows,
-                    pattern=pattern,
-                    matches=data.matches,
-                    parity=dict(off_on_off=dispatch, exact=True, nonmutation=True),
-                    changed_restored_routes=changed,
-                    sort_count=1 if rows > 1 else 0,
-                    routing_bytes=routing_bytes,
-                    scratch_bytes=scratch_bytes,
-                    peak_bytes=torch.cuda.max_memory_allocated(),
-                    timings=timings,
-                )
-                group_cases.append(case)
-                emit_event(event="group_case", **case)
-                del data
-        result["groups"] = dict(
-            cases=group_cases,
-            peak_bytes=max(case["peak_bytes"] for case in group_cases),
-        )
-
         # Diagnostic only: existing common grouped BF16 prefill versus ordered.
         grouped = grouped_prefill_diagnostic(torch, bank)
         result["grouped_prefill"] = dict(
@@ -759,13 +677,13 @@ def run_gpu(outdir):
         emit_event(event="grouped_prefill", **result["grouped_prefill"])
 
         # Final ordered control and switch rollback.
-        final_data = fixture(torch, bank, 1, "recorded")
-        final_ref, final_dispatch = parity_outputs(torch, final_data, stream=False, groups=False)
+        final_data = fixture(torch, bank, 1)
+        final_ref, final_dispatch = parity_outputs(torch, final_data, stream=False)
         require(final_dispatch == [{"tile16": 2}] * 3, "Ordered final dispatch changed")
-        require(mxfp4_options() == (False, False), "Switches did not roll back")
+        require(mxfp4_options() is False, "Stream switch did not roll back")
         result["rollback"] = dict(
             status="passed",
-            flags={STREAM: "0", GROUP: "0"},
+            flags={STREAM: "0"},
             defaults_retained=True,
             ordered_dispatch=final_dispatch,
             exact=True,
@@ -887,73 +805,6 @@ def validate_stream(stream):
     )
 
 
-def validate_groups(groups):
-    require(isinstance(groups, dict), "Missing grouped evidence")
-    cases = groups.get("cases")
-    require(isinstance(cases, list), "Missing grouped cases")
-    seen = set()
-    for case in cases:
-        require(isinstance(case, dict), "Invalid grouped case")
-        rows, pattern = case.get("rows"), case.get("pattern")
-        key = (rows, pattern)
-        require(rows in ROWS and pattern in PATTERNS, f"Unknown grouped case: {key}")
-        require(key not in seen, f"Duplicate grouped case: {key}")
-        seen.add(key)
-        matches = case.get("matches")
-        require(
-            isinstance(matches, dict)
-            and all(type(matches.get(k)) is int for k in ("slots", "distinct", "max_run")),
-            f"Missing route summary: {key}",
-        )
-        parity = case.get("parity")
-        on_dispatch = expected_dispatch(rows, False, True)
-        require(
-            isinstance(parity, dict)
-            and parity.get("exact") is True
-            and parity.get("nonmutation") is True
-            and parity.get("off_on_off") == [{"tile16": 2}, on_dispatch, {"tile16": 2}],
-            f"Grouped parity failed: {key}",
-        )
-        changed = case.get("changed_restored_routes")
-        require(
-            isinstance(changed, dict)
-            and changed.get("changed_differs") is True
-            and changed.get("changed_exact") is True
-            and changed.get("restored_equal") is True
-            and changed.get("nonmutation") is True
-            and changed.get("dispatch")
-            == {
-                "changed_off": {"tile16": 2},
-                "changed_on": on_dispatch,
-                "restored_off": {"tile16": 2},
-                "restored_on": on_dispatch,
-            },
-            f"Grouped route rollback failed: {key}",
-        )
-        expected_sort = 1 if rows > 1 else 0
-        require(case.get("sort_count") == expected_sort, f"Wrong sort count: {key}")
-        require(
-            case.get("routing_bytes") == rows * 10 * 12
-            and type(case.get("scratch_bytes")) is int
-            and case["scratch_bytes"] > case["routing_bytes"],
-            f"Invalid grouped scratch: {key}",
-        )
-        require(type(case.get("peak_bytes")) is int and case["peak_bytes"] > 0, f"Missing peak: {key}")
-        timings = case.get("timings")
-        require(isinstance(timings, list) and len(timings) == 2, f"Missing grouped timings: {key}")
-        require({entry.get("order") for entry in timings} == {"01", "10"}, f"Wrong timing orders: {key}")
-        count = WARM + TRIALS
-        off_expected = {"tile16": 2 * count}
-        if rows > 1:
-            on_expected = {"sort": count, "groups": 2 * count}
-        else:
-            on_expected = {"tile16": 2 * count}
-        for entry in timings:
-            validate_timing(entry, off_expected, on_expected, f"groups/{rows}/{pattern}/{entry.get('order')}")
-    require(seen == {(rows, pattern) for rows in ROWS for pattern in PATTERNS}, "Incomplete grouped sweep")
-    require(type(groups.get("peak_bytes")) is int and groups["peak_bytes"] > 0, "Missing grouped peak")
-
-
 def validate_prefill(grouped):
     require(isinstance(grouped, dict), "Missing grouped prefill diagnostic")
     require(grouped.get("production_candidate") is False, "Grouped prefill candidate must be rejected")
@@ -966,7 +817,6 @@ def validate_prefill(grouped):
     require(grouped.get("rows") == rows, "Prefill row list mismatch")
     for record in records:
         require(record.get("path") == "prefill", "Expected common grouped prefill path")
-        require(record.get("pattern") == "recorded", "Unexpected prefill route pattern")
         require(record.get("dispatch") == {"tile16": 2}, "Unexpected ordered prefill dispatch")
         require(
             record.get("production_candidate") is False and record.get("wrapper_removed") is True,
@@ -1003,10 +853,7 @@ def validate_rollback(rollback):
     require(isinstance(rollback, dict), "Missing rollback evidence")
     require(rollback.get("status") == "passed", "Rollback did not pass")
     require(rollback.get("defaults_retained") is True, "Defaults were not retained")
-    require(
-        rollback.get("flags") == {STREAM: "0", GROUP: "0"},
-        "New switches not restored to default zero",
-    )
+    require(rollback.get("flags") == {STREAM: "0"}, "Stream switch not restored to default zero")
     require(rollback.get("exact") is True, "Rollback parity failed")
     require(rollback.get("ordered_dispatch") == [{"tile16": 2}] * 3, "Rollback dispatch changed")
 
@@ -1062,25 +909,8 @@ def review(outdir):
     )
     validate_decode(result.get("decode"))
     validate_stream(result.get("stream"))
-    validate_groups(result.get("groups"))
     validate_prefill(result.get("grouped_prefill"))
     validate_rollback(result.get("rollback"))
-    # Derive the measured crossover independently from raw medians.
-    crossover = []
-    for case in result["groups"]["cases"]:
-        orders = {entry["order"]: entry for entry in case["timings"]}
-        off = [orders[order]["off"]["median_ms"] for order in ("01", "10")]
-        on = [orders[order]["on"]["median_ms"] for order in ("01", "10")]
-        crossover.append(
-            dict(
-                rows=case["rows"],
-                pattern=case["pattern"],
-                off_median_ms=statistics.median(off),
-                on_median_ms=statistics.median(on),
-                ratio=statistics.median(on) / statistics.median(off),
-                on_faster_both_orders=all(a < b for a, b in zip(on, off, strict=True)),
-            )
-        )
     return dict(
         status="passed",
         action="component-evidence-valid",
@@ -1088,11 +918,9 @@ def review(outdir):
         wheel=wheel,
         summary=dict(
             stream_orders=[entry["order"] for entry in result["stream"]["timings"]],
-            group_cases=len(result["groups"]["cases"]),
             prefill_rows=result["grouped_prefill"]["rows"],
             prefill_rejected=True,
             defaults_retained=True,
-            crossover=crossover,
         ),
     )
 

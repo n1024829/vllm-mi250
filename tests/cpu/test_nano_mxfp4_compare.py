@@ -39,15 +39,12 @@ def prefill_digest(name):
 class ArmState:
     def __init__(self, arm):
         self.arm = arm
-        self.modes = cmp.arm_modes(arm)
+        self.stream = cmp.arm_modes(arm)
         self.graph_replays = 0
         self.prefill_count = 0
         self.counters = {"tile16": 0}
-        if self.modes["stream"]:
+        if self.stream:
             self.counters["stream"] = 0
-        if self.modes["group"]:
-            self.counters["sort"] = 0
-            self.counters["groups"] = 0
         self.first = True
 
     def snapshot(self):
@@ -56,8 +53,7 @@ class ArmState:
             "graph_failed": False,
             "prefill_count": self.prefill_count,
             "expert_dispatch": dict(self.counters),
-            "stream_attr": self.modes["stream"],
-            "groups_attr": self.modes["group"],
+            "stream_attr": self.stream,
         }
 
     def request(self, case, kind, length, token_digest_value, finish="length", trial=None, metrics=None):
@@ -69,12 +65,9 @@ class ArmState:
         self.graph_replays += delta
         if kind == "prefill":
             self.prefill_count += 32
-        if self.modes["stream"] and kind == "decode":
+        if self.stream and kind == "decode":
             self.counters["stream"] += 2
-        if self.modes["group"] and kind == "prefill":
-            self.counters["sort"] += 1
-            self.counters["groups"] += 2
-        if self.modes["stream"] or self.modes["group"]:
+        if self.stream:
             self.counters["tile16"] += 2 if kind == "prefill" else 0
         else:
             self.counters["tile16"] += 2
@@ -150,7 +143,7 @@ def make_arm(arm, *, arm_delta=0.0):
         "decode": {"english": [], "code": [], "clear_count": cmp.TIMING_CLEARS // 2},
         "prefill": {"english": [], "code": [], "clear_count": cmp.TIMING_CLEARS // 2},
     }
-    base_tps = {"off": 10.0, "stream": 12.0, "group": 11.0, "both": 13.5}[arm.split("-")[0]]
+    base_tps = {"off": 10.0, "stream": 12.0}[arm.split("-")[0]]
     for name in cmp.TIMED:
         for index in range(cmp.TRIALS):
             timing["decode"][name].append(
@@ -202,11 +195,9 @@ def make_arm(arm, *, arm_delta=0.0):
         "parity": parity,
         "timing": timing,
         "dispatch": {
-            "stream": state.modes["stream"],
-            "group": state.modes["group"],
+            "stream": state.stream,
             "counters": dict(state.counters),
-            "stream_attr": state.modes["stream"],
-            "groups_attr": state.modes["group"],
+            "stream_attr": state.stream,
             "prefill_count": state.prefill_count,
             "graph_replays": state.graph_replays,
             "requests": cmp.PARITY_CLEARS,
@@ -250,7 +241,10 @@ def test_review_accepts_paired_arms_and_reports_orders(tmp_path):
         (lambda a: a["stream-1"]["timing"]["decode"]["english"].pop(), "Missing timed trials"),
         (lambda a: a["stream-1"]["timing"]["prefill"]["code"][0].update(digest="0" * 64), "drift"),
         (lambda a: a["stream-1"]["dispatch"]["counters"].update(stream=0), "Missing stream"),
-        (lambda a: a["group-1"]["dispatch"]["counters"].update(sort=0), "Missing group"),
+        (lambda a: a["off-1"].update(rollback={}), "rollback"),
+        (lambda a: a["stream-1"]["clears"].pop(), "clear"),
+        (lambda a: a["stream-2"].update(peak_bytes=0), "peak memory"),
+        (lambda a: a["stream-1"]["dispatch"]["counters"].update(bogus=1), "Invalid final counters"),
         (lambda a: a["off-1"]["dispatch"]["counters"].update(bogus=1), "Invalid final counters"),
         (lambda a: a["off-1"]["dispatch"]["counters"].update(stream=1), "Unexpected stream dispatch"),
         (lambda a: a["off-1"]["dispatch"].update(stream=True), "Wrong dispatch mode"),
@@ -270,9 +264,6 @@ def test_review_accepts_paired_arms_and_reports_orders(tmp_path):
             ),
             "prefill path",
         ),
-        (lambda a: a["group-1"].update(rollback={"flags": cmp.expected_flags("group-1")}), "rollback"),
-        (lambda a: a["group-1"]["clears"].pop(), "clear"),
-        (lambda a: a["both-1"].update(peak_bytes=0), "peak memory"),
     ],
 )
 def test_review_rejects_tampered_full_model_evidence(tmp_path, mutate, match):
@@ -381,12 +372,11 @@ def test_arm_environment_clears_and_sets_opt_in_flags():
     source = {
         "PATH": "/bin",
         "ROCR_VISIBLE_DEVICES": "5",
-        "VLLM_CDNA2_NANO_MXFP4_STREAM": "1",
-        "VLLM_CDNA2_NANO_MXFP4_GROUP": "1",
+        "VLLM_CDNA2_NANO_MXFP4_STREAM": "0",
         "VLLM_CDNA2_NANO_CONV_SILU": "0",
         "VLLM_CDNA2_OTHER": "drop",
     }
-    env = cmp.arm_environment(source, "both-1")
+    env = cmp.arm_environment(source, "stream-1")
     assert env["ROCR_VISIBLE_DEVICES"] == "5"
     assert env["PATH"] == "/bin"
     for key, value in run_4k.ENV.items():
@@ -395,12 +385,10 @@ def test_arm_environment_clears_and_sets_opt_in_flags():
     assert env["VLLM_CDNA2_NANO_4K"] == "1"
     assert env["VLLM_CDNA2_NANO_GRAPH_4K"] == "1"
     assert env["VLLM_CDNA2_NANO_PREFILL_4K"] == "1"
-    assert env[cmp.STREAM] == "1" and env[cmp.GROUP] == "1"
+    assert env[cmp.STREAM] == "1"
     assert "VLLM_CDNA2_OTHER" not in env
     off = cmp.arm_environment({"PATH": "/bin"}, "off-2")
     assert off["ROCR_VISIBLE_DEVICES"] == "0"
-    assert off[cmp.STREAM] == "0" and off[cmp.GROUP] == "0"
-    stream = cmp.arm_environment({}, "stream-1")
-    assert stream[cmp.STREAM] == "1" and stream[cmp.GROUP] == "0"
-    group = cmp.arm_environment({}, "group-2")
-    assert group[cmp.STREAM] == "0" and group[cmp.GROUP] == "1"
+    assert off[cmp.STREAM] == "0"
+    stream = cmp.arm_environment({}, "stream-2")
+    assert stream[cmp.STREAM] == "1"

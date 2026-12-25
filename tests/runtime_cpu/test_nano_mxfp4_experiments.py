@@ -16,13 +16,13 @@ import pytest
     "env,error",
     [
         ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_REUSE": "1"}, "expert layout"),
-        ({"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_PETIT_W1": "8"}, "Petit"),
-        ({"VLLM_CDNA2_NANO_MXFP4_GROUP": "1", "VLLM_CDNA2_NANO_SINGLE": "32/8"}, "Petit"),
+        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_PETIT_W1": "8"}, "Petit"),
+        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_SINGLE": "32/8"}, "Petit"),
         ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_TILE": "8"}, "expert layout"),
         ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_MXFP4_FP16": "1"}, "FP16"),
         (
             {
-                "VLLM_CDNA2_NANO_MXFP4_GROUP": "1",
+                "VLLM_CDNA2_NANO_MXFP4_STREAM": "1",
                 "VLLM_CDNA2_NANO_4K": "1",
                 "VLLM_CDNA2_NANO_GRAPH_4K": "1",
                 "VLLM_CDNA2_NANO_GATED_RMS": "1",
@@ -38,7 +38,6 @@ def test_ordered_rejects_new_flag_conflicts_before_tables(monkeypatch, env, erro
 
     for name in (
         candidate.MXFP4_STREAM,
-        candidate.MXFP4_GROUP,
         "VLLM_CDNA2_NANO_EXPERT_TILE",
         "VLLM_CDNA2_NANO_EXPERT_REUSE",
         "VLLM_CDNA2_NANO_PETIT_W1",
@@ -67,32 +66,27 @@ def test_ordered_rejects_new_flag_conflicts_before_tables(monkeypatch, env, erro
         candidate.Ordered(bank, prefill=False)
 
 
-@pytest.mark.parametrize("name", ["stream", "groups"])
 @pytest.mark.parametrize("k,n,repeat", [(768, 4096, 10), (4096, 768, 1)])
-def test_compile_mxfp4_experiments(k, n, repeat, name):
+def test_compile_mxfp4_stream(k, n, repeat):
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
     from vllm_cdna2.models.mistral5_nano import ordered_mx
 
-    fn = ordered_mx._expert_stream if name == "stream" else ordered_mx._expert_groups
-    if name == "stream":
-        signature = dict(X="*bf16", W="*u8", S="*u8", Ids="*i32", Y="*bf16")
-    else:
-        signature = dict(X="*bf16", W="*u8", S="*u8", Owners="*i32", Slots="*i64", Y="*bf16")
+    signature = dict(X="*bf16", W="*u8", S="*u8", Ids="*i32", Y="*bf16")
     constants = dict(K=k, N=n, REPEAT=repeat, B=16)
     aligned = {(i,): [["tt.divisibility", 16]] for i in range(len(signature))}
     for attrs in ({}, aligned):
         compiled = triton.compile(
-            ASTSource(fn=fn, signature=signature, constexprs=constants, attrs=attrs),
+            ASTSource(fn=ordered_mx._expert_stream, signature=signature, constexprs=constants, attrs=attrs),
             target=GPUTarget("hip", "gfx90a", 64),
             options=dict(num_warps=1, num_stages=1, enable_fp_fusion=False),
         )
         assert compiled.asm["hsaco"]
         asm = compiled.asm["amdgcn"]
         fields = dict(re.findall(r"^\s+(?:-\s+)?\.(\w+):\s+(\d+)$", asm, re.MULTILINE))
-        print(name, k, n, repeat, "aligned" if attrs else "generic", fields)
+        print("stream", k, n, repeat, "aligned" if attrs else "generic", fields)
         assert fields["wavefront_size"] == "64"
         assert fields["private_segment_fixed_size"] == "0"
         assert fields["group_segment_fixed_size"] == "0"
@@ -111,7 +105,7 @@ def test_mxfp4_interpreter():
     )
 
 
-def test_projector_experiment_dispatch_and_guards():
+def test_projector_stream_dispatch_and_guards():
     import torch
 
     from vllm_cdna2.models.mistral5_nano import ordered_mx
@@ -149,38 +143,24 @@ def test_projector_experiment_dispatch_and_guards():
     assert counts == {"tile16": 1}
 
     counts = Counter()
-    grouped = ordered_mx.projector(experts=True, four=True, max_rows=512, expert_dispatch=counts, groups=True)
+    multi = ordered_mx.projector(experts=True, four=True, max_rows=512, expert_dispatch=counts, stream=True)
     rows = 2
-    gx = torch.empty((rows, 768), dtype=torch.bfloat16, device=meta)
-    gids = torch.empty((rows, 10), dtype=torch.int32, device=meta)
-    gout = torch.empty((rows * 10, 32), dtype=torch.bfloat16, device=meta)
-    owners = torch.empty((rows * 10,), dtype=torch.int32, device=meta)
-    slots = torch.empty((rows * 10,), dtype=torch.int64, device=meta)
-    with patch.object(torch.Tensor, "is_cuda", True), patch.object(ordered_mx, "_expert_groups") as kernel:
-        grouped(gx, w, s, gids, gout, "packed", repeat=10, routing=(owners, slots))
+    mx = torch.empty((rows, 768), dtype=torch.bfloat16, device=meta)
+    mids = torch.empty((rows, 10), dtype=torch.int32, device=meta)
+    mout = torch.empty((rows * 10, 32), dtype=torch.bfloat16, device=meta)
+    with patch.object(torch.Tensor, "is_cuda", True), patch.object(ordered_mx, "_expert_four") as kernel:
+        multi(mx, w, s, mids, mout, "packed", repeat=10)
         kernel.__getitem__.assert_called_once_with((rows * 10, 2))
-    assert counts == {"groups": 1}
-    with patch.object(torch.Tensor, "is_cuda", True):
-        with pytest.raises(ValueError, match="sorted expert routes"):
-            grouped(gx, w, s, gids, gout, "packed", repeat=10)
-        with pytest.raises(ValueError, match="sorted expert routes"):
-            grouped(gx, w, s, gids, gout, "packed", repeat=10, routing=(owners, slots[:-1]))
-
-    both = ordered_mx.projector(
-        experts=True, four=True, max_rows=512, expert_dispatch=Counter(), stream=True, groups=True
-    )
-    with patch.object(torch.Tensor, "is_cuda", True), patch.object(ordered_mx, "_expert_stream") as kernel:
-        both(x, w, s, ids, out, "packed", repeat=10)
-        kernel.__getitem__.assert_called_once_with((10, 2))
+    assert counts == {"tile16": 1}
 
     for bad in (
         dict(experts=True, four=True, stream=True, tiles=(32, 32)),
-        dict(experts=True, four=True, groups=True, single=(32, 8)),
+        dict(experts=True, four=True, stream=True, single=(32, 8)),
         dict(experts=True, four=True, stream=True, reuse=True),
-        dict(experts=True, four=True, groups=True, expert_tile=8),
+        dict(experts=True, four=True, stream=True, expert_tile=8),
         dict(experts=True, four=False, stream=True),
         dict(experts=True, four=True, stream=1),
-        dict(experts=True, four=True, groups="1"),
+        dict(experts=True, four=True, stream="1"),
     ):
         with pytest.raises(ValueError):
             ordered_mx.projector(**bad)
