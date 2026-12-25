@@ -51,3 +51,36 @@ Long prefill dominates total request time. At 3,968+128 the two warm decode
 medians differ by less than 1%, while TTFT changes by about 5%. Compare
 both orders before attributing a gain to a change. The repeated passage
 is the next test for a 512-position capture bucket.
+
+## Medium graph bucket
+
+Job 12213 at `f8d2e65fe9893a7e6badb1ff6850edd6c71a8d58` completed
+0:0 in 19m37s on one MI210. Same image, model and target-only graph
+settings, wheel SHA-256
+`bcd97cd98ca29d102a88d35c12640e8e29f4b3322b3ab87210cf32396105c3ab`.
+M2.34 trace replay predicted 32,256 padded key positions instead of
+129,024 across the passage's 63 decode steps. Only the graph width changed.
+
+Set `VLLM_CDNA2_NANO_GRAPH_512=1` for the extra bucket. Unset for
+128/2048/4096. Both candidate engines captured 128 and 512, both controls
+128 and 2048. Each fresh engine first ran 510+8 against the first control.
+The candidate used two warmups across the 512 boundary. The control used
+one. Both scored prompts matched IDs and stops. Maximum score errors
+were 0.000248 nat or less on English and zero on the passage.
+Warm median (min–max) over three trials after cold capture per prompt.
+
+| Engine | Case | Decode tok/s | Elapsed s | Peak GiB |
+|---|---|---:|---:|---:|
+| Base 1 | English | 13.147 (13.146–13.149) | 5.588 (5.587–5.588) | 53.285 |
+| Base 1 | Passage | 11.208 (11.203–11.210) | 10.105 (10.103–10.108) | 53.622 |
+| 512 1 | English | 13.130 (13.128–13.132) | 5.636 (5.634–5.637) | 53.285 |
+| 512 1 | Passage | 12.649 (12.649–12.652) | 9.585 (9.582–9.586) | 53.622 |
+| 512 2 | Passage | 12.653 (12.653–12.653) | 9.475 (9.467–9.476) | 53.622 |
+| 512 2 | English | 13.133 (13.133–13.134) | 5.598 (5.597–5.598) | 53.285 |
+| Base 2 | Passage | 11.196 (11.196–11.197) | 10.148 (10.141–10.150) | 53.622 |
+| Base 2 | English | 13.118 (13.115–13.118) | 5.601 (5.599–5.604) | 53.285 |
+
+Passage decode improved 12.9% and 13.0%. Total request time fell 5.2%
+and 6.6%. English decode changed −0.13% and +0.12%. Keep this opt-in
+for medium histories. Requests crossing the new boundary can pay another
+capture. Do not extrapolate to mixed traffic or MTP.
