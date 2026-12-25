@@ -81,6 +81,70 @@ def test_decode_coverage_and_subnormal_bit_logic():
     assert int(safe[15, 15]) == 127 and int(safe[0, 0]) == 0
 
 
+def test_changed_restored_checks_rotated_routes_then_restores(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts import nano_mxfp4_qualify as qualify
+
+    data = SimpleNamespace(
+        rows=2,
+        pattern="test",
+        matches={},
+        ids=torch.arange(20, dtype=torch.int32).reshape(2, 10),
+        gains=torch.ones((2, 10), dtype=torch.float32),
+        x=torch.ones((2, 16), dtype=torch.bfloat16),
+        scratch=(
+            torch.empty((2, 16), dtype=torch.bfloat16),
+            torch.empty((20, 8), dtype=torch.bfloat16),
+            torch.empty((20, 8), dtype=torch.bfloat16),
+            torch.empty((20, 16), dtype=torch.bfloat16),
+        ),
+        out=torch.empty((2, 16), dtype=torch.bfloat16),
+    )
+    original = data.ids.clone()
+    rotated = torch.roll(original, 1, dims=1)
+    calls = []
+
+    def fake_run_once(torch, data, *, stream=False, groups=False, expect=None):
+        calls.append((data.ids.clone(), stream, groups, expect))
+        weight = torch.arange(1, data.ids.numel() + 1, dtype=torch.float32).reshape_as(data.ids)
+        value = float((data.ids.to(torch.float32) * weight).sum()) % 97.0
+        outputs = [torch.full_like(t, value) for t in (*data.scratch, data.out)]
+        return outputs, dict(expect or {"tile16": 2})
+
+    reference, _ = fake_run_once(torch, data, expect={"tile16": 2})
+    calls.clear()
+    monkeypatch.setattr(qualify, "run_once", fake_run_once)
+    result = qualify.changed_restored(torch, data, reference, groups=True)
+    assert result == {
+        "changed_differs": True,
+        "changed_exact": True,
+        "restored_equal": True,
+        "nonmutation": True,
+        "dispatch": {
+            "changed_off": {"tile16": 2},
+            "changed_on": {"sort": 1, "groups": 2},
+            "restored_off": {"tile16": 2},
+            "restored_on": {"sort": 1, "groups": 2},
+        },
+    }
+    assert len(calls) == 4
+    assert torch.equal(calls[0][0], rotated) and torch.equal(calls[1][0], rotated)
+    assert torch.equal(calls[2][0], original) and torch.equal(calls[3][0], original)
+    assert all(entry[1] is False for entry in calls)
+    assert [entry[2] for entry in calls] == [False, True, False, True]
+    assert calls[0][3] == {"tile16": 2} and calls[1][3] == {"sort": 1, "groups": 2}
+    assert torch.equal(data.ids, original)
+
+    def mutating_run_once(torch, data, *, stream=False, groups=False, expect=None):
+        data.ids.fill_(-1)
+        return [t.clone() for t in (*data.scratch, data.out)], dict(expect or {"tile16": 2})
+
+    monkeypatch.setattr(qualify, "run_once", mutating_run_once)
+    with pytest.raises(ValueError, match="Route IDs mutated"):
+        qualify.changed_restored(torch, data, reference, groups=True)
+
+
 def test_fixture_generation_is_deterministic_and_device_consistent():
     from scripts import nano_mxfp4_qualify as qualify
 

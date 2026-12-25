@@ -252,6 +252,7 @@ def changed_restored(torch, data, reference, *, stream=False, groups=False):
     dispatch = {}
     data.ids.copy_(rotated)
     changed_off, dispatch["changed_off"] = run_once(torch, data, expect={"tile16": 2})
+    check_inputs(torch, data, rotated, gains, x)
     changed_on, dispatch["changed_on"] = run_once(
         torch,
         data,
@@ -259,11 +260,12 @@ def changed_restored(torch, data, reference, *, stream=False, groups=False):
         groups=groups,
         expect=expected_dispatch(data.rows, stream, groups),
     )
+    check_inputs(torch, data, rotated, gains, x)
     require(words_equal(torch, changed_off, changed_on), "Changed route parity failed")
     require(not words_equal(torch, reference, changed_off), "Changed routes did not change output")
-    check_inputs(torch, data, ids, gains, x)
     data.ids.copy_(before)
     restored_off, dispatch["restored_off"] = run_once(torch, data, expect={"tile16": 2})
+    check_inputs(torch, data, ids, gains, x)
     restored_on, dispatch["restored_on"] = run_once(
         torch,
         data,
@@ -271,9 +273,9 @@ def changed_restored(torch, data, reference, *, stream=False, groups=False):
         groups=groups,
         expect=expected_dispatch(data.rows, stream, groups),
     )
+    check_inputs(torch, data, ids, gains, x)
     require(words_equal(torch, restored_off, restored_on), "Restored route parity failed")
     require(words_equal(torch, reference, restored_off), "Route restore failed")
-    check_inputs(torch, data, ids, gains, x)
     return dict(
         changed_differs=True,
         changed_exact=True,
@@ -284,6 +286,7 @@ def changed_restored(torch, data, reference, *, stream=False, groups=False):
 
 
 def timed_arm(torch, data, *, stream, groups, order):
+    ids, gains, x = data.ids.clone(), data.gains.clone(), data.x.clone()
     samples = {}
     dispatch = {}
     for flag in order:
@@ -308,6 +311,7 @@ def timed_arm(torch, data, *, stream, groups, order):
             else {"tile16": 2 * (WARM + TRIALS)}
         )
         require(target.expert_dispatch == expect, f"Unexpected timed dispatch {target.expert_dispatch}")
+        check_inputs(torch, data, ids, gains, x)
         samples[arm] = times
         dispatch[arm] = dict(target.expert_dispatch)
     return samples, dispatch
@@ -437,6 +441,7 @@ def small_fallback(torch, device, table):
 
 
 def parity_fallback(torch, data):
+    ids, gains, x = data.ids.clone(), data.gains.clone(), data.x.clone()
     reference = None
     dispatch = []
     for enabled in (False, True, False):
@@ -447,6 +452,7 @@ def parity_fallback(torch, data):
             groups=False,
             expect={"tile16": 2},
         )
+        check_inputs(torch, data, ids, gains, x)
         dispatch.append(counts)
         if reference is None:
             reference = outputs
@@ -504,6 +510,7 @@ def grouped_prefill_diagnostic(torch, bank):
         )
         ordered_out = torch.empty_like(data.x)
         common_out = torch.empty_like(data.x)
+        ids, gains, x = data.ids.clone(), data.gains.clone(), data.x.clone()
         ordered = configure(torch, False, False)
         expert_block(
             data.x,
@@ -515,6 +522,7 @@ def grouped_prefill_diagnostic(torch, bank):
             routing=None,
             projector=ordered.project,
         )
+        check_inputs(torch, data, ids, gains, x)
         expert_block(
             data.x,
             data.ids,
@@ -525,6 +533,7 @@ def grouped_prefill_diagnostic(torch, bank):
             routing=routing,
             projector=None,
         )
+        check_inputs(torch, data, ids, gains, x)
         routing_bytes = sum(t.numel() * t.element_size() for t in routing)
         stats = dict(
             w1=diff_stats(torch, common_scratch[1], ordered_scratch[1]),
