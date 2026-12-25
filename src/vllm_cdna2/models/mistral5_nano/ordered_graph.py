@@ -21,17 +21,29 @@ def check(ok, reason):
         raise ValueError(reason)
 
 
+def window_indices(indices, width):
+    """Expand live slot metadata once per compatible group before replay."""
+    check(width in (2, 3) and indices.shape == (width + 1,), "Invalid verification window")
+    slots, offset = indices[:width], indices[width:]
+    return torch.cat((slots, offset + torch.arange(3, device=indices.device), slots.index_select(0, offset)))
+
+
 def recurrent_one(bank, prefix, x, pool, indices):
     conv, memory = pool
     if len(x) in (2, 3):
         # Keep slot selection on device. The incoming offset can change on
         # every replay, including when a draft was rejected in the last step.
-        slots, offset = indices[: len(x)], indices[len(x) :]
+        slots = indices[: len(x)]
         start = slots[:1]
-        rows = offset + torch.arange(3, device=indices.device)
+        if len(indices) == len(x) + 4:
+            rows, initial_slot = indices[len(x) : -1], indices[-1:]
+        else:
+            offset = indices[len(x) :]
+            rows = offset + torch.arange(3, device=indices.device)
+            initial_slot = slots.index_select(0, offset)
         direct = getattr(bank, "direct_mtp", False)
         history = conv[start, rows] if direct else conv.index_select(0, start)[0].index_select(0, rows)
-        initial = memory.index_select(0, slots.index_select(0, offset))[0]
+        initial = memory.index_select(0, initial_slot)[0]
         if direct:
             # Read the accepted prefix before overwriting any of its slots.
             # A captured index_copy uses live device indices on every replay.
@@ -140,7 +152,8 @@ def address(t):
 
 
 class Buffers:
-    def __init__(self, limit=128, *, rows=1):
+    def __init__(self, limit=128, *, rows=1, grouped=False):
+        self.grouped = grouped
         self.rows = rows
         self.limit = limit
         self.cache = {}
@@ -172,6 +185,8 @@ class Buffers:
                     if self.rows > 1:
                         check(pool[0].shape[1] == self.rows + 2, "Wrong verification convolution width")
                         row = verification_slots(meta, len(pool[0]), self.rows, read)
+                        if self.grouped:
+                            row = window_indices(row, self.rows)
                     else:
                         row = slot(meta, len(pool[0]), read)
                     if i not in self.inputs:

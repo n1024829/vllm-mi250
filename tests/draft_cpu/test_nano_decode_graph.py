@@ -540,7 +540,8 @@ def test_off_path_has_no_fusion_dispatch(engine, monkeypatch):
 
 
 @pytest.mark.parametrize("width", [2, 3])
-def test_direct_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch):
+@pytest.mark.parametrize("direct, grouped", [(True, False), (False, True), (True, True)])
+def test_direct_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch, direct, grouped):
     def window(bank, prefix, x, past, state, *, publish=None):
         states = state + x.cumsum(0)
         if publish is not None:
@@ -568,7 +569,9 @@ def test_direct_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch
         indices = ordered_graph.verification_slots(meta, 5, width)
         bank.direct_mtp = False
         expected = ordered_graph.recurrent_one(bank, "", x, reference, indices)
-        bank.direct_mtp = True
+        bank.direct_mtp = direct
+        if grouped:
+            indices = ordered_graph.window_indices(indices, width)
         observed = ordered_graph.recurrent_one(bank, "", x, actual, indices)
         assert torch.equal(expected, observed)
         for left, right in zip(reference, actual, strict=True):

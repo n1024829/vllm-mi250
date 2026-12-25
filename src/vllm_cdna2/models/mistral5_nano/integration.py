@@ -242,10 +242,15 @@ class Nano(nn.Module):
             verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))
         ):
             raise ValueError("Nano MTP graph requires ordered depth one or two")
+        grouped = os.getenv("VLLM_CDNA2_NANO_MTP_GROUP_SLOTS", "0")
+        if grouped not in ("0", "1") or (grouped == "1" and verify_graph != "1"):
+            raise ValueError("Nano grouped slots require MTP graph verification")
         if verify_graph == "1" and self.candidate:
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph(verify=cfg.num_speculative_tokens, batch_reads=reads == "1")
+            self.decode_graph = DecodeGraph(
+                verify=cfg.num_speculative_tokens, grouped=grouped == "1", batch_reads=reads == "1"
+            )
 
         from vllm_cdna2.models.mistral5_nano.candidate import expert_layout, fusion_layout, fusion_options
 
