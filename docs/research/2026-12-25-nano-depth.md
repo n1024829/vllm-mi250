@@ -1,5 +1,24 @@
 # Nano verification cost and draft depth, 25 December 2026
 
+## Follow-up checks
+
+Job 12277 at `2a6ef6bb3da9ceae0d72a0c5da506b2243b83467` passed
+963 CPU, 573 draft CPU and 352 runtime CPU tests. CPU wheel SHA-256:
+`a7021a80d345e35d9e11524912457eee22f97008aaa645e86bbe2e3bac28ba3d`.
+Single-MI210 job 12296 compares fixed depth one with and without
+`VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS=1` in both orders. Require sharing
+across all 32 recurrent layers during capture and serial state parity.
+Leave the flag off for rollback.
+
+TP2 job 12261 at `9bf1adc269ff6cbd23fc152f35a0c05338336e38`
+passed its first target control and released both MI210s. SIGKILL
+interrupted the first MTP startup two seconds after a colocated CPU
+job ended. The cause is unknown. Retry 12294 at the same revision
+repeats target / batched depth one / batched depth one / target.
+The first two arms each passed short parity twice (maximum absolute
+score difference 0.057492 nat) and released both devices. Defer timing
+conclusions until the reverse order and final control are verified.
+
 **Use depth one selectively.** It helped code and library in both orders,
 but weather was slower. Depth two committed more tokens per step and lost
 to target-only on all four prompts. Direct snapshot writes reduced logical
