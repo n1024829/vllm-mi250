@@ -141,9 +141,11 @@ def test_real_registry_child_import_order(tmp_path):
         (directory / "__init__.py").touch()
     (package / "registry.py").write_text("import sys\nassert sys.modules['torch'].stand_in\n")
     subprocess.run(
-        [sys.executable, "-B", "-m", REGISTRY],
+        [sys.executable, "-m", REGISTRY],
         cwd=tmp_path,
-        env=dict(PYTHONPATH=str(tmp_path), PYTHONNOUSERSITE="1", PATH=os.defpath),
+        env=dict(
+            PYTHONPATH=str(tmp_path), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PATH=os.defpath
+        ),
         timeout=20,
         check=True,
     )
