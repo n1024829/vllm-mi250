@@ -39,6 +39,8 @@ def configure(spec, arm, capture):
     sizes = width(arm)
     if spec.num_speculative_tokens != sizes.draft or schedule(spec) != sizes.schedule:
         raise ValueError("Unexpected Mini draft width or scheduler policy")
+    if getattr(spec.target_parallel_config, "tensor_parallel_size", 1) != 1:
+        raise ValueError("Mini width diagnostics require TP1")
     original = copy(spec)
     original.num_speculative_tokens = 7
     validate_spec(original, capture)

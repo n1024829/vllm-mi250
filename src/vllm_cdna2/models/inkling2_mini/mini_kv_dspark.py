@@ -28,7 +28,11 @@ def direct(spec):
     if spec is None or spec.method != "dspark":
         return False
     if ARM is None:
-        return spec.draft_sample_method == "probabilistic"
+        return (
+            spec.draft_sample_method in SAMPLERS
+            and "VLLM_CDNA2_DSPARK_FUSION" not in os.environ
+            and mini_width.ENV not in os.environ
+        )
     return ARM == "bf16" and ENV not in os.environ and "VLLM_CDNA2_EVIDENCE_DIR" not in os.environ
 
 
@@ -54,15 +58,44 @@ def configure_draft(spec, triton_attn):
         raise ValueError("Mini DSpark requires TRITON_ATTN for the draft")
 
 
+def _tp(spec):
+    return getattr(getattr(spec, "target_parallel_config", None), "tensor_parallel_size", 1)
+
+
 def configure_admission(spec):
     target = spec.target_model_config
+    parallel = spec.target_parallel_config
+    tp = _tp(spec)
     shared = ARM in (None, "bf16") and target.max_model_len == SHARED_WINDOW
     if (
         spec.model != spec.draft_model_config.model
         or spec.draft_load_config is not None
         or spec.draft_model_config.max_model_len != target.max_model_len
         or (target.max_model_len > 4096 and not shared)
-        or spec.target_parallel_config.data_parallel_size != 1
+        or getattr(parallel, "data_parallel_size", 1) != 1
+        or tp not in (1, 4, 8)
+        or getattr(parallel, "pipeline_parallel_size", 1) != 1
+        or getattr(parallel, "decode_context_parallel_size", 1) != 1
+        or getattr(parallel, "prefill_context_parallel_size", 1) != 1
+        or getattr(spec, "draft_tensor_parallel_size", tp) != tp
+        or (
+            tp > 1
+            and (
+                ARM is not None
+                or target.max_model_len != 4096
+                or getattr(spec, "kv_cache_dtype", "bfloat16") not in ("auto", "bfloat16")
+                or any(
+                    key in os.environ
+                    for key in (
+                        ENV,
+                        mini_width.ENV,
+                        "VLLM_CDNA2_MINI_INT8_KV",
+                        "VLLM_CDNA2_DSPARK_VARIANT",
+                        "VLLM_CDNA2_DSPARK_FUSION",
+                    )
+                )
+            )
+        )
     ):
         raise ValueError("Use one local BF16 draft with a Mini 4K or packed 256K profile")
     if spec.draft_sample_method == "probabilistic":
@@ -103,7 +136,12 @@ def validate_sampling(params):
 
 
 def settings(spec=None):
+    tp = _tp(spec)
     if direct(spec):
+        if tp not in (1, 4, 8):
+            raise ValueError("Mini DSpark direct serving supports TP1, TP4 or TP8")
+        if tp > 1 and ARM is not None:
+            raise ValueError("Packed Mini DSpark benchmark paths require TP1")
         if spec.draft_sample_method not in SAMPLERS or any(
             key in os.environ
             for key in (
@@ -123,6 +161,7 @@ def settings(spec=None):
         or sampler not in SAMPLERS
         or flag != ("1" if ARM == "int8" else None)
         or not os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
+        or tp != 1
         or any(
             key in os.environ
             for key in (mini_width.ENV, "VLLM_CDNA2_DSPARK_VARIANT", "VLLM_CDNA2_DSPARK_FUSION")
@@ -134,6 +173,7 @@ def settings(spec=None):
 
 def validate_draft(spec, capture):
     sampler = settings(spec)
+    tp = _tp(spec)
     if (
         spec is None
         or spec.custom_method
@@ -141,6 +181,8 @@ def validate_draft(spec, capture):
         or mini_width.schedule(spec) is not None
         or getattr(spec, "dspark_draft_topk", None) is not None
         or getattr(spec, "draft_lm_head_quantization", None) is not None
+        or tp not in (1, 4, 8)
+        or (tp > 1 and (ARM is not None or "VLLM_CDNA2_MINI_INT8_KV" in os.environ))
     ):
         raise ValueError("Expected full-vocabulary bundled Mini DSpark with fixed width")
     dspark.validate_spec(spec, capture, sampler=sampler)
@@ -186,6 +228,7 @@ def validate_shared(config):
     if (
         ARM not in (None, "bf16")
         or not direct(config.speculative_config)
+        or getattr(getattr(config, "parallel_config", None), "tensor_parallel_size", 1) != 1
         or config.model_config.max_model_len != SHARED_WINDOW
         or sched.scheduler_cls != SHARED_SCHEDULER
         or not sched.async_scheduling
@@ -206,6 +249,7 @@ def validate_chats(config):
     if (
         ARM not in (None, "bf16")
         or not direct(spec)
+        or getattr(getattr(config, "parallel_config", None), "tensor_parallel_size", 1) != 1
         or spec.draft_sample_method != "probabilistic"
         or config.model_config.max_model_len != SHARED_WINDOW
         or sched.scheduler_cls is not None
@@ -231,6 +275,26 @@ def validate_target(config):
     if spec is None:
         raise ValueError("DSpark is required for this Mini KV site")
     validate_draft(spec, get_eagle3_aux_layers_from_config(spec))
+    parallel = config.parallel_config
+    tp = parallel.tensor_parallel_size
+    if (
+        tp not in (1, 4, 8)
+        or getattr(parallel, "pipeline_parallel_size", 1) != 1
+        or getattr(parallel, "decode_context_parallel_size", 1) != 1
+        or getattr(parallel, "prefill_context_parallel_size", 1) != 1
+        or getattr(parallel, "data_parallel_size", 1) != 1
+        or _tp(spec) != tp
+        or spec.draft_tensor_parallel_size != tp
+    ):
+        raise ValueError("Invalid Mini DSpark TP/PP/CP/DP configuration")
+    if tp > 1:
+        if ARM is not None or "VLLM_CDNA2_MINI_INT8_KV" in os.environ:
+            raise ValueError("Packed Mini DSpark benchmark paths require TP1")
+        if getattr(config.cache_config, "cache_dtype", "bfloat16") not in (
+            "auto",
+            "bfloat16",
+        ) or getattr(config.cache_config, "kv_cache_dtype_skip_layers", None):
+            raise ValueError("Mini DSpark TP4/TP8 requires BF16 KV")
     # Apply the ordinary wheel's geometry and precision rules to the target
     # alone. The separate draft above never uses the target's INT8 allocator.
     mini_kv.validate(
@@ -243,11 +307,14 @@ def validate_target(config):
             kv_transfer_config=getattr(config, "kv_transfer_config", None),
         ),
         "1",
+        dspark=ARM is None,
     )
     length = config.model_config.max_model_len
     long = length == LONG
     sched, cache = config.scheduler_config, config.cache_config
     if direct(spec):
+        if tp > 1 and length != 4096:
+            raise ValueError("Phase 1 TP4/TP8 supports only the direct 4K profile")
         if spec.draft_sample_method == "probabilistic" and config.model_config.logits_processors != [POLICY]:
             raise ValueError("Missing Mini probabilistic request validation")
         if length == SHARED_WINDOW and sched.scheduler_cls is None:
@@ -289,7 +356,7 @@ def validate_target(config):
 def sampler_record(worker):
     sampler = settings(worker.speculative_config)
     slots = worker.scheduler_config.max_num_seqs if direct(worker.speculative_config) else 4
-    logits = worker.draft_logits
+    logits = getattr(worker, "draft_logits", None)
     want = sampler == "probabilistic"
     shape = None if logits is None else list(logits.values.shape)
     if (
@@ -314,23 +381,52 @@ def sampler_record(worker):
     return dict(target=ARM or "bf16", sampler=sampler, rejection="standard", logits_shape=shape)
 
 
-def layout(arm):
-    """Expected [KV heads, tokens per block, elements per cell] on bound tensors."""
+def layout(arm, tp_size=1):
+    """Expected [KV heads, tokens per block, elements per cell] on bound tensors.
+
+    Derived from pinned vLLM 0.35 page unification. Target/draft attention
+    pages hold ``(8 // tp) * 32 * 256`` BF16 elements. Inkling2 conv states
+    replicate the hidden streams across ranks (``hidden_size * tp``), keeping
+    the packed head width at 1024/4096/8192 for TP1/4/8; with the 4-token
+    kernel window their pages hold ``(8 // tp) * 4 * head_width`` elements.
+    Unifying to the larger page gives 128 KiB pages at TP1 and 64 KiB pages
+    at TP4/TP8, scaling the smaller page's block size by the integer ratio.
+    """
     if arm not in ("bf16", "int8"):
         raise ValueError("Unknown target KV format")
-    mixed = arm == "int8"
-    bf16 = ("bfloat16", (8, 32, 256))
+    if tp_size not in (1, 4, 8):
+        raise ValueError("Mini DSpark supports TP1, TP4 or TP8")
+    heads = 8 // tp_size
+    if arm == "int8":
+        if tp_size != 1:
+            raise ValueError("Mixed INT8 Mini KV supports TP1 only")
+        bf16 = ("bfloat16", (heads, 32, 256))
+        return dict(
+            full=("int8", (heads, 64, 264)),
+            local=bf16,
+            draft=bf16,
+            conv=("bfloat16", (heads, 8, 1024)),
+        )
+    raw_conv_width = 2 * 128 + 2 * ((2304 * tp_size) // 8)
+    conv_width = 1 << (raw_conv_width - 1).bit_length()
+    attn_page = heads * 32 * 256 * 2
+    conv_page = heads * 4 * conv_width * 2
+    page = max(attn_page, conv_page)
+    if page % attn_page or page % conv_page:
+        raise ValueError("Unsupported Mini TP page geometry")
+    attn_block = 32 * (page // attn_page)
+    conv_block = 4 * (page // conv_page)
+    attention = ("bfloat16", (heads, attn_block, 256))
     return dict(
-        full=("int8", (8, 64, 264)) if mixed else bf16,
-        local=bf16,
-        draft=bf16,
-        # vLLM doubles the control's 4-token conv block when unifying pages.
-        conv=("bfloat16", (8, 8, 1024)),
+        full=attention,
+        local=attention,
+        draft=attention,
+        conv=("bfloat16", (heads, conv_block, conv_width)),
     )
 
 
-def check_caches(layers, draft, arm):
-    expected = layout(arm)
+def check_caches(layers, draft, arm, tp_size=1):
+    expected = layout(arm, tp_size)
     tensors = {name: [] for name in expected}
     for layer in layers:
         kind = "local" if layer.attn.is_local else "full"
@@ -352,10 +448,13 @@ def check_caches(layers, draft, arm):
     return counts
 
 
-def record_caches(worker, layers):
-    counts = check_caches(layers, worker.model, ARM)
+def record_caches(worker, layers, tp_size=1):
+    if ARM is not None and tp_size != 1:
+        raise ValueError("Packed Mini DSpark benchmark paths require TP1")
+    arm = ARM or "bf16"
+    counts = check_caches(layers, worker.model, arm, tp_size)
     worker._verifier_launches.flush()
     save(
         Path(os.environ["VLLM_CDNA2_EVIDENCE_DIR"]) / "joint.json",
-        dict(worker._joint_sampler, bound=counts, layout=layout(ARM)),
+        dict(worker._joint_sampler, bound=counts, layout=layout(arm, tp_size)),
     )

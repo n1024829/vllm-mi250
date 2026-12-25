@@ -210,6 +210,69 @@ def test_config_and_worker_contract():
                 dspark.validate_spec(spec, capture)
 
 
+@pytest.mark.parametrize("tp", [1, 4, 8])
+def test_tp_parallel_contract(tp):
+    c = dspark.profile()
+    hf = NS(
+        **c,
+        architectures=[dspark.ARCH],
+        is_causal=False,
+        sample_from_anchor=False,
+        draft_block_size=8,
+        dspark_block_size=7,
+    )
+    parallel = NS(
+        tensor_parallel_size=tp,
+        pipeline_parallel_size=1,
+        data_parallel_size=1,
+        decode_context_parallel_size=1,
+        prefill_context_parallel_size=1,
+    )
+    spec = NS(
+        target_model_config=NS(
+            quantization=METHOD,
+            max_model_len=4096,
+            hf_config=NS(model_type="inkling2_loop", text_config=NS(num_loop_passes=3)),
+        ),
+        draft_model_config=NS(hf_config=hf, dtype="bfloat16", quantization=None),
+        target_parallel_config=parallel,
+        draft_tensor_parallel_size=tp,
+        num_speculative_tokens=7,
+        method="dspark",
+        rejection_sample_method="standard",
+        draft_sample_method="greedy",
+        enable_adaptive_verification=False,
+        prefill_context_kv_only=False,
+        quantization=None,
+        kv_cache_dtype="bfloat16",
+    )
+    capture = tuple(c["target_layer_ids"])
+    dspark.validate_spec(spec, capture)
+    for owner, key, value in [
+        (parallel, "tensor_parallel_size", 2),
+        (parallel, "tensor_parallel_size", 3),
+        (parallel, "tensor_parallel_size", 16),
+        (parallel, "pipeline_parallel_size", 2),
+        (parallel, "decode_context_parallel_size", 2),
+        (parallel, "prefill_context_parallel_size", 2),
+        (parallel, "data_parallel_size", 2),
+        (spec, "draft_tensor_parallel_size", 1 if tp != 1 else 8),
+        (spec, "kv_cache_dtype", "int8"),
+        (spec, "kv_cache_dtype", "fp8"),
+    ]:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(owner, key, value)
+            with pytest.raises(ValueError):
+                dspark.validate_spec(spec, capture)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(spec.target_model_config, "max_model_len", 262928)
+        if tp == 1:
+            dspark.validate_spec(spec, capture)
+        else:
+            with pytest.raises(ValueError):
+                dspark.validate_spec(spec, capture)
+
+
 def test_actual_binding_identity():
     norm = type("Inkling2RMSNorm", (), {})()
     model = NS(embed_tokens=object(), embed_norm=norm, aux_hidden_state_layers=(5, 23, 41, 48))

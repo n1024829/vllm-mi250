@@ -3,7 +3,7 @@
 from vllm_cdna2.catalog import MINI, models
 
 
-def validate(config, enabled):
+def validate(config, enabled, *, dspark=False):
     parallel, cache = config.parallel_config, config.cache_config
     text = config.model_config.hf_config.text_config
     expected = models()[MINI]["config"]["text_config"]
@@ -21,11 +21,13 @@ def validate(config, enabled):
         "rel_extent",
         "d_rel",
     )
+    allowed_tp = (1, 4, 8) if dspark else (1,)
     if (
         enabled != "1"
         or config.speculative_config is not None
-        or parallel.tensor_parallel_size != 1
+        or parallel.tensor_parallel_size not in allowed_tp
         or parallel.pipeline_parallel_size != 1
+        or getattr(parallel, "data_parallel_size", 1) != 1
         or getattr(parallel, "decode_context_parallel_size", 1) != 1
         or getattr(parallel, "prefill_context_parallel_size", 1) != 1
         or config.model_config.hf_config.model_type != "inkling2_loop"
@@ -41,4 +43,8 @@ def validate(config, enabled):
         or sorted(text.local_layer_ids) != expected["local_layer_ids"]
         or any(getattr(text, k) != expected[k] for k in fields)
     ):
+        if dspark:
+            raise ValueError(
+                "Expected opt-in Mini DSpark TP1/TP4/TP8, BF16 model, 32-token base and hybrid KV"
+            )
         raise ValueError("Expected opt-in ordinary Mini TP1, BF16 model, 32-token base and hybrid KV")

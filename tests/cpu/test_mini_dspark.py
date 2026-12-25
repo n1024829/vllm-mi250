@@ -1,6 +1,7 @@
 """Isolated mixed target, BF16 draft, and sampled serving diagnostics."""
 
 import json
+import math
 import sys
 from types import SimpleNamespace as NS
 
@@ -11,8 +12,8 @@ from vllm_cdna2 import serve
 from vllm_cdna2.catalog import DATA, MINI, models
 from vllm_cdna2.io import append, digest, read, save
 from vllm_cdna2.models.inkling2 import dspark
+from vllm_cdna2.models.inkling2_mini import mini_kv, mini_width, verifier_dispatch
 from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
-from vllm_cdna2.models.inkling2_mini import verifier_dispatch
 from vllm_cdna2.plugin import METHOD
 from vllm_cdna2.runtime import runtime
 
@@ -180,11 +181,14 @@ def test_direct_draft_isolation(tmp_path, monkeypatch):
         joint.validate_draft(spec, (5, 23, 41, 48))
 
 
-def test_direct_worker_first_request(monkeypatch, tmp_path):
+@pytest.mark.parametrize("sampler,want", [("probabilistic", True), ("greedy", False)])
+def test_direct_worker_first_request(monkeypatch, tmp_path, sampler, want):
     import importlib.util
     import logging
 
-    spec = direct_spec(tmp_path)
+    spec = direct_spec(tmp_path, sampler)
+    spec.target_parallel_config.tensor_parallel_size = 4
+    spec.draft_tensor_parallel_size = 4
     joint.configure_draft(spec, "TRITON_ATTN")
     target = NS(model=NS(layers=object()), allow_patterns_overrides=[dspark.TARGET_WEIGHT])
     model = NS(get_language_model=lambda: target)
@@ -194,7 +198,8 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
     class Stock:
         def load_model(self, target_model):
             self.model = self.load_draft_model(target_model, set())
-            self.draft_logits = NS(values=NS(dtype="torch.bfloat16", shape=(4, 7, 200058)))
+            if want:
+                self.draft_logits = NS(values=NS(dtype="torch.bfloat16", shape=(4, 7, 200058)))
 
         def load_draft_model(self, target_model, names):
             return mtp
@@ -219,7 +224,7 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
     worker.draft_model_config = spec.draft_model_config
     worker.scheduler_config = NS(max_num_seqs=4)
     worker.num_query_per_req, worker.num_speculative_steps = 8, 7
-    worker.use_local_argmax_reduction, worker.use_draft_logits = False, True
+    worker.use_local_argmax_reduction, worker.use_draft_logits = False, want
     worker.draft_watermarker = None
     worker.load_model(model)
     worker.propose(dummy_run=True)
@@ -229,7 +234,7 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
         str(tmp_path),
         "propose",
         "propose",
-        (target.model.layers, mtp, "bf16"),
+        (target.model.layers, mtp, "bf16", 4),
         "propose",
         "propose",
     ]
@@ -237,6 +242,355 @@ def test_direct_worker_first_request(monkeypatch, tmp_path):
     mtp.secondary_weights = ["unexpected"]
     with pytest.raises(ValueError, match="mtp.safetensors"):
         worker.load_model(model)
+
+
+def target_config(
+    spec,
+    *,
+    length=4096,
+    slots=4,
+    batch=512,
+    prefix=False,
+    cache_dtype="bfloat16",
+    cache_extra=None,
+):
+    model = spec.target_model_config
+    model.dtype = "bfloat16"
+    model.max_model_len = length
+    model.hf_config.text_config = NS(
+        **models()[MINI]["config"]["text_config"],
+        loop_core_layers=range(6, 18),
+        loop_share_cache=False,
+        num_loop_passes=3,
+    )
+    scheduler = NS(max_num_seqs=slots, max_num_batched_tokens=batch, scheduler_cls=None)
+    cache = NS(enable_prefix_caching=prefix, block_size=32, cache_dtype=cache_dtype)
+    for key, value in (cache_extra or {}).items():
+        setattr(cache, key, value)
+    return NS(
+        speculative_config=spec,
+        model_config=model,
+        parallel_config=spec.target_parallel_config,
+        scheduler_config=scheduler,
+        cache_config=cache,
+        load_config=NS(load_format="safetensors", model_loader_extra_config={}),
+    )
+
+
+def patch_target(monkeypatch, capture=(5, 23, 41, 48)):
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_cdna2.models.inkling2_mini.dspark_config",
+        NS(get_eagle3_aux_layers_from_config=lambda spec: capture),
+    )
+    monkeypatch.setattr("vllm_cdna2.catalog.checkpoint_check", lambda path, hash_weights: [])
+
+
+def direct_tp(tmp_path, monkeypatch, tp, *, sampler="probabilistic", arm=None):
+    monkeypatch.setattr(joint, "ARM", arm)
+    spec = direct_spec(tmp_path, sampler)
+    spec.target_parallel_config.tensor_parallel_size = tp
+    spec.draft_tensor_parallel_size = tp
+    joint.configure_draft(spec, "TRITON_ATTN")
+    return spec
+
+
+@pytest.mark.parametrize("tp", [1, 4, 8])
+@pytest.mark.parametrize("kv", ["auto", "bfloat16"])
+def test_tp_admission(monkeypatch, tmp_path, tp, kv):
+    spec = direct_tp(tmp_path, monkeypatch, tp)
+    spec.kv_cache_dtype = kv
+    capture = (5, 23, 41, 48)
+    joint.validate_draft(spec, capture)
+    joint.configure_admission(spec)
+    assert joint.settings(spec) == "probabilistic"
+    patch_target(monkeypatch)
+    joint.validate_target(target_config(spec))
+    assert spec.target_model_config.logits_processors == [joint.POLICY]
+
+
+@pytest.mark.parametrize("tp", [1, 4])
+def test_direct_greedy_tp_admission(monkeypatch, tmp_path, tp):
+    spec = direct_tp(tmp_path, monkeypatch, tp, sampler="greedy")
+    capture = (5, 23, 41, 48)
+    assert joint.direct(spec)
+    joint.validate_draft(spec, capture)
+    joint.configure_admission(spec)
+    assert joint.settings(spec) == "greedy"
+    patch_target(monkeypatch)
+    joint.validate_target(target_config(spec))
+    assert spec.target_model_config.logits_processors is None
+    with monkeypatch.context() as patch, pytest.raises(ValueError):
+        patch.setattr(spec, "draft_sample_method", "invalid")
+        assert not joint.direct(spec)
+        joint.validate_draft(spec, capture)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("tp", 2),
+        ("tp", 3),
+        ("tp", 16),
+        ("pp", 2),
+        ("decode_cp", 2),
+        ("prefill_cp", 2),
+        ("dp", 2),
+        ("draft_tp", 1),
+    ],
+)
+def test_tp_rejected(monkeypatch, tmp_path, change):
+    spec = direct_tp(tmp_path, monkeypatch, 4)
+    parallel = spec.target_parallel_config
+    key, bad = change
+    if key == "tp":
+        parallel.tensor_parallel_size = spec.draft_tensor_parallel_size = bad
+    elif key == "pp":
+        parallel.pipeline_parallel_size = bad
+    elif key == "decode_cp":
+        parallel.decode_context_parallel_size = bad
+    elif key == "prefill_cp":
+        parallel.prefill_context_parallel_size = bad
+    elif key == "dp":
+        parallel.data_parallel_size = bad
+    else:
+        spec.draft_tensor_parallel_size = bad
+    with pytest.raises(ValueError):
+        joint.validate_draft(spec, (5, 23, 41, 48))
+    with pytest.raises(ValueError):
+        joint.configure_admission(spec)
+
+
+def test_tp_target_parallel_rejected(monkeypatch, tmp_path):
+    spec = direct_tp(tmp_path, monkeypatch, 4)
+    capture = (5, 23, 41, 48)
+    joint.validate_draft(spec, capture)
+    joint.configure_admission(spec)
+    patch_target(monkeypatch)
+    config = target_config(spec)
+    joint.validate_target(config)
+    for parallel in (
+        NS(tensor_parallel_size=2, pipeline_parallel_size=1, data_parallel_size=1),
+        NS(tensor_parallel_size=4, pipeline_parallel_size=2, data_parallel_size=1),
+        NS(
+            tensor_parallel_size=4,
+            pipeline_parallel_size=1,
+            data_parallel_size=1,
+            decode_context_parallel_size=2,
+        ),
+        NS(
+            tensor_parallel_size=4,
+            pipeline_parallel_size=1,
+            data_parallel_size=1,
+            prefill_context_parallel_size=2,
+        ),
+        NS(tensor_parallel_size=4, pipeline_parallel_size=1, data_parallel_size=2),
+    ):
+        with monkeypatch.context() as patch, pytest.raises(ValueError):
+            patch.setattr(config, "parallel_config", parallel)
+            joint.validate_target(config)
+
+
+def test_tp_rejects_packed_256k(monkeypatch, tmp_path):
+    capture = (5, 23, 41, 48)
+    spec = direct_tp(tmp_path, monkeypatch, 4)
+    spec.target_model_config.max_model_len = spec.draft_model_config.max_model_len = joint.SHARED_WINDOW
+    with pytest.raises(ValueError):
+        joint.validate_draft(spec, capture)
+    with pytest.raises(ValueError):
+        joint.configure_admission(spec)
+    patch_target(monkeypatch)
+    with pytest.raises(ValueError):
+        joint.validate_target(target_config(spec, length=joint.SHARED_WINDOW, batch=4096, prefix=True))
+    tp1 = direct_tp(tmp_path, monkeypatch, 1)
+    tp1.target_model_config.max_model_len = tp1.draft_model_config.max_model_len = joint.SHARED_WINDOW
+    joint.validate_draft(tp1, capture)
+    joint.configure_admission(tp1)
+
+
+@pytest.mark.parametrize("arm", ["bf16", "int8"])
+def test_packed_diagnostic_tp1(monkeypatch, tmp_path, arm):
+    spec = direct_tp(tmp_path, monkeypatch, 4, arm=None)
+    capture = (5, 23, 41, 48)
+    monkeypatch.setattr(joint, "ARM", arm)
+    monkeypatch.delenv(joint.ENV, raising=False)
+    monkeypatch.delenv("VLLM_CDNA2_EVIDENCE_DIR", raising=False)
+    monkeypatch.delenv("VLLM_CDNA2_MINI_INT8_KV", raising=False)
+    with pytest.raises(ValueError):
+        joint.settings(spec)
+    with pytest.raises(ValueError):
+        joint.validate_draft(spec, capture)
+    monkeypatch.setenv(joint.ENV, "greedy")
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path))
+    if arm == "int8":
+        monkeypatch.setenv("VLLM_CDNA2_MINI_INT8_KV", "1")
+    with pytest.raises(ValueError):
+        joint.validate_draft(spec, capture)
+    with pytest.raises(ValueError):
+        joint.settings(spec)
+
+
+def test_width_diagnostic_tp1(monkeypatch, tmp_path):
+    spec = direct_tp(tmp_path, monkeypatch, 4)
+    with pytest.raises(ValueError, match="TP1"):
+        mini_width.configure(spec, "seven", (5, 23, 41, 48))
+
+
+def test_tp_rejects_int8_and_mixed_kv(monkeypatch, tmp_path):
+    capture = (5, 23, 41, 48)
+    for kv in ("int8", "fp8"):
+        spec = direct_tp(tmp_path, monkeypatch, 4)
+        spec.kv_cache_dtype = kv
+        with pytest.raises(ValueError):
+            joint.validate_draft(spec, capture)
+    spec = direct_tp(tmp_path, monkeypatch, 4)
+    joint.validate_draft(spec, capture)
+    joint.configure_admission(spec)
+    patch_target(monkeypatch)
+    with pytest.raises(ValueError):
+        joint.validate_target(target_config(spec, cache_dtype="int8"))
+    with pytest.raises(ValueError):
+        joint.validate_target(target_config(spec, cache_extra={"kv_cache_dtype_skip_layers": ["layer"]}))
+    with monkeypatch.context() as patch:
+        patch.setenv("VLLM_CDNA2_MINI_INT8_KV", "1")
+        with pytest.raises(ValueError):
+            joint.settings(spec)
+        with pytest.raises(ValueError):
+            joint.validate_draft(spec, capture)
+
+
+def test_mini_kv_ordinary_tp1_guard():
+    def config(tp):
+        text = NS(**models()[MINI]["config"]["text_config"])
+        text.loop_share_cache = False
+        text.num_loop_passes = 3
+        text.loop_core_layers = range(6, 18)
+        return NS(
+            speculative_config=None,
+            parallel_config=NS(
+                tensor_parallel_size=tp,
+                pipeline_parallel_size=1,
+                data_parallel_size=1,
+                decode_context_parallel_size=1,
+                prefill_context_parallel_size=1,
+            ),
+            cache_config=NS(cache_dtype="bfloat16", block_size=32),
+            model_config=NS(dtype="bfloat16", hf_config=NS(model_type="inkling2_loop", text_config=text)),
+            scheduler_config=NS(disable_hybrid_kv_cache_manager=False),
+        )
+
+    mini_kv.validate(config(1), "1")
+    with pytest.raises(ValueError, match="ordinary Mini TP1"):
+        mini_kv.validate(config(4), "1")
+    mini_kv.validate(config(4), "1", dspark=True)
+    for tp in (2, 3, 16):
+        with pytest.raises(ValueError):
+            mini_kv.validate(config(tp), "1", dspark=True)
+    for key, value in (
+        ("cache_dtype", "int8"),
+        ("kv_cache_dtype_skip_layers", ["layer"]),
+    ):
+        cfg = config(4)
+        setattr(cfg.cache_config, key, value)
+        with pytest.raises(ValueError):
+            mini_kv.validate(cfg, "1", dspark=True)
+    for field in (
+        "pipeline_parallel_size",
+        "data_parallel_size",
+        "decode_context_parallel_size",
+        "prefill_context_parallel_size",
+    ):
+        cfg = config(4)
+        setattr(cfg.parallel_config, field, 2)
+        with pytest.raises(ValueError):
+            mini_kv.validate(cfg, "1", dspark=True)
+
+
+def test_layout_tp():
+    expected = {
+        1: (("bfloat16", (8, 32, 256)), ("bfloat16", (8, 8, 1024))),
+        4: (("bfloat16", (2, 64, 256)), ("bfloat16", (2, 4, 4096))),
+        8: (("bfloat16", (1, 128, 256)), ("bfloat16", (1, 4, 8192))),
+    }
+    for tp, (attn, conv) in expected.items():
+        got = joint.layout("bf16", tp)
+        assert got == dict(full=attn, local=attn, draft=attn, conv=conv)
+        page = 131072 if tp == 1 else 65536
+        for dtype, shape in got.values():
+            assert math.prod(shape) * 2 == page
+    int8 = dict(
+        full=("int8", (8, 64, 264)),
+        local=("bfloat16", (8, 32, 256)),
+        draft=("bfloat16", (8, 32, 256)),
+        conv=("bfloat16", (8, 8, 1024)),
+    )
+    assert joint.layout("int8") == joint.layout("int8", 1) == int8
+    for tp in (0, 2, 3, 16):
+        with pytest.raises(ValueError):
+            joint.layout("bf16", tp)
+    with pytest.raises(ValueError, match="TP1 only"):
+        joint.layout("int8", 4)
+    with pytest.raises(ValueError, match="Unknown"):
+        joint.layout("fp8")
+
+
+class FakeCache:
+    def __init__(self, dtype, shape):
+        self.dtype = f"torch.{dtype}"
+        self.shape = shape
+        self.ndim = len(shape)
+
+    def stride(self, dim):
+        return 1
+
+
+def cache_layers(arm, tp):
+    def owner(kind):
+        dtype, shape = joint.layout(arm, tp)[kind]
+        return NS(kv_cache=FakeCache(dtype, (1, *shape)))
+
+    layers = []
+    for i in range(24):
+        kind = "full" if i in (5, 11, 17, 23) else "local"
+        n = 3 if 6 <= i < 18 else 1
+        attn = owner(kind)
+        attn.pass_caches = [owner(kind) for _ in range(n - 1)]
+        attn.is_local = kind == "local"
+        layers.append(NS(attn=attn, conv_states=[owner("conv") for _ in range(n)]))
+    drafts = [NS(self_attn=NS(attn=owner("draft"))) for _ in range(3)]
+    return layers, NS(model=NS(layers=drafts))
+
+
+@pytest.mark.parametrize("arm,tp", [("bf16", 1), ("bf16", 4), ("bf16", 8), ("int8", 1)])
+def test_check_caches_tp(arm, tp):
+    layers, draft = cache_layers(arm, tp)
+    assert sum(joint.check_caches(layers, draft, arm, tp).values()) == 99
+    bad_shape = (8, 32, 256) if tp != 1 else (4, 32, 256)
+    draft.model.layers[1].self_attn.attn.kv_cache = FakeCache("bfloat16", (1, *bad_shape))
+    with pytest.raises(ValueError, match="draft"):
+        joint.check_caches(layers, draft, arm, tp)
+    with pytest.raises(ValueError):
+        joint.check_caches(layers, draft, "int8" if arm == "bf16" else "bf16", tp)
+
+
+def test_record_caches_tp(monkeypatch, tmp_path):
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path))
+    sampler = dict(target="bf16", sampler="probabilistic", rejection="standard", logits_shape=[4, 7, 200058])
+    for tp in (1, 4):
+        layers, draft = cache_layers("bf16", tp)
+        worker = NS(
+            model=draft,
+            _verifier_launches=NS(flush=lambda: None),
+            _joint_sampler=dict(sampler),
+        )
+        monkeypatch.setattr(joint, "ARM", None)
+        joint.record_caches(worker, layers, tp)
+        receipt = read(tmp_path / "joint.json")
+        assert receipt["layout"] == json.loads(json.dumps(joint.layout("bf16", tp)))
+        assert receipt["bound"] == dict(full=8, local=40, conv=48, draft=3)
+    monkeypatch.setattr(joint, "ARM", "bf16")
+    with pytest.raises(ValueError, match="TP1"):
+        joint.record_caches(worker, layers, 4)
 
 
 def test_admission():

@@ -95,6 +95,13 @@ def test_independent_profile(monkeypatch):
     cfg = NS(
         speculative_config=spec,
         model_config=NS(max_model_len=262928),
+        parallel_config=NS(
+            tensor_parallel_size=1,
+            pipeline_parallel_size=1,
+            data_parallel_size=1,
+            decode_context_parallel_size=1,
+            prefill_context_parallel_size=1,
+        ),
         scheduler_config=sched,
         cache_config=cache,
     )
@@ -102,6 +109,7 @@ def test_independent_profile(monkeypatch):
     joint.validate_chats(cfg)
     for obj, key, bad in (
         (spec, "draft_sample_method", "greedy"),
+        (cfg.parallel_config, "tensor_parallel_size", 4),
         (cache, "enable_prefix_caching", False),
         (cache, "prefix_cache_retention_interval", 16384),
         (cache, "gpu_memory_utilization", 0.99),
@@ -156,13 +164,27 @@ def test_shared_contract(monkeypatch):
         max_num_batched_tokens=4096,
     )
     cache = NS(enable_prefix_caching=True, prefix_cache_retention_interval=16384)
-    cfg = NS(speculative_config=spec, model_config=model, scheduler_config=sched, cache_config=cache)
+    parallel = NS(
+        tensor_parallel_size=1,
+        pipeline_parallel_size=1,
+        data_parallel_size=1,
+        decode_context_parallel_size=1,
+        prefill_context_parallel_size=1,
+    )
+    cfg = NS(
+        speculative_config=spec,
+        model_config=model,
+        parallel_config=parallel,
+        scheduler_config=sched,
+        cache_config=cache,
+    )
     monkeypatch.setattr("importlib.metadata.entry_points", lambda group: [])
     joint.configure_admission(spec)
     assert model.logits_processors == ([joint.POLICY] if sampler == "probabilistic" else None)
     joint.validate_shared(cfg)
     for obj, key, bad in (
         (joint, "ARM", "int8"),
+        (parallel, "tensor_parallel_size", 4),
         (model, "max_model_len", 262912),
         (sched, "scheduler_cls", None),
         (sched, "async_scheduling", False),

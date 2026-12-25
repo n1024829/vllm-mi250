@@ -23,6 +23,7 @@ class MiniDSparkSpeculator(DraftExecution, Inkling2DSparkSpeculator):
             # vLLM creates the logits buffer after load_draft_model returns.
             self._joint_sampler = joint.sampler_record(self)
             self._joint_layers = target_model.get_language_model().model.layers
+            self._joint_tp = joint._tp(self.speculative_config)
             if self._direct:
                 logger.info(
                     "Mini DSpark loaded with %s drafting, standard rejection, "
@@ -38,7 +39,7 @@ class MiniDSparkSpeculator(DraftExecution, Inkling2DSparkSpeculator):
         )
         if first and self._direct:
             # Caches are bound after load_model. Validate before using them for a request.
-            joint.check_caches(self._joint_layers, self.model, "bf16")
+            joint.check_caches(self._joint_layers, self.model, "bf16", self._joint_tp)
         result = super().propose(*args, **kwargs)
         if first:
             if self._direct:
@@ -46,7 +47,7 @@ class MiniDSparkSpeculator(DraftExecution, Inkling2DSparkSpeculator):
                     "Mini DSpark verified BF16 cache bindings, first live proposal used %s", self._execution
                 )
             else:
-                joint.record_caches(self, self._joint_layers)
+                joint.record_caches(self, self._joint_layers, self._joint_tp)
             del self._joint_layers
         return result
 

@@ -53,14 +53,19 @@ def validate_spec(spec, capture, *, sampler="greedy"):
     c = profile()
     target, draft = spec.target_model_config, spec.draft_model_config
     parallel = spec.target_parallel_config
+    tp = parallel.tensor_parallel_size
     hf = draft.hf_config
     if (
         target.hf_config.model_type != "inkling2_loop"
         or target.quantization != METHOD
         or target.hf_config.text_config.num_loop_passes != 3
-        or parallel.tensor_parallel_size != 1
+        or tp not in (1, 4, 8)
+        or (tp > 1 and getattr(target, "max_model_len", 4096) != 4096)
+        or getattr(parallel, "data_parallel_size", 1) != 1
         or parallel.pipeline_parallel_size != 1
-        or spec.draft_tensor_parallel_size != 1
+        or getattr(parallel, "decode_context_parallel_size", 1) != 1
+        or getattr(parallel, "prefill_context_parallel_size", 1) != 1
+        or spec.draft_tensor_parallel_size != tp
         or spec.num_speculative_tokens != c["block_size"] - 1
         or spec.method != "dspark"
         or sampler not in ("greedy", "probabilistic")
