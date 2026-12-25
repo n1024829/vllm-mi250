@@ -1,0 +1,599 @@
+"""Offline runner, reviewer, tamper and rollback checks for M2.26 C1."""
+
+import copy
+
+import pytest
+
+from vllm_cdna2.io import digest, read, save
+from vllm_cdna2.models.mistral5_nano import finalist_model as fm
+from vllm_cdna2.models.mistral5_nano import performance, run_4k
+from vllm_cdna2.models.mistral5_nano import qualification as q
+from vllm_cdna2.models.mistral5_nano import run_finalist_model as runner
+
+COMMON = {
+    "manifest": "1" * 64,
+    "identity": "a" * 64,
+    "tokenizer": "b" * 64,
+    "inputs": "c" * 64,
+    "wheel": {"name": "vllm_cdna2-test.whl", "sha256": "d" * 64},
+    "checkpoint": {
+        "revision": "rev",
+        "plan": "plan",
+        "reference": "e" * 64,
+        "prompts": "f" * 64,
+        "files": "0" * 64,
+    },
+    "hardware": {
+        "device": "AMD Instinct MI210",
+        "arch": "gfx90a:sramecc+:xnack-",
+        "count": 1,
+        "torch": "2.13.0+rocm10.1.0",
+        "hip": "7.16",
+        "vllm": "0.35.0+rocm101",
+    },
+    "compiler": {"triton": "3.8.0", "triton_distribution": "3.8.0+git669b31ac.rocm10.1.0"},
+}
+PLAN = fm.Plan("c1", 1, fm.WIDE)
+ERRORS = {name: 0.01 * (index + 1) for index, name in enumerate(runner.CASES)}
+PREFIX_ERRORS = {name: 0.005 * (index + 1) for index, name in enumerate(runner.CASES)}
+EVIDENCE = {
+    "routes": digest("routes"),
+    "attention": digest("attention"),
+    "steps": runner.PARITY_STEPS,
+    "recurrent": [digest(["state", index]) for index in range(16)],
+}
+METRICS = {
+    "off": {
+        "decode_tps": [10.0, 11.0, 12.0],
+        "ttft": [1.0, 1.1, 1.2],
+        "p95_s": [0.09, 0.091, 0.092],
+        "elapsed": [2.0, 2.1, 2.2],
+        "batch_tps": [9.0, 9.5, 10.0],
+    },
+    "c1": {
+        "decode_tps": [15.0, 16.0, 17.0],
+        "ttft": [0.8, 0.85, 0.9],
+        "p95_s": [0.07, 0.072, 0.074],
+        "elapsed": [1.5, 1.6, 1.7],
+        "batch_tps": [14.0, 14.5, 15.0],
+    },
+}
+
+
+def token_digest(name):
+    return digest(["tokens", name])
+
+
+def receipt(steps, calls):
+    return {
+        "plan": "c1",
+        "rows": 1,
+        "key": fm.WIDE,
+        "expected": {**runner.EXPECTED_CALLS},
+        "steps": steps,
+        "calls": dict(calls),
+        "active": False,
+        "failed": False,
+    }
+
+
+def dispatch_block(arm, selected):
+    if arm in runner.PARITY_ARMS:
+        labels = [f"short-{name}" for name in runner.CASES]
+        labels += [f"long-{rep}-{name}" for rep in (1, 2) for name in runner.CASES]
+        labels += ["boundary"]
+        lengths = [runner.SHORT_CAP] * len(runner.CASES)
+        lengths += [runner.DECISIONS] * (2 * len(runner.CASES))
+        lengths += [runner.SHORT_CAP]
+    else:
+        labels, lengths = [], []
+        for name in runner.TIMED:
+            labels.append(f"warm-{name}")
+            lengths.append(runner.DECISIONS)
+            for index in range(runner.TRIALS):
+                labels.append(f"trial-{name}-{index}")
+                lengths.append(runner.DECISIONS)
+    if not selected:
+        records = [
+            {"label": label, "length": length, "before": None, "after": None}
+            for label, length in zip(labels, lengths, strict=True)
+        ]
+        return records, None
+    steps = 0
+    calls = dict.fromkeys(fm.KERNELS, 0)
+    previous = receipt(steps, calls)
+    records = []
+    for label, length in zip(labels, lengths, strict=True):
+        steps += length - 1
+        after = receipt(steps, runner.EXPECTED_CALLS)
+        records.append({"label": label, "length": length, "before": previous, "after": after})
+        previous = after
+    return records, previous
+
+
+def make_arm(arm, *, common=None, selected_metrics=None):
+    common = copy.deepcopy(COMMON if common is None else common)
+    selected = runner.selected_arm(arm)
+    metrics = METRICS if selected_metrics is None else selected_metrics
+    records, final = dispatch_block(arm, selected)
+    records, final = copy.deepcopy(records), copy.deepcopy(final)
+    parity = arm in runner.PARITY_ARMS
+    clear_count = runner.CLEARS["parity" if parity else "timing"]
+    row = {
+        "arm": arm,
+        "name": "c1" if selected else "off",
+        "selected": selected,
+        "stage": "complete",
+        "status": "complete",
+        "flags": runner.arm_flags(selected),
+        **common,
+        "clears": [72] * clear_count,
+        "clear_count": clear_count,
+        "peak_bytes": 1000 if selected else 1100,
+        "dispatch": {
+            "selected": selected,
+            "requests": records,
+            "final": final,
+            "clear_count": clear_count,
+        },
+    }
+    if parity:
+        short = {
+            "cap": runner.SHORT_CAP,
+            "errors": dict(ERRORS),
+            "max_error": max(ERRORS.values()),
+            "signature": digest(["short", arm]),
+            "digests": {name: token_digest(name) for name in runner.CASES},
+            "finishes": dict.fromkeys(runner.CASES, "length"),
+            "lengths": dict.fromkeys(runner.CASES, runner.SHORT_CAP),
+        }
+        signature = digest(["long", arm])
+        passes = [
+            {
+                "pass": rep,
+                "cap": runner.DECISIONS,
+                "errors": dict(ERRORS),
+                "prefix_errors": dict(PREFIX_ERRORS),
+                "max_error": max(max(ERRORS.values()), max(PREFIX_ERRORS.values())),
+                "signature": signature,
+                "digests": {name: token_digest(name) for name in runner.CASES},
+                "finishes": dict.fromkeys(runner.CASES, "length"),
+                "lengths": dict.fromkeys(runner.CASES, runner.DECISIONS),
+            }
+            for rep in (1, 2)
+        ]
+        row["parity"] = {
+            "short": short,
+            "long": passes,
+            "boundary": {
+                "digest": performance.BOUNDARY_OUTPUT,
+                "length": runner.SHORT_CAP,
+                "finish": "length",
+            },
+            "signature": signature,
+            "repeatable": True,
+            "clear_count": clear_count,
+            "max_error": max(max(ERRORS.values()), max(PREFIX_ERRORS.values())),
+        }
+        row["evidence"] = copy.deepcopy(EVIDENCE)
+        row["decisions"] = 2 * len(runner.CASES) * runner.DECISIONS
+    else:
+        side = "c1" if selected else "off"
+        warm = {
+            name: {
+                "digest": token_digest(name),
+                "length": runner.DECISIONS,
+                "finish": "length",
+                "errors": {name: 0.01},
+                "max_error": 0.01,
+            }
+            for name in runner.TIMED
+        }
+        timing = {}
+        for name in runner.TIMED:
+            trials = []
+            for index in range(runner.TRIALS):
+                trial = {
+                    "trial": index,
+                    "digest": token_digest(name),
+                    "length": runner.DECISIONS,
+                    "finish": "length",
+                }
+                trial.update({metric: metrics[side][metric][index] for metric in runner.METRICS})
+                trials.append(trial)
+            timing[name] = trials
+        row["warm"] = warm
+        row["timing"] = timing
+    return row
+
+
+def build_evidence(root, *, arms=None, summary_patch=None):
+    root.mkdir(parents=True, exist_ok=True)
+    arms = arms or {arm: make_arm(arm) for arm in runner.ARMS}
+    for arm, row in arms.items():
+        save(root / f"{arm}.json", row)
+    summary = {
+        "status": "complete",
+        "plan": {"name": "c1", "rows": 1, "key": fm.WIDE},
+        "plan_name": "c1",
+        "screen": runner.MODEL_SCREEN,
+        "manifest": COMMON["manifest"],
+        "identity": COMMON["identity"],
+        "wheel": copy.deepcopy(COMMON["wheel"]),
+        "checkpoint": copy.deepcopy(COMMON["checkpoint"]),
+        "arms": list(runner.ARMS),
+        "order": list(runner.ARMS),
+        "attempted_order": list(runner.ARMS),
+        "hardware": copy.deepcopy(COMMON["hardware"]),
+        "compiler": copy.deepcopy(COMMON["compiler"]),
+        "rollback": True,
+    }
+    if summary_patch:
+        summary.update(summary_patch)
+    save(root / "summary.json", summary)
+    return arms
+
+
+def test_review_accepts_c1_improvement_and_rollback(tmp_path):
+    build_evidence(tmp_path)
+    report = runner.review(tmp_path)
+    assert report["action"] == "accept" and report["warnings"] == []
+    assert [order["order"] for order in report["orders"]] == [list(pair) for pair in runner.ORDERS]
+    for order in report["orders"]:
+        for name in runner.TIMED:
+            assert order["prompts"][name]["off"]["decode_tps"] == {
+                "median": 11.0,
+                "minimum": 10.0,
+                "maximum": 12.0,
+            }
+            assert order["prompts"][name]["c1"]["decode_tps"] == {
+                "median": 16.0,
+                "minimum": 15.0,
+                "maximum": 17.0,
+            }
+            assert order["prompts"][name]["delta"]["ttft"] < 0
+            assert order["prompts"][name]["speedup"]["decode_tps"] == pytest.approx(16.0 / 11.0)
+        assert order["peak_bytes"]["off"] == 1100 and order["peak_bytes"]["c1"] == 1000
+    assert report["summary"]["parity_max_error"] == max(max(ERRORS.values()), max(PREFIX_ERRORS.values()))
+    assert report["summary"]["clears_per_arm"]["parity-off"] == 16
+    assert report["summary"]["clears_per_arm"]["off-2"] == 8
+    assert report["summary"]["decode_tps_higher_all_orders_prompts"] is True
+
+
+def test_review_retains_default_on_one_order_regression(tmp_path):
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["c1-2"]["timing"]["english"][0]["decode_tps"] = 8.0
+    arms["c1-2"]["timing"]["english"][1]["decode_tps"] = 9.0
+    arms["c1-2"]["timing"]["english"][2]["decode_tps"] = 10.0
+    build_evidence(tmp_path, arms=arms)
+    report = runner.review(tmp_path)
+    assert report["action"] == "retain-default"
+    assert report["summary"]["decode_tps_higher_all_orders_prompts"] is False
+
+
+def test_review_regression_warnings_do_not_block_gain(tmp_path):
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    for index in range(3):
+        arms["c1-1"]["timing"]["code"][index]["ttft"] = 2.0
+        arms["c1-1"]["timing"]["code"][index]["p95_s"] = 0.5
+        arms["c1-1"]["timing"]["code"][index]["elapsed"] = 3.0
+    arms["c1-2"]["peak_bytes"] = 5000
+    build_evidence(tmp_path, arms=arms)
+    report = runner.review(tmp_path)
+    assert report["action"] == "accept"
+    assert {warning["metric"] for warning in report["warnings"]} == {
+        "ttft",
+        "p95_s",
+        "elapsed",
+        "peak_bytes",
+    }
+
+
+def test_review_rejects_parity_error_and_nonrepeatable(tmp_path):
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["parity-c1"]["parity"]["short"]["errors"]["english"] = runner.ATOL + 0.001
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="bound"):
+        runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["parity-off"]["parity"]["long"][1]["signature"] = digest("other")
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="Non-repeatable"):
+        runner.review(tmp_path)
+
+
+def test_review_rejects_route_attention_and_recurrent_tamper(tmp_path):
+    for field, value in (
+        ("routes", "0" * 64),
+        ("attention", "1" * 64),
+        ("recurrent", [digest("other")] + [digest(["state", i]) for i in range(1, 16)]),
+    ):
+        arms = {arm: make_arm(arm) for arm in runner.ARMS}
+        arms["parity-c1"]["evidence"][field] = value
+        build_evidence(tmp_path, arms=arms)
+        with pytest.raises(ValueError, match="drift"):
+            runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["parity-c1"]["evidence"]["steps"] -= 1
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="steps"):
+        runner.review(tmp_path)
+
+
+def test_review_rejects_dispatch_tampering(tmp_path):
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["c1-1"]["dispatch"]["requests"][0]["after"]["steps"] -= 1
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="Wrong finalist step delta"):
+        runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["off-1"]["dispatch"]["requests"][0]["before"] = receipt(0, dict.fromkeys(fm.KERNELS, 0))
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="Off arm has dispatch|Off arm has finalist"):
+        runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["parity-c1"]["dispatch"]["requests"][0]["after"]["calls"]["w2"] = 27
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="Wrong finalist calls"):
+        runner.review(tmp_path)
+
+    for key, message in (
+        ("failed", "failed"),
+        ("active", "active"),
+        ("plan", "identity"),
+        ("key", "identity"),
+    ):
+        arms = {arm: make_arm(arm) for arm in runner.ARMS}
+        if key == "failed":
+            arms["c1-2"]["dispatch"]["requests"][-1]["after"]["failed"] = True
+        elif key == "active":
+            arms["c1-2"]["dispatch"]["requests"][-1]["after"]["active"] = True
+        elif key == "plan":
+            arms["c1-2"]["dispatch"]["requests"][-1]["after"]["plan"] = "c4"
+        else:
+            arms["c1-2"]["dispatch"]["requests"][-1]["after"]["key"] = "other"
+        build_evidence(tmp_path, arms=arms)
+        with pytest.raises(ValueError, match=message):
+            runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["parity-c1"]["dispatch"]["final"]["active"] = True
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="final dispatch"):
+        runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["parity-c1"]["dispatch"]["requests"].pop()
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="dispatch labels"):
+        runner.review(tmp_path)
+
+
+def test_review_rejects_timed_output_and_clear_tampering(tmp_path):
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["c1-2"]["timing"]["code"][1]["digest"] = "0" * 64
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="Timed output drift"):
+        runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["off-2"]["timing"]["english"][0]["length"] = 63
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="Wrong timed length"):
+        runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["c1-1"]["clears"] = arms["c1-1"]["clears"][:-1]
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="Wrong cache clears"):
+        runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["parity-c1"]["parity"]["boundary"]["digest"] = "0" * 64
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="4K boundary"):
+        runner.review(tmp_path)
+
+
+def test_review_rejects_identity_flags_summary_and_missing_evidence(tmp_path):
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    (tmp_path / "off-2.json").parent.mkdir(parents=True, exist_ok=True)
+    for arm, row in arms.items():
+        save(tmp_path / f"{arm}.json", row)
+    summary = {
+        "status": "complete",
+        "plan": {"name": "c1", "rows": 1, "key": fm.WIDE},
+        "plan_name": "c1",
+        "screen": runner.MODEL_SCREEN,
+        "manifest": COMMON["manifest"],
+        "identity": COMMON["identity"],
+        "wheel": copy.deepcopy(COMMON["wheel"]),
+        "checkpoint": copy.deepcopy(COMMON["checkpoint"]),
+        "arms": list(runner.ARMS),
+        "order": list(runner.ARMS),
+        "attempted_order": list(runner.ARMS),
+        "hardware": copy.deepcopy(COMMON["hardware"]),
+        "compiler": copy.deepcopy(COMMON["compiler"]),
+        "rollback": True,
+    }
+    save(tmp_path / "summary.json", summary)
+    (tmp_path / "off-2.json").unlink()
+    with pytest.raises(ValueError, match="Missing arm evidence"):
+        runner.review(tmp_path)
+
+    build_evidence(tmp_path)
+    save(tmp_path / "duplicate.json", make_arm("off-1"))
+    with pytest.raises(ValueError, match="Arm file mismatch"):
+        runner.review(tmp_path)
+    (tmp_path / "duplicate.json").unlink()
+
+    for key, value in (
+        ("identity", "9" * 64),
+        ("hardware", {**COMMON["hardware"], "device": "AMD Instinct MI250"}),
+        ("compiler", {**COMMON["compiler"], "triton": "3.7.0"}),
+    ):
+        arms = {arm: make_arm(arm) for arm in runner.ARMS}
+        arms["c1-1"][key] = value
+        build_evidence(tmp_path, arms=arms)
+        with pytest.raises(ValueError, match="Mismatched|MI210|Changed"):
+            runner.review(tmp_path)
+
+    arms = {arm: make_arm(arm) for arm in runner.ARMS}
+    arms["c1-1"]["flags"]["VLLM_CDNA2_NANO_GRAPH_4K"] = "1"
+    build_evidence(tmp_path, arms=arms)
+    with pytest.raises(ValueError, match="Wrong flags"):
+        runner.review(tmp_path)
+
+    build_evidence(tmp_path, summary_patch={"rollback": False})
+    with pytest.raises(ValueError, match="summary"):
+        runner.review(tmp_path)
+
+    build_evidence(tmp_path, summary_patch={"order": list(runner.ARMS[:-1])})
+    with pytest.raises(ValueError, match="summary"):
+        runner.review(tmp_path)
+
+
+def test_campaign_stops_before_later_arms_on_fault():
+    launches = []
+
+    def launch(arm, trace, selected):
+        launches.append(arm)
+        row = make_arm(arm)
+        if arm == "parity-c1":
+            row["parity"]["short"]["errors"]["english"] = 1.0
+        return row
+
+    with pytest.raises(ValueError, match="bound"):
+        runner.campaign(PLAN, launch)
+    assert launches == ["parity-off", "parity-c1"]
+
+    launches.clear()
+    reports = runner.campaign(PLAN, lambda arm, trace, selected: (launches.append(arm) or make_arm(arm)))
+    assert launches == list(runner.ARMS)
+    assert list(reports) == list(runner.ARMS)
+
+
+def test_arm_environment_preserves_slurm_visibility():
+    source = {
+        "PATH": "/bin",
+        "ROCR_VISIBLE_DEVICES": "5",
+        "VLLM_CDNA2_NANO_GRAPH_4K": "1",
+        "VLLM_CDNA2_NANO_CONV_SILU": "1",
+        "VLLM_CDNA2_FUSION": "on",
+        "VLLM_CDNA2_OTHER": "remove",
+    }
+    env = runner.arm_environment(source, True)
+    assert env["ROCR_VISIBLE_DEVICES"] == "5" and env["PATH"] == "/bin"
+    for key, value in run_4k.ENV.items():
+        if key != "ROCR_VISIBLE_DEVICES":
+            assert env[key] == value
+    assert env["VLLM_CDNA2_NANO_GRAPH_4K"] == "0"
+    assert env["VLLM_CDNA2_NANO_PREFILL_4K"] == "0"
+    assert env["VLLM_CDNA2_NANO_FINALIST"] == "c1"
+    assert env["VLLM_CDNA2_NANO_CONV_SILU"] == "0"
+    assert "VLLM_CDNA2_FUSION" not in env and "VLLM_CDNA2_OTHER" not in env
+    assert "VLLM_CDNA2_NANO_SINGLE" not in env
+    off = runner.arm_environment({"PATH": "/bin"}, False)
+    assert off["ROCR_VISIBLE_DEVICES"] == "0"
+    assert off["VLLM_CDNA2_NANO_FINALIST"] == "off"
+
+
+def test_run_controller_summary_review_and_failure(tmp_path, monkeypatch):
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    wheel_name = "vllm_cdna2-test.whl"
+    (kit / wheel_name).write_bytes(b"wheel")
+    save(kit / "manifest.json", {"wheel": wheel_name})
+    identity = {
+        "revision": "rev",
+        "plan": "plan",
+        "reference": performance.REFERENCE_SHA256,
+        "prompts": "f" * 64,
+        "files": {"shard": [1, 2, 3]},
+    }
+    reference = {
+        name: {
+            "tokens": [index] * runner.DECISIONS,
+            "scores": [0.0] * runner.DECISIONS,
+            "finish": "length",
+        }
+        for index, name in enumerate(runner.CASES, 1)
+    }
+    monkeypatch.setattr(runner, "admission", lambda name, report: PLAN)
+    monkeypatch.setattr(run_4k, "verify", lambda *args: None)
+    monkeypatch.setattr(q, "inputs", lambda *args, **kwargs: ({}, reference, identity))
+    out = tmp_path / "out"
+    calls = []
+
+    def launch(arm):
+        calls.append(arm)
+        summary = read(out / "summary.json")
+        common = {
+            "manifest": summary["manifest"],
+            "identity": summary["identity"],
+            "tokenizer": COMMON["tokenizer"],
+            "inputs": COMMON["inputs"],
+            "wheel": summary["wheel"],
+            "checkpoint": summary["checkpoint"],
+            "hardware": copy.deepcopy(COMMON["hardware"]),
+            "compiler": copy.deepcopy(COMMON["compiler"]),
+        }
+        save(out / f"{arm}.json", make_arm(arm, common=common))
+
+    summary = runner.run("c1", {}, "/model", kit, "1" * 64, out, launch=launch)
+    assert calls == list(runner.ARMS)
+    assert summary["status"] == "complete" and summary["rollback"] is True
+    assert summary["order"] == list(runner.ARMS)
+    assert runner.review(out)["action"] == "accept"
+
+    failed = tmp_path / "failed"
+
+    def stop(arm):
+        if arm == "c1-1":
+            raise RuntimeError("crash c1-1")
+        summary = read(failed / "summary.json")
+        common = {
+            "manifest": summary["manifest"],
+            "identity": summary["identity"],
+            "tokenizer": COMMON["tokenizer"],
+            "inputs": COMMON["inputs"],
+            "wheel": summary["wheel"],
+            "checkpoint": summary["checkpoint"],
+            "hardware": copy.deepcopy(COMMON["hardware"]),
+            "compiler": copy.deepcopy(COMMON["compiler"]),
+        }
+        save(failed / f"{arm}.json", make_arm(arm, common=common))
+
+    with pytest.raises(RuntimeError, match="crash c1-1"):
+        runner.run("c1", {}, "/model", kit, "1" * 64, failed, launch=stop)
+    state = read(failed / "summary.json")
+    assert state["status"] == "failed"
+    assert state["attempted_order"] == ["parity-off", "parity-c1", "off-1", "c1-1"]
+    assert state["order"] == ["parity-off", "parity-c1", "off-1"]
+    with pytest.raises(ValueError, match="new"):
+        runner.run("c1", {}, "/model", kit, "1" * 64, out, launch=launch)
+
+
+def test_cli_rejects_c4_before_reading_screen():
+    for name in runner.fm.C4_PLANS:
+        with pytest.raises(ValueError, match="#69"):
+            runner.main([name, "missing-report.json", "check"])
+
+
+def test_module_imports_no_device_stack():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from vllm_cdna2.models.mistral5_nano import run_finalist_model, "
+            "finalist_model; assert not {'torch', 'triton', 'vllm'}.intersection(sys.modules)",
+        ],
+        check=True,
+    )
