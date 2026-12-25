@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass
+from statistics import median
 
 from vllm_cdna2.models.mistral5_nano.nano_full import require
 
@@ -68,3 +69,31 @@ def calibration(progress, decode_tps):
         tuple(progress["reached"]),
         tuple(progress["accepted"]),
     )
+
+
+def matched_order(arms, names=("english", "code")):
+    """Pool equal workloads using elapsed decode time, excluding held-out prompts."""
+    require(names and len(set(names)) == len(names), "Invalid calibration set")
+    result = {}
+    lengths = {}
+    for depth, (trials, traces) in arms.items():
+        samples = []
+        for name in names:
+            rows = trials[name]
+            require(len(rows) >= 3, "Missing repetitions")
+            n = lengths.setdefault(name, rows[0]["length"])
+            require(n >= 4 and all(row["length"] == n for row in rows), "Mismatched output lengths")
+            rates = [row["decode_tps"] for row in rows]
+            require(all(math.isfinite(rate) and rate > 0 for rate in rates), "Invalid trial")
+            progress = traces[name]["progress"]
+            require(1 <= n - 1 - progress["committed"] <= depth + 1, "Invalid terminal window")
+            sample = calibration(progress, median(rates))
+            require(len(sample.reached) == depth, "Wrong trace depth")
+            samples.append(sample)
+        result[depth] = Evidence(
+            sum(s.steps for s in samples),
+            sum(s.seconds for s in samples),
+            tuple(sum(s.reached[i] for s in samples) for i in range(depth)),
+            tuple(sum(s.accepted[i] for s in samples) for i in range(depth)),
+        )
+    return result

@@ -1,6 +1,6 @@
 import pytest
 
-from vllm_cdna2.models.mistral5_nano.depth_policy import Evidence, calibration, select
+from vllm_cdna2.models.mistral5_nano.depth_policy import Evidence, calibration, matched_order, select
 
 
 def test_fallback_is_conservative_across_orders_and_near_stop():
@@ -26,3 +26,19 @@ def test_policy_rejects_censored_and_nonfinite_data():
     assert calibration(progress, 17).seconds == 2
     with pytest.raises(ValueError):
         calibration(progress | dict(committed=35), 17)
+
+
+def test_matched_order_ignores_holdout_and_pools_time():
+    trials = {
+        name: [dict(length=12, decode_tps=rate) for rate in (1, speed, 100)]
+        for name, speed in (("english", 5), ("code", 10), ("library", 0))
+    }
+    traces = {
+        name: dict(progress=dict(accepted=[], reached=[], steps=10, committed=10))
+        for name in ("english", "code")
+    }
+    arms = {0: (trials, traces)}
+    assert matched_order(arms) == {0: Evidence(20, 3, (), ())}
+    trials["code"][0]["length"] = 13
+    with pytest.raises(ValueError, match="lengths"):
+        matched_order(arms)
