@@ -1,0 +1,24 @@
+from types import SimpleNamespace as NS
+
+import pytest
+
+from vllm_cdna2.models.mistral5_nano.step_cost import materialized_bytes, opportunities
+
+
+def test_censored_suffix_does_not_count_as_rejection():
+    stats = opportunities([(6, 1), (3, 1), (3, 2), (3, 3), (3, 1)], 2)
+    assert stats == dict(accepted=[2, 1], reached=[3, 2], steps=3, committed=6)
+    with pytest.raises(ValueError):
+        opportunities([(6, 1), (2, 3), (2, 1)], 1)
+
+
+def test_padded_token_and_selected_scores_only():
+    t = NS(numel=lambda: 3, element_size=lambda: 4)
+    output = NS(
+        sampled_token_ids=NS(nbytes=8),
+        num_sampled_tokens_np=NS(nbytes=4),
+        logprobs_tensors=NS(logprobs=t, logprob_token_ids=t, cu_num_generated_tokens=[0, 1]),
+    )
+    assert materialized_bytes(output) == dict(
+        sampled_token_ids=8, num_sampled_tokens_np=4, logprobs=12, logprob_token_ids=12
+    )
