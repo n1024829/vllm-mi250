@@ -50,9 +50,9 @@ def token_digest(case):
     return digest(["tokens", case])
 
 
-def fusion_snapshot(*, warmups, captures, replays, calls):
+def fusion_snapshot(*, graph_replays, warmups, captures, replays, calls):
     return {
-        "graph_replays": replays,
+        "graph_replays": graph_replays,
         "graph_failed": False,
         "fusion": {
             "conv": True,
@@ -68,18 +68,35 @@ def fusion_snapshot(*, warmups, captures, replays, calls):
     }
 
 
-def make_arm(arm):
+def make_arm(arm, *, first_variant="warmup-inside"):
     fusion = arm.startswith("fusion")
     peak = 1000 if fusion else 1100
     clears = []
-    state = {"graph_replays": 0, "warmups": 0, "captures": 0, "replays": 0}
+    if first_variant == "warmup-inside":
+        initial = (0, 0, 0, 0)
+        first_extra = 1
+    elif first_variant == "prewarmed-uncaptured":
+        initial = (0, 1, 0, 0)
+        first_extra = 0
+    elif first_variant == "prewarmed-captured":
+        initial = (1, 1, 1, 1)
+        first_extra = 0
+    else:
+        raise ValueError(first_variant)
+    graph_replays, warmups, captures, replays = initial
+    state = {
+        "graph_replays": graph_replays,
+        "warmups": warmups,
+        "captures": captures,
+        "replays": replays,
+        "requests": 0,
+    }
 
     def before():
         if fusion:
-            calls = {"conv": 32 if state["warmups"] else 0, "rms": 32 if state["warmups"] else 0}
-            if not state["warmups"]:
-                calls = {"conv": 0, "rms": 0}
+            calls = {"conv": 32, "rms": 32} if state["warmups"] else {"conv": 0, "rms": 0}
             return fusion_snapshot(
+                graph_replays=state["graph_replays"],
                 warmups=state["warmups"],
                 captures=state["captures"],
                 replays=state["replays"],
@@ -90,19 +107,18 @@ def make_arm(arm):
     def request(case, length, *, trial=None, metrics=None):
         nonlocal state
         old = before()
-        if state["graph_replays"] == 0:
-            graph_delta = length - 2
+        if state["requests"] == 0:
+            graph_delta = length - 1 - first_extra
         else:
             graph_delta = length - 1
+        state["requests"] += 1
         state["graph_replays"] += graph_delta
         if fusion:
-            if state["warmups"] == 0:
-                state["warmups"] = 1
-                state["captures"] = 1
-            else:
-                state["captures"] = 1
+            state["warmups"] = 1
+            state["captures"] = 1
             state["replays"] += graph_delta
             after_state = fusion_snapshot(
+                graph_replays=state["graph_replays"],
                 warmups=state["warmups"],
                 captures=state["captures"],
                 replays=state["replays"],
@@ -183,6 +199,7 @@ def make_arm(arm):
     receipt = None
     if fusion:
         receipt = fusion_snapshot(
+            graph_replays=state["graph_replays"],
             warmups=state["warmups"],
             captures=state["captures"],
             replays=state["replays"],
@@ -224,8 +241,8 @@ def make_arm(arm):
     }
 
 
-def build(root):
-    arms = {arm: make_arm(arm) for arm in tp.ARMS}
+def build(root, *, first_variant="warmup-inside"):
+    arms = {arm: make_arm(arm, first_variant=first_variant) for arm in tp.ARMS}
     write(root, arms)
     return arms
 
@@ -476,3 +493,194 @@ def test_arm_environment_preserves_slurm_visibility():
     assert absent["ROCR_VISIBLE_DEVICES"] == "0"
     assert absent["VLLM_CDNA2_NANO_CONV_SILU"] == "0"
     assert absent["VLLM_CDNA2_NANO_GATED_RMS"] == "0"
+
+
+@pytest.mark.parametrize(
+    "variant,first_delta",
+    [("warmup-inside", 6), ("prewarmed-uncaptured", 7), ("prewarmed-captured", 7)],
+)
+def test_review_accepts_first_request_startup_variants(tmp_path, variant, first_delta):
+    arms = build(tmp_path, first_variant=variant)
+    for arm, row in arms.items():
+        first = row["parity"]["short"]["requests"][0]["dispatch"]
+        assert first["after"]["graph_replays"] - first["before"]["graph_replays"] == first_delta
+        if arm.startswith("fusion"):
+            before = first["before"]["fusion"]
+            after = first["after"]["fusion"]
+            if variant == "warmup-inside":
+                assert (before["warmups"], before["captures"], before["replays"]) == (0, 0, 0)
+                assert before["calls"] == {"conv": 0, "rms": 0}
+            elif variant == "prewarmed-uncaptured":
+                assert (before["warmups"], before["captures"], before["replays"]) == (1, 0, 0)
+                assert before["calls"] == {"conv": 32, "rms": 32}
+            else:
+                assert (before["warmups"], before["captures"], before["replays"]) == (1, 1, 1)
+                assert before["calls"] == {"conv": 32, "rms": 32}
+            assert (after["warmups"], after["captures"]) == (1, 1)
+            assert after["calls"] == {"conv": 32, "rms": 32}
+            assert after["replays"] == first["after"]["graph_replays"]
+        else:
+            assert first["before"]["fusion"] is None and first["after"]["fusion"] is None
+    assert tp.review(tmp_path)["action"] == "accept"
+
+
+def test_review_rejects_bad_first_and_later_graph_deltas(tmp_path):
+    arms = build(tmp_path)
+    first = arms["off-1"]["parity"]["short"]["requests"][0]["dispatch"]
+    first["after"]["graph_replays"] = first["before"]["graph_replays"] + 5
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Wrong first graph replay delta 5 for length 8"):
+        tp.review(tmp_path)
+
+    arms = build(tmp_path)
+    later = arms["fusion-2"]["timing"]["english"][0]["dispatch"]
+    later["after"]["graph_replays"] -= 1
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Wrong graph replay delta 62 for length 64"):
+        tp.review(tmp_path)
+
+
+def test_review_rejects_bad_fusion_warmup_capture_and_call_states(tmp_path):
+    arms = build(tmp_path)
+    first = arms["fusion-1"]["parity"]["short"]["requests"][0]["dispatch"]
+    first["before"]["fusion"]["captures"] = 1
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Invalid initial fusion warmup/capture state"):
+        tp.review(tmp_path)
+
+    arms = build(tmp_path, first_variant="prewarmed-uncaptured")
+    first = arms["fusion-1"]["parity"]["short"]["requests"][0]["dispatch"]
+    first["before"]["fusion"]["calls"] = {"conv": 0, "rms": 0}
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Wrong initial fusion calls"):
+        tp.review(tmp_path)
+
+    arms = build(tmp_path)
+    first = arms["fusion-1"]["parity"]["short"]["requests"][0]["dispatch"]
+    first["after"]["fusion"]["captures"] = 0
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="First request ended with warmups/captures"):
+        tp.review(tmp_path)
+
+    arms = build(tmp_path)
+    first = arms["fusion-1"]["parity"]["short"]["requests"][0]["dispatch"]
+    first["after"]["fusion"]["calls"] = {"conv": 31, "rms": 32}
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Wrong last-bound fusion calls"):
+        tp.review(tmp_path)
+
+    arms = build(tmp_path)
+    later = arms["fusion-2"]["timing"]["code"][1]["dispatch"]
+    later["before"]["fusion"]["warmups"] = 0
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Unexpected warmups/captures before replay"):
+        tp.review(tmp_path)
+
+    for key, message in (("failed", "Fusion dispatch failed"), ("active", "Fusion dispatch left active")):
+        arms = build(tmp_path)
+        arms["fusion-1"]["timing"]["english"][0]["dispatch"]["after"]["fusion"][key] = True
+        write(tmp_path, arms)
+        with pytest.raises(ValueError, match=message):
+            tp.review(tmp_path)
+
+
+def test_reset_qualification_state_clears_startup_artifacts():
+    from types import SimpleNamespace as NS
+
+    class FakeGraph:
+        def __init__(self, *, owner=None, failed=False, replay_count=9):
+            self.owner = owner
+            self.failed = failed
+            self.replay_count = replay_count
+            self.invalidated = 0
+
+        def invalidate(self):
+            self.invalidated += 1
+            self.owner = None
+
+    class FakeDispatch:
+        def __init__(self):
+            self.value = {
+                "conv": True,
+                "rms": True,
+                "expected": {"conv": 32, "rms": 32},
+                "warmups": 0,
+                "captures": 0,
+                "replays": 0,
+                "calls": {"conv": 0, "rms": 0},
+                "active": False,
+                "failed": False,
+            }
+
+        def receipt(self):
+            return dict(self.value)
+
+    stale = FakeDispatch()
+    stale.value.update(warmups=1, captures=1, replays=7, calls={"conv": 32, "rms": 32})
+    ordered = NS(fusion=stale)
+    graph = FakeGraph(owner=object(), replay_count=9)
+    target = NS(decode_graph=graph, model=NS(ordered=ordered))
+    created = []
+
+    def factory():
+        created.append(FakeDispatch())
+        return created[-1]
+
+    fresh = tp.reset_qualification_state(target, "fusion-1", factory)
+    assert fresh is ordered.fusion is created[0] and fresh is not stale
+    assert graph.invalidated == 1 and graph.owner is None and graph.replay_count == 0 and not graph.failed
+
+    off_graph = FakeGraph(owner=None, failed=False, replay_count=0)
+    off_ordered = NS()
+    off_target = NS(decode_graph=off_graph, model=NS(ordered=off_ordered))
+    assert (
+        tp.reset_qualification_state(off_target, "off-1", lambda: pytest.fail("created off dispatch")) is None
+    )
+    assert not hasattr(off_ordered, "fusion")
+    off_ordered_none = NS(fusion=None)
+    assert (
+        tp.reset_qualification_state(
+            NS(
+                decode_graph=FakeGraph(owner=None, failed=False, replay_count=0),
+                model=NS(ordered=off_ordered_none),
+            ),
+            "off-1",
+            lambda: pytest.fail("created off dispatch"),
+        )
+        is None
+    )
+    with pytest.raises(ValueError, match="Off arm"):
+        tp.reset_qualification_state(
+            NS(
+                decode_graph=FakeGraph(owner=None, failed=False, replay_count=0),
+                model=NS(ordered=NS(fusion=stale)),
+            ),
+            "off-1",
+            lambda: pytest.fail("created off dispatch"),
+        )
+    with pytest.raises(ValueError, match="not replaced"):
+        tp.reset_qualification_state(
+            NS(
+                decode_graph=FakeGraph(owner=None, failed=False, replay_count=0),
+                model=NS(ordered=NS(fusion=stale)),
+            ),
+            "fusion-1",
+            lambda: stale,
+        )
+    bad = FakeDispatch()
+    bad.value["warmups"] = 1
+    with pytest.raises(ValueError, match="reset cleanly"):
+        tp.reset_qualification_state(
+            NS(
+                decode_graph=FakeGraph(owner=None, failed=False, replay_count=0),
+                model=NS(ordered=NS(fusion=stale)),
+            ),
+            "fusion-1",
+            lambda: bad,
+        )
+    with pytest.raises(ValueError, match="graph"):
+        tp.reset_qualification_state(
+            NS(decode_graph=FakeGraph(failed=True), model=NS(ordered=NS())),
+            "off-1",
+            lambda: pytest.fail("created off dispatch"),
+        )

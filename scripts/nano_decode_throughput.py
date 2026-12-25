@@ -96,10 +96,15 @@ def check_dispatch(arm, record, first):
     require(type(length) is int and length >= 2, "Invalid request length for dispatch")
     graph_delta = after["graph_replays"] - before["graph_replays"]
     if first:
-        require(before["graph_replays"] == 0, "Graph used before the first decode request")
-        require(graph_delta == length - 2, "Wrong first graph replay delta")
+        require(
+            graph_delta in (length - 2, length - 1),
+            f"Wrong first graph replay delta {graph_delta} for length {length}",
+        )
     else:
-        require(graph_delta == length - 1, "Wrong graph replay delta")
+        require(
+            graph_delta == length - 1,
+            f"Wrong graph replay delta {graph_delta} for length {length}",
+        )
     if not fusion_arm:
         require(before.get("fusion") is None and after.get("fusion") is None, "Off arm has fusion dispatch")
         return
@@ -117,17 +122,39 @@ def check_dispatch(arm, record, first):
         for key in ("warmups", "captures", "replays"):
             require(type(receipt.get(key)) is int and receipt[key] >= 0, "Invalid fusion counter")
     before_calls = {key: fb["calls"][key] for key in ("conv", "rms")}
+    after_calls = {key: fa["calls"][key] for key in ("conv", "rms")}
     if first:
-        require(fb["warmups"] == fb["captures"] == fb["replays"] == 0, "Fusion did not start clean")
-        require(before_calls == {"conv": 0, "rms": 0}, "Fusion ran before first graph body")
-        require(fa["warmups"] == 1 and fa["captures"] == 1, "First request did not warm and capture once")
-        require(fa["replays"] == graph_delta, "First fusion replay delta mismatch")
+        warmups, captures = fb["warmups"], fb["captures"]
+        require(
+            (warmups, captures) in ((0, 0), (1, 0), (1, 1)),
+            f"Invalid initial fusion warmup/capture state: {warmups}/{captures}",
+        )
+        initial_calls = expected if warmups == 1 else {"conv": 0, "rms": 0}
+        require(before_calls == initial_calls, f"Wrong initial fusion calls: {before_calls}")
+        require(
+            fa["warmups"] == 1 and fa["captures"] == 1,
+            f"First request ended with warmups/captures {fa['warmups']}/{fa['captures']}",
+        )
+        require(after_calls == expected, f"Wrong last-bound fusion calls: {after_calls}")
     else:
-        require(fa["warmups"] == fb["warmups"], "Warmup on a replay request")
-        require(fa["captures"] == fb["captures"], "Capture on a replay request")
-        require(fa["replays"] - fb["replays"] == graph_delta, "Fusion replay delta mismatch")
-        require(before_calls == expected, "Wrong prior fusion calls")
-    require(fa["calls"] == expected, "Wrong last-bound fusion calls")
+        require(
+            fb["warmups"] == 1 and fb["captures"] == 1,
+            f"Unexpected warmups/captures before replay: {fb['warmups']}/{fb['captures']}",
+        )
+        require(
+            fa["warmups"] == 1 and fa["captures"] == 1,
+            f"Warmup/capture changed on a replay request: {fa['warmups']}/{fa['captures']}",
+        )
+        require(before_calls == expected, f"Wrong prior fusion calls: {before_calls}")
+        require(after_calls == expected, f"Wrong last-bound fusion calls: {after_calls}")
+    require(
+        fa["replays"] - fb["replays"] == graph_delta,
+        f"Fusion replay delta {fa['replays'] - fb['replays']} != graph delta {graph_delta}",
+    )
+    require(
+        fa["replays"] == after["graph_replays"],
+        f"Fusion replays {fa['replays']} != graph replays {after['graph_replays']}",
+    )
 
 
 def validate_errors(errors, label):
@@ -478,6 +505,40 @@ def arm_environment(source, arm):
     return env
 
 
+def reset_qualification_state(target, arm, new_dispatch):
+    require(arm in ARMS, f"Unknown arm: {arm}")
+    fusion_arm = arm.startswith("fusion")
+    graph = target.decode_graph
+    if graph is not None:
+        graph.invalidate()
+        graph.replay_count = 0
+        require(
+            graph.failed is False and graph.owner is None and graph.replay_count == 0,
+            "Decode graph did not reset cleanly",
+        )
+    ordered = target.model.ordered
+    previous = getattr(ordered, "fusion", None)
+    if fusion_arm:
+        dispatch = new_dispatch()
+        require(dispatch is not previous, "Fusion dispatch was not replaced")
+        ordered.fusion = dispatch
+        receipt = dispatch.receipt()
+        require(receipt.get("conv") is True and receipt.get("rms") is True, "Wrong fresh fusion flags")
+        require(receipt.get("expected") == expected_calls(arm), "Wrong fresh expected fusion calls")
+        require(
+            receipt.get("warmups") == 0
+            and receipt.get("captures") == 0
+            and receipt.get("replays") == 0
+            and receipt.get("calls") == {"conv": 0, "rms": 0}
+            and receipt.get("active") is False
+            and receipt.get("failed") is False,
+            "Fusion dispatch did not reset cleanly",
+        )
+        return dispatch
+    require(previous is None, "Off arm has fusion dispatch")
+    return None
+
+
 def spawn_arm(model, kit, checksum, out, arm, identity, timeout):
     env = arm_environment(os.environ, arm)
     code = "from scripts.nano_decode_throughput import child_main; child_main()"
@@ -739,11 +800,16 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
             )
             require(fusion.receipt()["expected"] == expected_calls(arm), "Wrong fusion expected calls")
         else:
-            require(fusion is None and not hasattr(ordered, "fusion"), "Off arm has fusion dispatch")
+            require(fusion is None, "Off arm has fusion dispatch")
             require(
                 not hasattr(ordered, "conv_count") and not hasattr(ordered, "rms_count"),
                 "Off arm has fusion counters",
             )
+        fusion = reset_qualification_state(
+            target,
+            arm,
+            lambda: candidate.FusionDispatch(conv=True, rms=True),
+        )
         tokenizer = llm.get_tokenizer()
         template = q.check_tokenizer(tokenizer)
         tokenizer_info = {

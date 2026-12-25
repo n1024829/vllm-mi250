@@ -61,7 +61,12 @@ verifies the kit and manifest with `run_4k.verify`, checkpoint and inputs with
 name/device count), loads `LLM(**q.settings(model, 0))` with graph-only flags
 (`4K=1`, `GRAPH_4K=1`, `PREFILL_4K=0`, both fusion flags `0` or `1`, and
 `run_4k.ENV` bases), and checks the target is the ordered TP1 candidate with a
-single-row decode graph, no observer, no prefill and no draft.
+single-row decode graph, no observer, no prefill and no draft. Before `ready` and
+parity, the arm process invalidates the decode graph, zeroes its replay counter,
+and replaces any loaded fusion dispatch with a fresh `FusionDispatch` (or
+verifies off arms have none), so vLLM engine-startup warmup/capture state is
+excluded from dispatch evidence and the graph is recreated cleanly in the same
+arm process.
 
 Parity runs first. Every case resets the cache first: all five cases at eight
 decisions are compared with the sealed original baseline; all five at 64
@@ -69,10 +74,15 @@ decisions are run twice and compared with the extended reference and the
 original prefixes. Greedy tokens/finish must match, every chosen-token score
 error must be at most 0.10 nat, and both 64-decision passes must have identical
 signatures. Each request records graph replay count and fusion receipt before
-and after. The first decode request must warm and capture exactly once with 32
-calls for each enabled kernel; every later request and timed trial must add
-exactly `length - 1` graph replays and fusion replays with no new warmup or
-capture. Off arms must show no fusion dispatch.
+and after. Before the first decode request, fusion warmup/capture state may be
+`(0,0)`, `(1,0)` or `(1,1)` with calls zero only when not yet warmed; after the
+first request warmups and captures must both be `1` with 32 calls for each
+enabled kernel. The first request may add `length - 2` graph replays (warmup
+occurs within the request) or `length - 1` (already pre-warmed/captured), and
+fusion replay deltas always match graph deltas and compose to the absolute
+graph replay count. Every later request and timed trial must add exactly
+`length - 1` graph replays and fusion replays with no new warmup or capture.
+Off arms must show no fusion dispatch.
 
 After parity, three unscored 64-token trials each for `english` and `code`
 (reset before each) record `ttft`, `prompt_tps`, `elapsed`, `decode_tps`,
