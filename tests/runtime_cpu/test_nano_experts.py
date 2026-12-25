@@ -157,7 +157,7 @@ def test_sorted_route_metadata_accepts_valid_contract():
 
 
 @pytest.mark.parametrize(
-    "flags,match",
+    "flags,match,spec",
     [
         (
             {
@@ -166,32 +166,44 @@ def test_sorted_route_metadata_accepts_valid_contract():
                 "VLLM_CDNA2_NANO_PETIT_W2": "32",
             },
             "conflicts with Petit",
+            1,
         ),
-        ({"VLLM_CDNA2_NANO_SINGLE": "32/8"}, "requires W1/W2"),
-        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "yes"}, "MXFP4_STREAM"),
+        ({"VLLM_CDNA2_NANO_SINGLE": "32/8"}, "requires W1/W2", 1),
+        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "yes"}, "MXFP4_STREAM", 1),
         (
             {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_PETIT_W1": "8"},
             "default Petit",
+            1,
         ),
         (
-            {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_SINGLE": "32/8"},
+            {
+                "VLLM_CDNA2_NANO_MXFP4_STREAM": "1",
+                "VLLM_CDNA2_NANO_PETIT_W1": "32",
+                "VLLM_CDNA2_NANO_PETIT_W2": "32",
+                "VLLM_CDNA2_NANO_SINGLE": "32/8",
+            },
             "default Petit",
+            1,
         ),
         (
             {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_REUSE": "1"},
             "default expert",
+            1,
         ),
         (
             {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_EXPERT_TILE": "8"},
             "default expert",
+            1,
         ),
         (
             {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_MXFP4_FP16": "1"},
             "MXFP4_FP16",
+            1,
         ),
         (
             {"VLLM_CDNA2_NANO_MXFP4_STREAM": "1", "VLLM_CDNA2_NANO_MXFP4_INT8": "1"},
             "MXFP4_INT8",
+            1,
         ),
         (
             {
@@ -200,10 +212,11 @@ def test_sorted_route_metadata_accepts_valid_contract():
                 "VLLM_CDNA2_NANO_CONV_SILU": "1",
             },
             "fusion",
+            0,
         ),
     ],
 )
-def test_layout_conflict_before_bank_construction(monkeypatch, flags, match):
+def test_layout_conflict_before_bank_construction(monkeypatch, flags, match, spec):
     import torch
 
     from vllm_cdna2.models.mistral5_nano import integration
@@ -236,7 +249,7 @@ def test_layout_conflict_before_bank_construction(monkeypatch, flags, match):
             prefill_context_parallel_size=1,
             enable_expert_parallel=False,
         ),
-        num_speculative_tokens=1,
+        num_speculative_tokens=spec,
         scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=2),
         device_config=NS(device="cuda"),
         compilation_config=NS(static_forward_context={}),
