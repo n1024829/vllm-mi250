@@ -134,3 +134,47 @@ def admit(model, orders, *, remaining, env):
     env["VLLM_CDNA2_NANO_MTP_GRAPH"] = str(int(depth > 0))
     env["VLLM_CDNA2_NANO_MTP_BATCH_GDP"] = str(int(depth > 0))
     return depth, options
+
+
+@dataclass
+class BreakEven:
+    """One-way depth-one fallback for an isolated, unpadded request.
+
+    Consume only completed nonterminal verification steps. Target rate must
+    represent the actual fallback path, including any remaining draft work.
+    """
+
+    target_tps: float
+    minimum: int = 12
+
+    def __post_init__(self):
+        require(
+            math.isfinite(self.target_tps)
+            and self.target_tps > 0
+            and type(self.minimum) is int
+            and self.minimum >= 2,
+            "Invalid fallback calibration",
+        )
+        self.reset()
+
+    def reset(self):
+        self.steps = 0
+        self.committed = 0
+        self.seconds = 0.0
+        self.depth = 1
+
+    def observe(self, committed, seconds):
+        require(
+            self.depth == 1
+            and type(committed) is int
+            and committed in (1, 2)
+            and math.isfinite(seconds)
+            and seconds > 0,
+            "Invalid depth-one observation",
+        )
+        self.steps += 1
+        self.committed += committed
+        self.seconds += seconds
+        if self.steps >= self.minimum and self.committed <= self.seconds * self.target_tps:
+            self.depth = 0
+        return self.depth

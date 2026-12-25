@@ -61,3 +61,21 @@ def test_admission_resets_deep_flags_on_fallback(tmp_path):
         assert env.get("VLLM_CDNA2_NANO_MTP_DEPTH") == ("2" if expected == 2 else None)
     with pytest.raises(ValueError, match="isolated"):
         admit(tmp_path, [fast, fast], remaining=64, env=env | {"VLLM_CDNA2_NANO_GRAPH_512": "1"})
+
+
+def test_break_even_observations_reset_for_next_owner():
+    from vllm_cdna2.models.mistral5_nano.depth_policy import BreakEven
+
+    gate = BreakEven(10, minimum=4)
+    for count in (1, 2, 1):
+        assert gate.observe(count, 0.15) == 1
+    assert gate.observe(2, 0.15) == 0
+    with pytest.raises(ValueError):
+        gate.observe(1, 0.1)
+    gate.reset()
+    assert gate.steps == gate.seconds == gate.committed == 0
+    assert all(gate.observe(2, 0.15) == 1 for _ in range(10))
+    with pytest.raises(ValueError):
+        gate.observe(3, 0.1)
+    with pytest.raises(ValueError):
+        gate.observe(2, float("nan"))
