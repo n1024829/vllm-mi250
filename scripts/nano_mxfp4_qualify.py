@@ -100,17 +100,23 @@ def banks(torch, device, latent=768, hidden=4096):
     return matrix(hidden, latent), matrix(latent, hidden), activation_table(routed=True).to(device)
 
 
+def fixture_tensors(torch, rows, k, device):
+    """Generate deterministic CPU fixture tensors before moving them to the device."""
+    gen = torch.Generator().manual_seed(212 + rows)
+    x = torch.randn(rows, k, generator=gen).bfloat16().to(device)
+    gains = torch.rand(rows, 10, generator=gen)
+    gains[::2, 3] = 0
+    gains = (3.16 * gains / gains.sum(1, keepdim=True)).to(device)
+    return x, gains
+
+
 def fixture(torch, bank, rows, pattern):
     up, down, table = bank
     device = table.device
     n, k = up[0].size(1), down[0].size(1)
     ids = route_ids(torch, rows, pattern)
     require(ids.min() >= 0 and ids.max() < 170, "Uninitialised expert")
-    gen = torch.Generator(device=device).manual_seed(212 + rows)
-    x = torch.randn(rows, k, generator=gen).bfloat16().to(device)
-    gains = torch.rand(rows, 10, generator=gen)
-    gains[::2, 3] = 0
-    gains = (3.16 * gains / gains.sum(1, keepdim=True)).to(device)
+    x, gains = fixture_tensors(torch, rows, k, device)
     scratch = (
         torch.empty_like(x),
         x.new_empty((10 * rows, n)),
@@ -407,7 +413,7 @@ def small_fallback(torch, device, table):
     down_scales = torch.randint(121, 128, (512, 96, 1), dtype=torch.uint8, generator=generator).to(device)
     bank = ((raw, scales), (down_raw, down_scales), table)
     ids = torch.arange(10, dtype=torch.int32, device=device)[None]
-    x = torch.randn(1, 96).bfloat16().to(device)
+    x = torch.randn(1, 96, generator=torch.Generator().manual_seed(368)).bfloat16().to(device)
     gains = torch.full((1, 10), 0.316, dtype=torch.float32, device=device)
     scratch = (
         torch.empty_like(x),

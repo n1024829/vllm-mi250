@@ -81,6 +81,33 @@ def test_decode_coverage_and_subnormal_bit_logic():
     assert int(safe[15, 15]) == 127 and int(safe[0, 0]) == 0
 
 
+def test_fixture_generation_is_deterministic_and_device_consistent():
+    from scripts import nano_mxfp4_qualify as qualify
+
+    x, gains = qualify.fixture_tensors(torch, 3, 16, torch.device("cpu"))
+    x2, gains2 = qualify.fixture_tensors(torch, 3, 16, torch.device("cpu"))
+    assert x.shape == (3, 16) and gains.shape == (3, 10)
+    assert x.dtype == torch.bfloat16 and gains.dtype == torch.float32
+    assert torch.equal(x, x2) and torch.equal(gains, gains2)
+    assert torch.allclose(gains.sum(1), torch.full((3,), 3.16))
+    assert torch.all(gains[::2, 3] == 0)
+
+    table = torch.zeros(1, dtype=torch.bfloat16)
+    bank = (
+        (torch.zeros((1, 8, 8), dtype=torch.uint8), torch.zeros((1, 8, 1), dtype=torch.uint8)),
+        (torch.zeros((1, 16, 8), dtype=torch.uint8), torch.zeros((1, 16, 1), dtype=torch.uint8)),
+        table,
+    )
+    first = qualify.fixture(torch, bank, 3, "recorded")
+    second = qualify.fixture(torch, bank, 3, "recorded")
+    assert first.ids.shape == (3, 10) and first.x.shape == (3, 16)
+    assert first.gains.shape == (3, 10) and first.out.shape == (3, 16)
+    assert first.scratch[1].shape == (30, 8) and first.scratch[3].shape == (30, 16)
+    assert all(t.device.type == "cpu" for t in (*first.scratch, first.out, first.x, first.gains))
+    assert torch.equal(first.x, second.x) and torch.equal(first.gains, second.gains)
+    assert torch.equal(first.ids, second.ids)
+
+
 def test_mxfp4_layout_defaults_and_conflicts(monkeypatch):
     assert mxfp4_layout((0, 0), None, 16, False) == (False, False)
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
