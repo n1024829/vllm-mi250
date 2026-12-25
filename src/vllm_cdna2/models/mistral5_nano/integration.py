@@ -217,6 +217,8 @@ class Nano(nn.Module):
                 "Nano 4K requires TP1, <=512 rows, <=2 requests and explicit opt-in above depth one"
             )
         self.decode_graph = None
+        self.zero_graph = None
+        self.active_graph = None
         from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
 
         self.prefill = prefill_enabled()
@@ -248,9 +250,16 @@ class Nano(nn.Module):
         offsets = os.getenv("VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS", "0")
         if offsets not in ("0", "1") or (offsets == "1" and verify_graph != "1"):
             raise ValueError("Nano page offsets require MTP graph verification")
+        zero = os.getenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "0")
+        if zero not in ("0", "1") or (
+            zero == "1" and (verify_graph != "1" or cfg.num_speculative_tokens != 1)
+        ):
+            raise ValueError("Nano K=0 replay requires a depth-one verification graph")
         if verify_graph == "1" and self.candidate:
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
+            if zero == "1":
+                self.zero_graph = DecodeGraph(zero=True)
             self.decode_graph = DecodeGraph(
                 verify=cfg.num_speculative_tokens,
                 grouped=grouped == "1",
@@ -331,6 +340,9 @@ class Nano(nn.Module):
 
     def compute_logits(self, hidden_states):
         if self.decode_graph is not None:
+            if getattr(self, "active_graph", None) is not None:
+                graph, self.active_graph = self.active_graph, None
+                return graph.logits(self, hidden_states)
             return self.decode_graph.logits(self, hidden_states)
         return self._eager_logits(hidden_states)
 
@@ -378,6 +390,9 @@ class CDNA2NanoForCausalLM(Nano, HasInnerState, IsHybrid):
     def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None):
         x = self.embed_input_ids(input_ids) if inputs_embeds is None else inputs_embeds
         if self.decode_graph is not None:
+            if getattr(self, "zero_graph", None) is not None:
+                self.active_graph = self.zero_graph if len(x) == 1 else self.decode_graph
+                return self.active_graph(self, x)
             return self.decode_graph(self, x)
         return model.target(self.model, x, self.lookup, self.reduce)
 

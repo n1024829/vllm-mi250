@@ -30,6 +30,18 @@ def window_indices(indices, width):
 
 def recurrent_one(bank, prefix, x, pool, indices):
     conv, memory = pool
+    if len(x) == 1 and len(indices) == 3:
+        # K=0 can immediately follow a fully accepted depth-one proposal.
+        # Read both the convolution offset and FP32 state before publishing.
+        first = indices[:1]
+        offset = indices[2:]
+        rows = offset + torch.arange(3, device=indices.device)
+        history = conv.index_select(0, first)[0].index_select(0, rows)
+        state = memory.index_select(0, indices[:2].index_select(0, offset))[0]
+        y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, state)
+        conv[:, :3].index_copy_(0, first, past[None])
+        memory.index_copy_(0, first, states)
+        return y
     if len(x) in (2, 3):
         # Keep slot selection on device. The incoming offset can change on
         # every replay, including when a draft was rejected in the last step.
@@ -127,7 +139,8 @@ def slot(meta, count, read=live):
     return indices.long()
 
 
-def verification_slots(meta, count, rows=2, read=live):
+def verification_slots(meta, count, rows=2, read=live, *, zero=False):
+    width = 1 if zero else rows
     indices = meta.spec_state_indices_tensor
     perm = meta.spec_token_indx
     check(
@@ -135,8 +148,8 @@ def verification_slots(meta, count, rows=2, read=live):
         and indices is not None
         and rows in (2, 3)
         and indices.shape == (1, rows)
-        and read(meta.spec_query_start_loc).tolist() == [0, rows]
-        and (perm is None or read(perm).tolist() == list(range(rows)))
+        and read(meta.spec_query_start_loc).tolist() == [0, width]
+        and (perm is None or read(perm).tolist() == list(range(width)))
         and meta.num_accepted_tokens.shape == (1,),
         "Expected one complete verification request",
     )
@@ -152,7 +165,8 @@ def address(t):
 
 
 class Buffers:
-    def __init__(self, limit=128, *, rows=1, grouped=False, offsets=False):
+    def __init__(self, limit=128, *, rows=1, grouped=False, offsets=False, zero=False):
+        self.zero = zero
         self.offsets = offsets
         self.grouped = grouped
         self.rows = rows
@@ -183,7 +197,10 @@ class Buffers:
             if group == i:
                 if kind == "M":
                     check(len(pool[0]) == len(pool[1]), "Invalid recurrent pool")
-                    if self.rows > 1:
+                    if self.zero:
+                        check(self.rows == 1 and pool[0].shape[1] == 4, "Wrong K=0 cache layout")
+                        row = verification_slots(meta, len(pool[0]), 2, read, zero=True)
+                    elif self.rows > 1:
                         check(pool[0].shape[1] == self.rows + 2, "Wrong verification convolution width")
                         row = verification_slots(meta, len(pool[0]), self.rows, read)
                         if self.grouped:

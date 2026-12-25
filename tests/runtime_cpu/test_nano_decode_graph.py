@@ -185,3 +185,13 @@ def test_tp2_verification_requires_ordered_shards_and_one_draft(monkeypatch):
     monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
     with pytest.raises(ValueError, match="Batched TP2"):
         bind(1)
+
+
+def test_zero_graph_requires_depth_one(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "1")
+    with pytest.raises(ValueError, match="K=0"):
+        check_binding(monkeypatch, "1", "1", 0, True, "0")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    target = check_binding(monkeypatch, "0", "1", 1, True, "0", verify=True)
+    assert target.zero_graph.zero and target.zero_graph.rows == 1
+    assert target.decode_graph.rows == 2

@@ -600,3 +600,32 @@ def test_packed_validation_rechecks_slots_and_prefill_every_step(engine, monkeyp
     engine.s.is_prefilling.fill_(True)
     graph(engine, x)
     assert engine.eager == 2 and copies == [5] * 4
+
+
+def test_zero_draft_step_consumes_previous_acceptance(engine, monkeypatch):
+    t = engine
+    g = dg.DecodeGraph(zero=True)
+    t.pool = (torch.arange(16.0).view(4, 4, 1), torch.arange(4.0)[:, None])
+    t.m = NS(
+        num_prefills=0,
+        non_spec_state_indices_tensor=None,
+        spec_query_start_loc=torch.tensor([0, 1]),
+        spec_token_indx=torch.tensor([0]),
+    )
+    x = torch.tensor([[3.0]])
+    for step, (slots, accepted) in enumerate([([1, 2], 2), ([2, 3], 1), ([3, 1], 2), ([1, 2], 1)]):
+        t.m.spec_state_indices_tensor = torch.tensor([slots])
+        t.m.num_accepted_tokens = torch.tensor([accepted])
+        t.s = batch(10 + step)
+        conv, mem = (v.clone() for v in t.pool)
+        history = conv[slots[0], accepted - 1 : accepted + 2].clone()
+        expected = x + mem[slots[accepted - 1]] + history[0]
+        conv[slots[0], :3] = torch.cat([history[1:], x])
+        mem[slots[0]] = expected[0]
+        result = g(t, x)
+        assert torch.equal(result, expected)
+        assert torch.equal(g.logits(t, result), t._eager_logits(expected))
+        assert torch.equal(t.pool[0], conv) and torch.equal(t.pool[1], mem)
+    assert g.replay_count == 3
+    t.m.num_accepted_tokens.fill_(3)
+    assert torch.equal(g(t, x), x) and t.eager == 1

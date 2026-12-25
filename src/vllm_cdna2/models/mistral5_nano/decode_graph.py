@@ -9,7 +9,7 @@ from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, addre
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def capacity(lookup, rows=1, *, medium=False, read=live):
+def capacity(lookup, rows=1, *, medium=False, read=live, zero=False):
     """Reject profiling, padding and even a one-row prefill before any writes."""
     maximum = None
     seen = set()
@@ -23,7 +23,7 @@ def capacity(lookup, rows=1, *, medium=False, read=live):
             continue
         seen.add(id(meta))
         if kind == "M":
-            if rows > 1:
+            if rows > 1 or zero:
                 if meta.num_prefills or meta.spec_state_indices_tensor is None:
                     return None
             elif meta.num_prefills or meta.num_decodes != 1 or meta.non_spec_state_indices_tensor is None:
@@ -63,7 +63,10 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self, *, verify=False, medium=False, batch_reads=False, grouped=False, offsets=False):
+    def __init__(
+        self, *, verify=False, medium=False, batch_reads=False, grouped=False, offsets=False, zero=False
+    ):
+        self.zero = zero
         self.offsets = offsets
         self.grouped = grouped
         self.batch_reads = batch_reads
@@ -122,7 +125,7 @@ class DecodeGraph:
             raise ValueError("Expected ordered TP1 target")
         current = {i: target.lookup(i) for i, kind, _ in layers() if kind != "-"}
         read = validation_reader(current, self.rows) if self.batch_reads else live
-        limit = capacity(current.__getitem__, self.rows, medium=self.medium, read=read)
+        limit = capacity(current.__getitem__, self.rows, medium=self.medium, read=read, zero=self.zero)
         if limit is None:
             return eager()
         # Bank.load forbids weight reload. Pin the ordered tables and head too.
@@ -137,7 +140,9 @@ class DecodeGraph:
             # The vocabulary operation is independent of the attention width.
             if self.inputs is not None:
                 self.owner.synchronize()
-            self.inputs = Buffers(limit, rows=self.rows, grouped=self.grouped, offsets=self.offsets)
+            self.inputs = Buffers(
+                limit, rows=self.rows, grouped=self.grouped, offsets=self.offsets, zero=self.zero
+            )
             self.body = self.new_replay()
         try:
             prepared = self.inputs.update(current.__getitem__, read)
