@@ -1,5 +1,6 @@
 """Flag, guard, fallback and component checks for new Nano experiments."""
 
+import sys
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
@@ -11,6 +12,8 @@ from vllm_cdna2.models.mistral5_nano import candidate, model, ordered_fp32
 from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
 from vllm_cdna2.models.mistral5_nano.nano_evidence import routes_digest
 from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
+
+PACKAGE = "vllm_cdna2.models.mistral5_nano."
 
 
 def test_experiment_flags_and_layout(monkeypatch):
@@ -165,15 +168,13 @@ def make_writer_tables():
 
 
 def test_writer_fused_path_fallback_receipt_and_evidence(monkeypatch):
-    from vllm_cdna2.models.mistral5_nano import ordered_writer
-
     calls = []
 
     def fake_launch(streams, update, gains):
         calls.append((tuple(streams.shape), update.dtype))
         return ordered_fp32.write(streams, update, gains)
 
-    monkeypatch.setattr(ordered_writer, "launch", fake_launch)
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_writer", NS(launch=fake_launch))
     tables = make_writer_tables()
     assert not hasattr(tables, "experiments")
     streams = torch.ones((1, 3, 3072), dtype=cpu.BF)
@@ -210,8 +211,6 @@ def test_writer_fused_path_fallback_receipt_and_evidence(monkeypatch):
 
 
 def test_router_fused_dispatch_and_fallback(monkeypatch):
-    from vllm_cdna2.models.mistral5_nano import ordered_panel, ordered_router, ordered_router_fused
-
     counts = {"logits": 0, "fused": 0, "control": 0}
 
     def fake_logits(x, weight):
@@ -226,9 +225,9 @@ def test_router_fused_dispatch_and_fallback(monkeypatch):
         counts["control"] += 1
         return torch.zeros((1, 10), dtype=torch.float32), torch.zeros((1, 10), dtype=torch.int32)
 
-    monkeypatch.setattr(ordered_panel, "router_logits", fake_logits)
-    monkeypatch.setattr(ordered_router_fused, "launch", fake_fused)
-    monkeypatch.setattr(ordered_router, "ordered_route", fake_control)
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_panel", NS(router_logits=fake_logits))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_router_fused", NS(launch=fake_fused))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_router", NS(ordered_route=fake_control))
 
     class Bank:
         serial_projections = True
@@ -282,7 +281,7 @@ def test_router_fused_dispatch_and_fallback(monkeypatch):
 
 
 def test_stack_window_dispatch_fallback_and_counts(monkeypatch):
-    from vllm_cdna2.models.mistral5_nano import ordered_device, ordered_stack
+    from vllm_cdna2.models.mistral5_nano import ordered_stack
 
     a = "layers.0.attention."
     tables = object.__new__(Tables)
@@ -310,12 +309,15 @@ def test_stack_window_dispatch_fallback_and_counts(monkeypatch):
         return q, k, v, beta, decay, gate
 
     monkeypatch.setattr(ordered_stack, "project", fake_project)
-    monkeypatch.setattr(ordered_device, "rms", ordered_fp32.rms)
 
     def fake_recurrent(state, q, k, v, beta, decay, *, divide=False, snapshots=None):
         return torch.zeros((24, 64), dtype=cpu.BF), state
 
-    monkeypatch.setattr(ordered_device, "recurrent", fake_recurrent)
+    monkeypatch.setitem(
+        sys.modules,
+        PACKAGE + "ordered_device",
+        NS(rms=ordered_fp32.rms, recurrent=fake_recurrent),
+    )
 
     kernel_parts = {
         a + "q_conv1d.weight": torch.zeros((3072, 4), dtype=cpu.BF),
@@ -391,7 +393,6 @@ def test_stack_window_dispatch_fallback_and_counts(monkeypatch):
 
 def test_stack_slice_and_receipt_helpers(monkeypatch):
     from vllm_cdna2.models.mistral5_nano import ordered_stack
-    from vllm_cdna2.models.mistral5_nano.ordered_fp32 import rms as fp32_rms
 
     gen = torch.Generator().manual_seed(2586)
     outputs = [torch.randn((2, size), generator=gen).bfloat16() for size in ordered_stack.SIZES]
@@ -417,7 +418,6 @@ def test_stack_slice_and_receipt_helpers(monkeypatch):
         "total_bytes": 18528 * 3072 * 2,
         "peak_bytes": None,
     }
-    del fp32_rms
 
 
 def test_routes_digest_detects_mismatch_and_shape_errors():
@@ -435,7 +435,7 @@ def test_routes_digest_detects_mismatch_and_shape_errors():
 
 
 def test_ordered_off_and_enabled_experiment_objects(monkeypatch):
-    from vllm_cdna2.models.mistral5_nano import ordered_mx, ordered_stack
+    from vllm_cdna2.models.mistral5_nano import ordered_stack
 
     keys = (
         *candidate.EXPERIMENT_FLAGS,
@@ -462,7 +462,8 @@ def test_ordered_off_and_enabled_experiment_objects(monkeypatch):
         instance.decay = {f"d{index}": object() for index in range(32)}
 
     monkeypatch.setattr(candidate.Tables, "__init__", fake_tables)
-    monkeypatch.setattr(ordered_mx, "projector", lambda **kwargs: object())
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_mx", NS(projector=lambda **kwargs: object()))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_device", NS(rms=ordered_fp32.rms))
     monkeypatch.setattr(
         ordered_stack,
         "prepare",

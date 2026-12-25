@@ -94,11 +94,11 @@ def slice_output(out):
 
 
 def project(x, weight, *, project_fn=None):
+    if not isinstance(weight, object) or getattr(weight, "shape", None) != (ROWS, HIDDEN):
+        raise ValueError("Unexpected stacked GDP weight shape")
     if project_fn is None:
         from vllm_cdna2.models.mistral5_nano.ordered_mv import project as project_fn
 
-    if not isinstance(weight, object) or getattr(weight, "shape", None) != (ROWS, HIDDEN):
-        raise ValueError("Unexpected stacked GDP weight shape")
     out = project_fn(x, weight)
     if out.shape != (len(x), ROWS):
         raise ValueError("Unexpected stacked GDP projection shape")
