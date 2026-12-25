@@ -141,3 +141,32 @@ dynamic probe scheduled zero proposals on the loaded MTP engine. It had
 zero decode replays and ran at less than half the target-only rate. This
 single probe cannot qualify dynamic fallback. Use a fresh target-only
 engine to roll back.
+
+## Grouped verification offsets
+
+12263 completed 0:0 in 27m36s on one MI210 at
+5d29b14122655199da0c04150d4c2e9cf6d72f04 with wheel
+ba50a77a4c5bd2645c73250ed6611135fd8fd15b03a7e5b679c847820f2a908a.
+Same pinned target and depth-one graph as above. Expanding convolution
+offsets and selected state slots once per metadata group **before** replay
+added work outside capture. All four fresh workers passed five serial
+state audits, including continuation after rejection. Route stopped early.
+
+Three warm 64-output requests per row, median (range). Launch order
+control, grouped, grouped, control. The second pair reversed the prompt order.
+
+| Order | Prompt | Control decode t/s | Grouped decode t/s | Control elapsed s | Grouped elapsed s |
+|---|---|---|---|---|---|
+| 1 | code | 13.965 (13.962–13.966) | 13.887 (13.886–13.888) | 5.332 (5.326–5.334) | 5.347 (5.346–5.348) |
+| 1 | english | 13.291 (13.291–13.292) | 13.223 (13.221–13.227) | 5.458 (5.457–5.459) | 5.473 (5.471–5.475) |
+| 1 | library | 13.963 (13.963–13.963) | 13.889 (13.887–13.891) | 4.931 (4.930–4.932) | 4.952 (4.952–4.953) |
+| 1 | weather | 12.600 (12.599–12.604) | 12.534 (12.534–12.536) | 5.405 (5.404–5.407) | 5.429 (5.428–5.431) |
+| 2 | code | 13.902 (13.898–13.903) | 13.850 (13.849–13.851) | 5.448 (5.446–5.453) | 5.574 (5.572–5.575) |
+| 2 | english | 13.232 (13.230–13.235) | 13.190 (13.186–13.196) | 5.557 (5.556–5.560) | 5.672 (5.666–5.672) |
+| 2 | library | 13.899 (13.898–13.901) | 13.850 (13.848–13.851) | 4.980 (4.980–4.982) | 5.028 (5.027–5.030) |
+| 2 | weather | 12.542 (12.542–12.544) | 12.498 (12.497–12.499) | 5.459 (5.456–5.459) | 5.509 (5.508–5.509) |
+
+All eight decode medians regressed by 0.3–0.6%. Elapsed increased by
+15–126 ms, including TTFT. Retire the pre-replay path and unset
+`VLLM_CDNA2_NANO_MTP_GROUP_SLOTS`. Test expansion on the capture stream
+separately with `VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS=1`. Leave it off by default.

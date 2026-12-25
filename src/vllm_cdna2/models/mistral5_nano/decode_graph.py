@@ -5,7 +5,14 @@ import torch
 
 from vllm_cdna2.models.mistral5_nano import model
 from vllm_cdna2.models.mistral5_nano.layout import layers
-from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, address, live, validation_reader
+from vllm_cdna2.models.mistral5_nano.ordered_graph import (
+    Buffers,
+    Replay,
+    address,
+    captured_slots,
+    live,
+    validation_reader,
+)
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
@@ -140,9 +147,7 @@ class DecodeGraph:
             # The vocabulary operation is independent of the attention width.
             if self.inputs is not None:
                 self.owner.synchronize()
-            self.inputs = Buffers(
-                limit, rows=self.rows, grouped=self.grouped, offsets=self.offsets, zero=self.zero
-            )
+            self.inputs = Buffers(limit, rows=self.rows, offsets=self.offsets, zero=self.zero)
             self.body = self.new_replay()
         try:
             prepared = self.inputs.update(current.__getitem__, read)
@@ -153,7 +158,8 @@ class DecodeGraph:
             return eager()
 
         def forward(buf):
-            return model.target(bank, buf, prepared.__getitem__, target.reduce)
+            views = captured_slots(prepared, self.rows) if self.grouped else prepared
+            return model.target(bank, buf, views.__getitem__, target.reduce)
 
         fusion = getattr(bank.ordered, "fusion", None)
         selected = fusion is not None and len(x) == 1

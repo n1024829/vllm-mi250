@@ -244,7 +244,9 @@ class Nano(nn.Module):
             verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))
         ):
             raise ValueError("Nano MTP graph requires ordered depth one or two")
-        grouped = os.getenv("VLLM_CDNA2_NANO_MTP_GROUP_SLOTS", "0")
+        if os.getenv("VLLM_CDNA2_NANO_MTP_GROUP_SLOTS", "0") != "0":
+            raise ValueError("Pre-replay slot grouping was retired")
+        grouped = os.getenv("VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS", "0")
         if grouped not in ("0", "1") or (grouped == "1" and verify_graph != "1"):
             raise ValueError("Nano grouped slots require MTP graph verification")
         offsets = os.getenv("VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS", "0")

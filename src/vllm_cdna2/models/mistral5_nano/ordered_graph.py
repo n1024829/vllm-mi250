@@ -22,10 +22,28 @@ def check(ok, reason):
 
 
 def window_indices(indices, width):
-    """Expand live slot metadata once per compatible group before replay."""
+    """Expand live slot metadata once per compatible group on the capture stream."""
     check(width in (2, 3) and indices.shape == (width + 1,), "Invalid verification window")
     slots, offset = indices[:width], indices[width:]
     return torch.cat((slots, offset + torch.arange(3, device=indices.device), slots.index_select(0, offset)))
+
+
+def captured_slots(prepared, width):
+    """Expand only the live verification inputs, once per distinct buffer.
+
+    Called inside the captured forward. A replay reads new offsets from the
+    original buffers. Never retain expanded tensors between Python forwards.
+    """
+    shared = {}
+    result = {}
+    for i, (pool, meta) in prepared.items():
+        if isinstance(meta, torch.Tensor):
+            key = id(meta)
+            if key not in shared:
+                shared[key] = window_indices(meta, width)
+            meta = shared[key]
+        result[i] = pool, meta
+    return result
 
 
 def recurrent_one(bank, prefix, x, pool, indices):
@@ -153,10 +171,9 @@ def address(t):
 
 
 class Buffers:
-    def __init__(self, limit=128, *, rows=1, grouped=False, offsets=False, zero=False):
+    def __init__(self, limit=128, *, rows=1, offsets=False, zero=False):
         self.zero = zero
         self.offsets = offsets
-        self.grouped = grouped
         self.rows = rows
         self.limit = limit
         self.cache = {}
@@ -191,8 +208,6 @@ class Buffers:
                     elif self.rows > 1:
                         check(pool[0].shape[1] == self.rows + 2, "Wrong verification convolution width")
                         row = verification_slots(meta, len(pool[0]), self.rows, read)
-                        if self.grouped:
-                            row = window_indices(row, self.rows)
                     else:
                         row = slot(meta, len(pool[0]), read)
                     if i not in self.inputs:
