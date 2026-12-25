@@ -146,3 +146,33 @@ def verify(serial, actual, prompt, decisions, depth):
             )
         )
     return windows
+
+
+def graph_prefixes(frames, prompt, decisions, depth):
+    """Count scored rows of fixed-width replays, checking even the unscored lookahead."""
+    require(depth in (1, 2) and decisions > 1 and frames, "Invalid graph history")
+    width = depth + 1
+    starts = []
+    for frame in frames:
+        ends = [r["ends"] for r in frame if "ends" in r]
+        require(len(ends) == 8 and len(ends[0]) == width, "Missing graph KV history")
+        first = ends[0][0]
+        require(ends == [list(range(first, first + width))] * 8, "Inconsistent graph KV history")
+        start = first - prompt
+        if starts:
+            require(starts[-1] < decisions, "Repeated terminal lookahead")
+            used = start - starts[-1]
+        else:
+            require(start == 1, "Missing first verification")
+            used = 1
+        incoming = [r["incoming"] for r in frame if "incoming" in r]
+        require(1 <= used <= width and incoming == [used] * 32, "Wrong graph rollback offset")
+        starts.append(start)
+    # A full window may advance beyond the last scored decision before the
+    # host sees the stop. Never count the excess as accepted or compare it
+    # against an unrelated row of the serial trace.
+    require(starts[-1] + width >= decisions, "Incomplete scored history")
+    return [
+        (start, max(0, min(stop, decisions) - start))
+        for start, stop in zip(starts, starts[1:] + [decisions], strict=True)
+    ]

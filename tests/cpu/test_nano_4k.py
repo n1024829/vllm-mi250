@@ -480,3 +480,25 @@ def test_terminal_lookahead_cannot_supply_a_committed_decision():
     next(row for row in extra if "incoming" in row)["incoming"] = 2
     with pytest.raises(ValueError, match="rollback offset"):
         rollback.verify(serial, actual + extra, 6, 5, 1)
+
+
+def test_graph_prefixes_cover_every_scored_row_and_one_clipped_lookahead():
+    def frame(start, used):
+        return [{"ends": list(range(start + 7, start + 10))}] * 8 + [{"incoming": used}] * 32
+
+    frames = [frame(1, 1), frame(3, 2), frame(6, 3)]
+    expected = [(1, 2), (3, 3), (6, 2)]
+    assert rollback.graph_prefixes(frames, 7, 8, 2) == expected
+    assert rollback.graph_prefixes(frames + [frame(9, 3)], 7, 8, 2) == expected + [(9, 0)]
+    for bad in [
+        frames[:-1],
+        frames[1:],
+        frames + [frame(9, 2)],
+        frames + [frame(10, 4)],
+        frames + [frame(9, 3), frame(10, 1)],
+    ]:
+        with pytest.raises(ValueError):
+            rollback.graph_prefixes(bad, 7, 8, 2)
+    frames[1][0] = {"ends": [10, 11, 13]}
+    with pytest.raises(ValueError, match="KV"):
+        rollback.graph_prefixes(frames, 7, 8, 2)
