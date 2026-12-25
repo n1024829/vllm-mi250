@@ -5,18 +5,18 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import mock_open
 
 import pytest
 
-from scripts import pr_night
-
+WORKER = Path(__file__).resolve().parents[2] / "scripts/mi210_tp2_probe.sh"
 REGISTRY = "vllm.model_executor.models.registry"
 
 
 def embedded_bootstrap():
-    worker = pr_night.WORKER.read_text()
+    worker = WORKER.read_text()
     return worker.split("<<'REGISTRY_BOOTSTRAP'\n", 1)[1].split("\nREGISTRY_BOOTSTRAP\n", 1)[0]
 
 
@@ -121,9 +121,29 @@ if __name__ == "__main__":
         assert not marker.exists()
 
 
-def test_cpu_checks_and_package_install_precede_bootstrap():
-    worker = pr_night.WORKER.read_text()
+def test_probe_requires_selected_tp_and_spawn_evidence():
+    worker = WORKER.read_text()
     start = worker.index("mkdir /tmp/registry-bootstrap")
-    assert worker.index("python -m pip install") < worker.index("exit 0\nfi") < start
+    assert worker.index("python -m pip install") < start
     export = worker.index('export PYTHONPATH="/tmp/registry-bootstrap:$PYTHONPATH"')
-    assert start < export < worker.index("PR_NIGHT_STARTED")
+    test = worker.index("python -m pytest -q --tier gpu --tp 2")
+    marker = worker.index("grep -qx 'torch-first' /tmp/registry-bootstrap/spawned")
+    assert start < export < test < marker < worker.index("TP2_PASS")
+    assert "MI250" not in worker and "== MI210" in worker
+
+
+def test_real_registry_child_import_order(tmp_path):
+    (tmp_path / "sitecustomize.py").write_text(embedded_bootstrap())
+    (tmp_path / "torch.py").write_text("stand_in = True")
+    package = tmp_path / "vllm/model_executor/models"
+    package.mkdir(parents=True)
+    for directory in (package, package.parent, package.parent.parent):
+        (directory / "__init__.py").touch()
+    (package / "registry.py").write_text("import sys\nassert sys.modules['torch'].stand_in\n")
+    subprocess.run(
+        [sys.executable, "-B", "-m", REGISTRY],
+        cwd=tmp_path,
+        env=dict(PYTHONPATH=str(tmp_path), PYTHONNOUSERSITE="1", PATH=os.defpath),
+        timeout=20,
+        check=True,
+    )

@@ -18,9 +18,10 @@ loaded only the core copy and returned Inkling2LoopForConditionalGeneration
 (exit 0, total job time 212 seconds). This is a diagnostic result on the
 parent revision. It establishes neither generation nor Nano parity.
 
-The GPU worker creates a temporary sitecustomize module after installation
-and CPU checks. Only the pinned registry module invocation imports torch
-early. An import failure stops that child. No image, plugin defaults, weights,
+The GPU worker creates a temporary sitecustomize module after installation.
+R1.20 targets the pinned registry module invocation. [R1.21](2026-12-24-tp2-spawn.md)
+also covers opted-in TP2 spawn children before unpickling.
+An import failure stops that child. No image, plugin defaults, weights,
 device masks or model checks are modified. Recheck the child command and
 library trace after changing the pinned runtime.
 
