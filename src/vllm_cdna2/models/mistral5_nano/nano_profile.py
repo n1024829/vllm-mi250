@@ -65,6 +65,18 @@ def analyse(events):
 
 
 @contextmanager
+def _decode_window(record, synchronize, *, runtime):
+    with record("nano/decode"):
+        yield
+        if not runtime:
+            synchronize()
+    if runtime:
+        # Keep trace collection's barrier out of engine host waits.
+        with record("nano/profiler_drain"):
+            synchronize()
+
+
+@contextmanager
 def record_step(out, *, runtime=False):
     import torch
 
@@ -112,9 +124,8 @@ def record_step(out, *, runtime=False):
             with_stack=False,
             record_shapes=False,
         ) as prof:
-            with profiler.record_function("nano/decode"):
+            with _decode_window(profiler.record_function, torch.cuda.synchronize, runtime=runtime):
                 yield
-                torch.cuda.synchronize()
     path = out / "decode.private.json"
     prof.export_chrome_trace(str(path))
     events = read(path)["traceEvents"]
@@ -168,6 +179,7 @@ def host_intervals(events):
     host = {name: clip(spans) for name, spans in intervals.items()}
     measured = [pair for spans in host.values() for pair in spans]
     return dict(
+        step_us=hi - lo,
         device_us=busy,
         uncovered_us=hi - lo - busy,
         host_union_us=union(measured),
