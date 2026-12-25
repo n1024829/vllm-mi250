@@ -1,4 +1,4 @@
-"""Flag, guard, fallback and component checks for new Nano experiments."""
+"""Flag, guard, fallback and component checks for the retained Nano router experiment."""
 
 import sys
 from types import SimpleNamespace as NS
@@ -19,9 +19,10 @@ PACKAGE = "vllm_cdna2.models.mistral5_nano."
 def test_experiment_flags_and_layout(monkeypatch):
     for name in (*candidate.EXPERIMENT_FLAGS, "VLLM_CDNA2_NANO_4K", "VLLM_CDNA2_NANO_GRAPH_4K"):
         monkeypatch.delenv(name, raising=False)
-    assert candidate.experiment_options() == (False, False, False)
+    assert candidate.EXPERIMENT_FLAGS == ("VLLM_CDNA2_NANO_FUSED_ROUTER",)
+    assert candidate.experiment_options() == (False,)
     with pytest.raises(ValueError, match="Unknown"):
-        candidate.experiment_enabled("VLLM_CDNA2_NANO_OVERLAP_EXPERTS")
+        candidate.experiment_enabled("VLLM_CDNA2_NANO_UNKNOWN")
     name = candidate.EXPERIMENT_FLAGS[0]
     for bad in ("", "yes", "true", " 1", "2"):
         monkeypatch.setenv(name, bad)
@@ -34,12 +35,10 @@ def test_experiment_flags_and_layout(monkeypatch):
     with pytest.raises(ValueError, match="requires VLLM_CDNA2_NANO_GRAPH_4K=1"):
         candidate.experiment_enabled(name)
     monkeypatch.setenv("VLLM_CDNA2_NANO_GRAPH_4K", "1")
-    assert candidate.experiment_options() == (True, False, False)
-    candidate.experiment_layout((True, False, False), (0, 0), None, 16, False, (False, False))
+    assert candidate.experiment_options() == (True,)
+    candidate.experiment_layout((True,), (0, 0), None, 16, False, (False, False))
     with pytest.raises(ValueError, match="fusion disabled"):
-        candidate.experiment_layout((True, False, False), (0, 0), None, 16, False, (True, False))
-    with pytest.raises(ValueError, match="independent"):
-        candidate.experiment_layout((True, True, False), (0, 0), None, 16, False, (False, False))
+        candidate.experiment_layout((True,), (0, 0), None, 16, False, (True, False))
     for args in [
         ((32, 32), None, 16, False),
         ((0, 0), (16, 16), 16, False),
@@ -48,56 +47,44 @@ def test_experiment_flags_and_layout(monkeypatch):
     ]:
         tiles, single, tile, reuse = args
         with pytest.raises(ValueError, match="layout"):
-            candidate.experiment_layout((True, False, False), tiles, single, tile, reuse, (False, False))
+            candidate.experiment_layout((True,), tiles, single, tile, reuse, (False, False))
     monkeypatch.setenv(name, "0")
-    assert candidate.experiment_options() == (False, False, False)
+    assert candidate.experiment_options() == (False,)
 
 
 def test_experiment_dispatch_exact_counts_poison_and_lifecycle():
-    stack_info = {"layers": 1, "rows": 18528, "per_layer_bytes": 1, "total_bytes": 1, "peak_bytes": 1}
-    dispatch = ExperimentDispatch(stack=True)
-    with pytest.raises(ValueError, match="resource"):
-        dispatch.forward(lambda: None, capture=False)
-    dispatch.set_resource("stack", stack_info)
+    with pytest.raises(ValueError, match="requires"):
+        ExperimentDispatch()
+    dispatch = ExperimentDispatch(router=True)
 
-    def stack_body():
-        for _ in range(32):
-            dispatch.note("stack")
+    def router_body():
+        for _ in range(28):
+            dispatch.note("router")
 
-    dispatch.forward(stack_body, capture=False)
+    dispatch.forward(router_body, capture=False)
     assert dispatch.receipt() == {
-        "stack": True,
-        "router": False,
-        "writer": False,
-        "expected": {"stack": 32, "router": 0, "writer": 0},
+        "router": True,
+        "expected": {"router": 28},
         "warmups": 1,
         "captures": 0,
         "replays": 0,
-        "calls": {"stack": 32, "router": 0, "writer": 0},
+        "calls": {"router": 28},
         "active": False,
         "failed": False,
-        "resources": {"stack": stack_info},
     }
-    dispatch.forward(stack_body, capture=True)
+    dispatch.forward(router_body, capture=True)
     dispatch.note_replays(4)
     assert (dispatch.warmups, dispatch.captures, dispatch.replays) == (1, 1, 4)
     with pytest.raises(ValueError, match="Invalid"):
         dispatch.note_replays(-1)
     with pytest.raises(RuntimeError, match="outside"):
         dispatch.note("router")
-    disabled = ExperimentDispatch(router=True)
-    with pytest.raises(ValueError, match="Unexpected"):
-        disabled.forward(lambda: disabled.note("writer"), capture=False)
-    assert disabled.failed
+    unknown = ExperimentDispatch(router=True)
+    with pytest.raises(ValueError, match="Unknown"):
+        unknown.forward(lambda: unknown.note("unknown"), capture=False)
+    assert unknown.failed
 
-    router = ExperimentDispatch(router=True)
-    router.forward(lambda: [router.note("router") for _ in range(28)], capture=False)
-    assert router.calls == {"stack": 0, "router": 28, "writer": 0}
-    writer = ExperimentDispatch(writer=True)
-    writer.forward(lambda: [writer.note("writer") for _ in range(72)], capture=False)
-    assert writer.calls == {"stack": 0, "router": 0, "writer": 72}
-
-    failed = ExperimentDispatch(writer=True)
+    failed = ExperimentDispatch(router=True)
     with pytest.raises(ValueError, match="Incomplete"):
         failed.forward(lambda: None, capture=True)
     assert failed.failed and not failed.active
@@ -112,13 +99,13 @@ def test_experiment_dispatch_exact_counts_poison_and_lifecycle():
 
 def test_experiment_dispatch_composes_with_fusion_dispatch():
     fusion = candidate.FusionDispatch(conv=True, rms=False)
-    experiment = ExperimentDispatch(writer=True)
+    experiment = ExperimentDispatch(router=True)
 
     def body():
         for _ in range(32):
             fusion.note("conv")
-        for _ in range(72):
-            experiment.note("writer")
+        for _ in range(28):
+            experiment.note("router")
 
     def combined(capture):
         return fusion.forward(
@@ -129,12 +116,12 @@ def test_experiment_dispatch_composes_with_fusion_dispatch():
     combined(False)
     combined(True)
     assert fusion.receipt()["calls"] == {"conv": 32, "rms": 0}
-    assert experiment.receipt()["calls"] == {"stack": 0, "router": 0, "writer": 72}
+    assert experiment.receipt()["calls"] == {"router": 28}
     assert fusion.receipt()["warmups"] == experiment.receipt()["warmups"] == 1
     assert fusion.receipt()["captures"] == experiment.receipt()["captures"] == 1
 
     bad_fusion = candidate.FusionDispatch(conv=True, rms=False)
-    bad_experiment = ExperimentDispatch(writer=True)
+    bad_experiment = ExperimentDispatch(router=True)
     with pytest.raises(ValueError, match="Incomplete"):
         bad_fusion.forward(
             lambda: bad_experiment.forward(lambda: None, capture=False),
@@ -155,56 +142,26 @@ def test_dispatch_bind_uses_capture_state(monkeypatch):
     assert (dispatch.warmups, dispatch.captures, dispatch.replays) == (1, 1, 0)
 
 
-def make_writer_tables():
-    values = {
-        "z.writer.write_logit": torch.tensor([-4.65625, -3.5, -2.25]),
-        "z.writer.discount.retention_logit": torch.tensor([-5.3125, -4.0, -3.0]),
-    }
-    tables = Tables({"probe": values["z.writer.write_logit"]}, convolution="vector")
-    tables.writer["z"] = ordered_fp32.coefficients(
-        values["z.writer.write_logit"], values["z.writer.discount.retention_logit"]
-    )
-    return tables
-
-
-def test_writer_fused_path_fallback_receipt_and_evidence(monkeypatch):
-    calls = []
-
-    def fake_launch(streams, update, gains):
-        calls.append((tuple(streams.shape), update.dtype))
-        return ordered_fp32.write(streams, update, gains)
-
-    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_writer", NS(launch=fake_launch))
-    tables = make_writer_tables()
+def test_default_writer_path_and_residual_evidence():
+    write_logit = torch.tensor([-4.65625, -3.5, -2.25])
+    retention_logit = torch.tensor([-5.3125, -4.0, -3.0])
+    tables = Tables({"probe": write_logit}, convolution="vector")
+    tables.writer["z"] = ordered_fp32.coefficients(write_logit, retention_logit)
     assert not hasattr(tables, "experiments")
     streams = torch.ones((1, 3, 3072), dtype=cpu.BF)
     update = torch.full((1, 3072), 0.5, dtype=cpu.BF)
     recorded = []
-    evidence = NS(record_residual=lambda key, result: recorded.append((key, result)))
-    tables.evidence = evidence
-    dispatch = ExperimentDispatch(writer=True)
-    tables.experiments = dispatch
-
-    def body():
-        result = None
-        for _ in range(72):
-            result = tables.write(streams, update, None, "z", 0.1)
-        return result
-
+    tables.evidence = NS(record_residual=lambda key, result: recorded.append((key, result)))
     expected = ordered_fp32.write(streams, update, tables.writer["z"])
-    with patch.object(torch.Tensor, "is_cuda", True):
-        result = dispatch.forward(body, capture=False)
+    result = tables.write(streams, update, None, "z", 0.1)
     assert torch.equal(result, expected)
-    assert len(calls) == 72 and dispatch.calls["writer"] == 72
-    assert len(recorded) == 72 and all(key == "z" and torch.equal(value, expected) for key, value in recorded)
-    # Outside an active graph body the control path is used and nothing new is counted.
-    before = len(calls)
-    control = tables.write(streams, update, None, "z", 0.1)
-    assert torch.equal(control, expected) and len(calls) == before
-    assert dispatch.calls["writer"] == 72
-    # Off tables without a guard never create experiment objects.
-    off = make_writer_tables()
-    assert not hasattr(off, "experiments") and not hasattr(off, "gdp_stack")
+    assert len(recorded) == 1 and recorded[0][0] == "z" and torch.equal(recorded[0][1], expected)
+    # A router guard does not introduce a residual-writer dispatch path.
+    tables.experiments = ExperimentDispatch(router=True)
+    assert torch.equal(tables.write(streams, update, None, "z", 0.1), expected)
+    off = Tables({"probe": write_logit}, convolution="vector")
+    off.writer["z"] = ordered_fp32.coefficients(write_logit, retention_logit)
+    assert not hasattr(off, "experiments")
     assert torch.equal(off.write(streams, update, None, "z", 0.1), expected)
     with pytest.raises(ValueError, match="retention"):
         off.write(streams, update, None, "z", 0.05)
@@ -291,146 +248,6 @@ def test_router_fused_dispatch_and_fallback(monkeypatch):
         assert counts == {"logits": 30, "fused": 28, "control": 2}
 
 
-def test_stack_window_dispatch_fallback_and_counts(monkeypatch):
-    from vllm_cdna2.models.mistral5_nano import ordered_stack
-
-    a = "layers.0.attention."
-    tables = object.__new__(Tables)
-    tables.convolution = "vector"
-    tables.divide_readout = True
-    tables.gate = torch.ones(65536, dtype=torch.float32)
-    tables.beta = torch.ones((65536, 72), dtype=torch.float32)
-    tables.beta_column = torch.arange(72)
-    tables.decay = {a: torch.ones((65536, 24), dtype=torch.float32)}
-    tables.head = torch.arange(24)
-    tables.writer = {}
-    tables.experiments = None
-    stack_calls = []
-    marker = object()
-    tables.gdp_stack = {a: marker}
-
-    def fake_project(x, weight):
-        stack_calls.append((tuple(x.shape), weight is marker))
-        q = torch.zeros((1, 3072), dtype=cpu.BF)
-        k = torch.zeros((1, 9216), dtype=cpu.BF)
-        v = torch.zeros((1, 4608), dtype=cpu.BF)
-        beta = torch.zeros((1, 72), dtype=cpu.BF)
-        decay = torch.zeros((1, 24), dtype=cpu.BF)
-        gate = torch.zeros((1, 1536), dtype=cpu.BF)
-        return q, k, v, beta, decay, gate
-
-    monkeypatch.setattr(ordered_stack, "project", fake_project)
-
-    def fake_recurrent(state, q, k, v, beta, decay, *, divide=False, snapshots=None):
-        return torch.zeros((24, 64), dtype=cpu.BF), state
-
-    monkeypatch.setitem(
-        sys.modules,
-        PACKAGE + "ordered_device",
-        NS(rms=ordered_fp32.rms, recurrent=fake_recurrent),
-    )
-
-    kernel_parts = {
-        a + "q_conv1d.weight": torch.zeros((3072, 4), dtype=cpu.BF),
-        a + "k_conv1d.weight": torch.zeros((9216, 4), dtype=cpu.BF),
-        a + "v_conv1d.weight": torch.zeros((4608, 4), dtype=cpu.BF),
-    }
-    linear_calls = []
-
-    class LinearBank:
-        def __getitem__(self, key):
-            if key in kernel_parts:
-                return kernel_parts[key]
-            if key.endswith("o_norm.weight"):
-                return torch.ones(1536, dtype=cpu.BF)
-            raise KeyError(key)
-
-        def linear(self, x, name):
-            linear_calls.append(name)
-            if name == a + "wo":
-                return torch.zeros((len(x), 3072), dtype=cpu.BF)
-            sizes = {
-                a + "wq": 3072,
-                a + "wk": 9216,
-                a + "wv": 4608,
-                a + "w_beta": 72,
-                a + "w_decay": 24,
-                a + "wo_gate": 1536,
-            }
-            if name in sizes:
-                return torch.zeros((len(x), sizes[name]), dtype=cpu.BF)
-            raise AssertionError(name)
-
-    dispatch = ExperimentDispatch(stack=True)
-    dispatch.set_resource(
-        "stack",
-        {"layers": 1, "rows": 18528, "per_layer_bytes": 1, "total_bytes": 1, "peak_bytes": 1},
-    )
-    tables.experiments = dispatch
-    bank = LinearBank()
-    x = torch.zeros((1, 3072), dtype=cpu.BF)
-    conv = torch.zeros((3, 16896), dtype=cpu.BF)
-    state = torch.zeros((24, 64, 128), dtype=torch.float32)
-
-    def body():
-        result = None
-        for _ in range(32):
-            result = tables.window(bank, a, x, conv, state)
-        return result
-
-    with patch.object(torch.Tensor, "is_cuda", True):
-        result = dispatch.forward(body, capture=False)
-    assert result[0].shape == (1, 3072)
-    assert len(stack_calls) == 32 and all(weight for _, weight in stack_calls)
-    assert linear_calls == [a + "wo"] * 32
-    assert dispatch.calls["stack"] == 32
-
-    # Outside active dispatch the original six projections plus wo_gate are used.
-    linear_calls.clear()
-    stack_calls.clear()
-    with patch.object(torch.Tensor, "is_cuda", True):
-        tables.window(bank, a, x, conv, state)
-    assert not stack_calls
-    assert linear_calls == [
-        a + "wq",
-        a + "wk",
-        a + "wv",
-        a + "w_beta",
-        a + "w_decay",
-        a + "wo_gate",
-        a + "wo",
-    ]
-
-
-def test_stack_slice_and_receipt_helpers(monkeypatch):
-    from vllm_cdna2.models.mistral5_nano import ordered_stack
-
-    gen = torch.Generator().manual_seed(2586)
-    outputs = [torch.randn((2, size), generator=gen).bfloat16() for size in ordered_stack.SIZES]
-    stacked = torch.cat(outputs, dim=1)
-    sliced = ordered_stack.slice_output(stacked)
-    for got, want in zip(sliced, outputs, strict=True):
-        assert torch.equal(got.view(torch.int16), want.view(torch.int16))
-    with pytest.raises(ValueError, match="projection rows"):
-        ordered_stack.slice_output(stacked[:, :-1])
-    with pytest.raises(ValueError, match="shape"):
-        ordered_stack.project(torch.zeros((1, 3072), dtype=cpu.BF), torch.zeros((8, 3072), dtype=cpu.BF))
-    with pytest.raises(ValueError, match="six"):
-        ordered_stack.concat_rows(outputs[:5])
-    # Prepare receipt uses the actual per-layer arithmetic and accepts one layer.
-    weight = torch.zeros((ordered_stack.ROWS, 3072), dtype=torch.bfloat16)
-    monkeypatch.setattr(ordered_stack, "layer_weight", lambda values, prefix: weight)
-    stacks, info = ordered_stack.prepare({}, prefixes=["layers.0.attention."])
-    assert stacks["layers.0.attention."] is weight
-    assert info == {
-        "layers": 1,
-        "rows": 18528,
-        "per_layer_bytes": 18528 * 3072 * 2,
-        "total_bytes": 18528 * 3072 * 2,
-        "peak_bytes": None,
-    }
-
-
 def test_routes_digest_detects_mismatch_and_shape_errors():
     routes = [[[0, 1, 2, 3, 4, 5, 6, 7, 8, 9] for _ in range(28)]]
     original = routes_digest(routes)
@@ -446,8 +263,6 @@ def test_routes_digest_detects_mismatch_and_shape_errors():
 
 
 def test_ordered_off_and_enabled_experiment_objects(monkeypatch):
-    from vllm_cdna2.models.mistral5_nano import ordered_stack
-
     keys = (
         *candidate.EXPERIMENT_FLAGS,
         *candidate.FUSION_FLAGS,
@@ -475,46 +290,32 @@ def test_ordered_off_and_enabled_experiment_objects(monkeypatch):
     monkeypatch.setattr(candidate.Tables, "__init__", fake_tables)
     monkeypatch.setitem(sys.modules, PACKAGE + "ordered_mx", NS(projector=lambda **kwargs: object()))
     monkeypatch.setitem(sys.modules, PACKAGE + "ordered_device", NS(rms=ordered_fp32.rms))
-    monkeypatch.setattr(
-        ordered_stack,
-        "prepare",
-        lambda values: (
-            {"layers.0.attention.": object()},
-            {
-                "layers": 32,
-                "rows": 18528,
-                "per_layer_bytes": 18528 * 3072 * 2,
-                "total_bytes": 32 * 18528 * 3072 * 2,
-                "peak_bytes": None,
-            },
-        ),
-    )
     bank = NS(draft=False, tp=1, tiles=(0, 0), values={}, device="cpu")
     off = candidate.Ordered(bank, prefill=False)
     assert not hasattr(off, "experiments")
-    assert not hasattr(off, "gdp_stack")
     assert not hasattr(off, "fusion")
     assert not hasattr(off, "evidence")
 
-    monkeypatch.setenv("VLLM_CDNA2_NANO_STACK_GDP", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_FUSED_ROUTER", "1")
     enabled = candidate.Ordered(bank, prefill=False)
     assert isinstance(enabled.experiments, ExperimentDispatch)
-    assert enabled.experiments.stack and not enabled.experiments.router and not enabled.experiments.writer
-    assert enabled.experiments.receipt()["resources"]["stack"]["layers"] == 32
-    assert "layers.0.attention." in enabled.gdp_stack
+    assert enabled.experiments.router
+    assert enabled.experiments.receipt() == {
+        "router": True,
+        "expected": {"router": 28},
+        "warmups": 0,
+        "captures": 0,
+        "replays": 0,
+        "calls": {"router": 0},
+        "active": False,
+        "failed": False,
+    }
     assert not hasattr(enabled, "fusion") and not hasattr(enabled, "evidence")
-
-    monkeypatch.setenv("VLLM_CDNA2_NANO_STACK_GDP", "0")
-    monkeypatch.setenv("VLLM_CDNA2_NANO_FUSED_ROUTER", "1")
-    router = candidate.Ordered(bank, prefill=False)
-    assert router.experiments.router and not router.experiments.stack
-    assert not hasattr(router, "gdp_stack")
-    # Clearing the flag restores the original object-free rollback path.
     monkeypatch.setenv("VLLM_CDNA2_NANO_FUSED_ROUTER", "0")
     rolled_back = candidate.Ordered(bank, prefill=False)
     assert not hasattr(rolled_back, "experiments")
-    assert not hasattr(rolled_back, "gdp_stack")
     assert not hasattr(rolled_back, "fusion")
+    assert not hasattr(rolled_back, "evidence")
 
 
 def test_decode_graph_binds_fusion_and_experiment_dispatch(monkeypatch):
@@ -527,7 +328,7 @@ def test_decode_graph_binds_fusion_and_experiment_dispatch(monkeypatch):
         legacy.dg, "Replay", lambda *, warmup: legacy.CaptureReplay(warmup=warmup, flags=flags)
     )
     fusion = candidate.FusionDispatch(conv=True, rms=False)
-    experiment = ExperimentDispatch(writer=True)
+    experiment = ExperimentDispatch(router=True)
     target.model.ordered = NS(fusion=fusion, experiments=experiment, prefill=False, prefill_count=0)
     calls = {"body": 0, "active": []}
 
@@ -538,8 +339,8 @@ def test_decode_graph_binds_fusion_and_experiment_dispatch(monkeypatch):
             for _ in range(32):
                 fusion.note("conv")
         if bank.ordered.experiments.active:
-            for _ in range(72):
-                experiment.note("writer")
+            for _ in range(28):
+                experiment.note("router")
         return x
 
     monkeypatch.setattr(legacy.model, "target", forward)
@@ -557,7 +358,7 @@ def test_decode_graph_binds_fusion_and_experiment_dispatch(monkeypatch):
     assert len(calls["active"]) == 2 and graph.replay_count == 2
     assert fusion.receipt()["replays"] == experiment.receipt()["replays"] == 2
     assert fusion.receipt()["calls"] == {"conv": 32, "rms": 0}
-    assert experiment.receipt()["calls"] == {"stack": 0, "router": 0, "writer": 72}
+    assert experiment.receipt()["calls"] == {"router": 28}
 
 
 def test_evidence_recorder_first_final_and_reused_slots():

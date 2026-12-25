@@ -84,11 +84,7 @@ def fusion_layout(options, tiles, single, tile, reuse):
         raise ValueError("Nano fusion requires default Petit, single and expert layout")
 
 
-EXPERIMENT_FLAGS = (
-    "VLLM_CDNA2_NANO_STACK_GDP",
-    "VLLM_CDNA2_NANO_FUSED_ROUTER",
-    "VLLM_CDNA2_NANO_FUSED_WRITER",
-)
+EXPERIMENT_FLAGS = ("VLLM_CDNA2_NANO_FUSED_ROUTER",)
 
 
 def experiment_enabled(name):
@@ -320,16 +316,8 @@ class Ordered(Tables):
         if any(experiment):
             from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
 
-            stack, router, writer = experiment
-            self.experiments = ExperimentDispatch(stack=stack, router=router, writer=writer)
-            if stack:
-                from vllm_cdna2.models.mistral5_nano.ordered_stack import prepare as prepare_stack
-
-                stacks, info = prepare_stack(bank.values)
-                if info["layers"] != 32:
-                    raise ValueError("Incomplete Nano stacked GDP weights")
-                self.gdp_stack = stacks
-                self.experiments.set_resource("stack", info)
+            (router,) = experiment
+            self.experiments = ExperimentDispatch(router=router)
         self.rms = rms
         self.petit_dispatch = Counter()
         self.expert_dispatch = Counter()

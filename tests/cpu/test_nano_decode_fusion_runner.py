@@ -33,7 +33,7 @@ CHECKPOINT = {
 ERRORS = {"english": 0.01, "french": 0.02, "code": 0.03, "maths": 0.04, "json": 0.05}
 PREFIX_ERRORS = {"english": 0.02, "french": 0.01, "code": 0.02, "maths": 0.01, "json": 0.01}
 TIMED = ("english", "code")
-CONFIGS = ("off", "conv", "rms", "both", "stack", "router", "writer")
+CONFIGS = ("off", "conv", "rms", "both", "router")
 
 
 def token_digest(case):
@@ -42,10 +42,7 @@ def token_digest(case):
 
 def metrics(config, trial):
     base = ("english", "code")
-    if config == "off":
-        factor = 1.0
-    else:
-        factor = 1.2
+    factor = 1.0 if config == "off" else 1.2
     return {
         "decode_tps": (10.0 if base[trial % 2] == "english" else 10.0) * factor + trial * 0.01,
         "ttft": 1.0,
@@ -58,15 +55,15 @@ def receipt(config, kind, graph_replays, *, warmed=True):
     if kind == "fusion":
         flags = {"conv": config in ("conv", "both"), "rms": config in ("rms", "both")}
         expected = tp.expected_calls("off-1", config=config, new_mode=True)
-        calls_names = ("conv", "rms")
+        names = ("conv", "rms")
     else:
-        flags = {name: config == name for name in tp.EXPERIMENT_KERNELS}
+        flags = {"router": config == "router"}
         expected = tp.expected_experiment_calls("off-1", config=config, new_mode=True)
-        calls_names = tp.EXPERIMENT_KERNELS
+        names = ("router",)
     if not any(flags.values()):
         return None
-    calls = expected if warmed else {name: 0 for name in calls_names}
-    value = {
+    calls = expected if warmed else {name: 0 for name in names}
+    return {
         **flags,
         "expected": expected,
         "warmups": 1 if warmed else 0,
@@ -76,18 +73,6 @@ def receipt(config, kind, graph_replays, *, warmed=True):
         "active": False,
         "failed": False,
     }
-    if kind == "experiment":
-        resources = {}
-        if flags.get("stack"):
-            resources["stack"] = {
-                "layers": 32,
-                "rows": 18528,
-                "per_layer_bytes": 18528 * 3072 * 2,
-                "total_bytes": 32 * 18528 * 3072 * 2,
-                "peak_bytes": 1000,
-            }
-        value["resources"] = resources
-    return value
 
 
 def snapshot(config, graph_replays, *, warmed):
@@ -96,7 +81,7 @@ def snapshot(config, graph_replays, *, warmed):
     features = tp.config_features(config)
     if not (features["conv"] or features["rms"]):
         fusion = None
-    if not any(features[name] for name in tp.EXPERIMENT_KERNELS):
+    if not features["router"]:
         experiments = None
     return {
         "graph_replays": graph_replays,
@@ -180,7 +165,7 @@ def profile(summary=True):
 
 def make_arm(arm, config):
     fusion = config in ("conv", "rms", "both")
-    experiment = config in ("stack", "router", "writer")
+    experiment = config == "router"
     graph_replays = 0
     first_request = True
 
@@ -329,7 +314,8 @@ def campaign(root, configs):
     "value,expected",
     [
         ("off,conv,rms,both", ("off", "conv", "rms", "both")),
-        ("off,stack,router,writer", ("off", "stack", "router", "writer")),
+        ("off,router", ("off", "router")),
+        ("off,conv,rms,both,router", CONFIGS),
     ],
 )
 def test_parse_configs_and_plan(value, expected):
@@ -349,6 +335,8 @@ def test_parse_configs_and_plan(value, expected):
         ("off,conv,conv", "Duplicate"),
         ("off,unknown", "Unknown"),
         ("off,overlap", "deferred"),
+        ("off,stack", "rejected on MI210"),
+        ("off,writer", "rejected on MI210"),
         ("off", "at least one"),
     ],
 )
@@ -358,7 +346,7 @@ def test_parse_configs_rejects_bad_campaigns(value, match):
 
 
 def test_review_new_campaign_per_config_statistics(tmp_path):
-    configs = ("off", "conv", "rms", "both", "stack", "router", "writer")
+    configs = CONFIGS
     campaign(tmp_path, configs)
     report = tp.review(tmp_path)
     assert report["action"] == "accept"
@@ -373,39 +361,39 @@ def test_review_new_campaign_per_config_statistics(tmp_path):
             assert english["candidate"]["decode_tps"]["median"] > english["off"]["decode_tps"]["median"]
     assert len(report["orders"]) == 2
     assert report["orders"][0]["off"] == "off-1" and report["orders"][1]["off"] == "off-2"
-    assert report["summary"]["profiles"]["stack-1"]["available"] is True
+    assert report["summary"]["profiles"]["router-1"]["available"] is True
     assert report["summary"]["state_evidence_reused_slots"]["off-1"] == [1]
 
 
 def test_review_new_campaign_warns_and_retains_per_config(tmp_path):
-    configs = ("off", "conv", "stack")
+    configs = ("off", "conv", "router")
     arms = campaign(tmp_path, configs)
     rows = {}
     for arm in arms:
         path = tmp_path / f"{arm}.json"
         rows[arm] = json.loads(path.read_text())
-    for trial in rows["stack-1"]["timing"]["english"]:
+    for trial in rows["router-1"]["timing"]["english"]:
         trial["decode_tps"] = 1.0
         trial["elapsed"] = 10.0
     for arm, row in rows.items():
         save(tmp_path / f"{arm}.json", row)
     report = tp.review(tmp_path)
-    assert report["configs"]["stack"]["verdict"] == "retain-default"
+    assert report["configs"]["router"]["verdict"] == "retain-default"
     assert report["configs"]["conv"]["verdict"] == "accept"
-    assert any(w["config"] == "stack" and w["metric"] == "elapsed" for w in report["warnings"])
+    assert any(w["config"] == "router" and w["metric"] == "elapsed" for w in report["warnings"])
     assert report["action"] == "retain-default"
 
 
 def test_review_accepts_unavailable_profile_without_timing_fields(tmp_path):
-    arms = campaign(tmp_path, ("off", "stack"))
+    arms = campaign(tmp_path, ("off", "router"))
     for arm in arms:
         path = tmp_path / f"{arm}.json"
         row = json.loads(path.read_text())
         row["profile"] = profile(summary=False)
         save(path, row)
     report = tp.review(tmp_path)
-    assert report["configs"]["stack"]["verdict"] == "accept"
-    assert report["summary"]["profiles"]["stack-1"] == {
+    assert report["configs"]["router"]["verdict"] == "accept"
+    assert report["summary"]["profiles"]["router-1"] == {
         "available": False,
         "launch_mode": None,
     }
@@ -423,20 +411,17 @@ def test_review_rejects_partial_receipt_and_off_experiment_tampering(tmp_path):
 
     second = tmp_path / "second"
     second.mkdir()
-    campaign(second, ("off", "stack"))
+    campaign(second, ("off", "router"))
     row = json.loads((second / "off-1.json").read_text())
     row["parity"]["short"]["requests"][0]["dispatch"]["before"]["experiments"] = {
-        "stack": False,
         "router": False,
-        "writer": False,
-        "expected": {"stack": 0, "router": 0, "writer": 0},
+        "expected": {"router": 0},
         "warmups": 0,
         "captures": 0,
         "replays": 0,
-        "calls": {"stack": 0, "router": 0, "writer": 0},
+        "calls": {"router": 0},
         "active": False,
         "failed": False,
-        "resources": {},
     }
     save(second / "off-1.json", row)
     with pytest.raises(ValueError, match="Off arm has experiment"):
@@ -453,17 +438,17 @@ def test_review_rejects_partial_receipt_flags(tmp_path):
 
 
 def test_review_new_campaign_rejects_missing_profile_and_evidence(tmp_path):
-    campaign(tmp_path, ("off", "writer"))
-    row = json.loads((tmp_path / "writer-1.json").read_text())
+    campaign(tmp_path, ("off", "router"))
+    row = json.loads((tmp_path / "router-1.json").read_text())
     row.pop("profile")
-    save(tmp_path / "writer-1.json", row)
+    save(tmp_path / "router-1.json", row)
     with pytest.raises(ValueError, match="profile"):
         tp.review(tmp_path)
 
-    campaign(tmp_path, ("off", "writer"))
-    row = json.loads((tmp_path / "writer-1.json").read_text())
+    campaign(tmp_path, ("off", "router"))
+    row = json.loads((tmp_path / "router-1.json").read_text())
     row.pop("state_evidence")
-    save(tmp_path / "writer-1.json", row)
+    save(tmp_path / "router-1.json", row)
     with pytest.raises(ValueError, match="state evidence"):
         tp.review(tmp_path)
 
@@ -526,25 +511,33 @@ def test_review_rejects_missing_duplicate_and_order_mismatch(tmp_path):
         tp.review(tmp_path)
 
 
+def test_review_rejects_stale_experiment_receipt_fields(tmp_path):
+    campaign(tmp_path, ("off", "router"))
+    row = json.loads((tmp_path / "router-1.json").read_text())
+    row["parity"]["short"]["requests"][0]["dispatch"]["after"]["experiments"]["resources"] = {}
+    save(tmp_path / "router-1.json", row)
+    with pytest.raises(ValueError, match="experiment receipt fields"):
+        tp.review(tmp_path)
+
+
 def test_arm_environment_new_configs_and_legacy():
     legacy = tp.arm_environment({"PATH": "/bin", "ROCR_VISIBLE_DEVICES": "3"}, "fusion-1")
     assert legacy["VLLM_CDNA2_NANO_CONV_SILU"] == "1"
     assert legacy["VLLM_CDNA2_NANO_GATED_RMS"] == "1"
-    assert "VLLM_CDNA2_NANO_STACK_GDP" not in legacy
+    assert "VLLM_CDNA2_NANO_FUSED_ROUTER" not in legacy
     conv = tp.arm_environment({"PATH": "/bin"}, "conv-1", config="conv", new_mode=True)
     assert conv["VLLM_CDNA2_NANO_CONV_SILU"] == "1"
     assert conv["VLLM_CDNA2_NANO_GATED_RMS"] == "0"
-    assert conv["VLLM_CDNA2_NANO_STACK_GDP"] == "0"
+    assert conv["VLLM_CDNA2_NANO_FUSED_ROUTER"] == "0"
     rms = tp.arm_environment({"PATH": "/bin"}, "rms-2", config="rms", new_mode=True)
     assert rms["VLLM_CDNA2_NANO_CONV_SILU"] == "0"
     assert rms["VLLM_CDNA2_NANO_GATED_RMS"] == "1"
-    stack = tp.arm_environment({}, "stack-1", config="stack", new_mode=True)
-    assert stack["VLLM_CDNA2_NANO_STACK_GDP"] == "1"
-    assert stack["VLLM_CDNA2_NANO_FUSED_ROUTER"] == "0"
-    assert stack["VLLM_CDNA2_NANO_FUSED_WRITER"] == "0"
+    router = tp.arm_environment({}, "router-1", config="router", new_mode=True)
+    assert router["VLLM_CDNA2_NANO_FUSED_ROUTER"] == "1"
+    assert router["VLLM_CDNA2_NANO_CONV_SILU"] == "0"
     off = tp.arm_environment({}, "off-2", config="off", new_mode=True)
     assert off["VLLM_CDNA2_NANO_CONV_SILU"] == "0"
-    assert off["VLLM_CDNA2_NANO_STACK_GDP"] == "0"
+    assert off["VLLM_CDNA2_NANO_FUSED_ROUTER"] == "0"
     assert off["ROCR_VISIBLE_DEVICES"] == "0"
 
 
@@ -582,22 +575,20 @@ def test_controller_new_campaign_plan_and_failure(tmp_path, monkeypatch):
             hardware=HARDWARE,
             compiler=COMPILER,
         )
-        row["profile"] = profile()
-        row["state_evidence"] = state_evidence()
         save(out / f"{arm}.json", row)
 
-    configs = ("off", "conv", "rms", "both")
+    configs = CONFIGS
     summary = tp.run("/model", kit, "1" * 64, out, launch=launch, configs=configs)
     assert calls == tp.campaign_plan(configs)[2]
     assert summary["configs"] == list(configs)
-    assert tp.review(out)["configs"]["both"]["verdict"] == "accept"
+    assert tp.review(out)["configs"]["router"]["verdict"] == "accept"
     failed = tmp_path / "failed"
 
     def stop(arm):
         raise RuntimeError(f"crash {arm}")
 
     with pytest.raises(RuntimeError, match="crash off-1"):
-        tp.run("/model", kit, "1" * 64, failed, launch=stop, configs=("off", "stack"))
+        tp.run("/model", kit, "1" * 64, failed, launch=stop, configs=("off", "router"))
     state = json.loads((failed / "summary.json").read_text())
     assert state["status"] == "failed" and state["attempted_order"] == ["off-1"] and state["order"] == []
 
@@ -633,34 +624,30 @@ def test_reset_experiment_state_and_partial_fusion_reset():
 
     class FakeExperiment:
         def __init__(self, config):
-            features = tp.config_features(config)
             self.value = {
-                "stack": features["stack"],
-                "router": features["router"],
-                "writer": features["writer"],
+                "router": tp.config_features(config)["router"],
                 "expected": tp.expected_experiment_calls("off-1", config=config, new_mode=True),
                 "warmups": 0,
                 "captures": 0,
                 "replays": 0,
-                "calls": {name: 0 for name in tp.EXPERIMENT_KERNELS},
+                "calls": {"router": 0},
                 "active": False,
                 "failed": False,
-                "resources": {},
             }
 
         def receipt(self):
             return dict(self.value)
 
-    stale = FakeExperiment("stack")
+    stale = FakeExperiment("router")
     ordered = NS(experiments=stale)
     target = NS(decode_graph=FakeGraph(), model=NS(ordered=ordered))
     created = []
 
     def factory():
-        created.append(FakeExperiment("stack"))
+        created.append(FakeExperiment("router"))
         return created[-1]
 
-    fresh = tp.reset_experiment_state(target, "stack-1", factory, config="stack", new_mode=True)
+    fresh = tp.reset_experiment_state(target, "router-1", factory, config="router", new_mode=True)
     assert fresh is ordered.experiments is created[0] and fresh is not stale
     assert target.decode_graph.replay_count == 0
 
@@ -686,7 +673,6 @@ def test_reset_experiment_state_and_partial_fusion_reset():
         )
 
     for config, conv, rms in (("conv", True, False), ("rms", False, True)):
-        partial = FakeFusion(conv, rms)
         fusion_target = NS(decode_graph=FakeGraph(), model=NS(ordered=NS(fusion=None)))
         fresh_fusion = tp.reset_qualification_state(
             fusion_target,
@@ -697,4 +683,3 @@ def test_reset_experiment_state_and_partial_fusion_reset():
         )
         assert fresh_fusion.receipt()["conv"] is conv and fresh_fusion.receipt()["rms"] is rms
         assert fresh_fusion.receipt()["calls"] == {"conv": 0, "rms": 0}
-        del partial

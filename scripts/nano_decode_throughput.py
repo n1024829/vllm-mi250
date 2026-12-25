@@ -18,15 +18,15 @@ ORDERS = (("off-1", "fusion-1"), ("fusion-2", "off-2"))
 TIMED = ("english", "code")
 CASES = ("english", "french", "code", "maths", "json")
 FUSION_FLAGS = ("VLLM_CDNA2_NANO_CONV_SILU", "VLLM_CDNA2_NANO_GATED_RMS")
-EXPERIMENT_FLAGS = (
-    "VLLM_CDNA2_NANO_STACK_GDP",
-    "VLLM_CDNA2_NANO_FUSED_ROUTER",
-    "VLLM_CDNA2_NANO_FUSED_WRITER",
-)
-EXPERIMENT_KERNELS = ("stack", "router", "writer")
-EXPERIMENT_CALLS = {"stack": 32, "router": 28, "writer": 72}
-CAMPAIGN_CONFIGS = ("off", "conv", "rms", "both", "stack", "router", "writer")
-DEFERRED_CONFIGS = {"overlap": "M2.57 overlap deferred: graph capture/stream safety is unverified"}
+EXPERIMENT_FLAGS = ("VLLM_CDNA2_NANO_FUSED_ROUTER",)
+EXPERIMENT_KERNELS = ("router",)
+EXPERIMENT_CALLS = {"router": 28}
+CAMPAIGN_CONFIGS = ("off", "conv", "rms", "both", "router")
+REJECTED_CONFIGS = {
+    "stack": "stack config rejected on MI210 and its implementation was removed",
+    "writer": "writer config rejected on MI210 and its implementation was removed",
+    "overlap": "M2.57 overlap deferred: graph capture/stream safety is unverified",
+}
 NANO_FLAGS = (
     "VLLM_CDNA2_NANO_4K",
     "VLLM_CDNA2_NANO_GRAPH_4K",
@@ -57,8 +57,8 @@ def parse_configs(value):
     require(configs and all(configs), "Missing config list")
     require(len(set(configs)) == len(configs), "Duplicate config")
     for name in configs:
-        if name in DEFERRED_CONFIGS:
-            raise ValueError(DEFERRED_CONFIGS[name])
+        if name in REJECTED_CONFIGS:
+            raise ValueError(REJECTED_CONFIGS[name])
         require(name in CAMPAIGN_CONFIGS, f"Unknown config: {name}")
     require(configs[0] == "off", "Config list must start with off control")
     require(len(configs) >= 2, "Config list requires at least one experiment config")
@@ -81,12 +81,12 @@ def arm_config(arm, config=None, new_mode=False):
 def config_features(config):
     require(config in ("fusion", *CAMPAIGN_CONFIGS), f"Unknown config: {config}")
     legacy = config == "fusion"
-    conv = config in ("conv", "both", "fusion")
-    rms = config in ("rms", "both", "fusion")
-    stack = config == "stack"
-    router = config == "router"
-    writer = config == "writer"
-    return dict(conv=conv, rms=rms, stack=stack, router=router, writer=writer, legacy=legacy)
+    return dict(
+        conv=config in ("conv", "both", "fusion"),
+        rms=config in ("rms", "both", "fusion"),
+        router=config == "router",
+        legacy=legacy,
+    )
 
 
 def expected_flags(arm, config=None, new_mode=False):
@@ -104,13 +104,7 @@ def expected_flags(arm, config=None, new_mode=False):
         "VLLM_CDNA2_NANO_GATED_RMS": "1" if features["rms"] else "0",
     }
     if not legacy:
-        flags.update(
-            {
-                "VLLM_CDNA2_NANO_STACK_GDP": "1" if features["stack"] else "0",
-                "VLLM_CDNA2_NANO_FUSED_ROUTER": "1" if features["router"] else "0",
-                "VLLM_CDNA2_NANO_FUSED_WRITER": "1" if features["writer"] else "0",
-            }
-        )
+        flags["VLLM_CDNA2_NANO_FUSED_ROUTER"] = "1" if features["router"] else "0"
     return flags
 
 
@@ -125,12 +119,7 @@ def expected_calls(arm, config=None, new_mode=False):
 
 def expected_experiment_calls(arm, config=None, new_mode=False):
     config = arm_config(arm, config=config, new_mode=new_mode)
-    features = config_features(config)
-    return {
-        "stack": EXPERIMENT_CALLS["stack"] if features["stack"] else 0,
-        "router": EXPERIMENT_CALLS["router"] if features["router"] else 0,
-        "writer": EXPERIMENT_CALLS["writer"] if features["writer"] else 0,
-    }
+    return {"router": EXPERIMENT_CALLS["router"] if config_features(config)["router"] else 0}
 
 
 def number(value):
@@ -156,17 +145,7 @@ def snapshot(target):
     }
 
 
-def validate_stack_resource(resource):
-    require(isinstance(resource, dict), "Missing stacked GDP resource")
-    require(resource.get("layers") == 32, "Wrong stacked GDP layer count")
-    require(resource.get("rows") == 18528, "Wrong stacked GDP row count")
-    require(resource.get("per_layer_bytes") == 18528 * 3072 * 2, "Wrong stacked GDP layer bytes")
-    require(resource.get("total_bytes") == 32 * 18528 * 3072 * 2, "Wrong stacked GDP total bytes")
-    peak = resource.get("peak_bytes")
-    require(type(peak) is int and peak > 0, "Missing stacked GDP peak allocation")
-
-
-def _validate_receipt_pair(kind, fb, fa, expected, flags, first, graph_delta, after_replays, config):
+def _validate_receipt_pair(kind, fb, fa, expected, flags, first, graph_delta, after_replays):
     names = ("conv", "rms") if kind == "fusion" else EXPERIMENT_KERNELS
     require(isinstance(fb, dict) and isinstance(fa, dict), f"Missing {kind} receipt")
     for receipt in (fb, fa):
@@ -182,13 +161,11 @@ def _validate_receipt_pair(kind, fb, fa, expected, flags, first, graph_delta, af
         for key in ("warmups", "captures", "replays"):
             require(type(receipt.get(key)) is int and receipt[key] >= 0, f"Invalid {kind} counter")
         if kind == "experiment":
-            resources = receipt.get("resources")
-            require(isinstance(resources, dict), "Missing experiment resources")
-            if flags.get("stack"):
-                validate_stack_resource(resources.get("stack"))
-                require(set(resources) == {"stack"}, "Unexpected experiment resource")
-            else:
-                require(resources == {}, "Unexpected experiment resource")
+            require(
+                set(receipt)
+                == {"router", "expected", "warmups", "captures", "replays", "calls", "active", "failed"},
+                "Unexpected experiment receipt fields",
+            )
     before_calls = {key: fb["calls"][key] for key in names}
     after_calls = {key: fa["calls"][key] for key in names}
     zero = {key: 0 for key in names}
@@ -275,7 +252,6 @@ def check_dispatch(arm, record, first, *, config=None, new_mode=False):
             first,
             graph_delta,
             after["graph_replays"],
-            config,
         )
     if not experiment_arm:
         require(
@@ -292,7 +268,6 @@ def check_dispatch(arm, record, first, *, config=None, new_mode=False):
             first,
             graph_delta,
             after["graph_replays"],
-            config,
         )
 
 
@@ -1258,9 +1233,7 @@ def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT, confi
     return summary
 
 
-def collect_state_evidence(
-    engine, target, arm, *, config, new_mode, features, expected_exp, loaded_resources, parity
-):
+def collect_state_evidence(engine, target, arm, *, config, new_mode, features, parity):
     from vllm_cdna2.models.mistral5_nano import candidate
     from vllm_cdna2.models.mistral5_nano import nano_full as nf
     from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
@@ -1285,13 +1258,7 @@ def collect_state_evidence(
     def experiment_factory():
         from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
 
-        dispatch = ExperimentDispatch(
-            stack=features["stack"], router=features["router"], writer=features["writer"]
-        )
-        if features["stack"]:
-            require("stack" in loaded_resources, "Missing loaded stacked GDP resource")
-            dispatch.set_resource("stack", loaded_resources["stack"])
-        return dispatch
+        return ExperimentDispatch(router=features["router"])
 
     reset_experiment_state(target, arm, experiment_factory, config=config, new_mode=new_mode)
     residual_keys = sorted(ordered.writer)
@@ -1417,10 +1384,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, *, config=None, 
         candidate.fusion_options() == (features["conv"], features["rms"]),
         "Wrong fusion options",
     )
-    require(
-        candidate.experiment_options() == (features["stack"], features["router"], features["writer"]),
-        "Wrong experiment options",
-    )
+    require(candidate.experiment_options() == (features["router"],), "Wrong experiment options")
 
     compiler = worker.check_environment(torch)
     props = torch.cuda.get_device_properties(0)
@@ -1519,24 +1483,16 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, *, config=None, 
                 "Off arm has fusion counters",
             )
         experiments = getattr(ordered, "experiments", None)
-        loaded_resources = {}
         if experiment_arm:
             from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
 
             require(isinstance(experiments, ExperimentDispatch), "Missing experiment dispatch")
             receipt = experiments.receipt()
-            for name in EXPERIMENT_KERNELS:
-                require(receipt[name] is features[name], "Wrong experiment dispatch")
+            require(receipt["router"] is features["router"], "Wrong experiment dispatch")
             require(receipt["expected"] == expected_exp, "Wrong experiment expected calls")
-            loaded_resources = dict(receipt.get("resources", {}))
-            if features["stack"]:
-                validate_stack_resource(loaded_resources.get("stack"))
         else:
             require(experiments is None, "Off arm has experiment dispatch")
-            require(
-                not hasattr(ordered, "experiments") and not hasattr(ordered, "gdp_stack"),
-                "Off arm has experiment objects or counters",
-            )
+            require(not hasattr(ordered, "experiments"), "Off arm has experiment objects or counters")
         fusion = reset_qualification_state(
             target,
             arm,
@@ -1548,13 +1504,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, *, config=None, 
         def experiment_factory():
             from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
 
-            dispatch = ExperimentDispatch(
-                stack=features["stack"], router=features["router"], writer=features["writer"]
-            )
-            if features["stack"]:
-                require("stack" in loaded_resources, "Missing loaded stacked GDP resource")
-                dispatch.set_resource("stack", loaded_resources["stack"])
-            return dispatch
+            return ExperimentDispatch(router=features["router"])
 
         experiments = reset_experiment_state(
             target, arm, experiment_factory, config=resolved, new_mode=new_mode
@@ -1767,8 +1717,6 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, *, config=None, 
             config=resolved,
             new_mode=new_mode,
             features=features,
-            expected_exp=expected_exp,
-            loaded_resources=loaded_resources,
             parity=parity,
         )
         report["evidence_peak_bytes"] = int(torch.cuda.max_memory_allocated())
