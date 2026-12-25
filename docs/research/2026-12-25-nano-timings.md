@@ -159,3 +159,43 @@ every prompt. Both failed the sealed 64-token comparison. The dispatch
 change did not recover the [prior CPU history](2026-12-20-nano-mtp-replay.md).
 Keep the CPU capture gate closed until a matching original capture or
 a reproducible original environment is available.
+
+### Transfer and admission follow-up
+
+25 December, one MI210, same pinned image and scored ordered graph controls as above.
+The loader shards routed experts only. The BF16 output matrix is replicated
+(262144 × 3072, no shard axis). The official draft declares
+`has_own_lm_head = False`. There is no vocabulary gather for a local argmax
+to replace. Preserve full device logits and stock greedy, stop and score handling.
+
+| Job | Commit | Plugin wheel SHA256 |
+|---|---|---|
+| 12215 | 3f9195d4c17d02868679a8b18ca9315ad64ab3c0 | 52be224bb3f29632ba40619dc5100494c6a9b7154ac784c0c7e3879b454b66d8 |
+| 12223 | 968d2030c53c6647f39eb16008e29eccb018eb29 | 218a61baa8344c1a3b1371d6e3261b2f815c0b1f64b3dc6e0255be03b1454657 |
+| 12222 | 968d2030c53c6647f39eb16008e29eccb018eb29 | 6e3dbf1ebacf41440674e0082f091cb8fa00864c9ec8cd7dc043f8d54334c113 |
+| 12225 | 51c950f6256143c2a1c8b6b3eb662632960756ab | 54250d061d0ff8dcfb08d47a11c320ec599f7c4415a08bc6423350a8be5168ab |
+
+12215 completed forward controls before the subsequent diagnostic failed.
+12223 completed reverse controls with corrected asynchronous accounting.
+Across English, code, library and weather (64 outputs), batching validation
+reads reduced observed read calls from 631 to 127 and traced bytes from
+7244 to 5732. Output copies remained 64 (65 after a pipelined terminal
+on reverse library). Peak 53.363 GiB. Three warm samples per prompt.
+Forward decode medians ranged from 13.154–13.156 to 13.177–13.182 tokens/s,
+reverse from 13.122–13.128 to 13.168–13.169. Keep the default unchanged.
+Unset `VLLM_CDNA2_NANO_BATCH_READS` to restore individual reads.
+
+12222 used 3968 tokens of technical prose plus 128 generated tokens.
+Depth one accepted 55/70 eligible proposals in each trace. Both orders
+matched eager outputs. Three warm trial medians per arm follow.
+
+| Order | Target decode t/s | MTP decode t/s | TTFT s, target / MTP | Elapsed s, target / MTP |
+|---|---:|---:|---:|---:|
+| Target first | 11.101 | 12.901 | 70.19 / 70.65 | 81.63 / 80.49 |
+| MTP first | 11.129 | 12.892 | 74.97 / 70.48 | 86.38 / 80.34 |
+
+12225 selected depth one before each fresh engine using only English and
+code calibration. Library improved from 13.232 / 13.152 to 13.892 / 13.895
+tokens/s. Weather regressed from 13.234 / 13.150 to 12.537 / 12.538.
+This does not justify a global policy. Retain the target-only fallback
+without speculative configuration. Test within-request adaptation separately.
