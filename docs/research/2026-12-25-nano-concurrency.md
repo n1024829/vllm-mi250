@@ -5,7 +5,7 @@
 At `59faeff79b35bdc416f3f1cf295498689574fcf6`, job 12291 passed
 965 CPU, 520 draft CPU and 334 runtime CPU tests. The CPU wheel SHA-256
 was `48283f3d52ed02ab001f5a75f44b558126e9d1c2b244969d3a9a2081cee286b5`.
-Two independent single-MI210 checks are queued:
+Two independent single-MI210 checks use this revision:
 
 - 12292 tests four concurrent 3968+128 histories against solo controls
   in both request orders, followed by short refill. Forced length applies
@@ -16,6 +16,25 @@ Two independent single-MI210 checks are queued:
   eager rollback. Report speed only after parity and dispatch checks.
 
 25 December 2026 · [#60](https://github.com/n1024829/vllm-mi250/issues/60) · n1024829
+
+## Capacity diagnostic · 25 December UTC
+
+Job 12292 exited 1 after 16m23s on one MI210. Pinned image SHA-256
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`,
+wheel `79b9fe29e77a767628672d4073f795e41740672052c2a0429f53f52d8729c401`.
+All four forward solo controls reached 3968+128 tokens. The first
+control also matched the sealed sustained reference. The forward burst
+passed joint progress, input IDs, output tokens, scores and length stops
+against those controls. The subsequent assertion required both a final
+graph width of four and a positive replay count. Neither value was logged.
+The run stopped before refill or reverse order. No capacity qualification
+or timing claim follows from this partial result.
+
+Job 12312 repeats both orders at `59faeff` with per-width counters in
+the private launcher. The graph can change width as requests drain.
+Require actual four-row body and vocabulary replay, matching counts,
+the original parity checks and post-drain refill. The counters add host
+overhead; use 12297 for matched performance. Keep the two-slot rollback.
 
 ## Starting point
 
