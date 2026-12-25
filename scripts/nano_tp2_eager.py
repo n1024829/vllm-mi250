@@ -66,6 +66,10 @@ class NanoProbe:
         )
         return rank_evidence(target)
 
+    def nano_batched_windows(self):
+        bank = self.get_model().model
+        return bank.rank, bank.mtp_batched_windows
+
     def nano_begin_trace(self, depth):
         begin_trace(self.get_model(), depth=depth)
 
@@ -347,6 +351,16 @@ def managed_engine(factory, opts):
         llm.llm_engine.engine_core.shutdown(timeout=60)
 
 
+def check_windows(records, enabled):
+    nf.require(sorted(rank for rank, _ in records) == [0, 1], "Missing verification rank")
+    left, right = (count for _, count in records)
+    nf.require(
+        left == right and (left > 0 and left % 32 == 0 if enabled else left == 0),
+        "Unexpected batched verification count",
+    )
+    return left // 32
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("identity", type=Path)
@@ -359,6 +373,9 @@ def main():
         "--row-w2", action="store_true", help="Split ordered W2 output rows and gather W1 activations"
     )
     parser.add_argument("--benchmark", action="store_true")
+    parser.add_argument(
+        "--batch-verify", action="store_true", help="Batch depth-one GDP verification projections"
+    )
     args = parser.parse_args()
     opts = settings(os.environ, args.depth)
     os.environ.setdefault("VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS", "30")
@@ -367,6 +384,9 @@ def main():
         os.environ["VLLM_CDNA2_NANO_TP2_ROW_W2"] = "1"
     if args.ordered:
         os.environ["VLLM_CDNA2_NANO_TP2_ORDERED"] = "1"
+    if args.batch_verify:
+        nf.require(args.row_w2 and args.depth == 1, "Batched verification requires row W2 and depth one")
+        os.environ["VLLM_CDNA2_NANO_TP2_BATCH_VERIFY"] = "1"
     traces = [] if args.control else None
     if args.depth:
         nf.require(args.control and sha(args.control) == args.control_sha256, "Wrong serial trace")
@@ -419,11 +439,16 @@ def main():
             nf.require(traces[:5] == traces[5:][::-1], "Serial state changed with request order")
             save(args.control, dict(identity=args.digest, traces=traces))
             print("Serial trace SHA256", sha(args.control), flush=True)
+        before = check_windows(llm.collective_rpc("nano_batched_windows"), args.batch_verify)
         if args.benchmark:
             from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
 
             results = benchmark(llm, sampling(q.DECISIONS), extended)
             q.worker_inputs(KIT, MODEL, identity)
+            after = check_windows(llm.collective_rpc("nano_batched_windows"), args.batch_verify)
+            if args.batch_verify:
+                nf.require(after > before, "Missing verification during benchmark")
+                print("TP2 batched windows per rank", before, after - before, flush=True)
             print("TP2 scored benchmark", args.depth, results, flush=True)
         print("Nano eager TP2 ranks=2 cases=5 passes=2 max_score_errors", errors, flush=True)
 

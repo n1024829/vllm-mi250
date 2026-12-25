@@ -157,3 +157,15 @@ def test_engine_shutdown_on_success_and_score_failure(fail):
             if fail:
                 raise ValueError("drift")
     assert calls == [60]
+
+
+def test_tp2_verification_checks_both_ranks_and_all_layers():
+    from scripts.nano_tp2_eager import check_windows
+
+    assert check_windows([(1, 96), (0, 96)], True) == 3
+    assert check_windows([(0, 0), (1, 0)], False) == 0
+    for bad in [[(0, 32)], [(0, 32), (0, 32)], [(0, 32), (1, 64)], [(0, 31), (1, 31)], [(0, 0), (1, 0)]]:
+        with pytest.raises(ValueError):
+            check_windows(bad, True)
+    with pytest.raises(ValueError):
+        check_windows([(0, 32), (1, 32)], False)

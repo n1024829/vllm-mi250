@@ -267,7 +267,12 @@ class Nano(nn.Module):
         batch = os.getenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "0")
         if batch not in ("0", "1") or (batch == "1" and (flag != "1" or not cfg.num_speculative_tokens)):
             raise ValueError("Batched Nano GDP requires ordered speculative decoding")
-        self.model.batch_mtp_gdp = batch == "1" and self.candidate
+        paired = os.getenv("VLLM_CDNA2_NANO_TP2_BATCH_VERIFY", "0")
+        if paired not in ("0", "1") or (
+            paired == "1" and (rows != "1" or ordered != "1" or cfg.num_speculative_tokens != 1)
+        ):
+            raise ValueError("Batched TP2 verification requires ordered row W2 at depth one")
+        self.model.batch_mtp_gdp = (batch == "1" and self.candidate) or (paired == "1" and self.ordered_tp2)
         direct = os.getenv("VLLM_CDNA2_NANO_MTP_DIRECT", "0")
         if direct not in ("0", "1") or (direct == "1" and (batch != "1" or verify_graph != "1")):
             raise ValueError("Direct snapshots require batched Nano graph verification")
