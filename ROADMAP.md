@@ -21,16 +21,16 @@ Each contributor owns their tests, fixes and results and reviews the other's wor
 |---|---|---|
 | n1024829 | [#51](https://github.com/n1024829/vllm-mi250/pull/51) Restore two-rank startup · `fix/r1.21-tp2-spawn-order` | R1.10/R1.20/R1.21. Job 12168 passed rank, communication, dummy output and release checks. Complete independent review. |
 | n1024829 | [#55](https://github.com/n1024829/vllm-mi250/pull/55) Implement official Nano speculative decoding and verify TP2 generation · `feat/m2.42-nano-tp2-eager` | M2.42, M2.2, M2.43–M2.46, M2.54–M2.56. Compare native MTP with target-only, verify rejected drafts and report held-out timings in both orders. Keep the startup dependency separate. |
+| n1024829 | [#67](https://github.com/n1024829/vllm-mi250/pull/67) Upgrade the CDNA2 plugin to vLLM 0.36 · `dev/vllm-036` | R1.24 · [#59](https://github.com/n1024829/vllm-mi250/issues/59). Use the [source comparison and cache tests](docs/research/2026-12-25-vllm-036-upgrade.md). Qualify Nano and Mini on MI210 and verify rollback before changing the runtime lock. |
 | Mobocop | [#64](https://github.com/n1024829/vllm-mi250/pull/64) First round of decode fusion · `dev/nano-decode-fusion-1` | M2.47, M2.11, M2.16, M2.48 and M2.57–M2.58. Isolate switches against the ordered graph. Report single-request latency, rollback and which paths to keep. Use M2.26 controls where applicable. |
 | Mobocop | [#65](https://github.com/n1024829/vllm-mi250/pull/65) Optimise Nano prefill · `dev/nano-prefill` | M2.5, M2.50–M2.51 and M2.60. Use M2.47 prompt measurements. Compare time to first token, memory and the first decode state with fixed decode kernels. |
 
 ### Assigned backlog
 
-The next available development slot goes to [#59](https://github.com/n1024829/vllm-mi250/issues/59). Link the assigned issue when opening its outcome PR. Preserve any existing experiments in #55 and carry forward their tested revisions. Keep new work on the appropriate branch once opened.
+Link the assigned issue when opening its outcome PR. Preserve any existing experiments in #55 and carry forward their tested revisions. Keep new work on the appropriate branch once opened.
 
 | Owner | Queued outcome | Scope and handoff |
 |---|---|---|
-| n1024829 | [#59](https://github.com/n1024829/vllm-mi250/issues/59) Upgrade to vLLM 0.36 | R1.24. Reuse [static checks](https://github.com/n1024829/vllm-mi250/pull/55#issuecomment-8066800166). Qualify the plugin and rollback before replacing the runtime lock. |
 | n1024829 | [#60](https://github.com/n1024829/vllm-mi250/issues/60) Enable four concurrent requests | M2.53 admission, M2.19, M2.29, M2.33 and M2.4. Continue the [four-slot checks](https://github.com/n1024829/vllm-mi250/pull/55#issuecomment-8066900462). Hand verified slot controls to Mobocop. |
 | Mobocop | [#61](https://github.com/n1024829/vllm-mi250/issues/61) Optimise MXFP4 experts | M2.49 and M2.59. Verify codes and scales, routed projections and reuse. Measure the crossover from single rows to grouped execution. |
 | n1024829 | [#62](https://github.com/n1024829/vllm-mi250/issues/62) Extend context through 256K | M2.53 capacity and M2.32. Verify real allocation and independent long histories. Require #60 evidence for four-request claims. |
