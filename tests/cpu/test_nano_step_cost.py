@@ -30,3 +30,14 @@ def test_direct_state_traffic_omits_temporary_stack_and_convolution(depth):
 
     saved = snapshot_bytes(depth, direct=False) - snapshot_bytes(depth, direct=True)
     assert saved == 32 * 2 * ((depth + 1) * 24 * 64 * 128 * 4 + (depth + 3) * 16896 * 2)
+
+
+def test_terminal_window_and_pipelined_lookahead_are_not_calibration_data():
+    from vllm_cdna2.models.mistral5_nano.step_cost import committed_progress
+
+    trace = dict(widths=[6, 3, 3, 3, 3], outputs=[1, 2, 1, 3, 2])
+    assert committed_progress(trace, 2, 5) == dict(accepted=[1, 0], reached=[2, 1], steps=2, committed=3)
+    with pytest.raises(ValueError, match="Missing terminal"):
+        committed_progress(trace, 2, 10)
+    with pytest.raises(ValueError, match="extra"):
+        committed_progress(trace, 2, 4)

@@ -33,10 +33,7 @@ def test_matched_order_ignores_holdout_and_pools_time():
         name: [dict(length=12, decode_tps=rate) for rate in (1, speed, 100)]
         for name, speed in (("english", 5), ("code", 10), ("library", 0))
     }
-    traces = {
-        name: dict(progress=dict(accepted=[], reached=[], steps=10, committed=10))
-        for name in ("english", "code")
-    }
+    traces = {name: dict(widths=[6] + [1] * 11, outputs=[1] * 12) for name in ("english", "code")}
     arms = {0: (trials, traces)}
     assert matched_order(arms) == {0: Evidence(20, 3, (), ())}
     trials["code"][0]["length"] = 13

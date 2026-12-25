@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from statistics import median
 
 from vllm_cdna2.models.mistral5_nano.nano_full import require
+from vllm_cdna2.models.mistral5_nano.step_cost import committed_progress
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,7 @@ def matched_order(arms, names=("english", "code")):
             require(n >= 4 and all(row["length"] == n for row in rows), "Mismatched output lengths")
             rates = [row["decode_tps"] for row in rows]
             require(all(math.isfinite(rate) and rate > 0 for rate in rates), "Invalid trial")
-            progress = traces[name]["progress"]
+            progress = committed_progress(traces[name], depth, n)
             require(1 <= n - 1 - progress["committed"] <= depth + 1, "Invalid terminal window")
             sample = calibration(progress, median(rates))
             require(len(sample.reached) == depth, "Wrong trace depth")

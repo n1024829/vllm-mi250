@@ -240,3 +240,17 @@ def slot_cost(depth, *, direct):
             samples[str(accepted)] = trials
     stream.synchronize()
     return dict(logical_bytes=traffic, slot_ms=samples)
+
+
+def committed_progress(trace, depth, length):
+    """Stop counting at the first terminal window, including for pipelined lookahead."""
+    steps = list(zip(trace["widths"], trace["outputs"], strict=True))
+    require(length >= 4 and steps and steps[0][1] == 1, "Expected one prefill result")
+    count = 1
+    for index, (width, commit) in enumerate(steps[1:], 1):
+        require(1 <= commit <= width <= depth + 1, "Invalid sampled count")
+        count += commit
+        if count >= length:
+            require(len(steps) <= index + 2, "Unexpected extra windows")
+            return opportunities(steps[: index + 1], depth)
+    raise ValueError("Missing terminal window")
