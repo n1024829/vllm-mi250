@@ -1,5 +1,20 @@
 # Four independent Nano requests at 4K
 
+## Follow-up checks, 25 December
+
+At `59faeff79b35bdc416f3f1cf295498689574fcf6`, job 12291 passed
+965 CPU, 520 draft CPU and 334 runtime CPU tests. The CPU wheel SHA-256
+was `48283f3d52ed02ab001f5a75f44b558126e9d1c2b244969d3a9a2081cee286b5`.
+Two independent single-MI210 checks are queued:
+
+- 12292 tests four concurrent 3968+128 histories against solo controls
+  in both request orders, followed by short refill. Forced length applies
+  only to this capacity check.
+- 12297 compares eager and graph execution in both launch orders at
+  concurrency 1, 2 and 4 with three measured bursts each. Require
+  63 graph replays at 1 and 4, eager fallback at 2 and a final two-slot
+  eager rollback. Report speed only after parity and dispatch checks.
+
 25 December 2026 · [#60](https://github.com/n1024829/vllm-mi250/issues/60) · n1024829
 
 ## Starting point
