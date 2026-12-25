@@ -106,3 +106,38 @@ Direct did not reduce peak allocation. English CUDA scalar/list/CPU tensor
 reads per 64 delivered outputs were 631 at zero, 883 at one or direct and
 715 at two in both orders. Output consumption can include a pending prior
 lookahead, so use submitted count arrays to measure acceptance.
+
+## Held-out depth comparison
+
+Job 12248 on one MI210 used 1f8dbf4703340be61d02f42ccb2abfd16dead398,
+wheel SHA256 1e9d093030b62a2251350d06df5fb0bae7ede4a685d4f084334feb4a85f7236b,
+pinned image e8557794 and the same ordered target kernels. Scored TP1,
+one request, prefix reuse disabled. Each fresh launch checked the short
+controls. New completions were compared with target-only tokens, scores
+and stops from the first launch, not an independent reference. The prose
+prompt stopped immediately in all arms and supplies no decode timing.
+
+Three warm repetitions per row, median (range). The first pair launched
+target then MTP, the second MTP then target with reversed prompt order.
+Depth one used the official head with batched GDP verification. Each code
+and editing run accepted 26 of 35 nonterminal proposals.
+
+| Input + output | Depth | Decode tokens/s | TTFT s | Elapsed s |
+|---|---|---|---|---|
+| code 26 + 64 | zero-1 | 13.115 (13.114–13.117) | 0.545 (0.544–0.545) | 5.347 (5.347–5.349) |
+| edit 63 + 64 | zero-1 | 13.109 (13.106–13.113) | 1.134 (1.133–1.137) | 5.940 (5.940–5.942) |
+| code 26 + 64 | one-1 | 14.209 (14.207–14.211) | 0.566 (0.566–0.567) | 5.000 (4.999–5.001) |
+| edit 63 + 64 | one-1 | 14.204 (14.202–14.205) | 1.158 (1.158–1.162) | 5.594 (5.593–5.598) |
+| code 26 + 64 | one-2 | 14.228 (14.224–14.229) | 0.574 (0.573–0.574) | 5.002 (5.001–5.003) |
+| edit 63 + 64 | one-2 | 14.227 (14.227–14.231) | 1.167 (1.166–1.169) | 5.595 (5.594–5.597) |
+| code 26 + 64 | zero-2 | 13.133 (13.133–13.134) | 0.518 (0.518–0.518) | 5.315 (5.315–5.315) |
+| edit 63 + 64 | zero-2 | 13.134 (13.133–13.134) | 1.085 (1.081–1.085) | 5.881 (5.878–5.882) |
+| code 26 + 64 | dynamic-1 | 5.582 (5.552–5.593) | 0.697 (0.696–0.699) | 11.984 (11.959–12.047) |
+| edit 63 + 64 | dynamic-1 | 5.535 (5.527–5.540) | 1.268 (1.266–1.273) | 12.648 (12.639–12.671) |
+
+Depth one improved decode by about 8.3% on both workloads but increased
+TTFT. Peak allocated memory reached 55.01 GiB versus 53.41 GiB. The final
+dynamic probe scheduled zero proposals on the loaded MTP engine. It had
+zero decode replays and ran at less than half the target-only rate. This
+single probe cannot qualify dynamic fallback. Use a fresh target-only
+engine to roll back.
