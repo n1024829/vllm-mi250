@@ -502,3 +502,21 @@ def test_graph_prefixes_cover_every_scored_row_and_one_clipped_lookahead():
     frames[1][0] = {"ends": [10, 11, 13]}
     with pytest.raises(ValueError, match="KV"):
         rollback.graph_prefixes(frames, 7, 8, 2)
+
+
+@pytest.mark.parametrize("used", [1, 2])
+def test_dynamic_graph_transition_uses_previous_width(used):
+    def frame(start, width, incoming):
+        return [{"ends": list(range(7 + start, 7 + start + width))}] * 8 + [{"incoming": incoming}] * 32
+
+    frames = [frame(1, 2, 1), frame(1 + used, 1, used), frame(2 + used, 1, 1)]
+    assert rollback.graph_prefixes(frames, 7, 3 + used, 1, fallback=True) == [
+        (1, used),
+        (1 + used, 1),
+        (2 + used, 1),
+    ]
+    with pytest.raises(ValueError):
+        rollback.graph_prefixes(frames, 7, 3 + used, 1)
+    for invalid in [frame(2 + used, 2, 1), frame(3 + used, 1, 2), frame(2 + used, 1, 2)]:
+        with pytest.raises(ValueError):
+            rollback.graph_prefixes(frames[:2] + [invalid], 7, 3 + used, 1, fallback=True)

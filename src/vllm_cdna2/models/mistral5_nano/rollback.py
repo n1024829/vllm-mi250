@@ -148,14 +148,19 @@ def verify(serial, actual, prompt, decisions, depth):
     return windows
 
 
-def graph_prefixes(frames, prompt, decisions, depth):
-    """Count scored rows of fixed-width replays, checking even the unscored lookahead."""
+def graph_prefixes(frames, prompt, decisions, depth, *, fallback=False):
+    """Validate every replay, optionally allowing a one-way depth-one fallback."""
     require(depth in (1, 2) and decisions > 1 and frames, "Invalid graph history")
+    require(not fallback or depth == 1, "Only depth one supports fallback")
     width = depth + 1
     starts = []
     for frame in frames:
         ends = [r["ends"] for r in frame if "ends" in r]
-        require(len(ends) == 8 and len(ends[0]) == width, "Missing graph KV history")
+        require(len(ends) == 8 and ends[0], "Missing graph KV history")
+        previous_width = width
+        if fallback and len(ends[0]) == 1:
+            width = 1
+        require(len(ends[0]) == width, "Invalid graph KV width")
         first = ends[0][0]
         require(ends == [list(range(first, first + width))] * 8, "Inconsistent graph KV history")
         start = first - prompt
@@ -166,7 +171,7 @@ def graph_prefixes(frames, prompt, decisions, depth):
             require(start == 1, "Missing first verification")
             used = 1
         incoming = [r["incoming"] for r in frame if "incoming" in r]
-        require(1 <= used <= width and incoming == [used] * 32, "Wrong graph rollback offset")
+        require(1 <= used <= previous_width and incoming == [used] * 32, "Wrong graph rollback offset")
         starts.append(start)
     # A full window may advance beyond the last scored decision before the
     # host sees the stop. Never count the excess as accepted or compare it
