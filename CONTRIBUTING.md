@@ -2,7 +2,13 @@
 
 ## One PR per outcome
 
-Choose a [roadmap outcome](ROADMAP.md#mini-and-mistral-5-ownership) and check open PRs across both contributors. **Five open PRs maximum, including drafts.** Reuse the existing branch for the same outcome. Queue additional outcomes as GitHub issues assigned to the named owner. When there is capacity, start new work from main on `dev/<outcome>` and link the issue from the draft. Keep existing branch names.
+Choose a [roadmap outcome](ROADMAP.md#mini-and-mistral-5-ownership). Check live open PRs and assignees across both contributors before starting a branch or opening a PR.
+
+- **Allow up to six development PRs, at most three per contributor.** Count every draft and any PR still undergoing implementation, experiments or substantive fixes against its owner.
+- **Independent review** allows up to two additional PRs across the repository. Count only completed, non-draft PRs awaiting independent review or merge. If both review slots are full, a completed PR continues to use its owner's development slot.
+- **Eight open PRs maximum.** Count each PR once. If review uncovers more development, return the PR to draft and count it against its owner again. Pause new starts until the owner is within the limit. Keep any displaced work and evidence on its existing branch.
+
+Reuse the existing branch for the same outcome. Queue additional outcomes as GitHub issues assigned to the named owner. When there is capacity, start new work from main on `dev/<outcome>` and link the issue from the draft. Keep existing branch names.
 
 Use an outcome in the title, such as “Reduce Nano time to first token”. Assign the PR to its owner. The description should give a reviewer what they need to decide whether the work is complete.
 
