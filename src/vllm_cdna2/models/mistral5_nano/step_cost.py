@@ -265,3 +265,24 @@ def committed_progress(trace, depth, length):
             require(len(steps) <= index + 2, "Unexpected extra windows")
             return opportunities(steps[: index + 1], depth)
     raise ValueError("Missing terminal window")
+
+
+def position_progress(windows, prompt, outputs, depth):
+    """Infer nonterminal commits from consecutive live target positions after chunked prefill."""
+    require(windows and all(windows) and outputs > 2 and windows[0][0] == prompt, "Missing first decode")
+    terminal = prompt + outputs - 1
+    steps = [(prompt, 1)]
+    for i, frame in enumerate(windows):
+        first = frame[0]
+        require(
+            1 <= len(frame) <= depth + 1 and frame == list(range(first, first + len(frame))),
+            "Wrong verification positions",
+        )
+        if first >= terminal:
+            require(i + 1 == len(windows), "Multiple lookaheads")
+            break
+        end = windows[i + 1][0] if i + 1 < len(windows) else terminal
+        require(1 <= end - first <= len(frame), "Invalid cursor advance")
+        steps.append((len(frame), min(end, terminal) - first))
+    require(sum(c for _, c in steps) == outputs, "Incomplete output coverage")
+    return opportunities(steps, depth)

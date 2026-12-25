@@ -50,3 +50,15 @@ def test_lookahead_is_not_scored_even_when_runner_reports_an_empty_tail():
     assert committed_progress(trace, 1, 4) == dict(accepted=[1], reached=[1], steps=1, committed=2)
     with pytest.raises(ValueError):
         committed_progress(trace, 1, 6)
+
+
+def test_position_progress_excludes_terminal_and_supports_eager_tail():
+    from vllm_cdna2.models.mistral5_nano.step_cost import position_progress
+
+    steps = [[3968, 3969], [3969, 3970], [3971]]
+    expected = dict(accepted=[1], reached=[2], steps=2, committed=3)
+    assert position_progress(steps, 3968, 5, 1) == expected
+    assert position_progress(steps + [[3972]], 3968, 5, 1) == expected
+    for bad in (steps[1:], steps[:-1], steps + [[3972], [3973]], [[3968, 3970], *steps[1:]]):
+        with pytest.raises(ValueError):
+            position_progress(bad, 3968, 5, 1)
