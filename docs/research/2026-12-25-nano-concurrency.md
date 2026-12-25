@@ -75,3 +75,37 @@ The reverse two-slot worker had C4 disabled, confirming rollback.
 | reverse | 1 | 0.9448 (0.9435–0.9493) | 5.6980 (5.6873–5.7385) | 5.3333 (5.3215–5.3677) | 54.161 |
 
 C4 increased aggregate throughput only 0.9% over C2 forward and 12.5% reverse. C1 and C2 slowed in the final worker. The prompt mix also changes with concurrency. Use these as capacity controls, not evidence of linear scaling. Disable the C4 flags and restart with two slots for rollback.
+
+## Four-request graph replay
+
+Job 12272 completed 0:0 in 17m13s on one MI210 at
+9498a5d776d3b89b389087da8391eb460aedf4bc after 12271 passed 964 CPU,
+520 draft CPU and 334 runtime CPU tests. GPU wheel SHA256
+7c9bb7d29ede31643ff9d2fb041a44ca963fafee54526169be99e8261a13e3e0.
+Same pinned image, checkpoint and four scored requests as the eager
+control. Use the ordered target, four sequences, C4 eager admission,
+`VLLM_CDNA2_NANO_GRAPH_4K=1` and `VLLM_CDNA2_NANO_C4_GRAPH=1`.
+Speculation and prefix caching stayed disabled.
+
+Both fresh workers passed solo and joint checks, reversing request order
+in the second. Seven decode steps matched solo KV and recurrent fingerprints
+across 40 layers with one consistent request permutation per step. The check
+also included the final hidden row, not each layer's routes. Three live
+requests were cancelled while the survivor progressed. All four completed
+after refill. The mixed batch included one 4,088 + 8 history. Four simultaneous
+full-length histories are a separate check.
+
+Each worker ran one warm-up burst and three measured bursts of four
+64-output requests. Every measured burst replayed all 63 decode steps.
+Median (minimum–maximum) across warm bursts follows.
+
+| Order | Host TTFT s | Per-user decode t/s | Aggregate output t/s including prefill |
+|---|---:|---:|---:|
+| Forward | 2.0099 (2.0084–2.0119) | 3.8548 (3.8545–3.8551) | 13.9494 (13.9462–13.9498) |
+| Reverse | 2.1610 (2.1589–2.1616) | 3.8883 (3.8880–3.8884) | 13.9409 (13.9403–13.9413) |
+
+Peak allocated 54.321 GiB, mapped cache 4.598 GiB, 4.676 GiB free after
+drain in both orders. Aggregate was 2.04× and 2.03× the respective eager
+C4 medians from 12242. These are separate jobs, without interleaved
+eager/graph launch orders. Disable the C4 graph flag for eager rollback,
+or disable both C4 flags and restart with two sequences.
