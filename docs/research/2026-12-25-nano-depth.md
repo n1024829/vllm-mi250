@@ -1,5 +1,10 @@
 # Nano verification cost and draft depth, 25 December 2026
 
+**Use depth one selectively.** It helped code and library in both orders,
+but weather was slower. Depth two committed more tokens per step and lost
+to target-only on all four prompts. Direct snapshot writes reduced logical
+traffic without a reproducible decode win. The direct write path was retired.
+
 ## Follow-up checks
 
 Job 12277 at `2a6ef6bb3da9ceae0d72a0c5da506b2243b83467` passed
@@ -15,14 +20,17 @@ passed its first target control and released both MI210s. SIGKILL
 interrupted the first MTP startup two seconds after a colocated CPU
 job ended. The cause is unknown. Retry 12294 at the same revision
 repeats target / batched depth one / batched depth one / target.
-The first two arms each passed short parity twice (maximum absolute
-score difference 0.057492 nat) and released both devices. Defer timing
-conclusions until the reverse order and final control are verified.
+All four arms passed in 36m44s. See the [held-out TP2 results](2026-12-25-nano-tp2.md#held-out-code-and-edit).
 
-**Use depth one selectively.** It helped code and library in both orders,
-but weather was slower. Depth two committed more tokens per step and lost
-to target-only on all four prompts. Direct snapshot writes reduced logical
-traffic without a reproducible decode win. The direct write path was retired.
+## Sparse page offset comparison
+
+Job 12264 at `d8718cfbc82861393cb2ace05a5af68652fe5a74` stopped after
+short parity in the first candidate arm. The private launcher compared
+input and position tuples to JSON arrays decoded as lists. This failed
+even for identical values on all five saved control histories. Job 12299
+repeats all four arms on one MI210 with list pairs on both sides. Exact
+proposal, position, accepted window and serial state comparisons remain
+required. Leave `VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS` off pending evidence.
 
 ## Controls and receipts
 
