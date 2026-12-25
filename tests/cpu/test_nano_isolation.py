@@ -135,3 +135,37 @@ def test_rows_can_move_only_between_steps():
     batch[17][1].pop()
     with pytest.raises(ValueError, match="row count"):
         c.compare_states(serial, batch, steps=2)
+
+
+def test_full_capacity_forces_only_the_measured_length(monkeypatch):
+    prompts = c.capacity_prompts()
+    assert prompts["english"] == c.q.boundaries()[:3968]
+    assert all(len(ids) == 3968 and ids[0] == 1 for ids in prompts.values())
+    assert len({tuple(ids) for ids in prompts.values()}) == 4
+    expected = {name: dict(tokens=[2] * 128, scores=[-0.1] * 128, finish="length") for name in prompts}
+    sampling = []
+    monkeypatch.setattr(c.worker, "sampling", lambda n, ignore_eos=False: sampling.append((n, ignore_eos)))
+    live = {}
+
+    def add(rid, prompt, params):
+        live[rid] = prompt["prompt_token_ids"]
+
+    steps = iter(range(1, 129))
+
+    def step():
+        n = next(steps)
+        batch = []
+        for rid, ids in list(live.items()):
+            out = NS(token_ids=[2] * n, logprobs=[{2: NS(logprob=-0.1)}] * n, finish_reason="length")
+            batch.append(NS(request_id=rid, prompt_token_ids=ids, outputs=[out], finished=n == 128))
+            if n == 128:
+                del live[rid]
+        return batch
+
+    engine = NS(has_unfinished_requests=lambda: bool(live), add_request=add, step=step)
+    times = iter(range(129))
+    result = c.timed_overlap(engine, prompts, expected, "long", clock=lambda: next(times), capacity=True)
+    assert result["output_tps"] == 4 and sampling == [(128, True)] * 4
+    expected["english"]["finish"] = "stop"
+    with pytest.raises(ValueError, match="four complete"):
+        c.timed_overlap(engine, prompts, expected, "short", clock=None, capacity=True)

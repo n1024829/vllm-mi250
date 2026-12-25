@@ -164,18 +164,40 @@ def compare_states(serial, batch, steps=7):
         require(sorted(actual) == sorted(expected), f"State drift at step {i}")
 
 
-def timed_overlap(engine, prompts, expected, tag, *, clock):
+def capacity_prompts():
+    """Distinct real token histories with 128 decode positions left at 4K."""
+    cycle = q.boundaries()[1:]
+    prompts = {}
+    for name in NAMES:
+        # Keep the first history identical to the M2.43 sustained control.
+        prefix = [] if name == NAMES[0] else CASES[name][1][1:]
+        prompts[name] = [1] + prefix + cycle[: 3967 - len(prefix)]
+    require(len({tuple(ids) for ids in prompts.values()}) == 4, "Duplicate capacity histories")
+    return prompts
+
+
+def timed_overlap(engine, prompts, expected, tag, *, clock, capacity=False):
     """Measure a scored burst from submission to host delivery, including queueing."""
     require(len(prompts) in (1, 2, 4) and not engine.has_unfinished_requests(), "Invalid burst")
+    if capacity:
+        require(
+            prompts == capacity_prompts()
+            and set(expected) == set(prompts)
+            and all(len(row["tokens"]) == 128 and row["finish"] == "length" for row in expected.values()),
+            "Expected four complete 3968 + 128 controls",
+        )
     names = {f"{tag}-{name}": name for name in prompts}
     stamps = {name: [] for name in prompts}
     rows = {}
     overlap = False
     start = clock()
     for rid, name in names.items():
-        engine.add_request(
-            rid, {"prompt_token_ids": prompts[name].copy()}, worker.sampling(len(expected[name]["tokens"]))
+        params = (
+            worker.sampling(128, ignore_eos=True)
+            if capacity
+            else worker.sampling(len(expected[name]["tokens"]))
         )
+        engine.add_request(rid, {"prompt_token_ids": prompts[name].copy()}, params)
     while engine.has_unfinished_requests():
         batch = engine.step()
         now = clock()
