@@ -245,11 +245,17 @@ class Nano(nn.Module):
         grouped = os.getenv("VLLM_CDNA2_NANO_MTP_GROUP_SLOTS", "0")
         if grouped not in ("0", "1") or (grouped == "1" and verify_graph != "1"):
             raise ValueError("Nano grouped slots require MTP graph verification")
+        offsets = os.getenv("VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS", "0")
+        if offsets not in ("0", "1") or (offsets == "1" and verify_graph != "1"):
+            raise ValueError("Nano page offsets require MTP graph verification")
         if verify_graph == "1" and self.candidate:
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
             self.decode_graph = DecodeGraph(
-                verify=cfg.num_speculative_tokens, grouped=grouped == "1", batch_reads=reads == "1"
+                verify=cfg.num_speculative_tokens,
+                grouped=grouped == "1",
+                offsets=offsets == "1",
+                batch_reads=reads == "1",
             )
 
         from vllm_cdna2.models.mistral5_nano.candidate import expert_layout, fusion_layout, fusion_options
