@@ -1,0 +1,108 @@
+# Nano verification cost and draft depth, 25 December 2026
+
+**Use depth one selectively.** It helped code and library in both orders,
+but weather was slower. Depth two committed more tokens per step and lost
+to target-only on all four prompts. Direct snapshot writes reduced logical
+traffic without a reproducible decode win. Keep all paths opt-in.
+
+## Controls and receipts
+
+Same one-MI210 ordered graph, publisher checkpoint, image and scoring as
+[M2.43](2026-12-25-nano-timings.md), without prefix reuse or optional
+fusions. Fresh worker per arm. Three timed warm requests per prompt after
+separate diagnostics. Each delivered 64 outputs except route, which passed
+immediate EOS and has no decode rate. Reuse the target-only settings for
+zero. For one use the [depth-one settings](2026-12-25-nano-timings.md#depth-one-at-the-context-limit).
+For two set `VLLM_CDNA2_NANO_MTP_DEPTH=2` and two speculative tokens.
+Direct adds `VLLM_CDNA2_NANO_MTP_DIRECT=1` to depth one. Unset the extra
+switches and restart at depth zero for rollback.
+
+- 12210 at `e95c05431c0049619b4444cbc7a3f448eb7bf294` stopped after
+  counting asynchronous results at consumption rather than submission.
+  Exclude its rates. Later traces retain the submitted count arrays
+  until synchronization. Do not count extra lookahead or terminal rows.
+- 12216 at `6d8af71a9edb98928a1ce4e8057fe222fca4c445` completed zero,
+  one and direct in that order. Wheel SHA-256
+  `2e1fc0bfb5b2bed39dd56a0b827645571156963196115a01c3b343d7e4819c10`.
+  It stopped on a terminal position check in the first depth-two audit.
+- 12220 at `6079531ab560057b3f8cd7eca2bcaf6931f96073` completed two
+  then the reverse sequence two, direct, one, zero. Wheel SHA-256
+  `87ddc61ad237ecedad21c39ea7e2347812a7b77f2561952d2bc3f19e72a0887b`.
+  The final frame started at nine on code and JSON after eight scored
+  outputs. The audit checked that single lookahead against the preceding
+  frame and gave it zero credit. No change to active TP1 kernels.
+  Orders span jobs and wheels, so small rate differences are inconclusive.
+
+Every arm checked short and extended tokens, scores and stops. Graph
+verification additionally compared seven committed rows per short prompt
+with the 12167 serial states. It checked the eight sparse KV histories,
+index keys and scales, and 32 recurrent offsets, convolution and FP32 GDP
+states. Both direct launches used direct publication in all 32 layers during capture.
+The [CPU checks](../../tests/draft_cpu/test_nano_decode_graph.py) also
+poison discarded slots before reuse.
+
+## Warm scored results
+
+Acceptance gives accepted/reached by position for complete nonterminal
+windows. Commit is tokens per such step. Draft and target forward times are
+median device milliseconds from a separate request, excluding prefill and
+terminal work. They omit sampling. Decode is uninstrumented median
+(min–max) excluding token one. Elapsed is median request time.
+
+| Arm | Prompt | Acceptance | Commit | Draft ms | Target ms | Decode tok/s | Elapsed s | Peak GiB |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| zero-1 | english | — | 1.000 | 0.00 | 66.71 | 13.112 (13.108–13.116) | 5.583 | 53.363 |
+| zero-1 | code | — | 1.000 | 0.00 | 66.70 | 13.113 (13.110–13.115) | 5.701 | 53.363 |
+| zero-1 | weather | — | 1.000 | 0.00 | 66.73 | 13.108 (13.107–13.110) | 5.223 | 53.363 |
+| zero-1 | library | — | 1.000 | 0.00 | 66.72 | 13.105 (13.105–13.110) | 5.239 | 53.363 |
+| zero-2 | english | — | 1.000 | 0.00 | 66.68 | 13.144 (13.143–13.147) | 5.475 | 53.363 |
+| zero-2 | code | — | 1.000 | 0.00 | 66.68 | 13.144 (13.141–13.145) | 5.577 | 53.363 |
+| zero-2 | weather | — | 1.000 | 0.00 | 66.69 | 13.143 (13.143–13.145) | 5.177 | 53.363 |
+| zero-2 | library | — | 1.000 | 0.00 | 66.68 | 13.145 (13.144–13.145) | 5.189 | 53.363 |
+| one-1 | english | 24/38 | 1.632 | 9.48 | 103.57 | 13.253 (13.250–13.253) | 5.645 | 54.967 |
+| one-1 | code | 25/36 | 1.694 | 9.49 | 103.55 | 13.919 (13.916–13.921) | 5.550 | 54.967 |
+| one-1 | weather | 21/40 | 1.525 | 9.48 | 103.51 | 12.559 (12.557–12.562) | 5.486 | 54.967 |
+| one-1 | library | 25/36 | 1.694 | 9.49 | 103.58 | 13.918 (13.918–13.923) | 5.009 | 54.967 |
+| one-2 | english | 24/38 | 1.632 | 10.07 | 103.58 | 13.184 (13.181–13.185) | 5.660 | 54.967 |
+| one-2 | code | 25/36 | 1.694 | 10.07 | 103.55 | 13.842 (13.841–13.843) | 5.562 | 54.967 |
+| one-2 | weather | 21/40 | 1.525 | 10.07 | 103.16 | 12.491 (12.490–12.493) | 5.507 | 54.967 |
+| one-2 | library | 25/36 | 1.694 | 10.07 | 103.07 | 13.889 (13.888–13.890) | 4.978 | 54.967 |
+| direct-1 | english | 24/38 | 1.632 | 10.09 | 103.33 | 13.189 (13.185–13.189) | 5.489 | 54.967 |
+| direct-1 | code | 25/36 | 1.694 | 10.10 | 103.33 | 13.854 (13.853–13.856) | 5.365 | 54.967 |
+| direct-1 | weather | 21/40 | 1.525 | 10.09 | 103.32 | 12.501 (12.501–12.504) | 5.447 | 54.967 |
+| direct-1 | library | 25/36 | 1.694 | 10.09 | 103.34 | 13.853 (13.853–13.854) | 4.969 | 54.967 |
+| direct-2 | english | 24/38 | 1.632 | 9.96 | 103.69 | 13.183 (13.181–13.183) | 5.570 | 54.967 |
+| direct-2 | code | 25/36 | 1.694 | 9.97 | 103.65 | 13.850 (13.843–13.851) | 5.456 | 54.967 |
+| direct-2 | weather | 21/40 | 1.525 | 9.97 | 103.67 | 12.494 (12.494–12.494) | 5.474 | 54.967 |
+| direct-2 | library | 25/36 | 1.694 | 9.97 | 103.68 | 13.847 (13.846–13.848) | 4.995 | 54.967 |
+| two-1 | english | 20/30 12/20 | 2.067 | 19.07 | 138.09 | 12.283 (12.279–12.283) | 5.852 | 54.972 |
+| two-1 | code | 19/29 13/19 | 2.103 | 19.08 | 138.10 | 12.630 (12.630–12.631) | 5.814 | 54.972 |
+| two-1 | weather | 18/37 7/18 | 1.676 | 19.07 | 138.09 | 10.009 (10.007–10.009) | 6.715 | 54.972 |
+| two-1 | library | 19/29 13/19 | 2.103 | 19.08 | 138.02 | 12.631 (12.630–12.631) | 5.422 | 54.972 |
+| two-2 | english | 20/30 12/20 | 2.067 | 20.07 | 138.15 | 12.201 (12.200–12.202) | 5.884 | 54.972 |
+| two-2 | code | 19/29 13/19 | 2.103 | 20.07 | 138.17 | 12.543 (12.541–12.547) | 5.845 | 54.972 |
+| two-2 | weather | 18/37 7/18 | 1.676 | 20.08 | 138.19 | 9.939 (9.938–9.939) | 6.759 | 54.972 |
+| two-2 | library | 19/29 13/19 | 2.103 | 20.07 | 138.26 | 12.542 (12.542–12.543) | 5.457 | 54.972 |
+
+## Rollback and publication
+
+The [isolated slot test](../../src/vllm_cdna2/models/mistral5_nano/step_cost.py)
+uses full-size cache geometry for 32 layers and synthetic replacement
+states. It checks every incoming offset and replays ten times per sample,
+seven samples per offset. Time includes selection and publication, excluding
+GDP arithmetic. Logical bytes count tensor reads and writes, not HBM
+counters. Each cell gives median ms (min–max).
+
+| Arm | Bytes | Offset 0 | Offset 1 | Offset 2 |
+|---|---:|---:|---:|---:|
+| one-1 | 275447808 | 1.0327 (1.0318–1.0364) | 1.0330 (1.0323–1.0612) | — |
+| one-2 | 275447808 | 1.0377 (1.0361–1.0681) | 1.0374 (1.0363–1.0395) | — |
+| direct-1 | 166133760 | 1.1074 (1.1068–1.1105) | 1.1046 (1.1031–1.1327) | — |
+| direct-2 | 166133760 | 1.0835 (1.0788–1.0961) | 1.0828 (1.0810–1.1091) | — |
+| two-1 | 380436480 | 1.1300 (1.1294–1.1557) | 1.1293 (1.1292–1.1582) | 1.1298 (1.1284–1.1574) |
+| two-2 | 380436480 | 1.1323 (1.1320–1.1469) | 1.1330 (1.1320–1.1600) | 1.1334 (1.1327–1.1601) |
+
+Direct did not reduce peak allocation. English CUDA scalar/list/CPU tensor
+reads per 64 delivered outputs were 631 at zero, 883 at one or direct and
+715 at two in both orders. Output consumption can include a pending prior
+lookahead, so use submitted count arrays to measure acceptance.
