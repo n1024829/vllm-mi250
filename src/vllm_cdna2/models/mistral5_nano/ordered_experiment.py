@@ -106,11 +106,51 @@ class Tables:
         ):
             raise ValueError("Expected single-token GDP or ordered prefill")
         raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
-        history = torch.cat((conv, raw))
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
+        mixed, history = self._mix(conv, raw, kernel, release=prefill is not None)
+        if prefill is not None:
+            del raw
+        q, k, v = mixed.split((3072, 9216, 4608), -1)
+        beta = self.beta[_index(w.linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
+        decay = self.decay[a][_index(w.linear(x, a + "w_decay")), self.head]
+        # Only independent projections batch. Advance recurrence in order, keeping
+        # just the last state for prefill. Multi-token verification uses window() per row.
+        if prefill is not None:
+            outputs, state = prefill(state, q, k, v, beta, decay)
+        else:
+            outputs = []
+            for i in range(len(x)):
+                y, state = ordered.recurrent(
+                    state,
+                    q[i].view(24, 128),
+                    k[i].view(24, 3, 128),
+                    v[i].view(24, 3, 64),
+                    beta[i],
+                    decay[i],
+                    divide=self.divide_readout,
+                )
+                outputs.append(y)
+        z = self._readout(outputs, w.linear(x, a + "wo_gate"), w[a + "o_norm.weight"].view(24, 64))
+        return w.linear(z.view(len(x), -1), a + "wo"), history, state[None]
+
+    def _mix(self, conv, raw, kernel, *, release=False):
+        history = torch.cat((conv, raw))
+        dispatch = getattr(self, "fusion", None)
+        if (
+            dispatch is not None
+            and dispatch.active
+            and dispatch.conv
+            and self.convolution == "vector"
+            and len(raw) == 1
+        ):
+            from vllm_cdna2.models.mistral5_nano.ordered_fusion import conv_silu
+
+            mixed = conv_silu(history, kernel)
+            dispatch.note("conv")
+            return mixed, history[1:]
         terms = (history.unfold(0, 4, 1).float() * kernel.float()).unbind(-1)
         z = terms[0] + terms[1] + terms[2] + terms[3]
-        if prefill is not None:
+        if release:
             # The unbound views pin all four FP32 planes through vector SiLU.
             # History already owns the projected rows needed for the next chunk.
             del terms, raw
@@ -126,32 +166,29 @@ class Tables:
             mixed = F.silu(z.cpu()).bfloat16().to(z.device)
         else:
             mixed = F.silu(z).bfloat16()
-        q, k, v = mixed.split((3072, 9216, 4608), -1)
-        beta = self.beta[_index(w.linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
-        decay = self.decay[a][_index(w.linear(x, a + "w_decay")), self.head]
-        # Only independent projections batch. Advance recurrence in order, keeping
-        # just the last state for prefill. Multi-token verification uses window() per row.
-        if prefill is not None:
-            del z
-            outputs, state = prefill(state, q, k, v, beta, decay)
-        else:
-            outputs = []
-            for i in range(len(x)):
-                y, state = ordered.recurrent(
-                    state,
-                    q[i].view(24, 128),
-                    k[i].view(24, 3, 128),
-                    v[i].view(24, 3, 64),
-                    beta[i],
-                    decay[i],
-                    divide=self.divide_readout,
-                )
-                outputs.append(y)
-        gate = self.gate[_index(w.linear(x, a + "wo_gate"))].view(-1, 24, 64)
-        if prefill is None:
+        return mixed, history[1:]
+
+    def _readout(self, outputs, logits, weight):
+        # A serial window yields a list, a chunked prefill already has a tensor.
+        if isinstance(outputs, list):
             outputs = torch.stack(outputs)
-        z = ordered.rms(outputs.float() * gate, w[a + "o_norm.weight"].view(24, 64))
-        return w.linear(z.view(len(x), -1), a + "wo"), history[1:], state[None]
+        dispatch = getattr(self, "fusion", None)
+        if (
+            dispatch is not None
+            and dispatch.active
+            and dispatch.rms
+            and self.convolution == "vector"
+            and len(logits) == 1
+        ):
+            from vllm_cdna2.models.mistral5_nano.ordered_fusion import gated_rms
+
+            z = gated_rms(outputs, logits, self.gate, weight)
+            dispatch.note("rms")
+            return z
+        from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
+
+        gate = self.gate[_index(logits)].view(-1, 24, 64)
+        return ordered.rms(outputs.float() * gate, weight)
 
 
 @contextmanager

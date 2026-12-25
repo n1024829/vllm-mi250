@@ -57,6 +57,150 @@ def gather(pages, batch, selection, start, count):
     return rows, live
 
 
+FUSION_FLAGS = ("VLLM_CDNA2_NANO_CONV_SILU", "VLLM_CDNA2_NANO_GATED_RMS")
+FUSION_LAYERS = 32
+
+
+def fusion_enabled(name):
+    if name not in FUSION_FLAGS:
+        raise ValueError(f"Unknown Nano fusion flag: {name}")
+    flag = os.getenv(name, "0")
+    if flag not in ("0", "1"):
+        raise ValueError(f"Expected {name}=0 or 1")
+    if flag == "1":
+        if os.getenv("VLLM_CDNA2_NANO_4K") != "1":
+            raise ValueError(f"{name} requires VLLM_CDNA2_NANO_4K=1")
+        if os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1":
+            raise ValueError(f"{name} requires VLLM_CDNA2_NANO_GRAPH_4K=1")
+    return flag == "1"
+
+
+def fusion_options():
+    return tuple(fusion_enabled(name) for name in FUSION_FLAGS)
+
+
+def fusion_layout(options, tiles, single, tile, reuse):
+    if any(options) and (any(tiles) or single is not None or tile != 16 or reuse):
+        raise ValueError("Nano fusion requires default Petit, single and expert layout")
+
+
+class FusionDispatch:
+    """Bounded fusion dispatch, active only while one graph body executes."""
+
+    KERNELS = ("conv", "rms")
+
+    def __init__(self, *, conv, rms):
+        if not (conv or rms):
+            raise ValueError("Nano fusion requires at least one enabled kernel")
+        self._conv = bool(conv)
+        self._rms = bool(rms)
+        self._active = False
+        self._failed = False
+        self._calls = Counter()
+        self._warmups = self._captures = self._replays = 0
+
+    @property
+    def conv(self):
+        return self._conv
+
+    @property
+    def rms(self):
+        return self._rms
+
+    @property
+    def active(self):
+        return self._active
+
+    @property
+    def failed(self):
+        return self._failed
+
+    @property
+    def calls(self):
+        return {name: self._calls.get(name, 0) for name in self.KERNELS}
+
+    @property
+    def warmups(self):
+        return self._warmups
+
+    @property
+    def captures(self):
+        return self._captures
+
+    @property
+    def replays(self):
+        return self._replays
+
+    def expected(self):
+        return {name: FUSION_LAYERS if enabled else 0 for name, enabled in self.enabled.items()}
+
+    @property
+    def enabled(self):
+        return {"conv": self._conv, "rms": self._rms}
+
+    def note(self, kernel):
+        if not self._active:
+            raise RuntimeError("Fusion kernel called outside its graph body")
+        if not self.enabled.get(kernel):
+            raise ValueError(f"Unexpected fused kernel: {kernel}")
+        self._calls[kernel] += 1
+
+    def note_replays(self, count):
+        if self._failed:
+            raise RuntimeError("Nano fusion dispatch failed, restart the engine")
+        if type(count) is not int or count < 0:
+            raise ValueError("Invalid Nano fusion replay count")
+        self._replays += count
+
+    def forward(self, fn, *, capture):
+        if self._failed:
+            raise RuntimeError("Nano fusion dispatch failed, restart the engine")
+        if self._active:
+            raise ValueError("Nested Nano fusion dispatch")
+        self._active = True
+        self._calls.clear()
+        try:
+            result = fn()
+            actual = {name: self._calls.get(name, 0) for name in self.KERNELS}
+            expected = self.expected()
+            if actual != expected or any(name not in self.KERNELS for name in self._calls):
+                raise ValueError(f"Incomplete Nano fusion dispatch: {actual} != {expected}")
+            if capture:
+                self._captures += 1
+            else:
+                self._warmups += 1
+            return result
+        except BaseException:
+            self._failed = True
+            raise
+        finally:
+            self._active = False
+
+    def bind(self, forward):
+        import torch
+
+        def selected(buf):
+            return self.forward(
+                lambda: forward(buf),
+                capture=torch.cuda.is_current_stream_capturing(),
+            )
+
+        return selected
+
+    def receipt(self):
+        return dict(
+            conv=self._conv,
+            rms=self._rms,
+            expected=self.expected(),
+            warmups=self._warmups,
+            captures=self._captures,
+            replays=self._replays,
+            calls=self.calls,
+            active=self._active,
+            failed=self._failed,
+        )
+
+
 def expert_options():
     tile = os.getenv("VLLM_CDNA2_NANO_EXPERT_TILE", "16")
     reuse = os.getenv("VLLM_CDNA2_NANO_EXPERT_REUSE", "0")
@@ -89,10 +233,14 @@ class Ordered(Tables):
         if bank.draft or bank.tp != 1 or torch.backends.cpu.get_cpu_capability() != "AVX2":
             raise ValueError("Expected AVX2 and one TP1 target")
         tile, self.expert_reuse, single = expert_layout(bank.tiles)
+        fuse_conv, fuse_rms = fusion_options()
+        fusion_layout((fuse_conv, fuse_rms), bank.tiles, single, tile, self.expert_reuse)
         super().__init__(bank.values, convolution="vector", reference_tail=True)
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
         self.divide_readout = True
+        if fuse_conv or fuse_rms:
+            self.fusion = FusionDispatch(conv=fuse_conv, rms=fuse_rms)
         self.rms = rms
         self.petit_dispatch = Counter()
         self.expert_dispatch = Counter()

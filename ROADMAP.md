@@ -17,11 +17,10 @@ Each contributor owns their tests, fixes and results and reviews the other's wor
 
 | Priority | Owner | PR and existing branch | Next acceptance test |
 |---|---|---|---|
-| P0 | n1024829 | [#51](https://github.com/n1024829/vllm-mi250/pull/51) `fix/r1.21-tp2-spawn-order` | R1.10/R1.20/R1.21. Resolve the LLVM abort in spawned workers. Verify two ranks, communication, eight generated dummy Mini tokens and clean release. No model parity claim. |
-| P0 | Mobocop | [#54](https://github.com/n1024829/vllm-mi250/pull/54) `feat/m2.41-nano-tp2-parity` | M2.41. Run the standalone packed W2 test independently of #51. Verify both ranks, both dispatches and exact FP32 local and reduced outputs. Then explore opt-in kernel improvements. |
-| P0 | n1024829 | [#55](https://github.com/n1024829/vllm-mi250/pull/55) `feat/m2.42-nano-tp2-eager` | M2.42. Prepare the launcher, checkpoint and memory checks now. After #51 and #54 pass, verify real sharding, five prompts in both orders, exact tokens and stops, and log probabilities within 0.10 nat. Then test M2.2 rollback and draft depth against the working baseline. |
+| P0 | n1024829 | [#51](https://github.com/n1024829/vllm-mi250/pull/51) `fix/r1.21-tp2-spawn-order` | R1.10/R1.20/R1.21. Two ranks, communication and eight dummy tokens passed in 12168. Independent review remains. |
+| P0 | Mobocop | `dev/nano-decode-throughput` | M2.26. Increase single-request Nano decode tokens/s on MI210 over the ordered graph control with speculation off. Require exact greedy tokens and stops, log probabilities within 0.10 nat and a repeatable gain in both launch orders. Report TTFT and peak memory. |
+| P0 | n1024829 | [#55](https://github.com/n1024829/vllm-mi250/pull/55) `feat/m2.42-nano-tp2-eager` | M2.42 and M2.2. Match the sealed reference with real TP2 shards in both prompt orders. Measure whether speculative decoding improves throughput at fixed kernels with exact rollback. |
 | P1 | Mobocop | [#37](https://github.com/n1024829/vllm-mi250/pull/37) `feat/r1.14-paired-regressions` | M1.3/R1.14. Use the integrated Mini profiling harness. Verify MI210 compatibility, replay both budget orders and isolate regressions. Keep any MI250 comparison separate. |
-| Workflow | Shared | [#47](https://github.com/n1024829/vllm-mi250/pull/47) `docs/p1.7-active-qualification` | Review this consolidation once. Release the slot after merge. No GPU work. |
 
 ### Expert kernel handoff
 
