@@ -41,3 +41,12 @@ def test_terminal_window_and_pipelined_lookahead_are_not_calibration_data():
         committed_progress(trace, 2, 10)
     with pytest.raises(ValueError, match="extra"):
         committed_progress(trace, 2, 4)
+
+
+def test_lookahead_is_not_scored_even_when_runner_reports_an_empty_tail():
+    from vllm_cdna2.models.mistral5_nano.step_cost import committed_progress
+
+    trace = dict(widths=[7, 2, 2, 2], outputs=[1, 2, 2, 0])
+    assert committed_progress(trace, 1, 4) == dict(accepted=[1], reached=[1], steps=1, committed=2)
+    with pytest.raises(ValueError):
+        committed_progress(trace, 1, 6)

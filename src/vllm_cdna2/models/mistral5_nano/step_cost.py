@@ -58,7 +58,7 @@ def materialized_bytes(output):
 
 
 @contextmanager
-def observe(target, depth):
+def observe(target, depth, *, length):
     """Measure separate scored diagnostic requests in a single process."""
     import torch
     from vllm.v1.worker.gpu.async_utils import AsyncOutput
@@ -67,7 +67,7 @@ def observe(target, depth):
     times = defaultdict(list)
     copies = Counter()
     host = Counter()
-    steps = []
+    counts = []
     widths = []
     data = {}
 
@@ -99,15 +99,21 @@ def observe(target, depth):
 
         return run
 
+    init = AsyncOutput.__init__
     original = AsyncOutput.get_output
+
+    def created(obj, *args, **kwargs):
+        init(obj, *args, **kwargs)
+        # A pipelined terminal lookahead may never be consumed by get_output.
+        # Retain only the pinned count array and read it after the stream drains.
+        counts.append(obj.num_sampled_tokens_np)
+        copies.update(materialized_bytes(obj))
 
     def output(obj):
         start = perf_counter_ns()
         result = original(obj)
         host["get_output_ns"] += perf_counter_ns() - start
         host["copy_event_waits"] += 1
-        copies.update(materialized_bytes(obj))
-        steps.append(int(obj.num_sampled_tokens_np[0]))
         return result
 
     # Hook the concrete draft type lazily once the runner becomes available.
@@ -138,13 +144,18 @@ def observe(target, depth):
                 timed(GPUModelRunner.postprocess_sampled, "postprocess"),
             )
         )
+        stack.enter_context(patch.object(AsyncOutput, "__init__", created))
         stack.enter_context(patch.object(AsyncOutput, "get_output", output))
         stack.enter_context(patch.object(target, "forward", timed(target.forward, "target")))
         for key in ("item", "tolist", "cpu"):
             stack.enter_context(patch.object(torch.Tensor, key, host_read(getattr(torch.Tensor, key), key)))
         yield data
     torch.cuda.synchronize()
-    require(len(widths) == len(steps) and len(steps) > 2, "Incomplete runner events")
+    steps = [int(a[0]) for a in counts]
+    require(
+        len(widths) == len(steps) and len(steps) > 2,
+        f"Incomplete runner events {len(widths)} vs {len(steps)}",
+    )
     require(times["vocabulary"] and times["sample"] and (not depth or times["draft"]), "Missing step cost")
     data.update(
         device_ms={key: [a.elapsed_time(b) for a, b in pairs] for key, pairs in times.items()},
@@ -152,8 +163,8 @@ def observe(target, depth):
         copy_bytes=dict(copies),
         widths=widths,
         outputs=steps,
-        progress=opportunities(list(zip(widths, steps, strict=True)), depth),
     )
+    data["progress"] = committed_progress(data, depth, length)
 
 
 def snapshot_bytes(depth, *, direct):
