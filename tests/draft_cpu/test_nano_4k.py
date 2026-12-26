@@ -111,3 +111,51 @@ def test_ordered_path_is_per_bank(monkeypatch):
     assert model.gdp_window(w, "", x, None, None) is marker
     with pytest.raises(ValueError, match="GDP window"):
         model.gdp_window(NS(ordered=None), "", x[:0], None, None)
+
+
+def test_long_context_is_independent_and_fail_closed(monkeypatch):
+    cfg = NS(
+        model_config=NS(max_model_len=8192), scheduler_config=NS(max_num_seqs=1), num_speculative_tokens=0
+    )
+    key = "VLLM_CDNA2_NANO_LONG_CONTEXT"
+    monkeypatch.delenv(key, raising=False)
+    assert candidate.context_limit(cfg, candidate=True) == 4096
+    for limit in (8192, 16384, 32768, 65536, 131072, 262144):
+        monkeypatch.setenv(key, str(limit))
+        cfg.model_config.max_model_len = limit
+        assert candidate.context_limit(cfg, candidate=True) == limit
+    for invalid in ("", "262145", "1048576", "8192"):
+        monkeypatch.setenv(key, invalid)
+        with pytest.raises(ValueError):
+            candidate.context_limit(cfg, candidate=True)
+    monkeypatch.setenv(key, "262144")
+    with monkeypatch.context() as isolated:
+        isolated.setenv("VLLM_CDNA2_NANO_FINALIST", "enabled")
+        with pytest.raises(ValueError, match="single-request"):
+            candidate.context_limit(cfg, candidate=True)
+    for active, slots, depth, graph in [
+        (False, 1, 0, "0"),
+        (True, 2, 0, "0"),
+        (True, 1, 1, "0"),
+        (True, 1, 0, "1"),
+    ]:
+        cfg.scheduler_config.max_num_seqs = slots
+        cfg.num_speculative_tokens = depth
+        monkeypatch.setenv("VLLM_CDNA2_NANO_GRAPH_4K", graph)
+        with pytest.raises(ValueError):
+            candidate.context_limit(cfg, candidate=active)
+
+
+@pytest.mark.parametrize("end", [4097, 8192, 32768, 131072, 262016, 262144])
+def test_long_history_scrambled_page_boundary(end):
+    p = 1408
+    n = (end + p - 1) // p
+    pages = NS(p=p)
+    table = torch.arange(n, 0, -1, dtype=torch.int32)[None]
+    batch = NS(table=table, requests=torch.tensor([0]), ends=torch.tensor([end]), maximum=end)
+    ids = torch.linspace(0, end - 1, 2048, dtype=torch.float64).long()[None]
+    blocks, offsets, _, live = candidate.locations(pages, batch, ids, 0, 2048)
+    assert live.all() and torch.equal((n - blocks) * p + offsets, ids)
+    batch.ends.sub_(1)
+    with pytest.raises(RuntimeError, match="causal"):
+        candidate.locations(pages, batch, ids, 0, 2048)

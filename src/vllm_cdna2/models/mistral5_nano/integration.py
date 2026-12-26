@@ -189,9 +189,12 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        from vllm_cdna2.models.mistral5_nano.candidate import context_limit
+
+        self.context_limit = context_limit(cfg, candidate=self.candidate)
         if self.candidate and (
             self.tp != 1
-            or cfg.model_config.max_model_len > 4096
+            or cfg.model_config.max_model_len > self.context_limit
             or cfg.num_speculative_tokens > 1
             or cfg.scheduler_config.max_num_batched_tokens > 512
             or cfg.scheduler_config.max_num_seqs > 2
@@ -285,6 +288,7 @@ class Nano(nn.Module):
                 plan = getattr(self, "finalist_plan", None)
                 if plan is None:
                     self.model.ordered = Ordered(self.model, prefill=self.prefill)
+                    self.model.ordered.context_limit = self.context_limit
                 else:
                     from vllm_cdna2.models.mistral5_nano import finalist_model
 
