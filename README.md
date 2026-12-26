@@ -1,20 +1,20 @@
 # vLLM for AMD CDNA 2
 
-Run [Inkling 2 Mini](docs/models/inkling2-mini.md) and evaluate [Mistral 5 Nano at 4K](docs/models/mistral5-nano.md) on gfx90a with a Python plugin for stock vLLM 0.35.0 and ROCm 10.1. The controller and lock checks run without a GPU.
+A Python plugin for stock vLLM 0.35.0 and ROCm 10.1 on AMD Instinct MI210 and MI250 (gfx90a). Run [Inkling 2 Mini](docs/models/inkling2-mini.md) or try [Mistral 5 Nano](docs/models/mistral5-nano.md) with a 4,096-token limit including output. Nano is experimental and opt-in.
 
 ## Measured on one MI210
 
-### Inkling 2 Mini
+| Workload | Result |
+|---|---|
+| Mini · two warm 256K histories | [49.95 tokens/s combined](docs/research/2026-12-19-mi210-records/README.md) before the unified wheel |
+| Nano · single-request decode on short English and code prompts | [15.28–15.42 tokens/s](docs/research/2026-12-25-nano-decode-fusion-round-1.md) with opt-in convolution/SiLU and gated RMS fusion, up from 13.20–13.34 with graph replay alone |
+| Nano · 4,088 input tokens, eight outputs | [48.04–48.13 s to first token](docs/research/2026-12-25-nano-prefill-comparison.md) on the warm ordered control |
 
-Mini served two independent 256K histories at **49.95 tokens/s combined** on warm turns. This [measurement](docs/research/2026-12-19-mi210-records/README.md) predates the unified wheel. MI250 scaling and the new image still need device validation.
-
-### Mistral 5 Nano
-
-**The experimental 4K target passed on two fresh engines and over HTTP.** Both engines reproduced the same 320 greedy decisions twice against the CPU reference. A 4,088-token prompt produced the same eight tokens alone, over HTTP and alongside a shorter request. The server rejected 4,097 input tokens.
-
-Median eager decode rates ranged from **2.40 to 2.81 tokens/s** on short English and code prompts. The 4,088-token prompt took **134.89 seconds to first token** when run alone. [Current optimisation work](docs/models/mistral5-nano.md#optimisation-work) targets decode speed and prompt processing time. Nano remains opt-in. See the [MI210 results and release criteria](docs/research/2026-12-20-nano-4k-mi210.md).
+For Nano near 4K, processing the prompt dominates response time. [Nano profiling](https://github.com/n1024829/vllm-mi250/issues/87) will identify which operations account for that time and which limit decode speed.
 
 ## Start on CPU
+
+Use Python 3.11+ and install CPU PyTorch as described in the [testing guide](docs/guides/testing.md).
 
 ~~~sh
 python -m pip install -e '.[test]'
@@ -23,20 +23,15 @@ python -m pytest --tier cpu
 python docs/research/2026-12-19-mi210-records/verify.py
 ~~~
 
-Use Python 3.11+. See [testing](docs/guides/testing.md) for PyTorch and runtime checks.
-
 ## Deployment
 
-Build locally with `bash scripts/build-container.sh` (Docker) or `--apptainer` (SIF). Both compile the wheel inside the container from the checkout source. The `--cpu` helper runs Python with the CPU selected and plugin registration disabled. Pass the same settings to Docker or Apptainer for stock CLI help. [Docker, Apptainer and Charliecloud](docs/research/2026-12-20-container-validation.md) each passed all 232 runtime tests.
+See the [deployment guide](docs/guides/deployment.md) for Docker, Apptainer and Charliecloud. To build the Docker image and check it without a GPU, run
 
 ~~~sh
+bash scripts/build-container.sh
 bash scripts/container-run.sh --cpu /opt/cdna2/smoke.py
-docker run --rm --network none -e VLLM_CDNA2_ENABLE=0 -e VLLM_TARGET_DEVICE=cpu vllm-cdna2:0.2.0 --help
-apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 vllm-cdna2-0.2.0.sif python /opt/cdna2/smoke.py
 ~~~
 
-Omit `VLLM_TARGET_DEVICE=cpu` for GPU serving. With the plugin enabled, set `VLLM_CDNA2_PROFILE=untuned` for the grouped control. For Charliecloud, unpack the Docker image with `ch-convert -i docker -o dir vllm-cdna2:0.2.0 cdna2-root`.
-
-[Deployment](docs/guides/deployment.md) · [Architecture](docs/guides/architecture.md) · [Upgrades](docs/guides/vllm-upgrades.md) · [Research index](docs/guides/workflow.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Attributions](THIRD_PARTY.md)
+[Architecture](docs/guides/architecture.md) · [Upgrades](docs/guides/vllm-upgrades.md) · [Research index](docs/guides/workflow.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Attributions](THIRD_PARTY.md)
 
 Other model reports cover [Flash](docs/models/mistral5-flash.md), [Small](docs/models/inkling2-small.md) and [Ergo](docs/models/ergo.md).
