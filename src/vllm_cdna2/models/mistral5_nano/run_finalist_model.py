@@ -192,6 +192,8 @@ class Evidence:
         self.used = {}
         self._routes = []
         self._attention = []
+        self._prefill = False
+        self._decode = False
         self.original_project = target.model.ordered.project
         self.original_attend = target.model.ordered.attend
         self.original_gdp = model_module.gdp
@@ -208,6 +210,8 @@ class Evidence:
         self.used.clear()
         self._routes.clear()
         self._attention.clear()
+        self._prefill = False
+        self._decode = False
 
     def project(self, x, w, s, ids, out, mode, *, repeat=1, routing=None):
         if mode == "packed" and repeat == 10 and getattr(ids, "shape", None) == (1, 10):
@@ -229,12 +233,26 @@ class Evidence:
         finally:
             pages.select = original_select
         prefilling = getattr(batch, "is_prefilling", None)
-        if "ids" in captured and (prefilling is None or not bool(prefilling.any().item())):
+        is_prefill = prefilling is not None and bool(prefilling.any().item())
+        if prefilling is not None:
+            if is_prefill:
+                self._prefill = True
+            else:
+                self._decode = True
+        if "ids" in captured and not is_prefill:
             self._attention.append(captured["ids"])
         return result
 
     def gdp(self, w, p, x, pool, meta):
         result = self.original_gdp(w, p, x, pool, meta)
+        prefills = getattr(meta, "num_prefills", None)
+        decodes = getattr(meta, "num_decodes", None)
+        if prefills is not None and prefills != 0:
+            self._prefill = True
+        elif decodes is not None and decodes != 1:
+            self._prefill = True
+        elif prefills == 0 and decodes == 1:
+            self._decode = True
         state = getattr(meta, "non_spec_state_indices_tensor", None)
         if isinstance(state, self.torch.Tensor) and state.numel() == 1:
             slot = int(state.item())
@@ -245,8 +263,18 @@ class Evidence:
     def step(self, fn):
         self._routes.clear()
         self._attention.clear()
+        self._prefill = False
+        self._decode = False
         result = fn()
+        # Eager async-scheduled prefill can split rows through serial packed
+        # projections while attention skips prefilling capture. Observed
+        # prefill metadata excludes the entire step from decode evidence.
+        if self._prefill:
+            return result
         if not self._routes and not self._attention:
+            # Async queue-fill steps can execute no model code; an observed
+            # decode step with no captured evidence is still incomplete.
+            require(not self._decode, "Incomplete finalist evidence step")
             return result
         require(
             len(self._routes) == 28 and len(self._attention) == 8,

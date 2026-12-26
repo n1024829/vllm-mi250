@@ -1,10 +1,13 @@
 # M2.26 · Nano finalist kernels in the ordered full model · 26 December 2026
 
 **Status: implementation and offline protocol only. No GPU, MI210, Slurm or
-full-model result is claimed here.** This draft implements the C1 initial scope
-for [#80](https://github.com/n1024829/vllm-mi250/issues/80) on current main
-`632a74c` (#64/#65/#68/#86/#88–#90 merged). The final C1 qualification run and
-the C4 comparison remain for main after review.
+full-model qualification result is claimed here.** This draft implements the
+C1 initial scope for
+[#80](https://github.com/n1024829/vllm-mi250/issues/80) on current main
+`632a74c` (#64/#65/#68/#86/#88–#90 merged). A first C1 device attempt, job
+`12364`, loaded the model and failed in its first parity-off arm during
+evidence capture; it is preserved below as a failed non-result. The final C1
+qualification run and the C4 comparison remain for main after review.
 
 ## Scope and fixed geometry
 
@@ -192,6 +195,45 @@ AVX2 otherwise. Draft/runtime checks used preinstalled CPU runtime site packages
 no device compilation, graph capture or MI210 run was performed. Temporary
 rootfs and tool caches were kept outside the worktree and removed.
 
+## Failed MI210 attempt · job 12364 (26 December 2026)
+
+**FAILED, non-result.** The first C1 attempt, Slurm job `12364` at commit
+`d0372e0b227227ac51fb4f1125f3d1ae8ae85178`, ran the `parity-off` arm first. The
+engine started and loaded the four checkpoint shards (53.08 GiB) with the
+intended arm flags, then failed on the first short-prompt prefill in
+`run_finalist_model.py`:
+
+```text
+ValueError: Incomplete finalist evidence step
+```
+
+The failure was raised by `Evidence.step` and surfaced by the arm wrapper as
+`ValueError: Incomplete arm parity-off`. The summary stopped at `status=failed`,
+`stage=parity-off`, with `attempted_order=[parity-off]`, `order=[]` and no
+hardware/compiler or arm result. No qualification result, parity result or
+timing result was produced.
+
+Cause: in eager async-scheduled prefill, serial `routed` splitting exposed
+packed projections with ids shape `(1, 10)` and `Evidence.project` recorded
+route rows during prefill (for example 28×6 for a six-token prompt), while
+`Evidence.attend` intentionally skipped attention capture when
+`batch.is_prefilling` was true. The prefill step therefore contained routes but
+no attention and wrongly hit the decode-step completeness check. Async engine
+steps can also return no request outputs while model execution occurs.
+
+The evidence wrapper now tracks observed prefill metadata
+(`batch.is_prefilling` and GDP `meta.num_prefills`/`num_decodes`) and excludes
+prefill steps from route/attention hashing and the evidence step count. Empty
+async queue-fill steps that execute no model code are ignored, while any
+observed decode step (including partial or empty capture after decode metadata)
+still fail-closes unless it has exactly 28 route rows and eight attention
+captures. The failed logs and summary remain outside Git at
+`runs/pr83/attempts/12364/` (`slurm-d0372e0-12364.out`,
+`slurm-d0372e0-12364.err`, `scratch/out/summary.json`, `README.txt`). The
+screen digest/source pin is unchanged (the runner is not a screened source),
+and earlier reports/digests are preserved. No GPU qualification is claimed; the
+final C1 rerun is pending.
+
 ## Qualification inputs and procedure
 
 The qualification needs the private screen report
@@ -233,9 +275,16 @@ repeatable long signatures, and requires the selected arm's receipt to add
 exactly `length - 1` bounded steps with the fixed call counts while the off arm
 has no dispatch receipt. A non-observer evidence wrapper records the exact
 28×10 expert route IDs per decode step, the attention-selected IDs, and a
-recurrent state digest per request (convolution and 24×64×128 memory slots);
-parity arms must agree on all route, attention and recurrent digests. No
-observer flag is set, so finalist eligibility is unchanged during timed paths.
+recurrent state digest per request (convolution and 24×64×128 memory slots).
+Observed prefill metadata (`batch.is_prefilling` or GDP
+`meta.num_prefills`/`num_decodes`) excludes entire prefill steps from route and
+attention hashing and from the evidence step count, and async queue-fill steps
+with no model execution are ignored. Any observed decode step must still
+present exactly 28 route rows and eight attention captures (including when an
+async step defers its request outputs); missing or partial decode evidence
+fails closed with `Incomplete finalist evidence step`. Parity arms must agree
+on all route, attention and recurrent digests. No observer flag is set, so
+finalist eligibility is unchanged during timed paths.
 
 Timing arms run a scored parity warm-up for `english` and `code` followed by
 three unscored 64-token timing trials per prompt. Each timing request must again
@@ -256,6 +305,16 @@ regression warnings and the paired `accept`/`retain-default` decision. On MI210
 reserve roughly 180 minutes and one allocation for the six fresh processes.
 Do not call this qualified until two clean device arms, both launch orders,
 reviewed evidence and rollback are recorded by main.
+
+After failed job `12364`, the evidence-wrapper repair passed repository Ruff
+check/format, hygiene, whitespace (with the existing `original.json` exclusion),
+import checks and `git diff --check`, plus the focused CPU runner/model files
+(77 tests) and focused draft CPU model file (8 tests). On host Python 3.11 only
+four pure focused runtime cases ran; the remaining focused runtime cases need
+the pinned vLLM/Transformers runtime that is not installed on the host
+(`ModuleNotFoundError: transformers`). Temporary caches stayed outside the
+worktree and were removed. This repair check is not a device result; the final
+C1 rerun remains pending.
 
 ## Rollback
 

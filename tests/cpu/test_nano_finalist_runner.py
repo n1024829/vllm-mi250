@@ -1,6 +1,8 @@
 """Offline runner, reviewer, tamper and rollback checks for M2.26 C1."""
 
 import copy
+import hashlib
+from types import SimpleNamespace as NS
 
 import pytest
 
@@ -582,6 +584,147 @@ def test_cli_rejects_c4_before_reading_screen():
     for name in runner.fm.C4_PLANS:
         with pytest.raises(ValueError, match="#69"):
             runner.main([name, "missing-report.json", "check"])
+
+
+class FakeTensor:
+    def __init__(self, shape, values):
+        self.shape = tuple(shape)
+        self.values = list(values)
+
+    def detach(self):
+        return self
+
+    def clone(self):
+        return FakeTensor(self.shape, self.values)
+
+    def to(self, *args, **kwargs):
+        return self
+
+    def contiguous(self):
+        return self
+
+    def tolist(self):
+        return list(self.values)
+
+    def view(self, dtype):
+        return self
+
+    def numpy(self):
+        return NS(tobytes=lambda: bytes(self.values))
+
+    def __getitem__(self, index):
+        if len(self.shape) == 2:
+            return FakeTensor(self.shape[1:], self.values)
+        raise TypeError("Scalar fake tensor has no rows")
+
+
+def fake_evidence():
+    evidence = object.__new__(runner.Evidence)
+    evidence.torch = NS(int32=object(), uint8=object(), Tensor=FakeTensor)
+    evidence.route_hash = hashlib.sha256()
+    evidence.attention_hash = hashlib.sha256()
+    evidence.steps = 0
+    evidence.used = {}
+    evidence._routes = []
+    evidence._attention = []
+    evidence._prefill = False
+    evidence._decode = False
+    evidence.original_project = lambda *args, **kwargs: "projected"
+    evidence.original_attend = lambda pages, *args, **kwargs: pages.select("m", "q", "c")
+    evidence.original_gdp = lambda *args, **kwargs: "gdp"
+    return evidence
+
+
+def route_project(evidence):
+    packed = FakeTensor((1, 10), range(10))
+    return evidence.project(None, None, None, packed, None, "packed", repeat=10)
+
+
+def attend_once(evidence, prefilling):
+    ids = FakeTensor((10,), range(10))
+    pages = NS(select=lambda m, queries, coeff: ids)
+    batch = NS(is_prefilling=NS(any=lambda: NS(item=lambda: prefilling)))
+    return evidence.attend(pages, batch, None, None, None, None, None)
+
+
+def gdp_meta(prefills, decodes):
+    return NS(
+        num_prefills=prefills,
+        num_decodes=decodes,
+        non_spec_state_indices_tensor=None,
+    )
+
+
+@pytest.mark.parametrize("source", ["attend", "gdp"])
+def test_evidence_skips_prefill_routes_without_attention(source):
+    evidence = fake_evidence()
+    route_digest = evidence.route_hash.hexdigest()
+    attention_digest = evidence.attention_hash.hexdigest()
+
+    def body():
+        for _ in range(28 * 6):
+            assert route_project(evidence) == "projected"
+        if source == "gdp":
+            for _ in range(32):
+                assert evidence.gdp(None, None, None, None, gdp_meta(1, 0)) == "gdp"
+        else:
+            for _ in range(8):
+                attend_once(evidence, True)
+        return "prefill"
+
+    assert evidence.step(body) == "prefill"
+    assert evidence.steps == 0
+    assert evidence.route_hash.hexdigest() == route_digest
+    assert evidence.attention_hash.hexdigest() == attention_digest
+
+
+def test_evidence_ignores_async_empty_step():
+    evidence = fake_evidence()
+    before = evidence.route_hash.hexdigest(), evidence.attention_hash.hexdigest()
+    assert evidence.step(lambda: []) == []
+    assert evidence.steps == 0
+    assert (evidence.route_hash.hexdigest(), evidence.attention_hash.hexdigest()) == before
+
+
+@pytest.mark.parametrize("routes,attention", [(0, 0), (1, 0), (27, 8), (28, 7), (27, 1)])
+def test_evidence_rejects_partial_decode(routes, attention):
+    evidence = fake_evidence()
+    before = evidence.route_hash.hexdigest(), evidence.attention_hash.hexdigest()
+
+    def body():
+        assert evidence.gdp(None, None, None, None, gdp_meta(0, 1)) == "gdp"
+        for _ in range(routes):
+            route_project(evidence)
+        for _ in range(attention):
+            attend_once(evidence, False)
+        return "decode"
+
+    with pytest.raises(ValueError, match="Incomplete finalist evidence step"):
+        evidence.step(body)
+    assert evidence.steps == 0
+    assert (evidence.route_hash.hexdigest(), evidence.attention_hash.hexdigest()) == before
+
+
+def test_evidence_hashes_full_decode_step():
+    evidence = fake_evidence()
+    before = evidence.route_hash.hexdigest(), evidence.attention_hash.hexdigest()
+
+    def body():
+        assert evidence.gdp(None, None, None, None, gdp_meta(0, 1)) == "gdp"
+        for _ in range(28):
+            route_project(evidence)
+        for _ in range(8):
+            attend_once(evidence, False)
+        return "decode"
+
+    assert evidence.step(body) == "decode"
+    assert evidence.steps == 1
+    first = evidence.route_hash.hexdigest(), evidence.attention_hash.hexdigest()
+    assert all(a != b for a, b in zip(first, before, strict=True))
+    assert evidence.step(body) == "decode"
+    assert evidence.steps == 2
+    second = evidence.route_hash.hexdigest(), evidence.attention_hash.hexdigest()
+    assert all(a != b for a, b in zip(second, first, strict=True))
 
 
 def test_module_imports_no_device_stack():
