@@ -394,3 +394,13 @@ aggregate tokens/s, 3.855/3.888 per-user tokens/s, TTFT 2.010/2.161 s,
 54.321 GiB peak, and 63 replays/burst. Simultaneous full 4K histories remain
 pending. Keep these as handoff controls only, not as a #64 combined
 qualification.
+
+**Post-qualification rebase note.** After qualification the branch was
+rebased onto `origin/main` (including #68 MXFP4 stream and #86 fixture
+fixes). The retained PR64 production paths for `off`, `conv`, `rms`, `both`
+and `router` are unchanged. Validation now composes the #68 stream checks with
+the retained router guard and adds a fail-closed conflict for
+`VLLM_CDNA2_NANO_MXFP4_STREAM=1` combined with a router/experiment flag before
+`Bank.load`. No new GPU runs or timing were performed for the rebased head; the
+qualification evidence above remains the record for the tested pre-rebase
+production paths.

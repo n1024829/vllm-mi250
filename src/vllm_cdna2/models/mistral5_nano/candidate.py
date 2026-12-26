@@ -284,6 +284,8 @@ def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
         fusion = fusion_options()
     if any(fusion):
         raise ValueError("Nano MXFP4 stream conflicts with Nano fusion switches")
+    if any(experiment_options()):
+        raise ValueError("Nano MXFP4 stream conflicts with Nano experiment switches")
     return stream
 
 

@@ -61,6 +61,7 @@ def test_router_interpreter():
     "extra,match",
     [
         ({"VLLM_CDNA2_NANO_CONV_SILU": "1"}, "fusion disabled"),
+        ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1"}, "MXFP4 stream"),
         ({"VLLM_CDNA2_NANO_PETIT_W1": "32", "VLLM_CDNA2_NANO_PETIT_W2": "32"}, "layout"),
     ],
 )
@@ -74,6 +75,9 @@ def test_integration_rejects_experiment_flags_before_bank(monkeypatch, extra, ma
         "VLLM_CDNA2_NANO_CONV_SILU",
         "VLLM_CDNA2_NANO_GATED_RMS",
         "VLLM_CDNA2_NANO_FUSED_ROUTER",
+        "VLLM_CDNA2_NANO_MXFP4_STREAM",
+        "VLLM_CDNA2_NANO_MXFP4_FP16",
+        "VLLM_CDNA2_NANO_MXFP4_INT8",
         "VLLM_CDNA2_NANO_EXPERT_TILE",
         "VLLM_CDNA2_NANO_EXPERT_REUSE",
         "VLLM_CDNA2_NANO_PETIT_W1",

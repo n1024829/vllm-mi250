@@ -52,6 +52,35 @@ def test_experiment_flags_and_layout(monkeypatch):
     assert candidate.experiment_options() == (False,)
 
 
+def test_stream_conflict_with_router_and_fusion_guard(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import candidate
+
+    for name in (
+        candidate.MXFP4_STREAM,
+        "VLLM_CDNA2_NANO_MXFP4_FP16",
+        "VLLM_CDNA2_NANO_MXFP4_INT8",
+        *candidate.EXPERIMENT_FLAGS,
+        *candidate.FUSION_FLAGS,
+        "VLLM_CDNA2_NANO_4K",
+        "VLLM_CDNA2_NANO_GRAPH_4K",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_GRAPH_4K", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_FUSED_ROUTER", "1")
+    assert candidate.experiment_options() == (True,)
+    candidate.experiment_layout((True,), (0, 0), None, 16, False, (False, False))
+    monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
+    assert candidate.mxfp4_options() is True
+    with pytest.raises(ValueError, match="MXFP4 stream"):
+        candidate.experiment_layout((True,), (0, 0), None, 16, False, (False, False))
+    with pytest.raises(ValueError, match="MXFP4 stream"):
+        candidate.mxfp4_layout((0, 0), None, 16, False, fusion=(False, False))
+    monkeypatch.setenv(candidate.MXFP4_STREAM, "0")
+    with pytest.raises(ValueError, match="fusion disabled"):
+        candidate.experiment_layout((True,), (0, 0), None, 16, False, (True, False))
+
+
 def test_experiment_dispatch_exact_counts_poison_and_lifecycle():
     with pytest.raises(ValueError, match="requires"):
         ExperimentDispatch()
