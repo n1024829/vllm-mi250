@@ -45,3 +45,43 @@ and 85.8% reverse. At one user the corresponding gains were 94.9% and
 set despite eager dispatch. Peak allocated memory increased by 0.156 GiB.
 The final worker disabled both four-slot flags and graph replay, restored
 two slots, and passed all six rollback bursts. Retain opt-in admission.
+
+## Integrated comparison · 26 December
+
+Job 12338 completed 0:0 in 00:36:34 at `10a8f76134aec349a26d37d2e4d93a0673c15ee9` on one MI210.
+Image `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`, wheel `ecee60c60c2ac8728d21e0445dd42429a91d354d41a5eef351abba4a442622cb`.
+The protocol and reference prompts match job 12297. All five workers
+passed parity and dispatch checks, including two-slot eager rollback.
+Use the same median, range and peak conventions as above.
+
+| Arm | Users | Aggregate output t/s | Per-user decode t/s | TTFT s | Peak GiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| forward-eager4 | 1 | 4.833 (4.765–4.859) | 5.165 (5.095–5.195) | 1.045 (1.044–1.065) | 54.165 |
+| forward-eager4 | 2 | 5.394 (5.392–5.398) | 2.921 (2.919–2.922) | 2.157 (2.150–2.158) | 54.165 |
+| forward-eager4 | 4 | 6.106 (6.100–6.130) | 1.609 (1.607–1.615) | 2.763 (2.761–2.774) | 54.165 |
+| forward-graph4 | 1 | 11.438 (11.429–11.440) | 13.078 (13.074–13.080) | 0.778 (0.778–0.781) | 54.321 |
+| forward-graph4 | 2 | 5.456 (5.426–5.457) | 2.954 (2.937–2.955) | 2.136 (2.130–2.140) | 54.321 |
+| forward-graph4 | 4 | 13.827 (13.823–13.827) | 3.852 (3.851–3.852) | 2.160 (2.160–2.162) | 54.321 |
+| reverse-graph4 | 1 | 11.670 (11.667–11.671) | 13.198 (13.197–13.199) | 0.711 (0.710–0.712) | 54.321 |
+| reverse-graph4 | 2 | 6.594 (6.582–6.594) | 3.565 (3.559–3.566) | 1.745 (1.740–1.745) | 54.321 |
+| reverse-graph4 | 4 | 14.109 (14.107–14.109) | 3.850 (3.850–3.851) | 1.784 (1.783–1.785) | 54.321 |
+| reverse-eager4 | 1 | 5.885 (5.881–5.885) | 6.287 (6.285–6.289) | 0.857 (0.854–0.858) | 54.165 |
+| reverse-eager4 | 2 | 6.639 (6.628–6.641) | 3.588 (3.585–3.590) | 1.729 (1.715–1.735) | 54.165 |
+| reverse-eager4 | 4 | 7.497 (7.479–7.507) | 1.974 (1.970–1.977) | 2.240 (2.236–2.242) | 54.165 |
+| rollback2 | 1 | 5.257 (5.223–5.272) | 5.617 (5.581–5.636) | 0.960 (0.959–0.967) | 54.161 |
+| rollback2 | 2 | 5.903 (5.900–6.207) | 3.194 (3.193–3.377) | 1.963 (1.963–1.967) | 54.161 |
+
+Four-user graph throughput exceeded eager by 126.43% forward and 88.20%
+reverse. Eager throughput increased 22.77% between launches, compared with
+2.04% for graph replay. Relative to 12297 the four-user graph medians fell
+2.25% forward and 0.07% reverse. The forward eager median fell 19.19%,
+while the reverse eager median fell 1.36%. The larger forward gain reflects
+a slower baseline. The cause of the launch variation remains unresolved.
+
+At one user the graph gains were 136.67% and 98.29%. At two users both
+modes ran eager (+1.15% and −0.68%). Graph workers replayed 63 steps per
+burst at one and four users. All 93 scored requests across 42 bursts
+passed, including six two-slot rollback bursts. Keep four slots opt-in.
+See [full-context capacity](2026-12-26-nano-full-capacity.md) for the
+separate long-prefill workload. Job 12350 repeats state, cancellation,
+refill and mixed-length checks on this revision.
