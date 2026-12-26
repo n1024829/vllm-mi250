@@ -49,6 +49,19 @@ from vllm_cdna2.models.inkling2.backend.ops.norm import fused_add_rms_norm, rms_
 from vllm_cdna2.models.inkling2_mini.dspark_config import MiniDSparkConfig as Inkling2DSparkSpeculatorConfig
 
 
+def _query_slots(metadata, layer_name: str, count: int) -> torch.Tensor:
+    # vLLM 0.36 moved draft query slots out of Triton attention metadata.
+    slots = getattr(metadata, "slot_mapping", None)
+    if slots is None:
+        mappings = get_forward_context().slot_mapping
+        if not isinstance(mappings, dict):
+            raise ValueError("Expected per-layer DSpark query slots")
+        slots = mappings[layer_name]
+    if slots.ndim != 1 or slots.shape[0] < count:
+        raise ValueError("Incomplete DSpark query slots")
+    return slots[:count]
+
+
 class _RMSNorm(nn.Module):
     def __init__(self, hidden_size: int, eps: float) -> None:
         super().__init__()
@@ -159,7 +172,7 @@ class Inkling2DraftSelfAttention(nn.Module):
             self._write_kv(
                 k.view(-1, self.num_kv_heads, self.head_dim),
                 v.view(-1, self.num_kv_heads, self.head_dim),
-                md.slot_mapping[: q.shape[0]],
+                _query_slots(md, self.attn.layer_name, q.shape[0]),
             )
             key_cache, value_cache = self.attn.kv_cache.transpose(1, 2).split(self.head_dim, dim=-1)
             num_reqs = min(q.shape[0] // self.block, md.seq_lens.shape[0])

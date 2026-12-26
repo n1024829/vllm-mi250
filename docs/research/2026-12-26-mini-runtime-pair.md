@@ -29,3 +29,14 @@ All five servers logged application shutdown followed by a resource
 tracker warning about one shared-memory object each. These diagnostics
 do not establish clean resource release. Candidate comparison and the
 final pinned control remain open. Keep the production runtime on 0.35.
+
+## Candidate startup failure
+
+Job 12336 stopped after 41m23s. The first 0.36 target probe and prompt
+zero matched the pinned control, but DSpark failed in dummy warmup before
+serving a request. Wheel `1f2c7a0a3cd790a3ac69ae7b70ce3e2b713906f89edca280270b429e27499d4f`.
+The Triton metadata lacked `slot_mapping`. The 0.36 DFlash speculator
+passes padded per-layer query mappings through `set_forward_context`.
+Read the current draft layer's view when metadata lacks that tensor.
+Preserve the pinned metadata path and separate context KV writes.
+Require both CPU suites and a fresh paired Mini run before promotion.
