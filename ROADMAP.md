@@ -30,12 +30,6 @@ Use live GitHub status to count slots. The following development assignments gro
 | Mobocop | [#83](https://github.com/n1024829/vllm-mi250/pull/83) Qualify Nano single-request kernel finalists · `dev/nano-finalists-full` | [#80](https://github.com/n1024829/vllm-mi250/issues/80) · M2.26. Test the C1 finalists in the ordered full model with graph replay and speculation off. Keep C4 separate until [#69](https://github.com/n1024829/vllm-mi250/pull/69) verifies isolation. |
 | Mobocop | [#85](https://github.com/n1024829/vllm-mi250/pull/85) Qualify Mini DSpark on one MI250 node · `dev/mini-dspark-mi250` | [#84](https://github.com/n1024829/vllm-mi250/issues/84) · M1.7. Prepare the 256K, 512K and 1M checks offline. Defer MI250 runs while the MI210-only policy applies. |
 
-### Awaiting independent review
-
-| Owner | Outcome and branch | Completion evidence |
-|---|---|---|
-| n1024829 | [#51](https://github.com/n1024829/vllm-mi250/pull/51) Restore two-rank startup · `fix/r1.21-tp2-spawn-order` | R1.10/R1.20/R1.21. Job 12168 passed rank, communication, dummy output and release checks. Complete independent review. |
-
 ### Assigned backlog
 
 Open each outcome when its owner has capacity. Link the assigned issue from the PR and carry forward the relevant tested revisions. Keep short single-request latency visible alongside four-user throughput and long-context capacity.
@@ -53,7 +47,7 @@ Open each outcome when its owner has capacity. Link the assigned issue from the 
 | P1 | Mobocop | [#72](https://github.com/n1024829/vllm-mi250/issues/72) Reduce KV cache and recurrent state memory | Reconcile M2.32 with actual allocations. Preserve precision, state and isolation. Supply per-slot savings and limits to #62. |
 | P2 | n1024829 | [#70](https://github.com/n1024829/vllm-mi250/issues/70) Simplify the plugin and retire redundant adapters | R1.5 and R1.6. After #67, verify equivalent upstream behaviour on gfx90a and retest the installed wheel before removing adapters. |
 
-Keep M2.52 as a benchmark-only comparison under n1024829. Record any unsupported configuration separately. It does not gate MTP qualification. Mini serving and regression checks remain with Mobocop, including follow-up to [#37](https://github.com/n1024829/vllm-mi250/pull/37).
+Mini serving and regression checks remain with Mobocop, including follow-up to [#37](https://github.com/n1024829/vllm-mi250/pull/37).
 
 ### Expert kernel handoff
 
@@ -146,7 +140,7 @@ Start with one MI210, one request and the ordered graph. Test single-GPU speedup
 
 #### n1024829 owns runtime and speculative decoding
 
-- [ ] M2.43 **P0 · Establish comparable timings.** Reuse the [paired TP1 measurements on #55](https://github.com/n1024829/vllm-mi250/blob/51c950f6256143c2a1c8b6b3eb662632960756ab/docs/research/2026-12-25-nano-timings.md) and [512-position graph experiment](https://github.com/n1024829/vllm-mi250/blob/51c950f6256143c2a1c8b6b3eb662632960756ab/docs/research/2026-12-25-nano-timings.md#medium-graph-bucket). Extend M2.6 with independent natural prompts. Keep 4,088 + 8 for the boundary and 3,968 + 128 for sustained decode. Separate device prefill from host-inclusive TTFT, and record prompt and output lengths, cache state and peak allocation. Use M2.52 for external comparisons.
+- [ ] M2.43 **P0 · Establish comparable timings.** Reuse the [paired TP1 measurements on #55](https://github.com/n1024829/vllm-mi250/blob/51c950f6256143c2a1c8b6b3eb662632960756ab/docs/research/2026-12-25-nano-timings.md) and [512-position graph experiment](https://github.com/n1024829/vllm-mi250/blob/51c950f6256143c2a1c8b6b3eb662632960756ab/docs/research/2026-12-25-nano-timings.md#medium-graph-bucket). Extend M2.6 with independent natural prompts. Keep 4,088 + 8 for the boundary and 3,968 + 128 for sustained decode. Separate device prefill from host-inclusive TTFT, and record prompt and output lengths, cache state and peak allocation.
 - [ ] M2.44 **P0 · Reduce verification and rollback cost.** Extend M2.2 on #55. Reuse the existing depth-one GDP and convolution snapshots. Test a bounded on-device history for deeper batched verification. Measure snapshot copies, synchronisation and memory against the existing path. Commit only the accepted prefix. Check KV lengths, sparse index and next-token state against serial execution after rejection at each draft position, EOS, truncation and slot reuse. Prove depth one before advancing.
 - [ ] M2.45 **P1 · Choose draft depth from measured cost.** Review the [parked M2.36 work](https://github.com/n1024829/vllm-mi250/pull/36) and compare fixed depths zero, one and two with identical target kernels. Record nonterminal acceptance, committed tokens per step, draft, verify and rollback time, and net output tokens/s per workload. Use only supported depths of the official MTP head. Report any regression against target-only. Use the best fixed depth as the M2.55 control.
 - [ ] M2.46 **P1 · Limit host transfers.** [Job 12215](https://github.com/n1024829/vllm-mi250/pull/55#issuecomment-8064773434) reduced host reads with little first-order speedup. Complete both orders. The [vLLM-AMD local argmax](https://github.com/charlie12345/vLLM-AMD/blob/c52cbadc2d8bf88135db43ff71bece4f4117df37/vllm_strix/nemochonk.py) only saves a gather for a sharded head. Verify placement and trace actual transfers first. For the official MTP head, if sharded and using greedy drafts, compare one score and global ID per rank with full logits. Preserve tie order, stops, sampling and requested log probabilities via fallback.
@@ -172,9 +166,6 @@ The following tasks belong to the outcomes above. Keep [the same acceptance chec
 
 #### n1024829 runtime experiments
 
-- [ ] M2.52 **P0 · Run llama.cpp HIP as an isolated benchmark only.** Use the [HIP build](https://github.com/ggml-org/llama.cpp/blob/5090ef2882aa8c665218b633b840ef48afd186c0/docs/build.md) with `GGML_HIP=ON` and `GPU_TARGETS=gfx90a` in disposable scratch on the same MI210 through Slurm. Pin the source, compiler, ROCm, GPU placement, checkpoint and GGUF hashes. Record tensor formats, KV precision, CPU offload and tokenizer. Use the same source checkpoint. Prefer a verified lossless conversion. Label any precision or tokenisation mismatch separately and exclude it from like-for-like speedups.
-  - Replay M2.43 through equivalent client paths in alternating engine order, at least three repetitions per case. Use only prompt lengths and request counts validated for both engines. Use [benchmark server slots](https://github.com/ggml-org/llama.cpp/blob/5090ef2882aa8c665218b633b840ef48afd186c0/tools/server/README.md) with continuous batching, bound to loopback for the duration of each run. Verify actual per-slot capacity and simultaneous progress. Disable prompt reuse and speculation for the baseline. Report warm-cache runs separately. Compare MTP only if both engines use the same verified official head and depth. Otherwise omit the speculative comparison.
-  - Match input IDs, decoding settings, output budget and stopping policy. Record actual output counts, quality checks, median and spread, tail sample counts and device memory. Record unsupported, preempted or out-of-memory cases explicitly. Publish only sanitised measurements and plugin hypotheses. The external engine supplies no correctness oracle or deployment path.
 - [ ] M2.53 **P0 · Prove admission and isolation.** Reuse parked [M2.29](https://github.com/n1024829/vllm-mi250/pull/16), [M2.32](https://github.com/n1024829/vllm-mi250/blob/d10183525a386c05b23a24395d1f9269b5913dfd/docs/research/2026-12-23-nano-cache-budget.md) and [M2.33](https://github.com/n1024829/vllm-mi250/pull/29). Establish M2.19 at 4K first. Verify serial agreement, cancellation, slot reuse and mixed lengths before graph replay. At each longer length, measure the per-rank pool, recurrent state, graph and scratch costs before admitting more users. Test 262,016 + 128 per slot at 256K. Test larger limits only in isolated opt-in profiles. Preserve the existing serving defaults. If TP1 cannot fit, measure TP2 with replicated cache accounted for.
 - [ ] M2.54 **P0 · Cut verification bookkeeping.** Adapt upstream [GDP window grouping](https://github.com/vllm-project/vllm/pull/76066) to M2.44. Build slot offsets once per step, reuse them across compatible recurrent layers and write verification output in consumer order. Preserve per-request FP32 recurrent state. Test ragged windows, rejected drafts and reused slots against serial traces. Compare total time including copies.
 - [ ] M2.55 **P1 · Measure when to disable official MTP.** Compare the best fixed depth from M2.45 with switching to target-only when verification costs outweigh accepted tokens. Reset timing history on slot reuse. Keep the official MTP head and proposal logic unchanged. Report held-out prose, code and edits separately from repeated passages.
@@ -257,7 +248,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 - [x] R1.7 Build the Docker and Apptainer images from source inside the container, keep both recipes in parity, and document local checkpoint storage.
 - [x] R1.8 [Recover per-arm ranges and medians for both launch orders](docs/research/2026-12-22-expert-screen.md) from jobs 11857 and 11858. Keep raw logs outside Git and preserve the pinned model checkouts for reproduction.
 - [x] R1.9 [Make Nano qualification inputs reproducible](docs/research/2026-12-22-qualification-inputs.md) from a clean checkout. The [M2.24 run](https://github.com/n1024829/vllm-mi250/pull/6) used the sealed fixtures.
-
+- [x] R1.20–R1.21 [Verify registry and two-rank startup on MI210](https://github.com/n1024829/vllm-mi250/pull/51). [Job 12309](docs/research/2026-12-24-tp2-spawn.md) verified rank and device mapping, communication and eight dummy tokens on two MI210s. Real-checkpoint generation remains with #55.
 
 ### vLLM release compatibility
 
