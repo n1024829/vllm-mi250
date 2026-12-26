@@ -76,7 +76,7 @@ def make_arm(arm, config=None, *, peak=None):
                 captures = []
         captures = list(captures)
         if config["graph"] and not observer:
-            state["graph_replays"] += length - 2 if captures else length - 1
+            state["graph_replays"] += pc.expected_graph_replay_delta(prompt_length, length, captures)
         if not observer:
             state["prefill_count"] += pc.expected_prefill_delta(prompt_length)
         after = snapshot()
@@ -421,6 +421,18 @@ def test_review_rejects_dispatch_clear_and_capture_drift(tmp_path):
     arms["candidate-1"]["capture_seconds"].append(0.3)
     write(tmp_path, arms)
     with pytest.raises(ValueError, match="capture count"):
+        pc.review(tmp_path)
+
+    arms = build(tmp_path)
+    arms["control-1"]["timing"]["p513"]["warm"][0]["dispatch"]["after"]["graph_replays"] -= 1
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Wrong graph replay delta"):
+        pc.review(tmp_path)
+
+    arms = build(tmp_path)
+    arms["candidate-2"]["timing"]["p2049"]["first"]["captures"] = []
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Missing first-use capture|Wrong graph replay delta"):
         pc.review(tmp_path)
 
 
@@ -802,3 +814,132 @@ def test_layer_inventory_matches_routed_layers_for_all_cases():
     assert pc.ROUTED_LAYERS == len(pc.routed_layer_indices()) == 28
     assert 44 == len(pc.nano_layer_indices())
     assert max(pc.nano_layer_indices()) == 71
+
+
+def dispatch_record(prompt_length, length, captures, *, graph_delta=None, prefill_delta=None):
+    if prefill_delta is None:
+        prefill_delta = pc.expected_prefill_delta(prompt_length)
+    if graph_delta is None:
+        graph_delta = pc.expected_graph_replay_delta(prompt_length, length, captures)
+
+    def state(replays, prefills):
+        return {
+            "graph_replays": replays,
+            "graph_failed": False,
+            "prefill_count": prefills,
+            "fusion": None,
+            "ordered_tile": None,
+            "index": "scalar",
+        }
+
+    return {
+        "case": "boundary",
+        "prompt_length": prompt_length,
+        "length": length,
+        "digest": token_digest("english"),
+        "finish": "length",
+        "captures": list(captures),
+        "dispatch": {"before": state(0, 0), "after": state(graph_delta, prefill_delta)},
+        "observer": False,
+        "profiled": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "prompt_length,tail",
+    [
+        (4, 0),
+        (511, 0),
+        (512, 0),
+        (513, 1),
+        (1025, 1),
+        (2048, 0),
+        (2049, 1),
+        (3968, 0),
+        (4088, 0),
+    ],
+)
+def test_single_row_prefill_chunks(prompt_length, tail):
+    assert pc.single_row_prefill_chunks(prompt_length) == tail
+    assert pc.single_row_prefill_chunks(prompt_length) == sum(
+        size == 1 for size in pc.prefill_profile.chunks(prompt_length)
+    )
+
+
+@pytest.mark.parametrize(
+    "prompt_length,length",
+    [(511, 8), (512, 8), (513, 8), (2048, 8), (2049, 8), (513, 128), (2049, 128)],
+)
+@pytest.mark.parametrize("captures", [[], [0.1], [0.1, 0.2]])
+def test_expected_graph_replay_delta_and_check_dispatch_tail(prompt_length, length, captures):
+    config = pc.validate_config()
+    tail = pc.single_row_prefill_chunks(prompt_length)
+    total = (length - 1) + tail
+    expected = total - 1 if captures else total
+    assert pc.expected_graph_replay_delta(prompt_length, length, captures) == expected
+    record = dispatch_record(prompt_length, length, captures, graph_delta=expected)
+    pc.check_dispatch("control-1", config, record)
+    legacy = length - 2 if captures else length - 1
+    if legacy != expected:
+        bad = dispatch_record(prompt_length, length, captures, graph_delta=legacy)
+        with pytest.raises(ValueError, match="Wrong graph replay delta"):
+            pc.check_dispatch("control-1", config, bad)
+
+
+def test_graph_replay_tail_cases_cover_limit_changes_warmup_and_replay():
+    config = pc.validate_config()
+    # Width-limit change warms and captures the body: one uncounted warmup.
+    cases = [
+        (511, 8, [0.1], 6),  # limit 128 -> 2048, body capture
+        (512, 8, [], 7),
+        (513, 8, [], 8),  # prefill one-row tail replays captured graph
+        (2048, 8, [0.1], 6),  # limit 2048 -> 4096, body capture
+        (2049, 8, [], 8),  # tail replays captured graph
+        (2049, 8, [0.1], 7),  # if the width change first appears at 2049
+        (2049, 8, [0.1, 0.2], 7),  # invalidated first use, body+head capture
+        (513, 8, [0.1, 0.2], 7),  # timing first after full invalidation
+    ]
+    for prompt_length, length, captures, expected in cases:
+        assert pc.expected_graph_replay_delta(prompt_length, length, captures) == expected
+        pc.check_dispatch(
+            "control-1",
+            config,
+            dispatch_record(prompt_length, length, captures, graph_delta=expected),
+        )
+        with pytest.raises(ValueError, match="Wrong graph replay delta|Unexpected capture"):
+            pc.check_dispatch(
+                "control-1",
+                config,
+                dispatch_record(prompt_length, length, captures, graph_delta=expected + 1),
+            )
+    with pytest.raises(ValueError, match="Unexpected capture count"):
+        pc.check_dispatch("control-1", config, dispatch_record(513, 8, [0.1, 0.2, 0.3], graph_delta=6))
+    # Existing short-request handling still accepts fresh warmup without capture,
+    # and also a replay-only request after a graph was already captured.
+    pc.check_dispatch("control-1", config, dispatch_record(4, 2, [], graph_delta=0))
+    pc.check_dispatch("control-1", config, dispatch_record(4, 2, [], graph_delta=1))
+    with pytest.raises(ValueError, match="Wrong graph replay delta"):
+        pc.check_dispatch("control-1", config, dispatch_record(4, 2, [], graph_delta=2))
+
+
+def test_make_arm_and_review_cover_tail_chunk_dispatch(tmp_path):
+    arms = build(tmp_path)
+    for arm in pc.ARMS:
+        for case in ("p513", "p2049"):
+            record = arms[arm]["parity"]["boundary"][case]
+            delta = (
+                record["dispatch"]["after"]["graph_replays"] - record["dispatch"]["before"]["graph_replays"]
+            )
+            assert delta == 8
+            first = arms[arm]["timing"][case]["first"]
+            first_delta = (
+                first["dispatch"]["after"]["graph_replays"] - first["dispatch"]["before"]["graph_replays"]
+            )
+            assert first_delta == 7 and len(first["captures"]) == 2
+            for trial in arms[arm]["timing"][case]["warm"]:
+                warm_delta = (
+                    trial["dispatch"]["after"]["graph_replays"] - trial["dispatch"]["before"]["graph_replays"]
+                )
+                assert warm_delta == 8 and trial["captures"] == []
+    write(tmp_path, arms)
+    assert pc.review(tmp_path)["action"] == "accept"

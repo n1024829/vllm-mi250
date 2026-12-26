@@ -171,6 +171,20 @@ def expected_prefill_delta(prompt_length):
     return prefill_profile.expected(prompt_length)["prefill_dispatches"]
 
 
+def single_row_prefill_chunks(prompt_length):
+    """One-row prefill tail chunks that also pass through DecodeGraph/Replay."""
+    return sum(size == 1 for size in prefill_profile.chunks(prompt_length))
+
+
+def expected_graph_replay_delta(prompt_length, length, captures):
+    """Body replay count for one request including a one-row prefill tail."""
+    tail = single_row_prefill_chunks(prompt_length)
+    total = (length - 1) + tail
+    # A fresh body Replay warms once before its capture call; both body/head
+    # captures may be recorded, but only the body warmup is uncounted.
+    return total - 1 if captures else total
+
+
 def snapshot(target, arm, config):
     graph = target.decode_graph
     if config["graph"]:
@@ -270,19 +284,16 @@ def check_dispatch(arm, config, record, *, observer=False):
         require(graph_delta == 0 and captures == [], "Unexpected graph activity")
         return
     count = len(captures)
-    if length <= 2:
-        require(count == 0 and graph_delta == 0, "Unexpected short graph activity")
-    elif count == 0:
-        require(
-            graph_delta == length - 1,
-            f"Wrong graph replay delta {graph_delta} for length {length}",
-        )
-    else:
-        require(count in (1, 2), f"Unexpected capture count {count}")
-        require(
-            graph_delta == length - 2,
-            f"Wrong first-use graph replay delta {graph_delta} for length {length}",
-        )
+    require(count in (0, 1, 2), f"Unexpected capture count {count}")
+    if length <= 2 and count == 0 and graph_delta == 0:
+        # A fresh short request can consume its only eligible forward as
+        # Replay warmup, without reaching a capture call.
+        return
+    expected = expected_graph_replay_delta(prompt_length, length, captures)
+    require(
+        graph_delta == expected,
+        f"Wrong graph replay delta {graph_delta} != {expected} for prompt {prompt_length} length {length}",
+    )
 
 
 def validate_snapshot(state, arm, config):
