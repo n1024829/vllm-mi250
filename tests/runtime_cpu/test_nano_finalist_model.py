@@ -90,7 +90,7 @@ def test_c1_admission_before_bank_and_graph_off(monkeypatch):
         ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_MXFP4_FP16": "1"}, 0, "arithmetic"),
         ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_MXFP4_STREAM": "1"}, 0, "#68"),
         ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_STACK_GDP": "1"}, 0, "#64"),
-        ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_FUSED_ROUTER": "1"}, 0, "#64"),
+        ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_FUSED_ROUTER": "1"}, 0, "#64|GRAPH_4K"),
         ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_C4_EAGER": "1"}, 0, "#69"),
         ({"VLLM_CDNA2_NANO_FINALIST": "c1"}, 1, "speculation off"),
     ],

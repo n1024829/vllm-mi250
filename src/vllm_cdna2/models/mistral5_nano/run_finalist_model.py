@@ -25,9 +25,10 @@ from vllm_cdna2.models.mistral5_nano import qualification as q
 from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
 from vllm_cdna2.models.mistral5_nano.nano_full import require
 
-# Canonical digest of the verified offline screen regenerated for this branch.
-# Original M2.20/M2.23 reports remain untouched.
-MODEL_SCREEN = "660983835ef302d98d1c4147b064ed572abf7db3313c6affe31f518c73c3a6ed"
+# Canonical digest of the verified offline screen regenerated on main 632a74c.
+# Private report runs/pr80/screen-pr83-632a74c.json; original M2.20/M2.23
+# reports remain untouched.
+MODEL_SCREEN = "a7c4ff723f03e2c86200e1482a849336931be2e8ee544bd67b0b8898bd1625c0"
 MODEL_SCREEN_SOURCES = {
     "models/mistral5_nano/kernel_search.py",
     "models/mistral5_nano/ordered_mx.py",

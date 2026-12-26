@@ -68,7 +68,7 @@ def conflicts(env):
     for name in ARITHMETIC_FLAGS:
         _zero(env, name, "conflicts with expert arithmetic")
     for name in EXPERIMENT_FLAGS[:4]:
-        _zero(env, name, "conflicts with unmerged decode experiments (#64)")
+        _zero(env, name, "conflicts with decode experiment switches (#64)")
     _zero(env, EXPERIMENT_FLAGS[4], "conflicts with the MXFP4 streaming path (#68)")
     for name in C4_FLAGS:
         _zero(env, name, "conflicts with four-request admission (#69)")

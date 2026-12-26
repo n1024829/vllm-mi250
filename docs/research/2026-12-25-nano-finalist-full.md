@@ -1,9 +1,10 @@
-# M2.26 · Nano finalist kernels in the ordered full model · 25 December 2026
+# M2.26 · Nano finalist kernels in the ordered full model · 26 December 2026
 
 **Status: implementation and offline protocol only. No GPU, MI210, Slurm or
 full-model result is claimed here.** This draft implements the C1 initial scope
-for [#80](https://github.com/n1024829/vllm-mi250/issues/80). The final C1
-qualification run and the C4 comparison remain for main after review.
+for [#80](https://github.com/n1024829/vllm-mi250/issues/80) on current main
+`632a74c` (#64/#65/#68/#86/#88–#90 merged). The final C1 qualification run and
+the C4 comparison remain for main after review.
 
 ## Scope and fixed geometry
 
@@ -22,6 +23,13 @@ activation rounding and ordered reduction. No repacking, arithmetic rewrite,
 weight or precision change, prefill-kernel change, writer fusion or proposal-logic
 change is included. Sparse gather, causal mask, live lengths and the intervening
 ordered softmax are the existing ordered implementation.
+
+Current main `632a74c` already contains the retained #64 decode experiment
+(`VLLM_CDNA2_NANO_FUSED_ROUTER`, `decode_experiments.py`, `decode_profile.py`
+and `nano_evidence.py`), #65's restored prefill defaults and #68's
+`VLLM_CDNA2_NANO_MXFP4_STREAM`. This change does not alter those defaults,
+serving configuration, fusion, arithmetic, prefill or decode experiment paths
+when `VLLM_CDNA2_NANO_FINALIST` is unset/`off`.
 
 Issue #80 asks for the ordered full model **with graph replay and speculation
 off**. The parked M2.26 implementation was graph-gated and could not run in that
@@ -52,12 +60,16 @@ Enabling `c1` requires all of the following before `Bank` allocation/weight load
 - Default row-major layout: `PETIT_W1=0`, `PETIT_W2=0`, `SINGLE` unset,
   `EXPERT_TILE=16`, `EXPERT_REUSE=0`; no tiled or single-width expert bank.
 - Decode fusion off (`CONV_SILU=0`, `GATED_RMS=0`), MXFP4 arithmetic switches off
-  (`MXFP4_FP16=0`, `MXFP4_INT8=0`), and no conflict with the unmerged decode
-  experiment switches (`STACK_GDP`, `FUSED_ROUTER`, `FUSED_WRITER`,
-  `OVERLAP_EXPERTS` from #64), the MXFP4 streaming path (`MXFP4_STREAM`, now on
-  main from #68) or four-request flags (`C4`, `C4_EAGER`, `C4_GRAPH` from #69).
-  These guards read only environment variables and import no unmerged module;
-  C1 fails closed when `MXFP4_STREAM` is enabled instead of composing with it.
+  (`MXFP4_FP16=0`, `MXFP4_INT8=0`), and no conflict with the merged decode
+  experiment option (`FUSED_ROUTER` from #64), its legacy switch names
+  (`STACK_GDP`, `FUSED_WRITER`, `OVERLAP_EXPERTS`), the MXFP4 streaming path
+  (`MXFP4_STREAM` on main from #68) or four-request flags (`C4`, `C4_EAGER`,
+  `C4_GRAPH` from #69). These guards read only environment variables and import
+  no decode experiment, fusion or #64 module; C1 fails closed when
+  `MXFP4_STREAM` is enabled instead of composing with it. Main's existing
+  `fusion_options()`/`experiment_options()` checks can reject an incompatible
+  graph-gated switch before the finalist guard runs, still before `Bank`
+  allocation.
 
 The control and candidate arms must keep all other settings fixed. The default
 off path does not import `finalist_model`, allocate a dispatch object or receipt,
@@ -85,69 +97,111 @@ control path.
 ## Regenerated offline screen
 
 The old runner pinned source hashes from the parked branch, which no longer
-match current `main`. A new verified offline screen was generated on this branch
-after rebasing onto main `cd84468` (#68), with the pinned interpreter/compiler
-environment and `--verify --radeon --limit 12`. The report remains outside Git
-at private path `runs/pr80/screen-pr83-cd84468.json`. Its SHA-256 file digest is
-`4b3e59aeeb2a61771ce7e95e8e3bb449c314b6bfaf97ef6d5dabf4ecbedf70b0` and its
+match current main. A new verified offline screen was generated on this branch
+after rebasing onto main `632a74c` (#64/#65/#68/#86/#88–#90), with the pinned
+CPU interpreter/compiler environment and `--verify --radeon --limit 12`. The
+report remains outside Git at private path
+`runs/pr80/screen-pr83-632a74c.json`. Its SHA-256 file digest is
+`35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277` and its
 canonical JSON digest is
-`660983835ef302d98d1c4147b064ed572abf7db3313c6affe31f518c73c3a6ed`. The
-pre-rebase screen digest is superseded because #68 changed the screened
-`candidate.py` and `ordered_mx.py` sources.
-It records `compile_and_interpret`, `gfx90a`, 6,912 plans, 12 source hashes and
-the unchanged C1 plan settings above. `run_finalist_model` pins this new digest
-and rechecks every screened source hash before admission; the original M2.23
-report and this branch's predecessor reports remain untouched. The previous
+`a7c4ff723f03e2c86200e1482a849336931be2e8ee544bd67b0b8898bd1625c0`. The
+previously pinned `runs/pr80/screen-pr83-cd84468.json` (file
+`4b3e59aeeb2a61771ce7e95e8e3bb449c314b6bfaf97ef6d5dabf4ecbedf70b0`, canonical
+`660983835ef302d98d1c4147b064ed572abf7db3313c6affe31f518c73c3a6ed`), the
+earlier `screen-main.json` and the original M2.23 report are untouched.
+
+The new screen records `compile_and_interpret`, `gfx90a`, 6,912 plans, 12 source
+hashes and the unchanged C1 plan settings above. The pinned source map is:
+
+```text
+models/mistral5_nano/kernel_search.py     90f653aca87420bbfefbd7b4e40602662e624e45bc7fa9ac197c752ea4d50f5d
+models/mistral5_nano/search_compile.py   6dc6ddbab6d4185498bdf222685536b688ea11d1594770e3dd02c055f95f05e8
+models/mistral5_nano/search_oracle.py    2f54f500f9959e6b6af66055f2108bfe6156cff01f635f010ef367ce5a76202c
+models/mistral5_nano/ordered_device.py   2830d1ecaa374d8f3f46b0600c16157d41ed6652fe716d479bad18cfb6f6cf11
+models/mistral5_nano/ordered_attention.py ba3ee987009a74ab93541fc59aa96b54e09126b9091678fa42caa8f52a0488db
+models/mistral5_nano/ordered_mx.py       04521c933d568461dee801fee2f54987499b23cada47d5110238bd4948b0496a
+models/mistral5_nano/candidate.py        749ef50f702675cc1859f9f323dda9572295764a9a32573672b99066fbe1bab1
+models/mistral5_nano/nano_study.py       c3e51ff1f1eb869c87e6d2b93ca119b940f4076ec7637afc241cbf974e09a599
+kernels/common/mxfp4/weights.py          e4ca811668681378b685fabb1cf54a75747c3f9d54b9bbdf6ea31d710cbb841e
+kernels/common/nvfp4/packed_ops.py       2d6e009325fb1a1c2f5a7c0bd0ad30dfc73af48492be569494c144346c8d702e
+models/mistral5/mistral5_fast.py         80a9003433cce09033a7dfe214d3e0125305269c3664dc20a80825332bd8f968
+models/mistral5/mistral5_ops.py          3f5e39987aebcb297886cf7428f742aa1564dea0fc3e0c1e24feab576a5b6e17
+```
+
+`candidate.py` changed on main from `4fe3db98...` in `cd84468`; `ordered_mx.py`
+remains the #68 version (`04521c93...`) and did not change between `cd84468` and
+`632a74c`. `run_finalist_model` pins the new canonical digest and rechecks every
+screened source hash before admission. The previous
 [22 December](https://github.com/n1024829/vllm-mi250/blob/0b5f4ee884bb2c2ff0f1b7005e290265cb1804b3/docs/research/2026-12-22-nano-finalist-model.md)
 and [23 December](https://github.com/n1024829/vllm-mi250/blob/0b5f4ee884bb2c2ff0f1b7005e290265cb1804b3/docs/research/2026-12-23-nano-finalist-screen.md)
 notes stay on the parked branch/history. The new screen does not establish live
 compilation, memory fit, token parity or throughput on a device.
 
+The pinned screen environment was Python 3.14.10 with torch `2.13.0+rocm10.1.0`
+and Triton distribution `3.8.0+git669b31ac.rocm10.1.0`, run on the login host
+with at most four logical CPUs at nice 15 and temporary caches outside Git:
+
+```sh
+PYTHONPATH=src VLLM_TARGET_DEVICE=cpu VLLM_CDNA2_ENABLE=0 \
+ATEN_CPU_CAPABILITY=avx2 \
+python -m vllm_cdna2.models.mistral5_nano.kernel_search \
+  --verify --radeon --limit 12 \
+  > runs/pr80/screen-pr83-632a74c.json
+```
+
+The pinned environment first reproduced the superseded `cd84468` report
+byte-for-byte (same file and canonical digests above) before generating the
+new report.
+
 ## C4 handoff and boundaries
 
 C4 stays blocked on [#69](https://github.com/n1024829/vllm-mi250/pull/69)
-four-request support. The controller handoff now includes short four-request
-graph-replay controls in the [four-request protocol and
-controls](https://github.com/n1024829/vllm-mi250/blob/963ba8762a/docs/research/2026-12-25-nano-concurrency.md):
-PR #69 comment `8076490952`, job `12272` at commit `9498a5d`/`963ba87`, with
-`VLLM_CDNA2_NANO_C4_EAGER=1`, `VLLM_CDNA2_NANO_C4_GRAPH=1` and
-`VLLM_CDNA2_NANO_GRAPH_4K=1`. Each measured burst replayed all 63 decode steps;
-forward/reverse aggregates were 13.9494/13.9409 output tokens/s, per-user
-3.8548/3.8883 tokens/s, host TTFT 2.0099/2.1610 s and peak allocated memory
-54.321 GiB. These are short 4K controls; simultaneous full-length 4K histories
-remain pending. They are recorded here only as handoff evidence, not as a C4
-finalist result. C4 admission, tests, flags, C4 geometry and C4 claims remain
-disabled until #69 is merged/accepted and a separate C4 change rebases on it.
+four-request support. The latest #69 four-slot control handoff is job `12350`
+at `10a8f76`/`329e6358` (short four-request controls on one MI210). It is
+recorded here only as handoff evidence, not as a C4 finalist result. C4
+admission, tests, flags, C4 geometry and C4 claims remain disabled until #69 is
+merged/accepted and a separate C4 change rebases on it.
 
-#64/#65 remain separate branches; #68 is now on main and its `MXFP4_STREAM`
-switch remains mutually exclusive with C1. This C1 change depends on none of
-#64's unmerged files (`decode_profile.py`, `nano_evidence.py`,
-`decode_experiments.py` and helper modules included), and its flag guards reject
-their switches while they are enabled so a later rebase can compose the
-dispatch guard/receipt pattern explicitly.
+#64, #65, #68, #86 and #88–#90 are merged on main `632a74c`. This C1 change
+depends on none of #64's decode experiment modules (`decode_profile.py`,
+`nano_evidence.py`, `decode_experiments.py`): the default off path leaves them
+untouched, and its flag guards reject the retained `FUSED_ROUTER` switch and
+legacy #64 names while enabled so a later composition can be explicit.
+`VLLM_CDNA2_NANO_MXFP4_STREAM` from #68 remains mutually exclusive with C1, and
+#65's restored prefill defaults remain unchanged (`PREFILL_4K` off by default
+and fixed off by the qualification runner).
 
-## Local offline check record · 25 December 2026
+## Local offline check record · 26 December 2026
 
-No GPU, Slurm job, Apptainer/SIF build or device wheel was used. The offline
-screen was generated with the pinned CPU interpreter/compiler environment and
-`--verify --radeon --limit 12` as recorded above, and regenerated after rebasing onto main `cd84468` (#68). On
-the login host, with at most four logical CPUs at nice 15: repo Ruff check and
-format passed, `.github/hygiene.py`, `.github/whitespace.py` (pre-commit
-exclusion for the hash-locked `original.json`) and `.github/check_imports.py`
-passed. The CPU tier passed 1043 tests; the draft CPU tier passed 540 tests.
-The focused new `runtime_cpu` file passed 21 tests. The complete pinned
-`runtime_cpu` tier passed 371 tests and had two failures in
-`test_nano_experts.py::test_layout_conflict_before_bank_construction`
-(`flags4-default Petit`, `flags9-fusion`) with `ATEN_CPU_CAPABILITY=avx2`;
-both failures reproduce unchanged on clean `origin/main` `cd84468` because
-`expert_layout`/the graph replay gate raise before #68's stream check in those
-two cases. The local host reports AVX512, so without that variable the existing
-`test_nano_petit` interpreter helper rejects the non-AVX2 capability; the new
-finalist tests do not depend on that host capability. Draft/runtime checks used
-preinstalled CPU runtime site packages; no device compilation, graph capture or
-MI210 run was performed.
+No GPU, Slurm job, Apptainer/SIF build, network build or device wheel was used.
+The offline screen was generated with the pinned CPU interpreter/compiler
+environment and `--verify --radeon --limit 12` as recorded above, after
+rebasing onto main `632a74c`. On the login host, with at most four logical CPUs
+at nice 15: repo Ruff check and format passed, `.github/hygiene.py`,
+`.github/whitespace.py` (pre-commit exclusion for the hash-locked `original.json`)
+and `.github/check_imports.py` passed, and `git diff --check` was clean. The
+whole CPU tier passed 1,140 tests using an exec wrapper that keeps
+`libpython3.11` visible to spawned child tests (invoking the venv interpreter
+directly fails the new registry-bootstrap child with a loader error because the
+test clears `LD_LIBRARY_PATH`). The whole draft CPU tier passed 555 tests; the
+focused new CPU test files passed 68 tests, the focused draft file passed 8
+tests and the focused runtime file passed 21 tests. The complete pinned
+`runtime_cpu` tier passed 385 tests with `ATEN_CPU_CAPABILITY=avx2`; the host
+reports AVX512, and the existing `test_nano_petit` interpreter helper expects
+AVX2 otherwise. Draft/runtime checks used preinstalled CPU runtime site packages;
+no device compilation, graph capture or MI210 run was performed. Temporary
+rootfs and tool caches were kept outside the worktree and removed.
 
-## Qualification procedure
+## Qualification inputs and procedure
+
+The qualification needs the private screen report
+`runs/pr80/screen-pr83-632a74c.json` (digest above), the staged Nano model
+checkpoint `mistralai/NemoChonk-Nano-95B-A7B-Preview` revision
+`734979ee6f2e51b194a223139ce58b00f7a6dde2` with the seven regular files and
+generated config described by `tests/fixtures/nano-4k/nano-plan.json`, and a
+fresh kit prepared from the tested wheel, plan/original/reference fixtures and
+`docs/research/2026-12-19-mi210-records/nano.json`. Keep the checkpoint, kit,
+raw evidence and report outside Git.
 
 Run everything offline on the desktop first. Set `REPORT` to the private fresh
 screen path and `KIT`/`OUT` to new private directories; no driver, GPU or Slurm
@@ -206,9 +260,10 @@ reviewed evidence and rollback are recorded by main.
 ## Rollback
 
 The default is already off. To roll back an isolated experiment, unset
-`VLLM_CDNA2_NANO_FINALIST` or set it to `off`, restart the engine with empty caches and confirm the ordered control outputs and
-that no finalist dispatch object/receipt/counter exists. The campaign's closing
-`off-2` arm reloads the off control after both candidate orders; reviewer
-requires its parity/long outputs and no dispatch before reporting rollback. No
-serving configuration, model registration, weight, precision or proposal logic
-is changed by this draft.
+`VLLM_CDNA2_NANO_FINALIST` or set it to `off`, restart the engine with empty
+caches and confirm the ordered control outputs and that no finalist dispatch
+object/receipt/counter exists. The campaign's closing `off-2` arm reloads the
+off control after both candidate orders; reviewer requires its parity/long
+outputs and no dispatch before reporting rollback. No serving configuration,
+model registration, weight, precision or proposal logic is changed by this
+draft.
