@@ -469,3 +469,21 @@ def test_exact_runtime_pair(monkeypatch, release, torch_release):
     torch.__version__ = ("2.14.0" if release == "0.35.0" else "2.13.0") + "+rocm10.1.0"
     with pytest.raises(RuntimeError):
         worker.check_environment(torch)
+
+
+def test_terminal_lookahead_cannot_supply_a_committed_decision():
+    serial, actual = fixture()
+    expected = rollback.verify(serial, actual, 6, 5, 1)
+    extra = deepcopy(actual[-44:])
+    for row in extra:
+        if "ends" in row:
+            row["ends"] = [11]
+        if "incoming" in row:
+            row["incoming"] = 1
+        row["residual"] = ["uncommitted"]
+    assert rollback.verify(serial, actual + extra, 6, 5, 1) == expected
+    with pytest.raises(ValueError, match="terminal lookahead"):
+        rollback.verify(serial, actual + extra + extra, 6, 5, 1)
+    next(row for row in extra if "incoming" in row)["incoming"] = 2
+    with pytest.raises(ValueError, match="rollback offset"):
+        rollback.verify(serial, actual + extra, 6, 5, 1)
