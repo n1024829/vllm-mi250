@@ -10,11 +10,13 @@ def ceildiv(n, d):
     return (n + d - 1) // d
 
 
-def plan(lengths, *, depth=0, cache_bytes=None):
+def plan(lengths, *, depth=0, cache_bytes=None, granule=2**21):
     """Model resident positions including any lookahead, no prefix sharing.
 
     Each length is an independent capacity bound. cache_bytes is the physical
-    budget for the cache after all non-cache allocations and reserves.
+    budget for the cache after all non-cache allocations and reserves. The
+    default mapping granule fits the single-segment MI210 receipts in 12297.
+    Supply the actual buffer granularity for other runtime configurations.
     """
     maximum = hf_config()["max_position_embeddings"]
     if type(depth) is not int or depth not in range(4):
@@ -23,6 +25,8 @@ def plan(lengths, *, depth=0, cache_bytes=None):
         raise ValueError("Invalid resident token count")
     if cache_bytes is not None and (type(cache_bytes) is not int or cache_bytes < 0):
         raise ValueError("Invalid cache budget")
+    if type(granule) is not int or granule <= 0:
+        raise ValueError("Invalid mapping granule")
 
     types = [kind for _, kind, _ in layers()]
     if (types.count("M"), types.count("*")) != (32, 8):
@@ -40,9 +44,9 @@ def plan(lengths, *, depth=0, cache_bytes=None):
     kv_blocks = sum(ceildiv(n, block) for n in lengths)
     blocks = 1 + state_blocks + kv_blocks  # reserve block zero
     pool = blocks * stride
-    # The pinned ROCm worker rounds the single shared allocation, not
-    # each block or layer, to the RDMA registration granularity.
-    allocation = ceildiv(pool, 4096) * 4096
+    # ExtensibleKVCache.physical_bytes_for rounds each segment independently.
+    # This BLHNC plan models one segment shared by all packed layers.
+    allocation = ceildiv(pool, granule) * granule
     sparse = sum(lengths) * (target + draft)
     recurrent = state * 32 * len(lengths) * (depth + 1)
     result = dict(
@@ -54,6 +58,7 @@ def plan(lengths, *, depth=0, cache_bytes=None):
         recurrent_blocks=state_blocks,
         total_blocks=blocks,
         pool_bytes=pool,
+        mapping_granule_bytes=granule,
         allocation_bytes=allocation,
         allocation_tail_bytes=allocation - pool,
         sparse_bytes=sparse,
@@ -64,7 +69,7 @@ def plan(lengths, *, depth=0, cache_bytes=None):
     )
     if cache_bytes is not None:
         # Signed, so an undersized pool retains the actual deficit.
-        spare = cache_bytes // 4096 * 4096 // stride - blocks
+        spare = cache_bytes // granule * granule // stride - blocks
         result["spare_blocks"] = spare
         result["extra_full_peers"] = max(0, spare) // (groups * (depth + 1) + ceildiv(max(lengths), block))
     return result
@@ -74,6 +79,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--depth", type=int, default=0)
     parser.add_argument("--cache-bytes", type=int)
+    parser.add_argument("--granule", type=int, default=2**21, help="Physical mapping granule in bytes")
     parser.add_argument("--lengths", type=int, nargs="+", help="one resident length per user")
     args = parser.parse_args()
     vectors = (
@@ -83,5 +89,10 @@ if __name__ == "__main__":
     )
     for vector in vectors:
         print(
-            json.dumps(dict(lengths=vector, **plan(vector, depth=args.depth, cache_bytes=args.cache_bytes)))
+            json.dumps(
+                dict(
+                    lengths=vector,
+                    **plan(vector, depth=args.depth, cache_bytes=args.cache_bytes, granule=args.granule),
+                )
+            )
         )

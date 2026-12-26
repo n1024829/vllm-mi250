@@ -1,0 +1,24 @@
+# Nano mapped cache budget, 26 December
+
+Job 12297 at `59faeff79b35bdc416f3f1cf295498689574fcf6` on one MI210
+provided two forward-worker measurements for the packed target-only cache.
+Image `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`,
+wheel `3953c9facbc5e07494fb5285daba62a696c42d1a065b52b8efee456e712607e5`.
+
+| Worker | Committed blocks | Packed bytes | Physically mapped bytes |
+| --- | ---: | ---: | ---: |
+| Four-slot eager | 700 | 5,203,968,000 | 5,205,131,264 |
+| Four-slot graph | 664 | 4,936,335,360 | 4,936,695,808 |
+
+The pinned vLLM `ExtensibleKVCache.physical_bytes_for` rounds each segment
+to the buffer granule. Both measurements fit one segment with a 2 MiB
+granule and 1,408 × 5,280 bytes per block. Rounding to 4 KiB underestimates
+both mappings. The granule is inferred; verify it and the segment layout
+on runtime changes. The offline calculator accepts `--granule` in bytes.
+
+At 262,144 positions per user, the target-only model predicts 1,428,160,512
+mapped bytes for one user and 5,687,476,224 for four. At the graph worker's
+observed cache budget, that leaves 472 spare blocks for one user or a
+101-block deficit for four. These figures describe cache demand only.
+Long-context workspace, graph pools and model correctness still require
+device checks. Keep the 4K configuration and qualify one user first.

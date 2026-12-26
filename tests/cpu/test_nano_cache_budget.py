@@ -26,11 +26,11 @@ def test_page_boundaries(depth, block):
 @pytest.mark.parametrize("users", [1, 2, 4, 8, 16, 32])
 def test_full_peer_and_partial_block(users):
     lengths = [4096] * users
-    required = plan(lengths)["pool_bytes"]
-    assert required == (7 * users + 1) * 1408 * 5280
+    required = plan(lengths)["allocation_bytes"]
+    assert plan(lengths)["pool_bytes"] == (7 * users + 1) * 1408 * 5280
     assert plan(lengths, cache_bytes=required - 1)["spare_blocks"] == -1
     assert plan(lengths, cache_bytes=required)["spare_blocks"] == 0
-    larger = plan(lengths + [4096])["pool_bytes"]
+    larger = plan(lengths + [4096])["allocation_bytes"]
     assert plan(lengths, cache_bytes=larger - 1)["extra_full_peers"] == 0
     assert plan(lengths, cache_bytes=larger)["extra_full_peers"] == 1
 
@@ -42,19 +42,30 @@ def test_index_topk_does_not_bound_cache_residency():
     assert full["sparse_blocks"] == 745
 
 
+@pytest.mark.parametrize("blocks,mapped", [(664, 4936695808), (700, 5205131264)])
+def test_mi210_forward_mapping_receipts(blocks, mapped):
+    # 12297: compare physical capacity, not the live demand of four users.
+    p = plan([4096] * 4, cache_bytes=mapped)
+    assert p["total_blocks"] + p["spare_blocks"] == blocks
+    assert (blocks * p["block_bytes"] + 2**21 - 1) // 2**21 * 2**21 == mapped
+    assert plan([4096] * 4, cache_bytes=mapped - 1)["spare_blocks"] == p["spare_blocks"] - 1
+
+
+@pytest.mark.parametrize("granule", [4096, 2**21])
 @pytest.mark.parametrize("depth", range(4))
-def test_shared_rocm_allocation_and_peer_cutoffs(depth):
+def test_shared_rocm_allocation_and_peer_cutoffs(depth, granule):
     for users in range(1, 9):
         lengths = [4096] * users
-        current = plan(lengths, depth=depth)
-        needed = (current["pool_bytes"] + 4095) & ~4095
+        current = plan(lengths, depth=depth, granule=granule)
+        needed = (current["pool_bytes"] + granule - 1) & -granule
         assert current["allocation_bytes"] == needed
         assert current["allocation_tail_bytes"] == needed - current["pool_bytes"]
-        assert plan(lengths, depth=depth, cache_bytes=needed - 1)["spare_blocks"] == -1
-        assert plan(lengths, depth=depth, cache_bytes=needed)["spare_blocks"] == 0
+        opts = dict(depth=depth, granule=granule)
+        assert plan(lengths, **opts, cache_bytes=needed - 1)["spare_blocks"] == -1
+        assert plan(lengths, **opts, cache_bytes=needed)["spare_blocks"] == 0
         if users > 1:
-            assert plan(lengths[:-1], depth=depth, cache_bytes=needed - 1)["extra_full_peers"] == 0
-            assert plan(lengths[:-1], depth=depth, cache_bytes=needed)["extra_full_peers"] == 1
+            assert plan(lengths[:-1], **opts, cache_bytes=needed - 1)["extra_full_peers"] == 0
+            assert plan(lengths[:-1], **opts, cache_bytes=needed)["extra_full_peers"] == 1
 
 
 @pytest.mark.parametrize("lengths", [[], [0], [True], [1.5], [1, 1048577]])
@@ -64,7 +75,15 @@ def test_bad_lengths(lengths):
 
 
 @pytest.mark.parametrize(
-    "opts", [dict(depth=True), dict(depth=4), dict(cache_bytes=-1), dict(cache_bytes=1.5)]
+    "opts",
+    [
+        dict(depth=True),
+        dict(depth=4),
+        dict(cache_bytes=-1),
+        dict(cache_bytes=1.5),
+        dict(granule=0),
+        dict(granule=True),
+    ],
 )
 def test_bad_budget(opts):
     with pytest.raises(ValueError):
