@@ -2,6 +2,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+import torch  # noqa: F401  # Initialise the pinned ROCm SDK before vLLM loads a second COMGR.
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 
 
