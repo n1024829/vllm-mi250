@@ -40,3 +40,25 @@ passes padded per-layer query mappings through `set_forward_context`.
 Read the current draft layer's view when metadata lacks that tensor.
 Preserve the pinned metadata path and separate context KV writes.
 Require both CPU suites and a fresh paired Mini run before promotion.
+
+## Query-slot compatibility checks
+
+At `21560bb435b3f7f2e2d5caff22b7751b476498f9`, the runtime test checks
+the pinned metadata tensor, per-layer selection on a fresh forward,
+padding and rejection of missing or undersized mappings.
+
+| Job | Runtime | CPU / draft / runtime tests passed | Wheel SHA-256 |
+| --- | --- | --- | --- |
+| 12345 | 0.35 | 927 / 519 / 338 | `e4fd2e01723e8cb9584fd08817ece03039d27365965805a7f19d8ead592d7ed9` |
+| 12346 | 0.36 | — / 519 / 338 | `0f2fd6f70b4d40abcace4f9f5d63949fb34bd6330dff1f499b06d079d0180402` |
+
+Both jobs exited 0:0. In 12336 the first candidate target probe showed
+the same resource tracker warning as the control. Device usage fell to
+0.012 GiB within 3–5 seconds of subsequent pinned benchmark launches;
+excluding samples before that drop did not change the recorded peaks.
+
+Job 12349 repeats the paired run. After each server exits, allow up to
+30 seconds for at least 60 GiB free on the device and for newly observed
+Python shared-memory names to disappear. Check recovery outputs against
+the first pinned control across both versions. Keep these checks outside
+request timing and report shutdown warnings separately.
