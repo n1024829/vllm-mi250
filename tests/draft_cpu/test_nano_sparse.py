@@ -142,10 +142,9 @@ def test_invalid_metadata_never_writes(slot, req, end, page):
     assert not c.cache.any()
 
 
-def test_page_offsets_revalidate_live_pages_and_rejection():
+def test_revalidate_live_pages_after_remapping_and_rejection():
     cache = sparse.Paged(torch.zeros(4, 16, 660, dtype=torch.uint8), False)
     m = sparse.Batch(ints([[1, 2]]), torch.tensor([31, 32]), ints([0, 0]), ints([16, 17]), 32)
-    m.prepare_offsets(16)
     cache.check(m)
     m.table[0, 1] = 3
     with pytest.raises(ValueError):
@@ -156,6 +155,3 @@ def test_page_offsets_revalidate_live_pages_and_rejection():
     m.slots.copy_(torch.tensor([30, 31]))
     m.table[0, 1] = -1
     cache.check(m)
-    m.prepare_offsets(32)
-    with pytest.raises(ValueError, match="geometry"):
-        cache.check(m)

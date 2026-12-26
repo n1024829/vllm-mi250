@@ -18,14 +18,6 @@ class Batch:
     requests: torch.Tensor
     ends: torch.Tensor
     maximum: int
-    # Logical geometry only. Physical pages, live bounds and selected IDs are
-    # never retained here, even when the graph replays on a reused slot.
-    page_starts: torch.Tensor | None = None
-    page_width: int | None = None
-
-    def prepare_offsets(self, width):
-        self.page_width = width
-        self.page_starts = torch.arange(self.table.size(1), device=self.table.device) * width
 
     @classmethod
     def from_common(cls, meta):
@@ -123,12 +115,7 @@ class Paged:
         pad = (m.requests == -1) & (m.slots == -1) & (m.ends == 0)
         bounds = torch.zeros(len(m.table), dtype=torch.int32, device=m.table.device)
         bounds.scatter_reduce_(0, req, m.ends, reduce="amax")
-        starts = m.page_starts
-        if starts is None:
-            starts = torch.arange(m.table.size(1), device=m.table.device) * self.p
-        elif m.page_width != self.p or starts.shape != (m.table.size(1),) or starts.device != m.table.device:
-            raise ValueError("Changed Nano page geometry")
-        used = starts < bounds[:, None]
+        used = torch.arange(m.table.size(1), device=m.table.device) * self.p < bounds[:, None]
         pages = ~used | ((m.table >= 0) & (m.table < len(self.cache)))
         ok = torch.where(live, valid, pad).all() & pages.all()
         if self.cache.is_cuda:

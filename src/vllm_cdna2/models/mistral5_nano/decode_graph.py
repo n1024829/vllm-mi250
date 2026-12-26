@@ -69,9 +69,8 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self, *, verify=False, medium=False, batch_reads=False, offsets=False, zero=False):
+    def __init__(self, *, verify=False, medium=False, batch_reads=False, zero=False):
         self.zero = zero
-        self.offsets = offsets
         self.batch_reads = batch_reads
         if medium and verify:
             raise ValueError("Medium bucket requires target only")
@@ -145,7 +144,7 @@ class DecodeGraph:
             # The vocabulary operation is independent of the attention width.
             if self.inputs is not None:
                 self.owner.synchronize()
-            self.inputs = Buffers(limit, rows=self.rows, offsets=self.offsets, zero=self.zero)
+            self.inputs = Buffers(limit, rows=self.rows, zero=self.zero)
             self.body = self.new_replay()
         try:
             prepared = self.inputs.update(current.__getitem__, read)

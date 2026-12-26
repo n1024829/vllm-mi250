@@ -348,7 +348,7 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
 @pytest.mark.parametrize("batch_reads", [True, False])
 def test_verification_replay_selects_live_snapshot_and_writes_both_rows(engine, monkeypatch, batch_reads):
     t = engine
-    g = dg.DecodeGraph(verify=True, offsets=batch_reads, batch_reads=batch_reads)
+    g = dg.DecodeGraph(verify=True, batch_reads=batch_reads)
     monkeypatch.setattr(g, "eligible_shape", lambda x: x.shape == (2, 1))
     monkeypatch.setattr(g, "new_replay", lambda: Frozen(warmup=True))
     t.pool = (torch.arange(16.0).view(4, 4, 1), torch.arange(4.0).view(4, 1))

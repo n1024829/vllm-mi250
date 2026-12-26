@@ -154,9 +154,8 @@ def address(t):
 
 
 class Buffers:
-    def __init__(self, limit=128, *, rows=1, offsets=False, zero=False):
+    def __init__(self, limit=128, *, rows=1, zero=False):
         self.zero = zero
-        self.offsets = offsets
         self.rows = rows
         self.limit = limit
         self.cache = {}
@@ -208,8 +207,6 @@ class Buffers:
                         self.inputs[i] = Batch(
                             *(torch.empty_like(t) for t in src), min(self.limit, pool.p * meta.table.shape[1])
                         )
-                        if self.offsets:
-                            self.inputs[i].prepare_offsets(pool.p)
                     dst = self.inputs[i]
                     for d, s in zip((dst.table, dst.slots, dst.requests, dst.ends), src):
                         check(

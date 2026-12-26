@@ -248,9 +248,8 @@ class Nano(nn.Module):
             raise ValueError("Pre-replay slot grouping was retired")
         if os.getenv("VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS", "0") != "0":
             raise ValueError("Capture-stream slot grouping was retired")
-        offsets = os.getenv("VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS", "0")
-        if offsets not in ("0", "1") or (offsets == "1" and verify_graph != "1"):
-            raise ValueError("Nano page offsets require MTP graph verification")
+        if os.getenv("VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS", "0") != "0":
+            raise ValueError("Cached Nano page offsets were retired")
         zero = os.getenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "0")
         if zero not in ("0", "1") or (
             zero == "1" and (verify_graph != "1" or cfg.num_speculative_tokens != 1)
@@ -263,7 +262,6 @@ class Nano(nn.Module):
                 self.zero_graph = DecodeGraph(zero=True)
             self.decode_graph = DecodeGraph(
                 verify=cfg.num_speculative_tokens,
-                offsets=offsets == "1",
                 batch_reads=reads == "1",
             )
 
