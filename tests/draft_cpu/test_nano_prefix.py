@@ -22,19 +22,21 @@ def restore(snapshot):
 
 
 def run(tokens, table, config, weights, snapshot=None):
-    storage = torch.full((3, 16, 660), 211, dtype=torch.uint8)
+    pages = (len(tokens) + 15) // 16
+    storage = torch.full((pages + 1, 16, 660), 211, dtype=torch.uint8)
     start = 0
     state = None
     if snapshot is not None:
-        storage[1].copy_(torch.frombuffer(bytearray(snapshot.pages[0]), dtype=torch.uint8).view(16, 660))
+        for index, page in enumerate(snapshot.pages, start=1):
+            storage[index].copy_(torch.frombuffer(bytearray(page), dtype=torch.uint8).view(16, 660))
         state = restore(snapshot)
-        start = 16
+        start = 16 * len(snapshot.pages)
     x = table[list(tokens[start:])]
     hidden, states = cpu.gdp(x, weights, config, state)
     cache = Paged(storage, False)
     n = len(hidden)
     batch = Batch(
-        torch.tensor([[1, 2]], dtype=torch.int32),
+        torch.arange(1, pages + 1, dtype=torch.int32)[None, :],
         torch.arange(16 + start, 16 + start + n),
         torch.zeros(n, dtype=torch.int32),
         torch.arange(start + 1, start + n + 1, dtype=torch.int32),
@@ -49,6 +51,38 @@ def run(tokens, table, config, weights, snapshot=None):
         hidden[:, :4],
     )
     return hidden, states[-1], storage, attention
+
+
+def test_two_page_turn_reuses_only_complete_matching_pages():
+    rng = torch.Generator().manual_seed(741)
+    cfg, weights = reduced_gdp(rng)
+    table = torch.randn(64, 8, generator=rng).bfloat16()
+    scope = Namespace("multi", "build")
+    prefix = tuple(range(32))
+    store = Prefixes(3 * 16 * 660 + 2 * 784, block=16, sparse_layers=1, recurrent_layers=1, state_bytes=784)
+    for end in (16, 32):
+        _, state, storage, _ = run(prefix[:end], table, cfg, weights)
+        snapshot = Snapshot(
+            tuple(packed(page) for page in storage[1:]),
+            (packed(state.conv) + packed(state.memory),),
+        )
+        assert store.publish(scope, prefix[:end], snapshot)
+    assert store.used == store.budget
+
+    # An exact hit must still regenerate the final token's logits. A changed
+    # second page must restore both sparse and recurrent state at row 16.
+    for prompt, expected in (
+        (prefix, 16),
+        (prefix + (42, 43), 32),
+        (prefix[:25] + (63,) + prefix[26:] + (42, 43), 16),
+    ):
+        end, hit = store.resume(scope, prompt)
+        assert end == expected
+        cold, state, pages, attention = run(prompt, table, cfg, weights)
+        warm, resumed, actual, suffix = run(prompt, table, cfg, weights, hit)
+        assert torch.equal(cold[end:], warm) and torch.equal(attention[end:], suffix)
+        assert torch.equal(state.conv, resumed.conv) and torch.equal(state.memory, resumed.memory)
+        assert torch.equal(pages, actual)
 
 
 def test_cold_and_shared_prefix_continuation_are_bit_exact():
