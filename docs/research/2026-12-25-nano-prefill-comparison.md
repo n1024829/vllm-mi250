@@ -32,10 +32,14 @@ candidates were tested on the `electra019` partition (AMD Instinct MI210
 tile-128/scalar was rejected by review (`retain-default`) for decode-rate
 regressions despite small warm-TTFT gains, and index `mfma`/tile64 was
 rejected because review failed closed on first-decode parity drift. The
-cleanup/final head `2e52c0ddc4e8c8e4543afbe23578478502ecb8b2` (rebased onto
-`main` `4e4bfa3`) is docs plus removal of the rejected PR65-only tile path;
-no new GPU result is claimed for that cleanup. Final default ordered prefill
-is image/tile64/scalar, equivalent to `main`.
+cleanup commit `2e52c0ddc4e8c8e4543afbe23578478502ecb8b2` (rebased onto
+`main` `4e4bfa3b5013dc39558a83b97e1153658317c234`) removes the rejected
+PR65-only tile path, and the evidence is recorded in docs-only commit
+`72499166bda9c0be9c8833858492c5015833503e`; no new GPU result is claimed
+for either commit, and docs-only edits after `7249916` do not change code
+or evidence claims. Final default ordered prefill uses the existing ordered
+attention path with default query tile 64 and scalar index, equivalent to
+`main`.
 
 ### Identity, jobs and hashes
 
@@ -72,10 +76,11 @@ is image/tile64/scalar, equivalent to `main`.
 
 Review action: `retain-default`. All four arms had the exact parity signature
 `064e92b8145ba66c8a0cd7803919182e30bb2a119a5dc2263dcb94ec3532d62e`,
-parity max error `0.05749177932739258` nat, route signature
+sealed short/long parity max error `0.05749177932739258` nat, route signature
 `ab1cbf824dcbfc9e0c53e235e6d58cd786cfeb134dd278bb9aca0e06a47cbbe5`,
 identical boundary output/prompt/first-decode digests and identical peak
-allocation `58238894592` bytes. Warm medians with `[minimum, maximum]` TTFT
+allocation `58238894592` bytes. Boundary chosen-token scores also matched
+exactly across arms. Warm medians with `[minimum, maximum]` TTFT
 ranges (seconds) across three trials per workload and arm are below; prompt
 and decode rates are median tokens/s.
 
@@ -119,27 +124,44 @@ switch was removed.
 Offline review failed closed with `Mismatched first decode state:
 boundary-4088` (saved in `review-indexmfma-8bd642e.err` and
 `attempts/12320/`). Greedy token digests, finish reasons and lengths matched
-controls across all eight boundary cases, the parity max error remained
+controls across all eight boundary cases, and route digests matched
+(`ab1cbf824dcbfc9e0c53e235e6d58cd786cfeb134dd278bb9aca0e06a47cbbe5`). The
+recorded sealed short/long parity max error remained
 `0.05749177932739258` nat with repeatable signature
-`064e92b8145ba66c8a0cd7803919182e30bb2a119a5dc2263dcb94ec3532d62e`, and
-route digests matched (`ab1cbf824dcbfc9e0c53e235e6d58cd786cfeb134dd278bb9aca0e06a47cbbe5`);
-however candidate logits/scores drifted about `1e-5` on `boundary-4088`,
-`natural-3968` and `repeat-3968`, so the first-decode digests differed:
+`064e92b8145ba66c8a0cd7803919182e30bb2a119a5dc2263dcb94ec3532d62e`; that
+recorded `parity.max_error` covers only the short/long sealed cases, not
+the boundary workloads.
+
+Boundary chosen-token scores were repeatable across arms and orders, matched
+exactly on `p2048`, `p2049`, `p511`, `p512` and `p513`, and drifted on
+`boundary-4088`, `natural-3968` and `repeat-3968`. The exact `first_decode`
+digest covers the first two tokens and their scores, so initial differences
+of order `1e-5` nat failed the digest gate while later chosen tokens drifted
+further. Absolute first-two score differences, maximum absolute chosen-token
+score drift and positions above `0.10` nat (zero-based score-list indices)
+were:
 
 - `boundary-4088`: control `68a9dcfa7d05741c493c6c2a7fe8c6b76c4bfc2922e047b8e253e2478a3240b3`
   vs candidate `c4fcb8c00b6499a611e25aa170df3a6ea76555201ff5b9537adb91506f48a980`;
-  absolute first-two score differences `2.86e-6` and `4.65e-6`.
+  first-two differences `2.86e-6` and `4.65e-6` nat; maximum
+  `8.00833513494581e-5` nat at index 5; 0 of 8 positions above `0.10` nat.
 - `natural-3968`: control `b69193c4023a9c57b6b01472c8b18716b517bd79db5df74d43f44a62e6a6e415`
   vs candidate `c99c7b3f64c8943c9c64947b54bf2717e6f4c467ac15d35f1ef672cc64b2733b`;
-  absolute first-two score differences `2.38e-7` and `8.34e-7`.
+  first-two differences `2.38e-7` and `8.34e-7` nat; maximum
+  `0.18269646167755127` nat at index 67; 5 of 128 positions above `0.10`
+  nat at indices 23, 66, 67, 74 and 107.
 - `repeat-3968`: control `3ad9526e6487e86f0383e71d122cb4267d9e91c2baf1b7a8a7314f13e1aea4da`
   vs candidate `2438e03634420cc70631bf2d39bc50ea23f1f14e1a4e94089f7853c5001b15d8`;
-  absolute first-two score differences `2.26e-5` and `3.93e-6`.
+  first-two differences `2.26e-5` and `3.93e-6` nat; maximum
+  `0.0008320244960486889` nat at index 49; 0 of 128 positions above `0.10`
+  nat.
 - `p2048`, `p2049`, `p511`, `p512` and `p513` matched first-decode digests
-  and scores exactly.
+  and scores exactly (zero drift).
 
-The candidate is rejected, default scalar index is retained, and no timing
-review result is claimed from the fail-closed run.
+`natural-3968` therefore also exceeds the `0.10` nat chosen-token boundary
+score gate on five later tokens; the saved review stopped first at the exact
+first-decode digest check. The candidate is rejected, default scalar index is
+retained, and no timing review result is claimed from the fail-closed run.
 
 ### Failed non-result attempts
 
@@ -156,21 +178,26 @@ Preserved under `runs/pr65/attempts/`; none is a result:
   prefill tail graph replays.
 - Job `12308` (index-mfma): canceled.
 
-The final reviewer fails closed on the legacy tile schema by design; raw
-attempt/evidence files remain readable, and the saved tile-128 review JSON
-from tested code `8bd642e` remains preserved.
+The final reviewer rejects the legacy tile schema by design, failing closed
+on removed `candidate_tile` config, `tile_env` evidence and legacy tile
+dispatch/snapshot fields. Preserved raw attempt/evidence files, including
+the raw tile-128 scratch study JSON and the saved
+`review-tile128-8bd642e.json` from tested code `8bd642e`, remain readable on
+disk as historical artifacts, but are not accepted as current review
+results.
 
 ### Cleanup, rollback and follow-ups
 
-- Cleanup head `2e52c0d` (rebased onto `main` `4e4bfa3`) removes the rejected
+- Cleanup commit `2e52c0d` (rebased onto `main` `4e4bfa3`) removes the rejected
   PR65-only `PREFILL_TILE` production switch/plumbing and restores `main`
   candidate/integration/prefill-attention/sparse default behavior, while
   retaining `prefill_profile.py`, extended `prefill_boundary.py`, and the
   runner/reviewer adapted to the removed tile schema and
   scalar-vs-existing-`mfma` negative tooling.
-- Default ordered prefill is image/tile64/scalar, equivalent to `main`;
-  default scalar index and default tile 64 were restored in `control-2` and
-  final cleanup. No new serving default is enabled.
+- Default ordered prefill uses the existing ordered attention path with
+  default query tile 64 and scalar index, equivalent to `main`; default
+  scalar index and default tile 64 were restored in `control-2` and final
+  cleanup. No new serving default is enabled.
 - `M2.50` WY Householder chunked GDP remains deferred with no production
   path. `M2.47`/`M2.5` profiling/boundary helpers and tests are retained; no
   full-step profile summary is claimed from these runs (`profiled` flags are
