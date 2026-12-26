@@ -520,3 +520,21 @@ def test_four_row_partial_drain_and_resume(engine, monkeypatch):
     g(engine, x[:1])
     assert engine.stream.syncs == 1
     assert g.rows == 1 and g.body is not body and g.body.warm and not g.body.calls
+
+
+@pytest.mark.parametrize("end, width", [(128, 128), (129, 2048), (2048, 2048), (2049, 4096)])
+def test_four_slot_capacity_follows_longest_live_request(engine, end, width):
+    engine.m.num_decodes = 4
+    engine.m.non_spec_state_indices_tensor = torch.arange(1, 5)
+    engine.s = sparse.Batch(
+        torch.arange(1, 65, dtype=torch.int32).reshape(4, 16),
+        torch.tensor([257, 4353, 8448 + end - 1, 12545]),
+        torch.arange(4, dtype=torch.int32),
+        torch.tensor([2, 2, end, 2], dtype=torch.int32),
+        end,
+    )
+    engine.s.is_prefilling = torch.zeros(4, dtype=torch.bool)
+    assert dg.capacity(engine.lookup, 4) == width
+    engine.s.slots[2] = engine.s.slots[1]
+    with pytest.raises(ValueError, match="write slots"):
+        dg.capacity(engine.lookup, 4)
