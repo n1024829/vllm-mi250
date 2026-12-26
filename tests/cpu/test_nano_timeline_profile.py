@@ -1,5 +1,6 @@
 """Offline contract for Nano phase/component attribution, gaps and byte estimates."""
 
+import copy
 import json
 
 import pytest
@@ -302,6 +303,111 @@ def test_validate_summary_rejects_tampering():
         tp.validate_summary({"available": False}, mode="capture")
     with pytest.raises(ValueError, match="extra"):
         tp.validate_summary({"available": False, "reason": "x", "busy_us": 1}, mode="capture")
+
+
+def capture_summary():
+    return {
+        **tp.analyse_events(decode_events(annotated=True), mode="capture"),
+        "trace_sha256": "d" * 64,
+        "trace_bytes": 100,
+    }
+
+
+def refresh_component_times(summary, name):
+    values = summary["components"][name]
+    values["summed_ms"] = values["summed_us"] / 1000.0
+    values["busy_ms"] = values["busy_us"] / 1000.0
+    values["share_of_host"] = values["summed_us"] / summary["host_step_us"]
+    values["share_of_kernel_sum"] = values["summed_us"] / summary["summed_us"]
+    values["share_of_busy"] = values["busy_us"] / summary["busy_us"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["host_step_ms", "busy_ms", "kernel_span_ms", "summed_ms", "overlap_ms", "uncovered_ms"],
+)
+def test_validate_summary_checks_ms_us_pairs(key):
+    summary = capture_summary()
+    tp.validate_summary(summary, mode="capture")
+    bad = copy.deepcopy(summary)
+    bad[key] += 1.0
+    with pytest.raises(ValueError, match=f"Inconsistent profile {key}"):
+        tp.validate_summary(bad, mode="capture")
+
+
+def test_validate_summary_checks_gap_and_uncovered_accounting():
+    summary = capture_summary()
+    tp.validate_summary(summary, mode="capture")
+    for key, delta, match in [
+        ("gaps_us", 1000.0, "Inconsistent profile gaps_us"),
+        ("uncovered_us", 1000.0, "Inconsistent profile uncovered_us"),
+        ("max_gap_us", 1.0, "Inconsistent profile gap rows"),
+    ]:
+        bad = copy.deepcopy(summary)
+        bad[key] += delta
+        if key == "uncovered_us":
+            bad["uncovered_ms"] = bad["uncovered_us"] / 1000.0
+        with pytest.raises(ValueError, match=match):
+            tp.validate_summary(bad, mode="capture")
+
+
+def test_validate_summary_checks_component_activity_and_bounds():
+    summary = capture_summary()
+    tp.validate_summary(summary, mode="capture")
+    assert summary["components"]["conv_rms"]["launches"] == 0
+    bad = copy.deepcopy(summary)
+    bad["components"]["conv_rms"]["busy_us"] = 10 * bad["host_step_us"]
+    with pytest.raises(ValueError, match="zero-launch activity"):
+        tp.validate_summary(bad, mode="capture")
+    bad = copy.deepcopy(summary)
+    bad["components"]["conv_rms"]["summed_us"] = 1.0
+    with pytest.raises(ValueError, match="zero-launch activity"):
+        tp.validate_summary(bad, mode="capture")
+    bad = copy.deepcopy(summary)
+    bad["components"]["projections"]["busy_us"] += 1.0
+    with pytest.raises(ValueError, match="projections busy bounds"):
+        tp.validate_summary(bad, mode="capture")
+    bad = copy.deepcopy(summary)
+    bad["components"]["projections"]["summed_us"] = 40.0
+    bad["components"]["projections"]["busy_us"] = bad["busy_us"] + 1.0
+    with pytest.raises(ValueError, match="projections global busy bounds"):
+        tp.validate_summary(bad, mode="capture")
+
+
+def test_validate_summary_checks_component_totals_and_shares():
+    summary = capture_summary()
+    bad = copy.deepcopy(summary)
+    bad["components"]["projections"]["summed_us"] += 1.0
+    refresh_component_times(bad, "projections")
+    with pytest.raises(ValueError, match="Component summed time mismatch"):
+        tp.validate_summary(bad, mode="capture")
+    bad = copy.deepcopy(summary)
+    bad["components"]["projections"]["share_of_host"] += 0.1
+    with pytest.raises(ValueError, match="share_of_host"):
+        tp.validate_summary(bad, mode="capture")
+
+
+def test_validate_summary_checks_family_accounting():
+    summary = capture_summary()
+    bad = copy.deepcopy(summary)
+    next(iter(bad["families"].values()))["summed_us"] += 1.0
+    with pytest.raises(ValueError, match="Family summed time mismatch"):
+        tp.validate_summary(bad, mode="capture")
+
+
+def test_validate_summary_checks_prefill_phase_accounting():
+    summary = tp.analyse_events(prefill_events(513), mode="prefill", length=513)
+    summary = {**summary, "trace_sha256": "b" * 64, "trace_bytes": 100}
+    tp.validate_summary(summary, mode="prefill")
+    bad = copy.deepcopy(summary)
+    phase = next(iter(bad["chunks"][0]["phases"].values()))
+    phase["busy_ms"] += 1.0
+    with pytest.raises(ValueError, match="prefill chunk phase 0/.*ms timing"):
+        tp.validate_summary(bad, mode="prefill")
+    bad = copy.deepcopy(summary)
+    bad["outside"]["launches"] += 1
+    with pytest.raises(ValueError, match="prefill launch accounting"):
+        tp.validate_summary(bad, mode="prefill")
 
 
 def test_traffic_estimates_are_explicit_shape_dtype_estimates():

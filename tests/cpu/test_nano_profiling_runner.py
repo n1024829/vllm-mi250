@@ -715,6 +715,44 @@ def test_review_rejects_bad_timing_and_memory(tmp_path):
         np.review(root)
 
 
+def mutate_steady_profile(root, case):
+    path = root / "control-1.json"
+    arm = json.loads(path.read_text())
+    summary = arm["profiles"]["short-english"]["decode"]["steady_state"]
+    if case == "component":
+        component = summary["components"]["conv_rms"]
+        assert component["launches"] == 0
+        component["busy_us"] = 10 * summary["host_step_us"]
+    elif case == "units":
+        summary["busy_ms"] += 1000
+    elif case == "gap":
+        summary["gaps_us"] += 1000
+    elif case == "map":
+        summary["kernel_mapping"] = {"unrelated_kernel": "projections"}
+    elif case == "count":
+        summary["kernel_count"] += 1
+    else:
+        raise AssertionError(case)
+    path.write_text(json.dumps(arm))
+
+
+@pytest.mark.parametrize(
+    "case,match",
+    [
+        ("component", "zero-launch activity"),
+        ("units", "Inconsistent profile busy_ms"),
+        ("gap", "Inconsistent profile gaps_us"),
+        ("map", "Steady-state kernel mapping mismatch"),
+        ("count", "Component launch count mismatch"),
+    ],
+)
+def test_review_rejects_inconsistent_profile_summary(tmp_path, case, match):
+    campaign(tmp_path)
+    mutate_steady_profile(tmp_path, case)
+    with pytest.raises(ValueError, match=match):
+        np.review(tmp_path)
+
+
 def test_review_rejects_missing_or_unavailable_profiles(tmp_path):
     campaign(tmp_path)
     row = json.loads((tmp_path / "candidate-1.json").read_text())

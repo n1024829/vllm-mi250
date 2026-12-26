@@ -588,6 +588,10 @@ def validate_profiles(row, arm, fixtures):
                 value, mode="capture" if key == "first_decode" else "decode", label=f"{label}/{key}"
             )
         require(
+            decode["steady_state"]["kernel_mapping"] == decode["first_decode"]["kernel_mapping"],
+            f"Steady-state kernel mapping mismatch: {label}",
+        )
+        require(
             decode["first_decode"]["trace_sha256"] != decode["steady_state"]["trace_sha256"],
             f"Reused decode trace hash: {label}",
         )

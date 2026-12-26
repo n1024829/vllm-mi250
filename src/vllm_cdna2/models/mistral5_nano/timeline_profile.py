@@ -61,6 +61,14 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def _close(left, right):
+    return math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-6)
+
+
+def _at_most(value, bound):
+    return value <= bound or _close(value, bound)
+
+
 def component_label(name):
     if name not in COMPONENTS or name == "unattributed":
         raise ValueError(f"Unknown Nano profile component: {name}")
@@ -753,33 +761,147 @@ def validate_summary(summary, *, mode, require_mapping=False):
     require(summary["busy_us"] <= summary["summed_us"] + 1e-6, "Invalid kernel union bounds")
     require(summary["busy_us"] <= summary["kernel_span_us"] + 1e-6, "Invalid kernel span bounds")
     require(
-        abs(summary["overlap_us"] - max(0.0, summary["summed_us"] - summary["busy_us"])) <= 1e-6,
+        _close(summary["overlap_us"], max(0.0, summary["summed_us"] - summary["busy_us"])),
         "Invalid overlap",
     )
+    for base in ("host_step", "busy", "kernel_span", "summed", "overlap", "uncovered"):
+        require(
+            _close(summary[f"{base}_ms"], summary[f"{base}_us"] / 1000.0),
+            f"Inconsistent profile {base}_ms",
+        )
+    expected_gap = summary["kernel_span_us"] - summary["busy_us"]
+    require(_close(summary["uncovered_us"], expected_gap), "Inconsistent profile uncovered_us")
+    require(
+        _close(summary["gaps_us"], expected_gap) and _close(summary["gaps_us"], summary["uncovered_us"]),
+        "Inconsistent profile gaps_us",
+    )
+    gaps = summary.get("gaps")
+    require(isinstance(gaps, list) and len(gaps) <= TOP_GAPS, "Invalid gap rows")
+    gap_count = summary.get("gap_count")
+    require(type(gap_count) is int and gap_count >= len(gaps), "Invalid gap count")
+    require(_at_most(summary["max_gap_us"], summary["gaps_us"]), "Inconsistent profile max_gap_us")
+    if gap_count == 0:
+        require(not gaps and _close(summary["max_gap_us"], 0.0), "Inconsistent profile gap rows")
+    else:
+        require(bool(gaps) and len(gaps) == min(gap_count, TOP_GAPS), "Invalid gap rows")
+        for row in gaps:
+            require(
+                isinstance(row, dict)
+                and set(row) == {"start_us", "duration_us"}
+                and _number(row["start_us"])
+                and row["start_us"] >= 0
+                and _number(row["duration_us"])
+                and row["duration_us"] > 0,
+                "Invalid gap rows",
+            )
+            require(_at_most(row["duration_us"], summary["max_gap_us"]), "Inconsistent profile gap rows")
+        require(_close(gaps[0]["duration_us"], summary["max_gap_us"]), "Inconsistent profile gap rows")
     require(isinstance(summary.get("components"), dict), "Missing component breakdown")
     require(set(summary["components"]) == set(COMPONENTS), "Incomplete component breakdown")
     total_launches = 0
+    component_summed = []
     for name, values in summary["components"].items():
         require(isinstance(values, dict), f"Invalid component {name}")
         for key in (
             "launches",
             "summed_us",
             "busy_us",
+            "summed_ms",
+            "busy_ms",
             "share_of_host",
             "share_of_kernel_sum",
             "share_of_busy",
         ):
             require(_number(values.get(key)) and values[key] >= 0, f"Invalid component {name}/{key}")
         require(type(values["launches"]) is int, f"Invalid component launches: {name}")
+        if values["launches"] == 0:
+            require(
+                _close(values["summed_us"], 0.0) and _close(values["busy_us"], 0.0),
+                f"Invalid component {name} zero-launch activity",
+            )
+        else:
+            require(
+                values["summed_us"] > 0 and values["busy_us"] > 0,
+                f"Invalid component {name} missing activity",
+            )
+        require(
+            _at_most(values["busy_us"], values["summed_us"]),
+            f"Invalid component {name} busy bounds",
+        )
+        require(
+            _at_most(values["busy_us"], summary["busy_us"]),
+            f"Invalid component {name} global busy bounds",
+        )
+        require(
+            _close(values["summed_ms"], values["summed_us"] / 1000.0)
+            and _close(values["busy_ms"], values["busy_us"] / 1000.0),
+            f"Inconsistent component {name} ms timing",
+        )
         total_launches += values["launches"]
+        component_summed.append(values["summed_us"])
     require(total_launches == summary["kernel_count"], "Component launch count mismatch")
-    require(isinstance(summary.get("families"), dict) and summary["families"], "Missing family buckets")
-    require(isinstance(summary.get("top_kernels"), list) and summary["top_kernels"], "Missing top kernels")
-    require(isinstance(summary.get("gaps"), list) and len(summary["gaps"]) <= TOP_GAPS, "Invalid gap rows")
+    require(_close(math.fsum(component_summed), summary["summed_us"]), "Component summed time mismatch")
+    for name, values in summary["components"].items():
+        require(
+            _close(values["share_of_host"], values["summed_us"] / summary["host_step_us"]),
+            f"Inconsistent component {name}/share_of_host",
+        )
+        require(
+            _close(
+                values["share_of_kernel_sum"],
+                values["summed_us"] / summary["summed_us"] if summary["summed_us"] else 0.0,
+            ),
+            f"Inconsistent component {name}/share_of_kernel_sum",
+        )
+        require(
+            _close(
+                values["share_of_busy"],
+                values["busy_us"] / summary["busy_us"] if summary["busy_us"] else 0.0,
+            ),
+            f"Inconsistent component {name}/share_of_busy",
+        )
+    families = summary.get("families")
+    require(isinstance(families, dict) and families, "Missing family buckets")
+    family_launches = 0
+    family_summed = []
+    for name, values in families.items():
+        require(isinstance(name, str) and name and isinstance(values, dict), "Invalid family bucket")
+        require(set(values) == {"launches", "summed_us", "busy_us"}, "Invalid family bucket")
+        for key in ("launches", "summed_us", "busy_us"):
+            require(_number(values[key]) and values[key] >= 0, "Invalid family bucket")
+        require(type(values["launches"]) is int and values["launches"] > 0, "Invalid family bucket")
+        require(
+            _at_most(values["busy_us"], values["summed_us"]),
+            f"Invalid family {name} busy bounds",
+        )
+        require(
+            _at_most(values["busy_us"], summary["busy_us"]),
+            f"Invalid family {name} global busy bounds",
+        )
+        family_launches += values["launches"]
+        family_summed.append(values["summed_us"])
+    require(family_launches == summary["kernel_count"], "Family launch count mismatch")
+    require(_close(math.fsum(family_summed), summary["summed_us"]), "Family summed time mismatch")
+    top_kernels = summary.get("top_kernels")
     require(
-        type(summary.get("gap_count")) is int and summary["gap_count"] >= len(summary["gaps"]),
-        "Invalid gap count",
+        isinstance(top_kernels, list) and top_kernels and len(top_kernels) <= TOP_KERNELS,
+        "Missing top kernels",
     )
+    top_launches = 0
+    top_summed = []
+    for row in top_kernels:
+        require(
+            isinstance(row, dict) and set(row) == {"kernel", "launches", "summed_us"},
+            "Invalid top kernel row",
+        )
+        require(isinstance(row["kernel"], str) and row["kernel"], "Invalid top kernel row")
+        require(type(row["launches"]) is int and row["launches"] > 0, "Invalid top kernel row")
+        require(_number(row["summed_us"]) and row["summed_us"] > 0, "Invalid top kernel row")
+        require(_at_most(row["summed_us"], summary["summed_us"]), "Inconsistent top kernel row")
+        top_launches += row["launches"]
+        top_summed.append(row["summed_us"])
+    require(top_launches <= summary["kernel_count"], "Inconsistent top kernel launches")
+    require(_at_most(math.fsum(top_summed), summary["summed_us"]), "Inconsistent top kernel time")
     require(summary.get("hardware_counters") == HARDWARE_COUNTERS, "Invalid counter declaration")
     require(isinstance(summary.get("traffic_estimates"), dict), "Missing traffic estimate limits")
     require(
@@ -796,9 +918,114 @@ def validate_summary(summary, *, mode, require_mapping=False):
             )
     if mode == "prefill":
         require("phases" in summary and "chunks" in summary, "Missing prefill phase breakdown")
+        chunks = summary["chunks"]
+        phases = summary["phases"]
         require(
-            summary.get("chunk_count") == len(summary["chunks"]) and summary["chunk_count"] > 0,
+            summary.get("chunk_count") == len(chunks) and summary["chunk_count"] > 0,
             "Missing prefill chunks",
+        )
+        require(
+            isinstance(phases, dict) and set(phases) == set(prefill_profile.PHASES),
+            "Missing prefill phase breakdown",
+        )
+        host_prefill_us = summary.get("host_prefill_us")
+        host_prefill_ms = summary.get("host_prefill_ms")
+        require(_number(host_prefill_us) and host_prefill_us >= 0, "Invalid prefill host time")
+        require(
+            _number(host_prefill_ms) and _close(host_prefill_ms, host_prefill_us / 1000.0),
+            "Inconsistent prefill host time",
+        )
+        phase_launches = {}
+        for name, values in phases.items():
+            require(isinstance(values, dict), f"Invalid prefill phase {name}")
+            for key in ("host_us", "busy_us", "host_ms", "busy_ms", "launches"):
+                require(_number(values.get(key)) and values[key] >= 0, f"Invalid prefill phase {name}/{key}")
+            require(type(values["launches"]) is int, f"Invalid prefill phase launches: {name}")
+            if values["launches"] == 0:
+                require(
+                    _close(values["busy_us"], 0.0),
+                    f"Invalid prefill phase {name} zero-launch activity",
+                )
+            else:
+                require(values["busy_us"] > 0, f"Invalid prefill phase {name} missing activity")
+            require(
+                _at_most(values["busy_us"], summary["busy_us"]),
+                f"Invalid prefill phase {name} global busy bounds",
+            )
+            require(
+                _close(values["host_ms"], values["host_us"] / 1000.0)
+                and _close(values["busy_ms"], values["busy_us"] / 1000.0),
+                f"Inconsistent prefill phase {name} ms timing",
+            )
+            phase_launches[name] = values["launches"]
+        require(isinstance(chunks, list) and len(chunks) == summary["chunk_count"], "Missing prefill chunks")
+        chunk_launches = dict.fromkeys(prefill_profile.PHASES, 0)
+        for index, chunk in enumerate(chunks):
+            require(isinstance(chunk, dict), f"Invalid prefill chunk {index}")
+            require(chunk.get("chunk") == index, f"Invalid prefill chunk index: {index}")
+            require(
+                type(chunk.get("rows")) is int and chunk["rows"] > 0,
+                f"Invalid prefill chunk rows: {index}",
+            )
+            chunk_phases = chunk.get("phases")
+            require(
+                isinstance(chunk_phases, dict) and set(chunk_phases) == set(prefill_profile.PHASES),
+                f"Missing prefill chunk phases: {index}",
+            )
+            for name, values in chunk_phases.items():
+                require(isinstance(values, dict), f"Invalid prefill chunk phase {index}/{name}")
+                for key in ("host_us", "busy_us", "host_ms", "busy_ms", "launches"):
+                    require(
+                        _number(values.get(key)) and values[key] >= 0,
+                        f"Invalid prefill chunk phase {index}/{name}/{key}",
+                    )
+                require(
+                    type(values["launches"]) is int,
+                    f"Invalid prefill chunk phase launches: {index}/{name}",
+                )
+                if values["launches"] == 0:
+                    require(
+                        _close(values["busy_us"], 0.0),
+                        f"Invalid prefill chunk phase {index}/{name} zero-launch activity",
+                    )
+                else:
+                    require(
+                        values["busy_us"] > 0,
+                        f"Invalid prefill chunk phase {index}/{name} missing activity",
+                    )
+                require(
+                    _at_most(values["busy_us"], summary["busy_us"]),
+                    f"Invalid prefill chunk phase {index}/{name} global busy bounds",
+                )
+                require(
+                    _close(values["host_ms"], values["host_us"] / 1000.0)
+                    and _close(values["busy_ms"], values["busy_us"] / 1000.0),
+                    f"Inconsistent prefill chunk phase {index}/{name} ms timing",
+                )
+                chunk_launches[name] += values["launches"]
+        require(
+            all(chunk_launches[name] == phase_launches[name] for name in prefill_profile.PHASES),
+            "Inconsistent prefill phase launches",
+        )
+        outside = summary.get("outside")
+        require(
+            isinstance(outside, dict) and set(outside) == {"launches", "busy_us"},
+            "Invalid prefill outside breakdown",
+        )
+        require(
+            type(outside["launches"]) is int and outside["launches"] >= 0,
+            "Invalid prefill outside launches",
+        )
+        require(_number(outside["busy_us"]) and outside["busy_us"] >= 0, "Invalid prefill outside time")
+        if outside["launches"] == 0:
+            require(_close(outside["busy_us"], 0.0), "Invalid prefill outside zero-launch activity")
+        require(
+            _at_most(outside["busy_us"], summary["busy_us"]),
+            "Invalid prefill outside global busy bounds",
+        )
+        require(
+            sum(phase_launches.values()) + outside["launches"] == summary["kernel_count"],
+            "Inconsistent prefill launch accounting",
         )
     return
 
