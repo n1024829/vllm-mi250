@@ -8,6 +8,7 @@ import importlib
 import re
 
 import pytest
+import torch  # noqa: F401  # This fresh compiler process must initialise ROCm before vLLM.
 import vllm.triton_utils as triton_utils
 import vllm.triton_utils.importing as triton_importing
 
