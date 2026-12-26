@@ -113,3 +113,8 @@ Peak allocation was 54.321 GiB with 664 committed blocks in both orders.
 For two-slot eager rollback clear both C4 flags and disable the 4K graph,
 as tested in job 12338. The integration at `eddb451` added prefill
 measurement tools and startup checks outside this execution path.
+
+Job 12357 at `eddb4515c632ded73143d15ca6a3ae6a9ebb1c14` completed
+0:0 in 11m33s with the pinned image above. Ruff, formatting, wheel build,
+1,121 CPU, 548 draft CPU and 366 runtime CPU tests passed.
+Wheel SHA-256 `7402bfdb7d0213bf437ad03ffae855af316834579415263523301b28b086a57e`.
