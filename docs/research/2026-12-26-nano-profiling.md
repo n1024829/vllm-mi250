@@ -59,16 +59,20 @@ Each arm loads one engine, verifies the frozen settings and flags, runs parity
 before any timing, then uninstrumented timing trials, then diagnostic profiles.
 Profiles never enter timing records (`profiled: false` everywhere in
 parity/timing). Immediately after target checks and before the initial
-dispatch snapshot, each arm resets dispatch state: it invalidates the decode
-graph, zeroes the graph replay and ordered prefill counters, and preserves
-fresh fusion/experiment receipts without altering their counters. MI210
-attempt `12400` at `7a27abc` failed after control-1 loaded because that reset
-was missing (initial `prefill_count=40` and a changed graph capture state made
-the short-English replay delta 5 instead of 6); it is a failed non-result.
-MI210 attempt `12403` at `cbb1ff8` then passed parity but failed on the first
-timing request when the decode graph recaptured after a capacity change
-(natural-3968 capacity 4,096 to short-english limit 128); it is also a failed
-non-result.
+dispatch snapshot, each arm resets dispatch state: it accepts only a coherent
+idle fusion receipt (including an engine-warmed one), invalidates the decode
+graph, zeroes the graph replay, ordered prefill and fusion
+warmup/capture/replay/call counters while preserving fusion flags and expected
+counts, and keeps experiment dispatch off. MI210 attempt `12400` at `7a27abc`
+failed after control-1 loaded because that reset was missing (initial
+`prefill_count=40` and a changed graph capture state made the short-English
+replay delta 5 instead of 6); it is a failed non-result. MI210 attempt `12403`
+at `cbb1ff8` then passed parity but failed on the first timing request when
+the decode graph recaptured after a capacity change (natural-3968 capacity
+4,096 to short-english limit 128); it is also a failed non-result. Diagnostic
+MI210 probe `12405` at `5ae6e64` failed before profiling because candidate-1's
+engine-warmed `FusionDispatch` receipt was rejected instead of normalized at
+arm start; it is a failed probe/non-result.
 
 ### Fixtures
 

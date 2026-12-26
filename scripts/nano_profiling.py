@@ -158,14 +158,78 @@ def expected_graph_replay_delta(prompt_length, length, captures):
     return total - 1 if captures else total
 
 
+FUSION_RECEIPT_KEYS = {
+    "conv",
+    "rms",
+    "expected",
+    "warmups",
+    "captures",
+    "replays",
+    "calls",
+    "active",
+    "failed",
+}
+
+
+def _validate_fusion_startup_receipt(receipt, *, conv=None, rms=None):
+    """Accept a fresh or coherently engine-warmed idle FusionDispatch receipt."""
+    require(isinstance(receipt, dict) and set(receipt) == FUSION_RECEIPT_KEYS, "Invalid fusion receipt")
+    require(
+        type(receipt["conv"]) is bool
+        and type(receipt["rms"]) is bool
+        and (receipt["conv"] or receipt["rms"]),
+        "Invalid fusion flags",
+    )
+    if conv is not None:
+        require(receipt["conv"] is conv, "Wrong fusion flags")
+    if rms is not None:
+        require(receipt["rms"] is rms, "Wrong fusion flags")
+    expected = {
+        "conv": 32 if receipt["conv"] else 0,
+        "rms": 32 if receipt["rms"] else 0,
+    }
+    require(receipt["expected"] == expected, "Wrong fusion expected counts")
+    require(receipt["active"] is False, "Fusion dispatch not idle")
+    require(receipt["failed"] is False, "Fusion dispatch failed")
+    for key in ("warmups", "captures", "replays"):
+        require(type(receipt[key]) is int and receipt[key] >= 0, f"Invalid fusion {key}")
+    calls = receipt["calls"]
+    require(
+        isinstance(calls, dict)
+        and set(calls) == {"conv", "rms"}
+        and all(type(value) is int and 0 <= value <= 32 for value in calls.values()),
+        "Invalid fusion calls",
+    )
+    require(receipt["warmups"] == receipt["captures"], "Inconsistent fusion warmup/capture counts")
+    if receipt["warmups"] == 0:
+        require(
+            receipt["replays"] == 0 and calls == {"conv": 0, "rms": 0},
+            "Inconsistent fusion receipt counters",
+        )
+    else:
+        require(receipt["captures"] > 0 and calls == expected, "Incomplete fusion call counts")
+    return receipt
+
+
 def reset_dispatch_state(target):
-    """Invalidate decode state and zero start-of-arm counters without touching dispatches."""
+    """Invalidate decode state and normalize start-of-arm graph, prefill and fusion baselines."""
     graph = target.decode_graph
     require(graph is not None and not graph.failed, "Missing or failed decode graph")
+    replays = getattr(graph, "replay_count", None)
+    require(type(replays) is int and replays >= 0, "Invalid graph replay counter")
     ordered = target.model.ordered
     require(getattr(ordered, "experiments", None) is None, "Experiment dispatch present")
     fusion = getattr(ordered, "fusion", None)
-    receipt_before = None if fusion is None else copy.deepcopy(fusion.receipt())
+    receipt_before = None
+    if fusion is None:
+        require(
+            not hasattr(ordered, "conv_count") and not hasattr(ordered, "rms_count"),
+            "Control arm has fusion counters",
+        )
+    else:
+        require(callable(getattr(fusion, "receipt", None)), "Invalid fusion dispatch")
+        receipt_before = fusion.receipt()
+        _validate_fusion_startup_receipt(receipt_before)
     graph.invalidate()
     graph.replay_count = 0
     require(
@@ -177,20 +241,38 @@ def reset_dispatch_state(target):
     ordered.prefill_count = 0
     require(ordered.prefill_count == 0, "Prefill counter did not reset cleanly")
     if fusion is not None:
-        receipt = fusion.receipt()
-        require(receipt == receipt_before, "Fusion dispatch changed during reset")
+        require(fusion.receipt() == receipt_before, "Fusion dispatch changed during reset")
+        resetter = getattr(fusion, "reset", None)
+        if callable(resetter):
+            resetter()
+            fresh = fusion.receipt()
+        else:
+            dispatch_type = type(fusion)
+            try:
+                fresh_dispatch = dispatch_type(conv=receipt_before["conv"], rms=receipt_before["rms"])
+            except Exception:
+                from vllm_cdna2.models.mistral5_nano import candidate
+
+                fresh_dispatch = candidate.FusionDispatch(
+                    conv=receipt_before["conv"], rms=receipt_before["rms"]
+                )
+            ordered.fusion = fresh_dispatch
+            fusion = fresh_dispatch
+            fresh = fusion.receipt()
+        _validate_fusion_startup_receipt(fresh)
         require(
-            isinstance(receipt, dict)
-            and set(receipt)
-            == {"conv", "rms", "expected", "warmups", "captures", "replays", "calls", "active", "failed"}
-            and receipt["active"] is False
-            and receipt["failed"] is False
-            and receipt["warmups"] == 0
-            and receipt["captures"] == 0
-            and receipt["replays"] == 0
-            and isinstance(receipt["calls"], dict)
-            and set(receipt["calls"]) == {"conv", "rms"}
-            and all(type(value) is int and value == 0 for value in receipt["calls"].values()),
+            fresh["conv"] is receipt_before["conv"]
+            and fresh["rms"] is receipt_before["rms"]
+            and fresh["expected"] == receipt_before["expected"],
+            "Fusion flags changed during reset",
+        )
+        require(
+            fresh["warmups"] == 0
+            and fresh["captures"] == 0
+            and fresh["replays"] == 0
+            and fresh["calls"] == {"conv": 0, "rms": 0}
+            and fresh["active"] is False
+            and fresh["failed"] is False,
             "Fusion dispatch not fresh",
         )
     return graph
@@ -1464,24 +1546,7 @@ def _check_target(target, arm, config):
     fusion = getattr(ordered, "fusion", None)
     if config["conv"] or config["rms"]:
         require(isinstance(fusion, candidate.FusionDispatch), "Missing fusion dispatch")
-        receipt = fusion.receipt()
-        require(
-            receipt["conv"] is config["conv"] and receipt["rms"] is config["rms"], "Wrong fusion dispatch"
-        )
-        require(
-            receipt["expected"] == {"conv": 32 if config["conv"] else 0, "rms": 32 if config["rms"] else 0},
-            "Wrong fusion expected counts",
-        )
-        require(
-            receipt["warmups"] == 0 and receipt["captures"] == 0 and receipt["replays"] == 0,
-            "Fusion dispatch not fresh",
-        )
-        require(
-            receipt["calls"] == {"conv": 0, "rms": 0}
-            and receipt["active"] is False
-            and receipt["failed"] is False,
-            "Fusion dispatch not idle",
-        )
+        _validate_fusion_startup_receipt(fusion.receipt(), conv=config["conv"], rms=config["rms"])
     else:
         require(fusion is None, "Control arm has fusion dispatch")
         require(

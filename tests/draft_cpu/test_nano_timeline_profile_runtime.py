@@ -795,3 +795,112 @@ def test_check_target_requires_explicit_off_selectors(monkeypatch):
         assert "Finalist dispatch" in str(exc)
     else:
         raise AssertionError("active finalist dispatch accepted")
+
+
+def test_check_target_accepts_warmed_fusion_and_reset_normalizes(monkeypatch):
+    from scripts import nano_profiling as np
+    from vllm_cdna2.models.mistral5_nano import candidate, layout
+    from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
+
+    monkeypatch.setattr(candidate, "prefill_enabled", lambda: True)
+    monkeypatch.setattr(layout, "petit_tiles", lambda *, candidate, draft: (0, 0))
+    monkeypatch.setattr(layout, "single_widths", lambda tiles: None)
+    monkeypatch.setattr(candidate, "expert_options", lambda: (16, False))
+    monkeypatch.setattr(candidate, "fusion_options", lambda: (True, True))
+    monkeypatch.setattr(candidate, "experiment_options", lambda: (False,))
+    monkeypatch.setattr(candidate, "mxfp4_options", lambda: False)
+
+    def make_target(dispatch):
+        ordered = object.__new__(candidate.Ordered)
+        ordered.prefill = True
+        ordered.experiments = None
+        ordered.prefill_count = 40
+        ordered.fusion = dispatch
+        graph = DecodeGraph()
+        graph.owner = NS(synchronize=lambda: None)
+        graph.replay_count = 5
+        target = NS(
+            candidate=True,
+            tp=1,
+            draft=False,
+            prefill=True,
+            vocab_head_mode="off",
+            decode_graph=graph,
+            model=NS(ordered=ordered, serial_projections=True, observer=None),
+        )
+        return target, ordered, graph
+
+    dispatch = candidate.FusionDispatch(conv=True, rms=True)
+
+    def body():
+        for _ in range(32):
+            dispatch.note("conv")
+        for _ in range(32):
+            dispatch.note("rms")
+
+    dispatch.forward(body, capture=False)
+    dispatch.forward(body, capture=True)
+    dispatch.note_replays(5)
+    assert dispatch.receipt()["warmups"] == dispatch.receipt()["captures"] == 1
+    assert dispatch.receipt()["replays"] == 5
+    assert dispatch.receipt()["calls"] == {"conv": 32, "rms": 32}
+    target, ordered, graph = make_target(dispatch)
+    config = np.arm_config("candidate-1")
+    np._check_target(target, "candidate-1", config)
+    np.reset_dispatch_state(target)
+    assert ordered.prefill_count == 0
+    assert graph.owner is None and graph.replay_count == 0 and graph.failed is False
+    fresh = dispatch.receipt()
+    assert fresh == {
+        "conv": True,
+        "rms": True,
+        "expected": {"conv": 32, "rms": 32},
+        "warmups": 0,
+        "captures": 0,
+        "replays": 0,
+        "calls": {"conv": 0, "rms": 0},
+        "active": False,
+        "failed": False,
+    }
+    snapshot = np.snapshot(target)
+    assert snapshot["graph_replays"] == snapshot["prefill_count"] == 0
+    assert snapshot["fusion"] == fresh
+
+    partial = candidate.FusionDispatch(conv=True, rms=True)
+    partial.forward(
+        lambda: [partial.note("conv") for _ in range(32)] + [partial.note("rms") for _ in range(32)],
+        capture=False,
+    )
+    target, ordered, graph = make_target(partial)
+    try:
+        np._check_target(target, "candidate-1", config)
+    except ValueError as exc:
+        assert "warmup/capture" in str(exc)
+    else:
+        raise AssertionError("partial fusion warmup accepted")
+    try:
+        np.reset_dispatch_state(target)
+    except ValueError as exc:
+        assert "warmup/capture" in str(exc)
+    else:
+        raise AssertionError("partial fusion warmup reset accepted")
+
+    failed = candidate.FusionDispatch(conv=True, rms=True)
+    try:
+        failed.forward(lambda: None, capture=False)
+    except ValueError:
+        pass
+    target, ordered, graph = make_target(failed)
+    try:
+        np._check_target(target, "candidate-1", config)
+    except ValueError as exc:
+        assert "Fusion dispatch failed" in str(exc)
+    else:
+        raise AssertionError("failed fusion accepted")
+    try:
+        np.reset_dispatch_state(target)
+    except ValueError as exc:
+        assert "Fusion dispatch failed" in str(exc)
+    else:
+        raise AssertionError("failed fusion reset accepted")
+    assert not hasattr(ordered, "conv_count")

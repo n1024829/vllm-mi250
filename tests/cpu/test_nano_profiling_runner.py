@@ -1097,6 +1097,39 @@ def fresh_fusion_receipt():
     }
 
 
+def warmed_fusion_receipt():
+    receipt = fresh_fusion_receipt()
+    receipt.update(
+        warmups=2,
+        captures=2,
+        replays=9,
+        calls={"conv": 32, "rms": 32},
+    )
+    return receipt
+
+
+class FakeFusion:
+    def __init__(self, state):
+        self.state = state
+        self.resets = 0
+
+    def receipt(self):
+        return {**self.state, "calls": dict(self.state["calls"])}
+
+    def reset(self):
+        self.resets += 1
+        self.state = {
+            **self.state,
+            "warmups": 0,
+            "captures": 0,
+            "replays": 0,
+            "calls": {"conv": 0, "rms": 0},
+            "active": False,
+            "failed": False,
+        }
+        return self
+
+
 def test_reset_dispatch_state_resets_graph_and_prefill_only():
     from types import SimpleNamespace as NS
 
@@ -1112,26 +1145,23 @@ def test_reset_dispatch_state_resets_graph_and_prefill_only():
     assert ordered.experiments is None
 
 
-def test_reset_dispatch_state_preserves_fresh_fusion_receipt():
+@pytest.mark.parametrize("warmed", [False, True])
+def test_reset_dispatch_state_normalizes_fusion_receipt(warmed):
     from types import SimpleNamespace as NS
 
-    receipt = fresh_fusion_receipt()
-
-    class Fusion:
-        def __init__(self):
-            self.calls = {"conv": 0, "rms": 0}
-
-        def receipt(self):
-            return {**receipt, "calls": dict(self.calls)}
-
-    fusion = Fusion()
+    receipt = warmed_fusion_receipt() if warmed else fresh_fusion_receipt()
+    fusion = FakeFusion(receipt)
     graph = FakeResetGraph(owner=object(), replay_count=7)
     ordered = NS(prefill_count=32, experiments=None, fusion=fusion)
     target = NS(decode_graph=graph, model=NS(ordered=ordered))
     np.reset_dispatch_state(target)
     assert graph.owner is None and graph.replay_count == 0 and ordered.prefill_count == 0
-    assert fusion.receipt() == receipt and fusion.calls == {"conv": 0, "rms": 0}
-    assert np.snapshot(target)["fusion"] == receipt
+    assert fusion.resets == 1
+    assert fusion.receipt() == fresh_fusion_receipt()
+    assert ordered.fusion is fusion
+    snapshot = np.snapshot(target)
+    assert snapshot["graph_replays"] == snapshot["prefill_count"] == 0
+    assert snapshot["fusion"] == fresh_fusion_receipt()
 
 
 @pytest.mark.parametrize(
@@ -1139,12 +1169,28 @@ def test_reset_dispatch_state_preserves_fresh_fusion_receipt():
     [
         ("missing_graph", "Missing or failed decode graph"),
         ("failed_graph", "Missing or failed decode graph"),
+        ("bad_graph_replays", "Invalid graph replay counter"),
         ("owner_after_invalidate", "did not reset cleanly"),
         ("failed_after_invalidate", "did not reset cleanly"),
         ("missing_prefill", "Invalid prefill counter"),
         ("bool_prefill", "Invalid prefill counter"),
         ("negative_prefill", "Invalid prefill counter"),
         ("experiments", "Experiment dispatch present"),
+        ("active_fusion", "Fusion dispatch not idle"),
+        ("failed_fusion", "Fusion dispatch failed"),
+        ("bad_calls_key", "Invalid fusion calls"),
+        ("bad_calls_range", "Invalid fusion calls"),
+        ("bad_calls_negative", "Invalid fusion calls"),
+        ("bad_warmups", "Invalid fusion warmups"),
+        ("bad_captures", "Invalid fusion captures"),
+        ("bad_replays", "Invalid fusion replays"),
+        ("warmup_capture_mismatch", "Inconsistent fusion warmup/capture counts"),
+        ("zero_warmup_replays", "Inconsistent fusion receipt counters"),
+        ("zero_warmup_calls", "Inconsistent fusion receipt counters"),
+        ("warmed_bad_calls", "Incomplete fusion call counts"),
+        ("expected_mismatch", "Wrong fusion expected counts"),
+        ("bad_expected", "Invalid fusion receipt"),
+        ("control_counts", "Control arm has fusion counters"),
     ],
 )
 def test_reset_dispatch_state_fails_closed(case, match):
@@ -1156,6 +1202,8 @@ def test_reset_dispatch_state_fails_closed(case, match):
         graph = None
     elif case == "failed_graph":
         graph.failed = True
+    elif case == "bad_graph_replays":
+        graph.replay_count = True
     elif case == "owner_after_invalidate":
         graph.after_invalidate = lambda g: setattr(g, "owner", object())
     elif case == "failed_after_invalidate":
@@ -1168,41 +1216,105 @@ def test_reset_dispatch_state_fails_closed(case, match):
         ordered.prefill_count = -1
     elif case == "experiments":
         ordered.experiments = object()
+    elif case == "control_counts":
+        ordered.conv_count = 0
+    elif case.startswith(
+        ("active_", "failed_", "bad_", "warmup_", "zero_", "warmed_", "expected_", "control_")
+    ):
+        receipt = (
+            warmed_fusion_receipt()
+            if case.startswith(("active_fusion", "failed_fusion", "warmed_bad_calls"))
+            else fresh_fusion_receipt()
+        )
+        if case == "active_fusion":
+            receipt["active"] = True
+        elif case == "failed_fusion":
+            receipt["failed"] = True
+        elif case == "bad_calls_key":
+            receipt["calls"] = {"conv": 0}
+        elif case == "bad_calls_range":
+            receipt["calls"] = {"conv": 33, "rms": 0}
+        elif case == "bad_calls_negative":
+            receipt["calls"] = {"conv": -1, "rms": 0}
+        elif case == "bad_warmups":
+            receipt["warmups"] = True
+        elif case == "bad_captures":
+            receipt["captures"] = -1
+        elif case == "bad_replays":
+            receipt["replays"] = "0"
+        elif case == "warmup_capture_mismatch":
+            receipt["warmups"] = 1
+        elif case == "zero_warmup_replays":
+            receipt["replays"] = 1
+        elif case == "zero_warmup_calls":
+            receipt["calls"] = {"conv": 1, "rms": 0}
+        elif case == "warmed_bad_calls":
+            receipt["calls"] = {"conv": 31, "rms": 32}
+        elif case == "expected_mismatch":
+            receipt["expected"] = {"conv": 31, "rms": 32}
+        elif case == "bad_expected":
+            del receipt["expected"]
+        ordered.fusion = FakeFusion(receipt)
     target = NS(decode_graph=graph, model=NS(ordered=ordered))
     with pytest.raises(ValueError, match=match):
         np.reset_dispatch_state(target)
 
 
-def test_reset_dispatch_state_rejects_changed_or_stale_fusion_receipt():
+def test_reset_dispatch_state_rejects_changed_or_bad_reset_fusion_receipt():
     from types import SimpleNamespace as NS
 
-    receipt = fresh_fusion_receipt()
+    receipt = warmed_fusion_receipt()
 
-    class Fusion:
-        def __init__(self, state):
-            self.state = state
-
-        def receipt(self):
-            return dict(self.state)
-
-    state = dict(receipt)
+    fusion = FakeFusion(receipt)
     graph = FakeResetGraph(
         owner=object(),
-        after_invalidate=lambda _g: state["calls"].__setitem__("conv", 1),
+        after_invalidate=lambda _g: fusion.state.update(replays=fusion.state["replays"] + 1),
     )
     target = NS(
         decode_graph=graph,
-        model=NS(ordered=NS(prefill_count=1, experiments=None, fusion=Fusion(state))),
+        model=NS(ordered=NS(prefill_count=1, experiments=None, fusion=fusion)),
     )
     with pytest.raises(ValueError, match="Fusion dispatch changed during reset"):
         np.reset_dispatch_state(target)
 
-    stale = {**receipt, "warmups": 1}
+    class BadResetFusion(FakeFusion):
+        def reset(self):
+            self.resets += 1
+            self.state = {
+                **self.state,
+                "warmups": 1,
+                "captures": 1,
+                "replays": 0,
+                "calls": {"conv": 32, "rms": 32},
+            }
+            return self
+
     target = NS(
         decode_graph=FakeResetGraph(),
-        model=NS(ordered=NS(prefill_count=1, experiments=None, fusion=Fusion(stale))),
+        model=NS(ordered=NS(prefill_count=1, experiments=None, fusion=BadResetFusion(receipt))),
     )
     with pytest.raises(ValueError, match="Fusion dispatch not fresh"):
+        np.reset_dispatch_state(target)
+
+    class ChangedFlagsFusion(FakeFusion):
+        def reset(self):
+            self.resets += 1
+            self.state = {
+                **self.state,
+                "rms": False,
+                "expected": {"conv": 32, "rms": 0},
+                "warmups": 0,
+                "captures": 0,
+                "replays": 0,
+                "calls": {"conv": 0, "rms": 0},
+            }
+            return self
+
+    target = NS(
+        decode_graph=FakeResetGraph(),
+        model=NS(ordered=NS(prefill_count=1, experiments=None, fusion=ChangedFlagsFusion(receipt))),
+    )
+    with pytest.raises(ValueError, match="Fusion flags changed during reset"):
         np.reset_dispatch_state(target)
 
 
@@ -1400,3 +1512,30 @@ def test_invalidate_decode_graph_preserves_counters_and_fails_closed():
     )
     with pytest.raises(ValueError, match="Fusion dispatch changed during graph invalidation"):
         np.invalidate_decode_graph(bad)
+
+
+def test_mock_campaign_fusion_baseline_and_warmup_invariants():
+    row = make_arm("candidate-1")
+    initial = row["initial"]
+    assert initial["graph_replays"] == initial["prefill_count"] == 0
+    assert initial["fusion"] == {
+        **fresh_fusion_receipt(),
+    }
+    np.validate_snapshot(initial, "candidate-1", "candidate-1/initial")
+    sequence = np.collect_requests(row, "candidate-1")
+    assert len(sequence) == np.CLEARS == 35
+    previous_warmups = 0
+    for record in sequence:
+        after = record["dispatch"]["after"]
+        receipt = after["fusion"]
+        assert receipt["replays"] == after["graph_replays"]
+        assert receipt["warmups"] == receipt["captures"]
+        if receipt["warmups"] == 0:
+            assert receipt["calls"] == {"conv": 0, "rms": 0}
+        else:
+            assert receipt["calls"] == {"conv": 32, "rms": 32}
+        if record["phase"] == "timing-warmup":
+            assert receipt["warmups"] == previous_warmups + 1
+            assert 1 <= len(record["captures"]) <= 2
+        previous_warmups = receipt["warmups"]
+    assert previous_warmups == 6
