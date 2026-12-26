@@ -1049,3 +1049,151 @@ def test_review_validates_decode_sampling_progress_outcome_and_capture(tmp_path,
     save(path, row)
     with pytest.raises(ValueError, match=match):
         np.review(tmp_path)
+
+
+class FakeResetGraph:
+    def __init__(self, *, owner=None, failed=False, replay_count=9, after_invalidate=None):
+        self.owner = owner
+        self.failed = failed
+        self.replay_count = replay_count
+        self.invalidated = 0
+        self.after_invalidate = after_invalidate
+
+    def invalidate(self):
+        self.invalidated += 1
+        self.owner = None
+        if self.after_invalidate is not None:
+            self.after_invalidate(self)
+
+
+def fresh_fusion_receipt():
+    return {
+        "conv": True,
+        "rms": True,
+        "expected": {"conv": 32, "rms": 32},
+        "warmups": 0,
+        "captures": 0,
+        "replays": 0,
+        "calls": {"conv": 0, "rms": 0},
+        "active": False,
+        "failed": False,
+    }
+
+
+def test_reset_dispatch_state_resets_graph_and_prefill_only():
+    from types import SimpleNamespace as NS
+
+    graph = FakeResetGraph(owner=object(), replay_count=9)
+    ordered = NS(prefill_count=40, experiments=None)
+    target = NS(decode_graph=graph, model=NS(ordered=ordered))
+    assert np.reset_dispatch_state(target) is graph
+    assert graph.invalidated == 1 and graph.owner is None and graph.replay_count == 0
+    assert graph.failed is False and ordered.prefill_count == 0
+    assert np.snapshot(target)["graph_replays"] == 0
+    assert np.snapshot(target)["prefill_count"] == 0
+    assert not hasattr(ordered, "fusion")
+    assert ordered.experiments is None
+
+
+def test_reset_dispatch_state_preserves_fresh_fusion_receipt():
+    from types import SimpleNamespace as NS
+
+    receipt = fresh_fusion_receipt()
+
+    class Fusion:
+        def __init__(self):
+            self.calls = {"conv": 0, "rms": 0}
+
+        def receipt(self):
+            return {**receipt, "calls": dict(self.calls)}
+
+    fusion = Fusion()
+    graph = FakeResetGraph(owner=object(), replay_count=7)
+    ordered = NS(prefill_count=32, experiments=None, fusion=fusion)
+    target = NS(decode_graph=graph, model=NS(ordered=ordered))
+    np.reset_dispatch_state(target)
+    assert graph.owner is None and graph.replay_count == 0 and ordered.prefill_count == 0
+    assert fusion.receipt() == receipt and fusion.calls == {"conv": 0, "rms": 0}
+    assert np.snapshot(target)["fusion"] == receipt
+
+
+@pytest.mark.parametrize(
+    "case,match",
+    [
+        ("missing_graph", "Missing or failed decode graph"),
+        ("failed_graph", "Missing or failed decode graph"),
+        ("owner_after_invalidate", "did not reset cleanly"),
+        ("failed_after_invalidate", "did not reset cleanly"),
+        ("missing_prefill", "Invalid prefill counter"),
+        ("bool_prefill", "Invalid prefill counter"),
+        ("negative_prefill", "Invalid prefill counter"),
+        ("experiments", "Experiment dispatch present"),
+    ],
+)
+def test_reset_dispatch_state_fails_closed(case, match):
+    from types import SimpleNamespace as NS
+
+    ordered = NS(prefill_count=0, experiments=None)
+    graph = FakeResetGraph()
+    if case == "missing_graph":
+        graph = None
+    elif case == "failed_graph":
+        graph.failed = True
+    elif case == "owner_after_invalidate":
+        graph.after_invalidate = lambda g: setattr(g, "owner", object())
+    elif case == "failed_after_invalidate":
+        graph.after_invalidate = lambda g: setattr(g, "failed", True)
+    elif case == "missing_prefill":
+        del ordered.prefill_count
+    elif case == "bool_prefill":
+        ordered.prefill_count = True
+    elif case == "negative_prefill":
+        ordered.prefill_count = -1
+    elif case == "experiments":
+        ordered.experiments = object()
+    target = NS(decode_graph=graph, model=NS(ordered=ordered))
+    with pytest.raises(ValueError, match=match):
+        np.reset_dispatch_state(target)
+
+
+def test_reset_dispatch_state_rejects_changed_or_stale_fusion_receipt():
+    from types import SimpleNamespace as NS
+
+    receipt = fresh_fusion_receipt()
+
+    class Fusion:
+        def __init__(self, state):
+            self.state = state
+
+        def receipt(self):
+            return dict(self.state)
+
+    state = dict(receipt)
+    graph = FakeResetGraph(
+        owner=object(),
+        after_invalidate=lambda _g: state["calls"].__setitem__("conv", 1),
+    )
+    target = NS(
+        decode_graph=graph,
+        model=NS(ordered=NS(prefill_count=1, experiments=None, fusion=Fusion(state))),
+    )
+    with pytest.raises(ValueError, match="Fusion dispatch changed during reset"):
+        np.reset_dispatch_state(target)
+
+    stale = {**receipt, "warmups": 1}
+    target = NS(
+        decode_graph=FakeResetGraph(),
+        model=NS(ordered=NS(prefill_count=1, experiments=None, fusion=Fusion(stale))),
+    )
+    with pytest.raises(ValueError, match="Fusion dispatch not fresh"):
+        np.reset_dispatch_state(target)
+
+
+def test_run_arm_resets_dispatch_state_before_initial_snapshot():
+    import inspect
+
+    source = inspect.getsource(np.run_arm)
+    checked = source.index("_check_target(target, arm, config)")
+    reset = source.index("reset_dispatch_state(target)")
+    initial = source.index('report["initial"] = snapshot(target)')
+    assert checked < reset < initial

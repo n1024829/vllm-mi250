@@ -58,7 +58,13 @@ with process-group cleanup, saves progress and writes arm evidence atomically.
 Each arm loads one engine, verifies the frozen settings and flags, runs parity
 before any timing, then uninstrumented timing trials, then diagnostic profiles.
 Profiles never enter timing records (`profiled: false` everywhere in
-parity/timing).
+parity/timing). Immediately after target checks and before the initial
+dispatch snapshot, each arm resets dispatch state: it invalidates the decode
+graph, zeroes the graph replay and ordered prefill counters, and preserves
+fresh fusion/experiment receipts without altering their counters. MI210
+attempt `12400` at `7a27abc` failed after control-1 loaded because that reset
+was missing (initial `prefill_count=40` and a changed graph capture state made
+the short-English replay delta 5 instead of 6); it is a failed non-result.
 
 ### Fixtures
 

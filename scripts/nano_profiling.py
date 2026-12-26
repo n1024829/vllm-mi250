@@ -7,6 +7,7 @@ defaults are not changed by this runner.
 """
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -155,6 +156,44 @@ def single_row_prefill_chunks(prompt_length):
 def expected_graph_replay_delta(prompt_length, length, captures):
     total = (length - 1) + single_row_prefill_chunks(prompt_length)
     return total - 1 if captures else total
+
+
+def reset_dispatch_state(target):
+    """Invalidate decode state and zero start-of-arm counters without touching dispatches."""
+    graph = target.decode_graph
+    require(graph is not None and not graph.failed, "Missing or failed decode graph")
+    ordered = target.model.ordered
+    require(getattr(ordered, "experiments", None) is None, "Experiment dispatch present")
+    fusion = getattr(ordered, "fusion", None)
+    receipt_before = None if fusion is None else copy.deepcopy(fusion.receipt())
+    graph.invalidate()
+    graph.replay_count = 0
+    require(
+        graph.failed is False and graph.owner is None and graph.replay_count == 0,
+        "Decode graph did not reset cleanly",
+    )
+    prefill_count = getattr(ordered, "prefill_count", None)
+    require(type(prefill_count) is int and prefill_count >= 0, "Invalid prefill counter")
+    ordered.prefill_count = 0
+    require(ordered.prefill_count == 0, "Prefill counter did not reset cleanly")
+    if fusion is not None:
+        receipt = fusion.receipt()
+        require(receipt == receipt_before, "Fusion dispatch changed during reset")
+        require(
+            isinstance(receipt, dict)
+            and set(receipt)
+            == {"conv", "rms", "expected", "warmups", "captures", "replays", "calls", "active", "failed"}
+            and receipt["active"] is False
+            and receipt["failed"] is False
+            and receipt["warmups"] == 0
+            and receipt["captures"] == 0
+            and receipt["replays"] == 0
+            and isinstance(receipt["calls"], dict)
+            and set(receipt["calls"]) == {"conv", "rms"}
+            and all(type(value) is int and value == 0 for value in receipt["calls"].values()),
+            "Fusion dispatch not fresh",
+        )
+    return graph
 
 
 def snapshot(target):
@@ -1470,6 +1509,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
         (target,) = llm.apply_model(lambda module: module)
         require(isinstance(target, CDNA2NanoForCausalLM), "Missing Nano target")
         _check_target(target, arm, config)
+        reset_dispatch_state(target)
         require(
             not [layer for layer in target.cache_layers.values() if getattr(layer, "is_draft_layer", False)],
             "Draft cache present",
