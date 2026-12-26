@@ -130,6 +130,20 @@ def test_cached_memory_guard_and_stale_detection(monkeypatch):
         vocab_head.logits(torch.randn(1, 7).bfloat16(), replaced, vocab_head.CACHED_FP32)
 
 
+def test_cached_buffer_replacement_fails_closed():
+    head = Head(torch.randn(17, 9).bfloat16())
+    vocab_head.prepare(head, vocab_head.CACHED_FP32, available_bytes=1 << 30)
+    cache = head._buffers[vocab_head.CACHE_ATTR]
+    fresh = torch.zeros_like(cache)
+    assert fresh.dtype == torch.float32 and fresh.shape == cache.shape and fresh.device == cache.device
+    assert fresh.is_contiguous() and fresh._version == 0
+    assert vocab_head.receipt(head)["source_valid"] is True
+    head._buffers[vocab_head.CACHE_ATTR] = fresh
+    assert vocab_head.receipt(head)["source_valid"] is False
+    with pytest.raises(RuntimeError, match="stale"):
+        vocab_head.logits(torch.randn(1, 9).bfloat16(), head, vocab_head.CACHED_FP32)
+
+
 @pytest.mark.parametrize(
     "bad_weight",
     [

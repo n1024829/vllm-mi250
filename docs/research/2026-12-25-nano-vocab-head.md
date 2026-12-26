@@ -200,6 +200,13 @@ Post-qualification cleanup records the SIF SHA-256 above and removes the
 10.1 GB SIF image plus temporary caches; hash files, raw JSON/log evidence and
 the non-result attempt logs remain outside Git.
 
+The cleanup head after tested head `51aa0a7` also adds this stale-cache
+pointer guard (cache data/storage pointer plus cache layout metadata in source
+validation), so swapping `fp32_weight` for a fresh same-shape/device FP32
+tensor fails closed. No new GPU result is claimed for this cleanup: the tested
+candidate code head remains `51aa0a7`, and the qualified cached forward path
+and default `off` behavior are unchanged.
+
 ## Flag contract
 
 `VLLM_CDNA2_NANO_VOCAB_HEAD` is read once during `Nano.__init__`, before any
@@ -238,9 +245,11 @@ acceptance and fallback behavior. No removed-kernel mode or import remains in
   storage and `data_ptr()` are preserved for `DecodeGraph` identity and
   `lm_head.weight` address checks.
 - Source/cache metadata records the BF16 data pointer, version, shape, dtype,
-  device, stride and cache version. Weight/cache mutation, buffer replacement,
-  missing metadata or a repeated preparation fails closed instead of silently
-  serving stale logits. `release()` drops derived state only for explicit
+  device and stride plus the cache data/storage pointers, version, shape, dtype,
+  device and stride. Weight or cache mutation, replacing the head weight or
+  replacing `fp32_weight` with a fresh same-shape/device FP32 tensor, missing
+  metadata or a repeated preparation fails closed instead of silently serving
+  stale logits. `release()` drops derived state only for explicit
   lifecycle/rollback tests; production rollback is a restart with a new engine.
 - Before allocating, the required derived bytes are computed explicitly and
   compared with device free bytes (`torch.cuda.mem_get_info` on CUDA; CPU test
@@ -323,7 +332,7 @@ runtime image; CI was not run for this cleanup. The MI210 qualification in job
 | Check | Result |
 |---|---|
 | CPU selector, memory-cost, offline runner/reviewer and controller tests (`tests/cpu/test_nano_vocab_head.py`) | 19 passed |
-| Draft cache lifecycle, stale detection, removed-mode fail-closed, MTP multi-row, TP2 local tests (`tests/draft_cpu/test_nano_vocab_head.py`) | 14 passed |
+| Draft cache lifecycle, stale detection, cache replacement, removed-mode fail-closed, MTP multi-row, TP2 local tests (`tests/draft_cpu/test_nano_vocab_head.py`) | 15 passed |
 | Runtime removed-kernel, selector rejection and light-import checks (`tests/runtime_cpu/test_nano_vocab_head.py`) | 4 passed |
 | Integration binding checks (`tests/draft_cpu/test_nano_binding.py`, whole file with temporary local `transformers` stand-in) | 11 passed |
 | Focused existing decode graph / throughput regression tests | 24 + 16 passed |
@@ -334,7 +343,8 @@ runtime image; CI was not run for this cleanup. The MI210 qualification in job
 Focused CPU/draft/runtime coverage includes: flag default/values/invalid values
 including removed `tiled_bf16` rejection before allocation; no cache allocation
 or kernel module import when `off`; cached buffer `persistent=False`,
-storage/address stability, weight/cache mutation and stale source rejection,
+storage/address stability, weight/cache mutation, cache buffer replacement and
+stale source rejection,
 memory guard fail-closed; original path exactness; cached multi-row/MTP-shaped
 behavior; TP2 duplicate-rank local determinism; removed kernel module
 non-existent and non-importable; integration validation before bank allocation
@@ -380,11 +390,13 @@ derived bytes, persistent exclusion and source validity when cached), asserts
 the removed `vocab_head_kernel` module is never imported, keeps a small BF16
 weight sample to prove no publisher mutation, then runs short 8-decision and
 two clean 64-decision parity passes over the five sealed cases, followed by
-three unscored 64-token English/code timed trials with cache resets. Evidence
-records flags, head receipt, graph-reset state, parity errors/signatures/outputs,
-timed metrics, peak memory and clears. A host-set `ROCR_VISIBLE_DEVICES` is
-preserved (defaulting to `0` only when absent) while one gfx90a device is
-required.
+three unscored 64-token English/code timed trials with cache resets. The child
+resets and asserts decode graph state (`invalidate()`, `replay_count == 0`, no
+owner or failure) before tokenizer/parity work, but that graph-reset assertion
+is not serialized in the arm JSON. Evidence records flags, head receipt,
+cache-clear counts, parity errors/signatures/outputs, timed metrics and peak
+memory. A host-set `ROCR_VISIBLE_DEVICES` is preserved (defaulting to `0` only
+when absent) while one gfx90a device is required.
 
 `review` is offline and imports no GPU runtime. It fails closed on missing,
 duplicate, unknown or mismatched arms/identities/hardware/wheels/checkpoints,
@@ -451,4 +463,6 @@ treated as a #72 qualification.
   both orders on one MI210, parity was verified before timing, review was
   offline and action `accept` selected `cached_fp32` default-off while rejecting
   `tiled_bf16`; peak memory is handed to #72. The post-qualification cleanup
-  removes the rejected kernel path fail-closed and adds no new GPU result.
+  removes the rejected kernel path fail-closed and adds the stale-cache pointer
+  guard, with no new GPU result and unchanged qualified forward/default
+  behavior from tested head `51aa0a7`.

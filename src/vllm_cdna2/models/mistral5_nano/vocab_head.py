@@ -100,7 +100,13 @@ def _source(weight, cache, torch):
         weight.dtype,
         weight.device,
         weight.stride(),
+        cache.data_ptr(),
+        cache.untyped_storage().data_ptr(),
         cache._version,
+        tuple(cache.shape),
+        cache.dtype,
+        cache.device,
+        cache.stride(),
     )
 
 
