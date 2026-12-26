@@ -1,0 +1,1288 @@
+"""Bounded Nano prefill/decode phase timeline analysis and byte estimates.
+
+Kineto traces are diagnostic only. Raw traces are hashed and discarded by the
+runtime helpers; summaries carry kernel attribution, host gaps, explicit
+shape/dtype byte estimates and no measured hardware-counter claims.
+"""
+
+import hashlib
+import json
+import math
+import tempfile
+from collections import defaultdict
+from contextlib import ExitStack, contextmanager
+from functools import wraps
+from pathlib import Path
+from unittest.mock import patch
+
+from vllm_cdna2.models.mistral5_nano import prefill_profile
+
+MAX_TRACE_BYTES = 64 * 1024 * 1024
+MAX_EVENTS = 500_000
+MAX_KERNELS = 200_000
+TOP_KERNELS = 20
+TOP_GAPS = 10
+STEP_LABEL = "nano/decode_step"
+PREFILL_STEP_LABEL = "nano/prefill_step"
+COMPONENT_PREFIX = "nano/component/"
+COMPONENTS = (
+    "projections",
+    "gdp",
+    "sparse_attention",
+    "routing",
+    "mxfp4_experts",
+    "vocabulary_head",
+    "conv_rms",
+    "other",
+    "unattributed",
+)
+PHASE_COMPONENTS = {
+    "target": "other",
+    "gdp": "gdp",
+    "attention": "sparse_attention",
+    "conv_rms": "conv_rms",
+    "routed_ffn": "other",
+}
+HARDWARE_COUNTERS = {
+    "measured": False,
+    "reason": "ROCm Kineto traces expose kernel timing, not hardware performance counters",
+}
+TRAFFIC_LIMITS = (
+    "Shape/dtype byte estimates only; not measured hardware counters. "
+    "Weights are counted once per scheduled row (or per selected expert) because the "
+    "ordered row kernels expose a row grid; L2/Infinity cache reuse, padding, allocator "
+    "scratch, memory transactions/alignment and overlap are not modelled. Practical "
+    "traffic is an upper bound on HBM bytes for cache-resident small weights."
+)
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def component_label(name):
+    if name not in COMPONENTS or name == "unattributed":
+        raise ValueError(f"Unknown Nano profile component: {name}")
+    return COMPONENT_PREFIX + name
+
+
+def _parse_component(name):
+    rest = name.removeprefix(COMPONENT_PREFIX)
+    if rest not in COMPONENTS or rest == "unattributed":
+        raise ValueError(f"Invalid component span label: {name}")
+    return rest
+
+
+def _parse_phase(name):
+    rest = name.removeprefix(prefill_profile.PREFIX)
+    chunk, sep, phase = rest.partition("/")
+    if not sep or not chunk.startswith("chunk-") or phase not in prefill_profile.PHASES:
+        raise ValueError(f"Invalid prefill span label: {name}")
+    raw = chunk[6:]
+    if not raw.isdigit():
+        raise ValueError(f"Invalid prefill span label: {name}")
+    return int(raw), phase
+
+
+def classify_kernel(name):
+    """Deterministic fallback for replay kernels without capture annotations."""
+    lower = name.lower()
+    if any(
+        token in lower
+        for token in (
+            "_expert",
+            "expert_four",
+            "expert_stream",
+            "expert_pairs",
+            "expert_block",
+            "partial_w2",
+            "mxfp4",
+            "moe_align",
+        )
+    ):
+        return "mxfp4_experts"
+    if any(token in lower for token in ("router_logits", "ordered_route", "router_kernel", "fused_router")):
+        return "routing"
+    if any(
+        token in lower
+        for token in (
+            "launch_index",
+            "store_rows",
+            "attention",
+            "flash",
+            "paged",
+            "fmha",
+            "indexer",
+            "_unpack",
+            "_product",
+            "attn",
+            "sparse",
+        )
+    ):
+        return "sparse_attention"
+    if any(
+        token in lower
+        for token in (
+            "_chunk",
+            "gdp",
+            "recurrent",
+            "_step",
+            "_normalize",
+            "conv_silu",
+        )
+    ):
+        return "gdp"
+    if any(token in lower for token in ("gated_rms", "_rms_scale", "rms_norm", "residual", "layer_norm")):
+        return "conv_rms"
+    if any(token in lower for token in ("lm_head", "logits", "output_head", "vocab", "weighted_fp8")):
+        return "vocabulary_head"
+    if any(
+        token in lower
+        for token in (
+            "ordered_mv",
+            "_projection",
+            "gemv",
+            "gemm",
+            "bgemm",
+            "matmul",
+            "matvec",
+            "blas",
+            "linear",
+            ".mm",
+        )
+    ):
+        return "projections"
+    if any(token in lower for token in ("silu", "sigmoid", "softmax", "reduce", "sum", "copy", "memcpy")):
+        return "conv_rms"
+    return "unattributed"
+
+
+def union(intervals):
+    end, total = -math.inf, 0.0
+    gaps = []
+    for start, stop in sorted(intervals):
+        if start > end and end != -math.inf:
+            gaps.append((end, start))
+        if stop > end:
+            total += stop - max(start, end)
+            end = stop
+    return total, gaps
+
+
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _parse_events(events):
+    require(isinstance(events, list), "Missing Kineto traceEvents list")
+    require(bool(events) and len(events) <= MAX_EVENTS, "Unexpected Kineto event count")
+    kernels = []
+    launches = {}
+    annotations = []
+    components = []
+    phases = []
+    for event in events:
+        require(isinstance(event, dict), "Malformed Kineto event")
+        if event.get("ph") != "X":
+            continue
+        try:
+            start = float(event["ts"])
+            duration = float(event["dur"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Malformed Kineto interval") from exc
+        require(duration >= 0 and math.isfinite(start) and math.isfinite(duration), "Invalid Kineto interval")
+        if duration == 0:
+            continue
+        name = event.get("name")
+        require(isinstance(name, str) and name, "Missing Kineto event name")
+        category = event.get("cat")
+        require(isinstance(category, str) and category, "Missing Kineto event category")
+        args = event.get("args", {})
+        if args is None:
+            args = {}
+        require(isinstance(args, dict), "Malformed Kineto event args")
+        correlation = args.get("correlation")
+        if category in ("kernel", "gpu_memcpy", "gpu_memset"):
+            kernels.append((start, start + duration, name, correlation, category))
+            require(len(kernels) <= MAX_KERNELS, "Too many Kineto device events")
+        elif (
+            category in ("cuda_runtime", "hip_runtime", "cuda_driver", "hip_driver")
+            and correlation is not None
+        ):
+            launches[correlation] = (event.get("tid"), start, name)
+        elif category == "user_annotation":
+            if name == STEP_LABEL or name == PREFILL_STEP_LABEL:
+                annotations.append((event.get("tid"), start, start + duration, name))
+            elif name.startswith(COMPONENT_PREFIX):
+                components.append((event.get("tid"), start, start + duration, _parse_component(name)))
+            elif name.startswith(prefill_profile.PREFIX):
+                phases.append((event.get("tid"), start, start + duration, _parse_phase(name)))
+    return kernels, launches, annotations, components, phases
+
+
+def _innermost(spans, tid, ts):
+    matches = [(hi - lo, payload) for span_tid, lo, hi, payload in spans if span_tid == tid and lo <= ts < hi]
+    return min(matches)[1] if matches else None
+
+
+def analyse_events(
+    events,
+    *,
+    mode,
+    length=None,
+    budget=prefill_profile.BUDGET,
+    host_label=None,
+    mapping=None,
+):
+    """Attribute one bounded prefill/decode/capture trace summary."""
+    require(mode in ("prefill", "decode", "capture"), "Unknown profile mode")
+    if host_label is None:
+        host_label = PREFILL_STEP_LABEL if mode == "prefill" else STEP_LABEL
+    kernels, launches, annotations, components, phases = _parse_events(events)
+    require(bool(kernels), "Expected GPU device activity in trace")
+    labelled = [span for span in annotations if span[3] == host_label]
+    require(len(labelled) == 1, f"Expected one labelled {host_label} step with device activity")
+    host_tid, host_start, host_end, _ = labelled[0]
+    host_step_us = host_end - host_start
+    require(host_step_us > 0, "Invalid host step span")
+    if mode == "prefill":
+        require(length is not None, "Missing prefill prompt length")
+        info = prefill_profile.expected(length, budget)
+        found = sorted({item[3][0] for item in phases})
+        want = list(range(info["chunk_count"]))
+        require(found == want, f"Expected {info['chunk_count']} prefill chunks, found {found}")
+        for chunk in want:
+            targets = [item for item in phases if item[3] == (chunk, "target")]
+            require(len(targets) == 1, f"Expected one target span for prefill chunk {chunk}")
+    else:
+        info = None
+
+    if mapping is not None:
+        require(isinstance(mapping, dict), "Malformed kernel mapping")
+        clean_mapping = {}
+        for name, component in mapping.items():
+            require(isinstance(name, str) and name, "Malformed kernel mapping name")
+            require(component in COMPONENTS, "Malformed kernel mapping component")
+            clean_mapping[name] = component
+        mapping = clean_mapping
+
+    component_intervals = defaultdict(list)
+    phase_busy = defaultdict(list)
+    launch_counts = defaultdict(int)
+    phase_launches = defaultdict(int)
+    kernel_times = defaultdict(list)
+    outside = []
+    correlated_count = 0
+    mapped_capture = {}
+    mapping_conflicts = set()
+    phase_host = defaultdict(list)
+    for item in phases:
+        phase_host[item[3]].append((item[1], item[2]))
+    phase_chunk_host = defaultdict(list)
+    for chunk in range(info["chunk_count"]) if info else ():
+        for phase in prefill_profile.PHASES:
+            phase_chunk_host[chunk][phase] if False else None
+
+    for start, stop, name, correlation, category in kernels:
+        launch = launches.get(correlation) if correlation is not None else None
+        explicit = None
+        phase_key = None
+        if launch is not None:
+            correlated_count += 1
+            tid, ts = launch[0], launch[1]
+            explicit = _innermost(components, tid, ts)
+            if mode == "prefill":
+                phase_key = _innermost(phases, tid, ts)
+        if mode == "prefill" and phase_key is None:
+            outside.append((start, stop))
+        component = explicit
+        if component is None and mapping is not None:
+            component = mapping.get(name)
+        if component is None and mode == "prefill" and phase_key is not None:
+            component = PHASE_COMPONENTS[phase_key[1]]
+        if component is None:
+            classified = classify_kernel(name)
+            component = classified if classified != "unattributed" else "unattributed"
+        if explicit is not None:
+            previous = mapped_capture.get(name)
+            if previous is not None and previous != explicit:
+                mapping_conflicts.add(name)
+            else:
+                mapped_capture[name] = explicit
+        component_intervals[component].append((start, stop))
+        launch_counts[component] += 1
+        kernel_times[name].append(stop - start)
+        if phase_key is not None:
+            key = (phase_key[0], phase_key[1])
+            phase_busy[key].append((start, stop))
+            phase_launches[key] += 1
+
+    intervals = [(start, stop) for start, stop, *_ in kernels]
+    busy_us, gaps = union(intervals)
+    first = min(start for start, _ in intervals)
+    last = max(stop for _, stop in intervals)
+    span = last - first
+    summed_us = math.fsum(stop - start for start, stop, *_ in kernels)
+    gap_rows = sorted(
+        ({"start_us": start - first, "duration_us": stop - start} for start, stop in gaps),
+        key=lambda row: -row["duration_us"],
+    )[:TOP_GAPS]
+    mapping_conflicts = sorted(mapping_conflicts)
+    if mapping is not None:
+        kernel_mapping = dict(sorted(mapping.items()))
+    else:
+        kernel_mapping = {
+            name: value for name, value in sorted(mapped_capture.items()) if name not in mapping_conflicts
+        }
+
+    components_summary = {}
+    for component in COMPONENTS:
+        spans = component_intervals.get(component, [])
+        busy, _ = union(spans) if spans else (0.0, [])
+        summed = math.fsum(stop - start for start, stop in spans)
+        components_summary[component] = {
+            "launches": len(spans),
+            "summed_us": summed,
+            "busy_us": busy,
+            "summed_ms": summed / 1000.0,
+            "busy_ms": busy / 1000.0,
+            "share_of_host": summed / host_step_us if host_step_us else 0.0,
+            "share_of_kernel_sum": summed / summed_us if summed_us else 0.0,
+            "share_of_busy": busy / busy_us if busy_us else 0.0,
+        }
+
+    families = {}
+    by_family = defaultdict(list)
+    for start, stop, name, correlation, category in kernels:
+        lower = name.lower()
+        if any(part in lower for part in ("attention", "flash", "paged", "fmha", "mla", "indexer")):
+            bucket = "attention"
+        elif any(part in lower for part in ("gemm", "bgemm", "matmul", "gemv", "blas", "matvec")):
+            bucket = "gemm"
+        elif any(part in lower for part in ("moe", "expert", "topk", "sort", "align_block")):
+            bucket = "moe"
+        elif any(part in lower for part in ("memcpy", "memset", "copy", "transpose", "cat", "permute")):
+            bucket = "memory"
+        elif any(part in lower for part in ("silu", "sigmoid", "rms", "norm", "softmax", "reduce", "sum")):
+            bucket = "pointwise"
+        else:
+            bucket = "other"
+        by_family[bucket].append((start, stop))
+    for bucket, spans in sorted(by_family.items()):
+        busy, _ = union(spans)
+        families[bucket] = {
+            "launches": len(spans),
+            "summed_us": math.fsum(stop - start for start, stop in spans),
+            "busy_us": busy,
+        }
+
+    summary = {
+        "available": True,
+        "diagnostic_only": True,
+        "excluded_from_timing": True,
+        "mode": mode,
+        "host_label": host_label,
+        "host_step_us": host_step_us,
+        "host_step_ms": host_step_us / 1000.0,
+        "kernel_count": len(kernels),
+        "busy_us": busy_us,
+        "busy_ms": busy_us / 1000.0,
+        "kernel_span_us": span,
+        "kernel_span_ms": span / 1000.0,
+        "summed_us": summed_us,
+        "summed_ms": summed_us / 1000.0,
+        "overlap_us": max(0.0, summed_us - busy_us),
+        "overlap_ms": max(0.0, summed_us - busy_us) / 1000.0,
+        "uncovered_us": span - busy_us,
+        "uncovered_ms": (span - busy_us) / 1000.0,
+        "gaps_us": span - busy_us,
+        "gap_count": len(gaps),
+        "max_gap_us": max((stop - start for start, stop in gaps), default=0.0),
+        "gaps": gap_rows,
+        "components": components_summary,
+        "families": families,
+        "top_kernels": sorted(
+            (
+                {
+                    "kernel": name,
+                    "launches": len(values),
+                    "summed_us": math.fsum(values),
+                }
+                for name, values in kernel_times.items()
+            ),
+            key=lambda row: (-row["summed_us"], row["kernel"]),
+        )[:TOP_KERNELS],
+        "launch_mode": "correlated" if correlated_count else "name-fallback",
+        "correlated_kernels": correlated_count,
+        "kernel_mapping": kernel_mapping,
+        "mapping_conflicts": mapping_conflicts,
+        "hardware_counters": dict(HARDWARE_COUNTERS),
+        "traffic_estimates": {
+            "method": "shape-dtype-estimate",
+            "measured_hardware_counters": False,
+            "limits": TRAFFIC_LIMITS,
+        },
+    }
+    if mode == "prefill":
+        chunk_rows = []
+        phase_summary = {}
+        for chunk, rows in enumerate(info["chunks"]):
+            phases_row = {}
+            for phase in prefill_profile.PHASES:
+                host_spans = phase_host.get((chunk, phase), [])
+                spans = phase_busy.get((chunk, phase), [])
+                busy, _ = union(spans) if spans else (0.0, [])
+                phases_row[phase] = {
+                    "host_us": union(host_spans)[0] if host_spans else 0.0,
+                    "busy_us": busy,
+                    "launches": phase_launches.get((chunk, phase), 0),
+                }
+            chunk_rows.append({"chunk": chunk, "rows": rows, "phases": phases_row})
+        for phase in prefill_profile.PHASES:
+            host_spans = [
+                span for (chunk, name), values in phase_host.items() if name == phase for span in values
+            ]
+            spans = [span for (chunk, name), values in phase_busy.items() if name == phase for span in values]
+            busy, _ = union(spans) if spans else (0.0, [])
+            phase_summary[phase] = {
+                "host_us": union(host_spans)[0] if host_spans else 0.0,
+                "busy_us": busy,
+                "launches": sum(
+                    phase_launches.get((chunk, phase), 0) for chunk in range(info["chunk_count"])
+                ),
+            }
+        target_spans = [item for item in phases if item[3][1] == "target"]
+        host_prefill_us = max(item[2] for item in target_spans) - min(item[1] for item in target_spans)
+        for phase, values in phase_summary.items():
+            values["host_ms"] = values["host_us"] / 1000.0
+            values["busy_ms"] = values["busy_us"] / 1000.0
+        for chunk in chunk_rows:
+            for values in chunk["phases"].values():
+                values["host_ms"] = values["host_us"] / 1000.0
+                values["busy_ms"] = values["busy_us"] / 1000.0
+        summary.update(
+            prompt_length=length,
+            budget=budget,
+            expected=info,
+            chunk_count=info["chunk_count"],
+            chunks=chunk_rows,
+            phases=phase_summary,
+            host_prefill_us=host_prefill_us,
+            host_prefill_ms=host_prefill_us / 1000.0,
+            outside={"launches": len(outside), "busy_us": union(outside)[0] if outside else 0.0},
+        )
+    else:
+        summary["outside"] = {"launches": 0, "busy_us": 0.0}
+    return summary
+
+
+def summary_from_path(path, **kwargs):
+    path = Path(path)
+    size = path.stat().st_size
+    require(0 < size <= MAX_TRACE_BYTES, "Kineto trace size outside bound")
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Malformed Kineto trace JSON") from exc
+    events = data.get("traceEvents") if isinstance(data, dict) else None
+    summary = analyse_events(events, **kwargs)
+    summary["trace_sha256"] = digest
+    summary["trace_bytes"] = size
+    return summary
+
+
+def unavailable(reason):
+    text = str(reason).replace("\n", " ")[:240]
+    return {"available": False, "reason": f"{type(reason).__name__}: {text}"}
+
+
+# ---------------------------------------------------------------------------
+# Shape/dtype traffic estimates
+# ---------------------------------------------------------------------------
+
+
+def _dtype_bytes(dtype):
+    return {"BF16": 2, "F32": 4, "U8": 1}[dtype]
+
+
+def _product(shape):
+    value = 1
+    for item in shape:
+        value *= item
+    return value
+
+
+def _model_weight_breakdown():
+    from vllm_cdna2.models.mistral5_nano import layout
+
+    layers = {i: (kind, moe) for i, kind, moe in layout.layers()}
+    totals = {name: 0 for name in ("projections", "routing", "gdp", "conv_rms", "vocabulary_head")}
+    projection_io = 0
+    experts = {}
+    expert_seen = set()
+    for key, (dtype, shape, _axis) in layout.schema():
+        size = _product(shape) * _dtype_bytes(dtype)
+        if ".experts." in key:
+            param = key.split(".experts.", 1)[1].split(".", 1)[1]
+            if param not in expert_seen:
+                expert_seen.add(param)
+                experts[param] = size
+            continue
+        if key == "output.weight":
+            totals["vocabulary_head"] += size
+            continue
+        if key == "tok_embeddings.weight":
+            continue
+        if not key.startswith("layers."):
+            totals["conv_rms"] += size
+            continue
+        _, index, tail = key.split(".", 2)
+        layer = int(index)
+        kind, _moe = layers[layer]
+        if tail == "gate.weight" or tail == "router_biases":
+            totals["routing"] += size
+            continue
+        if ".conv1d." in tail or "decay." in tail:
+            totals["gdp"] += size
+            continue
+        projection = False
+        if kind == "M" and tail.startswith("attention."):
+            part = tail.removeprefix("attention.").split(".", 1)[0]
+            projection = part in {"wq", "wk", "wv", "w_beta", "w_decay", "wo_gate", "wo"}
+        elif kind == "*" and tail.startswith("attention."):
+            rest = tail.removeprefix("attention.").split(".")
+            projection = rest[0] in {"wq", "wk", "wv", "wo"} or (
+                rest[0] == "indexer" and len(rest) > 1 and rest[1] in {"wq_b", "wk", "weights_proj"}
+            )
+        elif any(
+            part in tail
+            for part in (
+                "shared_experts.",
+                "ffn.ffn.",
+                "routed_expert_down_proj",
+                "routed_expert_up_proj",
+            )
+        ):
+            projection = True
+        if projection:
+            totals["projections"] += size
+            if tail.endswith(".weight") and not tail.endswith(".qscale_weight"):
+                out_dim, in_dim = shape
+                projection_io += (in_dim + out_dim) * 2
+        else:
+            totals["conv_rms"] += size
+    return {
+        "projections_weight_per_row": totals["projections"],
+        "projections_io_per_row": projection_io,
+        "routing_weight_per_row": totals["routing"],
+        "gdp_weight_per_row": totals["gdp"],
+        "conv_rms_weight_per_row": totals["conv_rms"],
+        "vocabulary_head_weight": totals["vocabulary_head"],
+        "expert_bytes": sum(experts.values()),
+        "moe_layers": sum(1 for _, _, moe in layout.layers() if moe),
+        "gdp_layers": sum(1 for _, kind, _ in layout.layers() if kind == "M"),
+        "sparse_layers": sum(1 for _, kind, _ in layout.layers() if kind == "*"),
+        "total_layers": sum(1 for _ in layout.layers()),
+    }
+
+
+def estimate_traffic(
+    *, stage, prompt_length, emitted_tokens=1, context_length=None, budget=prefill_profile.BUDGET
+):
+    """Explicit shape/dtype operand-byte estimates for the six cost buckets."""
+    require(stage in ("prefill", "decode"), "Unknown profile stage")
+    require(type(prompt_length) is int and prompt_length > 0, "Invalid prompt length")
+    require(type(emitted_tokens) is int and 0 <= emitted_tokens <= 4096, "Invalid emitted token count")
+    if context_length is None:
+        context_length = prompt_length + (0 if stage == "prefill" else 1)
+    require(type(context_length) is int and 0 < context_length <= 1048576, "Invalid context length")
+    data = _model_weight_breakdown()
+    moe_layers = data["moe_layers"]
+    gdp_layers = data["gdp_layers"]
+    sparse_layers = data["sparse_layers"]
+    state_bytes = 24 * 64 * 128 * 4  # FP32 GDP memory per recurrent layer
+    page_row_bytes = 660  # sparse page: index/v + scales + KV per token per sparse layer
+    kv_selected_bytes = 528  # FP32-unpacked logical KV row bytes per selected position (saved packed 528)
+    top = 2048
+
+    components = {name: 0 for name in COMPONENTS}
+    if stage == "decode":
+        rows = 1
+        chunks = 1
+        per_chunk_rows = [1]
+    else:
+        chunks_list = prefill_profile.chunks(prompt_length, budget)
+        chunks = len(chunks_list)
+        per_chunk_rows = list(chunks_list)
+        rows = prompt_length
+
+    # Dense projections: one row-grid weight read plus input/output operands per row.
+    components["projections"] += rows * (data["projections_weight_per_row"] + data["projections_io_per_row"])
+    components["routing"] += rows * (data["routing_weight_per_row"] + 512 * 4 + 10 * 8)
+    components["vocabulary_head"] += emitted_tokens * (data["vocabulary_head_weight"] + 262144 * 4 + 3072 * 2)
+    # MXFP4 routed experts: 10 selected experts per token per MoE layer.
+    components["mxfp4_experts"] += rows * 10 * moe_layers * data["expert_bytes"]
+    # GDP recurrence: decode reads/writes FP32 state per recurrent step; prefill
+    # chunks read initial and write final state once per chunk plus normalized q/k.
+    if stage == "decode":
+        per_layer_state = 4 * 2 * state_bytes
+        per_layer_io = (3072 + 9216) * (2 + 4) + (3072 + 9216 + 4608 + 24 * 64) * 2
+        components["gdp"] += rows * gdp_layers * (per_layer_state + per_layer_io)
+    else:
+        per_layer_state = chunks * 2 * state_bytes
+        per_layer_io = rows * ((3072 + 9216) * (2 + 4) + (3072 + 9216 + 4608 + 24 * 64) * 2)
+        components["gdp"] += gdp_layers * (per_layer_state + per_layer_io)
+    # Sparse attention cache writes, index scan above TOP, selected KV reads and FP32 scratch.
+    sparse_bytes = 0
+    for chunk_index, chunk_rows in enumerate(per_chunk_rows):
+        start = 0 if stage == "decode" else sum(per_chunk_rows[:chunk_index])
+        end = context_length if stage == "decode" else min(prompt_length, start + chunk_rows)
+        chunk_kv = chunk_rows * page_row_bytes
+        width = 8 * ((end + 7) // 8)
+        index_scan = 0 if end <= top else chunk_rows * (132 * width + width * 4)
+        selected = min(top, 1 << (max(16, end) - 1).bit_length())
+        kv_read = chunk_rows * (min(end, top) * kv_selected_bytes)
+        scratch_rows = min(64, chunk_rows) if stage == "prefill" else chunk_rows
+        scratch = scratch_rows * selected * 256 * 4 * 4  # unpack scores/values plus score tensor traffic
+        sparse_bytes += sparse_layers * (chunk_kv + index_scan + kv_read + scratch)
+    components["sparse_attention"] += sparse_bytes
+    # Residual wide streams read/write per block per row plus norm/readout parameters.
+    components["conv_rms"] += rows * (
+        data["conv_rms_weight_per_row"] + (data["total_layers"] * 2 * 3 * 3072 * 2)
+    )
+    components["other"] = 0
+    components["unattributed"] = 0
+    return {
+        "method": "shape-dtype-estimate",
+        "measured_hardware_counters": False,
+        "stage": stage,
+        "prompt_length": prompt_length,
+        "context_length": context_length,
+        "chunks": chunks,
+        "emitted_tokens": emitted_tokens,
+        "components": components,
+        "expert_bytes_per_slot": data["expert_bytes"],
+        "moe_layers": moe_layers,
+        "gdp_layers": gdp_layers,
+        "sparse_layers": sparse_layers,
+        "limits": TRAFFIC_LIMITS,
+    }
+
+
+def rank_components(summary, *, reduction=0.25):
+    """Rank measured kernel components by direct-step time saving potential."""
+    require(
+        isinstance(summary, dict) and summary.get("available") is True, "Missing available profile summary"
+    )
+    host = summary.get("host_step_us")
+    require(_number(host) and host > 0, "Invalid host step time")
+    rows = []
+    for name, values in summary["components"].items():
+        require(isinstance(values, dict), "Malformed component summary")
+        summed = values.get("summed_us", 0.0)
+        busy = values.get("busy_us", 0.0)
+        rows.append(
+            {
+                "component": name,
+                "launches": values.get("launches", 0),
+                "summed_us": summed,
+                "busy_us": busy,
+                "summed_ms": summed / 1000.0,
+                "busy_ms": busy / 1000.0,
+                "saving_25pct_summed_ms": reduction * summed / 1000.0,
+                "saving_25pct_busy_ms": reduction * busy / 1000.0,
+                "share_of_host_summed": summed / host,
+                "share_of_host_busy": busy / host,
+                "saving_25pct_summed_us": reduction * summed,
+                "saving_25pct_busy_us": reduction * busy,
+                "saving_25pct_host_pct": 100.0 * reduction * busy / host,
+            }
+        )
+    rows.sort(key=lambda row: (-row["busy_us"], -row["summed_us"], row["component"]))
+    return rows
+
+
+def validate_summary(summary, *, mode, require_mapping=False):
+    require(isinstance(summary, dict), "Missing profile summary")
+    if summary.get("available") is False:
+        reason = summary.get("reason")
+        require(isinstance(reason, str) and reason.strip(), "Unavailable profile must record a reason")
+        require(set(summary) == {"available", "reason"}, "Unavailable profile carries extra fields")
+        return
+    require(summary.get("available") is True, "Invalid profile availability")
+    require(
+        summary.get("diagnostic_only") is True and summary.get("excluded_from_timing") is True,
+        "Profile must be diagnostic only",
+    )
+    require(summary.get("mode") == mode, "Profile mode mismatch")
+    digest = summary.get("trace_sha256")
+    require(
+        isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest),
+        "Invalid profile trace hash",
+    )
+    require(
+        type(summary.get("trace_bytes")) is int and 0 < summary["trace_bytes"] <= MAX_TRACE_BYTES,
+        "Invalid profile trace size",
+    )
+    for key in (
+        "host_step_us",
+        "host_step_ms",
+        "busy_us",
+        "busy_ms",
+        "kernel_span_us",
+        "kernel_span_ms",
+        "summed_us",
+        "summed_ms",
+        "overlap_us",
+        "overlap_ms",
+        "uncovered_us",
+        "uncovered_ms",
+        "gaps_us",
+        "max_gap_us",
+    ):
+        value = summary.get(key)
+        require(_number(value) and value >= 0, f"Invalid profile {key}")
+    require(summary["host_step_us"] > 0, "Invalid host step time")
+    require(
+        type(summary.get("kernel_count")) is int and 0 < summary["kernel_count"] <= MAX_KERNELS,
+        "Invalid kernel count",
+    )
+    require(summary["busy_us"] <= summary["summed_us"] + 1e-6, "Invalid kernel union bounds")
+    require(summary["busy_us"] <= summary["kernel_span_us"] + 1e-6, "Invalid kernel span bounds")
+    require(
+        abs(summary["overlap_us"] - max(0.0, summary["summed_us"] - summary["busy_us"])) <= 1e-6,
+        "Invalid overlap",
+    )
+    require(isinstance(summary.get("components"), dict), "Missing component breakdown")
+    require(set(summary["components"]) == set(COMPONENTS), "Incomplete component breakdown")
+    total_launches = 0
+    for name, values in summary["components"].items():
+        require(isinstance(values, dict), f"Invalid component {name}")
+        for key in (
+            "launches",
+            "summed_us",
+            "busy_us",
+            "share_of_host",
+            "share_of_kernel_sum",
+            "share_of_busy",
+        ):
+            require(_number(values.get(key)) and values[key] >= 0, f"Invalid component {name}/{key}")
+        require(type(values["launches"]) is int, f"Invalid component launches: {name}")
+        total_launches += values["launches"]
+    require(total_launches == summary["kernel_count"], "Component launch count mismatch")
+    require(isinstance(summary.get("families"), dict) and summary["families"], "Missing family buckets")
+    require(isinstance(summary.get("top_kernels"), list) and summary["top_kernels"], "Missing top kernels")
+    require(isinstance(summary.get("gaps"), list) and len(summary["gaps"]) <= TOP_GAPS, "Invalid gap rows")
+    require(
+        type(summary.get("gap_count")) is int and summary["gap_count"] >= len(summary["gaps"]),
+        "Invalid gap count",
+    )
+    require(summary.get("hardware_counters") == HARDWARE_COUNTERS, "Invalid counter declaration")
+    require(isinstance(summary.get("traffic_estimates"), dict), "Missing traffic estimate limits")
+    require(
+        summary["traffic_estimates"].get("measured_hardware_counters") is False,
+        "traffic estimate must be explicit",
+    )
+    mapping = summary.get("kernel_mapping")
+    require(isinstance(mapping, dict), "Missing kernel mapping")
+    if require_mapping:
+        require(bool(mapping), "Missing capture kernel mapping for replay attribution")
+        for name, component in mapping.items():
+            require(
+                isinstance(name, str) and name and component in COMPONENTS, "Invalid kernel mapping entry"
+            )
+    if mode == "prefill":
+        require("phases" in summary and "chunks" in summary, "Missing prefill phase breakdown")
+        require(
+            summary.get("chunk_count") == len(summary["chunks"]) and summary["chunk_count"] > 0,
+            "Missing prefill chunks",
+        )
+    return
+
+
+# ---------------------------------------------------------------------------
+# Runtime helpers (lazy torch/vLLM imports)
+# ---------------------------------------------------------------------------
+
+
+def _annotation_contexts(state):
+    """Patch model entry points with phase and component spans."""
+    from vllm_cdna2.models.mistral5_nano import model, ordered_panel, weights
+    from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
+
+    profiler = state["profiler"]
+
+    def span(name):
+        return profiler.record_function(name)
+
+    def wrap(original, labels):
+        @wraps(original)
+        def call(*args, **kwargs):
+            with ExitStack() as stack:
+                for item in labels:
+                    stack.enter_context(span(item))
+                return original(*args, **kwargs)
+
+        return call
+
+    owned = []
+    if state.get("prefill"):
+        info = state["info"]
+        original_target = model.target
+
+        @wraps(original_target)
+        def target(w, embeddings, lookup, reduce):
+            rows = len(embeddings)
+            chunk = len(state["rows"])
+            if state.get("chunk") is None and chunk < info["chunk_count"]:
+                require(rows == info["chunks"][chunk], f"Unexpected prefill chunk {chunk}: {rows} rows")
+                with span(prefill_profile.label(chunk, "target")):
+                    state["chunk"] = chunk
+                    try:
+                        result = original_target(w, embeddings, lookup, reduce)
+                    finally:
+                        state["chunk"] = None
+                state["rows"].append(rows)
+                return result
+            return original_target(w, embeddings, lookup, reduce)
+
+        def chunked_phase(original, phase, *labels):
+            @wraps(original)
+            def call(*args, **kwargs):
+                chunk = state.get("chunk")
+                if chunk is None:
+                    return original(*args, **kwargs)
+                with ExitStack() as stack:
+                    stack.enter_context(span(prefill_profile.label(chunk, phase)))
+                    for label in labels:
+                        stack.enter_context(span(label))
+                    return original(*args, **kwargs)
+
+            return call
+
+        plain = [
+            (Tables, "read", [component_label("conv_rms")]),
+            (Tables, "window", [component_label("gdp")]),
+            (weights.Bank, "linear", [component_label("projections")]),
+            (weights.Bank, "partial", [component_label("mxfp4_experts")]),
+            (ordered_panel, "router_logits", [component_label("routing")]),
+        ]
+        owned.append((model, "target", target))
+        owned.extend(
+            [
+                (model, "gdp", chunked_phase(model.gdp, "gdp", component_label("gdp"))),
+                (
+                    model,
+                    "attention",
+                    chunked_phase(model.attention, "attention", component_label("sparse_attention")),
+                ),
+                (model, "ffn", chunked_phase(model.ffn, "routed_ffn", component_label("projections"))),
+                (model, "routed", chunked_phase(model.routed, "routed_ffn", component_label("routing"))),
+                (Tables, "_mix", chunked_phase(Tables._mix, "conv_rms", component_label("conv_rms"))),
+                (Tables, "_readout", chunked_phase(Tables._readout, "conv_rms", component_label("conv_rms"))),
+            ]
+        )
+        for owner, name, labels in plain:
+            owned.append((owner, name, wrap(getattr(owner, name), labels)))
+        try:
+            from vllm_cdna2.models.mistral5_nano import integration
+
+            owned.append(
+                (
+                    integration.Nano,
+                    "compute_logits",
+                    wrap(integration.Nano.compute_logits, [component_label("vocabulary_head")]),
+                )
+            )
+            owned.append(
+                (
+                    integration.Nano,
+                    "_logits",
+                    wrap(integration.Nano._logits, [component_label("vocabulary_head")]),
+                )
+            )
+        except ImportError:
+            pass
+    else:
+        owned.extend(
+            [
+                (model, "gdp", wrap(model.gdp, [component_label("gdp")])),
+                (model, "attention", wrap(model.attention, [component_label("sparse_attention")])),
+                (model, "ffn", wrap(model.ffn, [component_label("projections")])),
+                (model, "routed", wrap(model.routed, [component_label("routing")])),
+                (Tables, "_mix", wrap(Tables._mix, [component_label("conv_rms")])),
+                (Tables, "_readout", wrap(Tables._readout, [component_label("conv_rms")])),
+                (Tables, "read", wrap(Tables.read, [component_label("conv_rms")])),
+                (Tables, "window", wrap(Tables.window, [component_label("gdp")])),
+                (weights.Bank, "linear", wrap(weights.Bank.linear, [component_label("projections")])),
+                (weights.Bank, "partial", wrap(weights.Bank.partial, [component_label("mxfp4_experts")])),
+                (
+                    ordered_panel,
+                    "router_logits",
+                    wrap(ordered_panel.router_logits, [component_label("routing")]),
+                ),
+            ]
+        )
+        try:
+            from vllm_cdna2.models.mistral5_nano import integration
+
+            owned.append(
+                (
+                    integration.Nano,
+                    "compute_logits",
+                    wrap(integration.Nano.compute_logits, [component_label("vocabulary_head")]),
+                )
+            )
+            owned.append(
+                (
+                    integration.Nano,
+                    "_logits",
+                    wrap(integration.Nano._logits, [component_label("vocabulary_head")]),
+                )
+            )
+        except ImportError:
+            pass
+
+        def observed_target(original):
+            @wraps(original)
+            def call(w, embeddings, lookup, reduce):
+                if len(embeddings) == 1:
+                    state["body_calls"].append(1)
+                return original(w, embeddings, lookup, reduce)
+
+            return call
+
+        owned.append((model, "target", observed_target(model.target)))
+    return owned
+
+
+@contextmanager
+def _annotated(state):
+    with ExitStack() as stack:
+        for owner, name, replacement in _annotation_contexts(state):
+            stack.enter_context(patch.object(owner, name, replacement))
+        yield
+
+
+def profile_prefill(engine, reset, tag, prompt, *, budget=prefill_profile.BUDGET, max_tokens=1):
+    """Profile prompt prefill chunks only; return hashed diagnostic summary."""
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
+
+    added = False
+    try:
+        profiler = torch.profiler
+        if profiler.ProfilerActivity.CUDA not in profiler.supported_activities():
+            raise RuntimeError("HIP activity tracing unavailable")
+        length = len(prompt)
+        info = prefill_profile.expected(length, budget)
+        state = {"profiler": profiler, "prefill": True, "info": info, "rows": [], "chunk": None}
+        reset()
+        with tempfile.TemporaryDirectory(prefix="nano-timeline-") as folder, _annotated(state):
+            path = Path(folder) / "prefill.trace.json"
+            torch.cuda.synchronize()
+            with profiler.profile(
+                activities=[profiler.ProfilerActivity.CPU, profiler.ProfilerActivity.CUDA],
+                with_stack=False,
+                record_shapes=False,
+            ) as prof:
+                with profiler.record_function(PREFILL_STEP_LABEL):
+                    engine.add_request(
+                        tag, {"prompt_token_ids": list(prompt)}, sampling(max_tokens, scored=False)
+                    )
+                    added = True
+                    seen = []
+                    empty = 0
+                    max_empty = max(32, info["chunk_count"] + 16)
+                    steps = 0
+                    while engine.has_unfinished_requests():
+                        steps += 1
+                        require(steps <= max_empty + max_tokens + 16, "Prefill step budget exhausted")
+                        rows = engine.step()
+                        require(isinstance(rows, list), "Missing prefill output")
+                        if not rows:
+                            empty += 1
+                            require(empty <= max_empty, "Too many empty prefill engine steps")
+                            continue
+                        updated = _consume_rows(rows, tag, prompt, seen)
+                        require(len(updated) > len(seen), "Prefill step emitted no token")
+                        seen = updated
+                    torch.cuda.synchronize()
+            require(
+                state["rows"] == info["chunks"],
+                f"Expected prefill rows {info['chunks']}, observed {state['rows']}",
+            )
+            require(seen and len(seen) >= 1, "Prefill profile emitted no token")
+            require(not engine.has_unfinished_requests(), "Prefill profile request left active")
+            prof.export_chrome_trace(str(path))
+            size = path.stat().st_size
+            require(0 < size <= MAX_TRACE_BYTES, "Kineto trace size outside bound")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            events = json.loads(path.read_text(encoding="utf-8")).get("traceEvents")
+        summary = analyse_events(events, mode="prefill", length=length, budget=budget)
+        summary["trace_sha256"] = digest
+        summary["trace_bytes"] = size
+        summary["prefill_empty_steps"] = empty
+        validate_summary(summary, mode="prefill")
+        return summary
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        return unavailable(exc)
+    finally:
+        abort = getattr(engine, "abort_request", None)
+        if added and engine.has_unfinished_requests():
+            if callable(abort):
+                abort([tag])
+            for _ in range(32):
+                if not engine.has_unfinished_requests():
+                    break
+                engine.step()
+            if engine.has_unfinished_requests() and callable(abort):
+                abort([tag])
+            if engine.has_unfinished_requests():
+                raise RuntimeError("Prefill profile request was left active")
+
+
+def _consume_rows(rows, tag, prompt, seen):
+    require(isinstance(rows, list) and rows, "Missing profiled output")
+    require(len(rows) == 1, "Unexpected profiled request output")
+    row = rows[0]
+    try:
+        request_id = row.request_id
+        prompt_ids = list(row.prompt_token_ids)
+        outputs = row.outputs
+    except (AttributeError, TypeError) as exc:
+        raise ValueError("Malformed profiled output") from exc
+    require(request_id == tag and prompt_ids == list(prompt), "Unexpected profiled request output")
+    require(outputs and len(outputs) == 1, "Missing profiled output")
+    try:
+        ids = list(outputs[0].token_ids)
+    except (AttributeError, TypeError) as exc:
+        raise ValueError("Malformed profiled output") from exc
+    require(ids and all(type(token) is int for token in ids), "Invalid profiled token ids")
+    require(ids[: len(seen)] == list(seen), "Unexpected profiled output prefix")
+    return ids
+
+
+def _capture_profile_step(profiler, torch, engine, state, *, host_label, mapping=None):
+    """Profile one engine step and return rows plus collected dispatch state."""
+    with tempfile.TemporaryDirectory(prefix="nano-timeline-") as folder:
+        path = Path(folder) / "step.trace.json"
+        captures = []
+        from vllm_cdna2.models.mistral5_nano import performance
+
+        with performance.capture_times(torch, captures):
+            with profiler.profile(
+                activities=[profiler.ProfilerActivity.CPU, profiler.ProfilerActivity.CUDA],
+                with_stack=False,
+                record_shapes=False,
+            ) as prof:
+                with profiler.record_function(host_label):
+                    rows = engine.step()
+                torch.cuda.synchronize()
+            prof.export_chrome_trace(str(path))
+        return rows, captures, path.read_bytes()
+
+
+def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
+    """Isolate first decode, graph capture and steady-state replay for one request."""
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import model as nano_model
+    from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
+
+    budget = max(8, int(max_tokens))
+    added = False
+    try:
+        profiler = torch.profiler
+        if profiler.ProfilerActivity.CUDA not in profiler.supported_activities():
+            raise RuntimeError("HIP activity tracing unavailable")
+        length = len(prompt)
+        info = prefill_profile.expected(length)
+        graph = getattr(target, "decode_graph", None)
+        require(graph is not None and not graph.failed, "Missing or failed decode graph")
+        reset()
+        graph.invalidate()
+        require(graph.owner is None and not graph.failed, "Decode graph did not invalidate cleanly")
+        # Observe prefill chunks without tracing, then start at the first decode step.
+        observed_rows = []
+
+        @wraps(nano_model.target)
+        def observed_target(w, embeddings, lookup, reduce):
+            if len(embeddings) != 1:
+                observed_rows.append(len(embeddings))
+            return original_target(w, embeddings, lookup, reduce)
+
+        original_target = nano_model.target
+        with patch.object(nano_model, "target", observed_target):
+            engine.add_request(tag, {"prompt_token_ids": list(prompt)}, sampling(budget, scored=False))
+            added = True
+            empty = 0
+            seen = []
+            max_empty = max(32, info["chunk_count"] + 16)
+            steps = 0
+            while len(observed_rows) < info["chunk_count"]:
+                require(engine.has_unfinished_requests(), "Profile request finished before decode step")
+                require(steps <= max_empty + 8, "Profile prefill warmup exhausted")
+                steps += 1
+                rows = engine.step()
+                require(isinstance(rows, list), "Missing profiled output")
+                if not rows:
+                    empty += 1
+                    require(empty <= max_empty, "Too many empty engine steps")
+                    continue
+                updated = _consume_rows(rows, tag, prompt, seen)
+                require(len(updated) >= len(seen), "Changed profiled output prefix")
+                seen = updated
+        require(observed_rows == info["chunks"], f"Unexpected prefill chunks {observed_rows}")
+        require(not graph.failed, "Decode graph failed during prefill")
+        torch.cuda.synchronize()
+        require(engine.has_unfinished_requests(), "Profile request finished before decode step")
+
+        state = {"profiler": profiler, "prefill": False, "body_calls": []}
+        capture_seconds = []
+        capture_steps = []
+        first_decode = None
+        steady_state = None
+        mapping = {}
+        verified_followup = False
+        step_index = 0
+        pending_replay = None
+        with _annotated(state):
+            for _ in range(24):
+                if not engine.has_unfinished_requests():
+                    break
+                before_replays = graph.replay_count
+                before_tokens = len(seen)
+                state["body_calls"].clear()
+                rows, captures, raw = _capture_profile_step(
+                    profiler, torch, engine, state, host_label=STEP_LABEL
+                )
+                size = len(raw)
+                require(0 < size <= MAX_TRACE_BYTES, "Kineto trace size outside bound")
+                require(isinstance(rows, list), "Missing profiled output")
+                empty = not rows
+                if not rows:
+                    step_index += 1
+                    continue
+                updated = _consume_rows(rows, tag, prompt, seen)
+                require(len(updated) >= len(seen), "Changed profiled output prefix")
+                progressed = len(updated) > len(seen)
+                seen = updated
+                replay_delta = graph.replay_count - before_replays
+                body_calls = len(state["body_calls"])
+                capture_seconds.extend(captures)
+                if captures:
+                    capture_steps.append(
+                        {
+                            "step": step_index,
+                            "seconds": list(captures),
+                            "replay_delta": replay_delta,
+                            "body_calls": body_calls,
+                            "token_progress": len(seen) - before_tokens,
+                        }
+                    )
+                events = json.loads(raw.decode("utf-8")).get("traceEvents")
+                digest = hashlib.sha256(raw).hexdigest()
+                if (
+                    first_decode is None
+                    and progressed
+                    and not captures
+                    and replay_delta == 0
+                    and body_calls > 0
+                ):
+                    summary = analyse_events(events, mode="capture", host_label=STEP_LABEL)
+                    summary["trace_sha256"] = digest
+                    summary["trace_bytes"] = size
+                    summary["step_progress_tokens"] = len(seen) - before_tokens
+                    summary["replay_delta"] = replay_delta
+                    summary["body_calls"] = body_calls
+                    mapping = dict(summary["kernel_mapping"])
+                    summary["emitted_kernel_mapping"] = mapping
+                    validate_summary(summary, mode="capture")
+                    first_decode = summary
+                elif (
+                    steady_state is None
+                    and first_decode is not None
+                    and progressed
+                    and not captures
+                    and replay_delta > 0
+                    and body_calls == 0
+                ):
+                    try:
+                        summary = analyse_events(
+                            events, mode="decode", host_label=STEP_LABEL, mapping=mapping
+                        )
+                        summary["trace_sha256"] = digest
+                        summary["trace_bytes"] = size
+                        summary["step_progress_tokens"] = len(seen) - before_tokens
+                        summary["replay_delta"] = replay_delta
+                        summary["mapping_source"] = "capture"
+                        validate_summary(summary, mode="decode", require_mapping=True)
+                    except ValueError:
+                        summary = None
+                    if summary is not None:
+                        steady_state = summary
+                        pending_replay = True
+                        continue
+                if pending_replay and steady_state is not None:
+                    if progressed or not engine.has_unfinished_requests():
+                        verified_followup = True
+                        pending_replay = False
+                        if steady_state is not None and engine.has_unfinished_requests():
+                            # Keep one more step available to cleanly finish verification.
+                            pass
+                step_index += 1
+                if steady_state is not None and verified_followup:
+                    break
+        require(
+            not engine.has_unfinished_requests() or steady_state is not None,
+            "Profile decode did not complete",
+        )
+        if not engine.has_unfinished_requests():
+            verified_followup = verified_followup or steady_state is not None
+        require(first_decode is not None, "Missing first decode trace")
+        require(steady_state is not None, "Missing steady-state decode trace")
+        return {
+            "available": True,
+            "diagnostic_only": True,
+            "excluded_from_timing": True,
+            "verified_decode_step": True,
+            "graph_capture": {
+                "captures": len(capture_seconds),
+                "host_seconds": list(capture_seconds),
+                "total_ms": 1000.0 * sum(capture_seconds),
+                "steps": capture_steps,
+            },
+            "first_decode": first_decode,
+            "steady_state": steady_state,
+            "verified_followup": verified_followup,
+            "hardware_counters": dict(HARDWARE_COUNTERS),
+            "traffic_estimates": {
+                "method": "shape-dtype-estimate",
+                "measured_hardware_counters": False,
+                "limits": TRAFFIC_LIMITS,
+            },
+        }
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        return unavailable(exc)
+    finally:
+        abort = getattr(engine, "abort_request", None)
+        if added and engine.has_unfinished_requests():
+            if callable(abort):
+                abort([tag])
+            for _ in range(budget + 8):
+                if not engine.has_unfinished_requests():
+                    break
+                engine.step()
+            if engine.has_unfinished_requests() and callable(abort):
+                abort([tag])
+            if engine.has_unfinished_requests():
+                raise RuntimeError("Profile request was left active")

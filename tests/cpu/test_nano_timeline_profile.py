@@ -1,0 +1,340 @@
+"""Offline contract for Nano phase/component attribution, gaps and byte estimates."""
+
+import json
+
+import pytest
+
+from vllm_cdna2.models.mistral5_nano import prefill_profile as pp
+from vllm_cdna2.models.mistral5_nano import timeline_profile as tp
+
+
+def decode_events(*, annotated=True, replay=False, gaps=True, components=("projections", "mxfp4_experts")):
+    rows = [
+        {"ph": "X", "cat": "user_annotation", "name": tp.STEP_LABEL, "tid": 1, "ts": 0, "dur": 100},
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "hipLaunchKernel",
+            "tid": 1,
+            "ts": 9,
+            "dur": 1,
+            "args": {"correlation": 1},
+        },
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "hipLaunchKernel",
+            "tid": 1,
+            "ts": 39,
+            "dur": 1,
+            "args": {"correlation": 2},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "ordered_mv",
+            "tid": 9,
+            "ts": 10,
+            "dur": 20,
+            "args": {"correlation": 1},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "_expert_four",
+            "tid": 9,
+            "ts": 40,
+            "dur": 10,
+            "args": {"correlation": 2},
+        },
+    ]
+    if annotated:
+        rows.append(
+            {
+                "ph": "X",
+                "cat": "user_annotation",
+                "name": tp.component_label("projections"),
+                "tid": 1,
+                "ts": 5,
+                "dur": 30,
+            }
+        )
+        rows.append(
+            {
+                "ph": "X",
+                "cat": "user_annotation",
+                "name": tp.component_label("mxfp4_experts"),
+                "tid": 1,
+                "ts": 35,
+                "dur": 20,
+            }
+        )
+    if gaps:
+        rows.append({"ph": "X", "cat": "kernel", "name": "triton_attention", "tid": 9, "ts": 60, "dur": 5})
+    if replay:
+        for row in rows:
+            if row.get("cat") == "kernel":
+                row["args"] = {"correlation": 8}
+        rows.append(
+            {
+                "ph": "X",
+                "cat": "hip_runtime",
+                "name": "hipGraphLaunch",
+                "tid": 1,
+                "ts": 8,
+                "dur": 1,
+                "args": {"correlation": 8},
+            }
+        )
+        rows = [
+            row for row in rows if row.get("cat") != "user_annotation" or row.get("name") == tp.STEP_LABEL
+        ]
+    if not annotated and not replay:
+        rows = [
+            row for row in rows if row.get("cat") != "user_annotation" or row.get("name") == tp.STEP_LABEL
+        ]
+    assert [name for name in components] == ["projections", "mxfp4_experts"]
+    return rows
+
+
+def prefill_events(length=513, *, components=True, outside=True):
+    rows = []
+    ts = 1.0
+    for chunk, size in enumerate(pp.chunks(length)):
+        start = ts
+        for index, phase in enumerate(pp.PHASES):
+            a = start + index * 4
+            rows.append(
+                {
+                    "ph": "X",
+                    "cat": "user_annotation",
+                    "name": pp.label(chunk, phase),
+                    "tid": 7,
+                    "ts": a,
+                    "dur": 4.0 if phase != "target" else 20.0,
+                }
+            )
+            if components:
+                component = "projections"
+                rows.append(
+                    {
+                        "ph": "X",
+                        "cat": "user_annotation",
+                        "name": tp.component_label(component),
+                        "tid": 7,
+                        "ts": a + 0.05,
+                        "dur": 1.5,
+                    }
+                )
+            corr = 100 * chunk + index
+            rows.append(
+                {
+                    "ph": "X",
+                    "cat": "hip_runtime",
+                    "name": "launch",
+                    "tid": 7,
+                    "ts": a + 0.1,
+                    "dur": 0.1,
+                    "args": {"correlation": corr},
+                }
+            )
+            rows.append(
+                {
+                    "ph": "X",
+                    "cat": "kernel",
+                    "name": f"k-{phase}",
+                    "tid": 9,
+                    "ts": a + 0.3,
+                    "dur": 0.5,
+                    "args": {"correlation": corr},
+                }
+            )
+        ts = start + 22
+    rows.append(
+        {
+            "ph": "X",
+            "cat": "user_annotation",
+            "name": tp.PREFILL_STEP_LABEL,
+            "tid": 7,
+            "ts": 0,
+            "dur": ts + 10,
+        }
+    )
+    if outside:
+        rows.append(
+            {
+                "ph": "X",
+                "cat": "kernel",
+                "name": "outside",
+                "tid": 9,
+                "ts": ts + 10,
+                "dur": 0.5,
+                "args": {"correlation": 999},
+            }
+        )
+    return rows
+
+
+def test_decode_capture_components_mapping_and_gaps():
+    summary = tp.analyse_events(decode_events(annotated=True), mode="capture")
+    assert summary["diagnostic_only"] is True and summary["excluded_from_timing"] is True
+    assert summary["kernel_count"] == 3 and summary["kernel_span_us"] == 55
+    assert summary["busy_us"] == 35 and summary["uncovered_us"] == 20
+    assert summary["gap_count"] == 2 and summary["max_gap_us"] == 10
+    assert summary["gaps"][0] == {"start_us": 20.0, "duration_us": 10.0}
+    assert summary["components"]["projections"]["summed_us"] == 20
+    assert summary["components"]["mxfp4_experts"]["summed_us"] == 10
+    assert summary["components"]["sparse_attention"]["summed_us"] == 5
+    assert summary["kernel_mapping"] == {"ordered_mv": "projections", "_expert_four": "mxfp4_experts"}
+    assert summary["hardware_counters"] == tp.HARDWARE_COUNTERS
+    assert summary["traffic_estimates"]["measured_hardware_counters"] is False
+
+
+def test_replay_uses_capture_mapping_and_falls_back_to_names():
+    capture = tp.analyse_events(decode_events(annotated=True), mode="capture")
+    mapping = capture["kernel_mapping"]
+    steady = tp.analyse_events(
+        decode_events(annotated=False, replay=True, gaps=False), mode="decode", mapping=mapping
+    )
+    assert steady["components"]["projections"]["launches"] == 1
+    assert steady["components"]["mxfp4_experts"]["launches"] == 1
+    assert steady["components"]["unattributed"]["launches"] == 0
+    fallback = tp.analyse_events(decode_events(annotated=False, replay=False, gaps=False), mode="decode")
+    assert fallback["launch_mode"] == "correlated"
+    assert fallback["kernel_mapping"] == {}
+    validate_summary(fallback, mode="decode")
+    summary = dict(steady, trace_sha256="a" * 64, trace_bytes=100)
+    tp.validate_summary(summary, mode="decode", require_mapping=True)
+
+
+def validate_summary(summary, mode):
+    tp.validate_summary({**summary, "trace_sha256": "a" * 64, "trace_bytes": 100}, mode=mode)
+
+
+def test_prefill_chunks_phases_components_and_outside():
+    summary = tp.analyse_events(prefill_events(513), mode="prefill", length=513)
+    assert summary["chunk_count"] == 2
+    assert [chunk["rows"] for chunk in summary["chunks"]] == [512, 1]
+    assert summary["phases"]["target"]["launches"] > 0
+    assert summary["outside"]["launches"] == 1 and summary["outside"]["busy_us"] == 0.5
+    assert sum(value["launches"] for value in summary["components"].values()) == summary["kernel_count"]
+    assert summary["components"]["projections"]["launches"] > 0
+    summary = {**summary, "trace_sha256": "b" * 64, "trace_bytes": 100}
+    tp.validate_summary(summary, mode="prefill")
+
+
+def test_analyse_rejects_malformed_empty_and_unlabelled_traces():
+    with pytest.raises(ValueError, match="event count"):
+        tp.analyse_events([], mode="decode")
+    with pytest.raises(ValueError, match="Malformed Kineto event"):
+        tp.analyse_events(["bad"], mode="decode")
+    rows = decode_events(annotated=True)
+    rows[2]["dur"] = -1
+    with pytest.raises(ValueError, match="Invalid Kineto interval"):
+        tp.analyse_events(rows, mode="decode")
+    rows = decode_events(annotated=True)
+    rows.append(
+        {"ph": "X", "cat": "user_annotation", "name": "nano/component/unknown", "tid": 1, "ts": 1, "dur": 1}
+    )
+    with pytest.raises(ValueError, match="Invalid component span label"):
+        tp.analyse_events(rows, mode="decode")
+    no_label = [row for row in decode_events(annotated=True) if row.get("name") != tp.STEP_LABEL]
+    with pytest.raises(ValueError, match="labelled"):
+        tp.analyse_events(no_label, mode="decode")
+    no_kernels = [row for row in decode_events(annotated=True) if row.get("cat") != "kernel"]
+    with pytest.raises(ValueError, match="device activity"):
+        tp.analyse_events(no_kernels, mode="decode")
+    with pytest.raises(ValueError, match="target span"):
+        tp.analyse_events(
+            [row for row in prefill_events(513) if row.get("name") != pp.label(1, "target")],
+            mode="prefill",
+            length=513,
+        )
+    with pytest.raises(ValueError, match="Invalid prefill span label"):
+        tp.analyse_events(
+            [
+                *prefill_events(511),
+                {
+                    "ph": "X",
+                    "cat": "user_annotation",
+                    "name": "nano/prefill/chunk-x/target",
+                    "tid": 1,
+                    "ts": 0,
+                    "dur": 1,
+                },
+            ],
+            mode="prefill",
+            length=511,
+        )
+
+
+def test_summary_from_path_hashes_and_bounds(tmp_path):
+    path = tmp_path / "trace.json"
+    path.write_text(json.dumps({"traceEvents": decode_events(annotated=True)}))
+    summary = tp.summary_from_path(path, mode="capture")
+    assert len(summary["trace_sha256"]) == 64 and summary["trace_bytes"] == path.stat().st_size
+    path.write_text("{")
+    with pytest.raises(ValueError, match="JSON"):
+        tp.summary_from_path(path, mode="capture")
+    path.write_bytes(b"x" * (tp.MAX_TRACE_BYTES + 1))
+    with pytest.raises(ValueError, match="size"):
+        tp.summary_from_path(path, mode="capture")
+
+
+def test_validate_summary_rejects_tampering():
+    summary = tp.analyse_events(decode_events(annotated=True), mode="capture")
+    valid = {**summary, "trace_sha256": "c" * 64, "trace_bytes": 100}
+    tp.validate_summary(valid, mode="capture")
+    for bad, match in [
+        ({**valid, "mode": "prefill"}, "mode"),
+        ({**valid, "trace_sha256": "z" * 64}, "trace hash"),
+        ({**valid, "trace_bytes": tp.MAX_TRACE_BYTES + 1}, "trace size"),
+        ({**valid, "busy_us": valid["summed_us"] + 1}, "union"),
+        ({**valid, "components": {}}, "component"),
+        ({**valid, "hardware_counters": {"measured": True}}, "counter"),
+        ({**valid, "traffic_estimates": {"measured_hardware_counters": True}}, "traffic estimate"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            tp.validate_summary(bad, mode="capture")
+    with pytest.raises(ValueError, match="mapping"):
+        tp.validate_summary({**valid, "kernel_mapping": {}}, mode="capture", require_mapping=True)
+    with pytest.raises(ValueError, match="reason"):
+        tp.validate_summary({"available": False}, mode="capture")
+    with pytest.raises(ValueError, match="extra"):
+        tp.validate_summary({"available": False, "reason": "x", "busy_us": 1}, mode="capture")
+
+
+def test_traffic_estimates_are_explicit_shape_dtype_estimates():
+    decode = tp.estimate_traffic(stage="decode", prompt_length=6)
+    assert decode["method"] == "shape-dtype-estimate"
+    assert decode["measured_hardware_counters"] is False
+    assert set(decode["components"]) == set(tp.COMPONENTS)
+    assert decode["components"]["projections"] > 0
+    assert decode["components"]["mxfp4_experts"] > 0
+    assert decode["components"]["vocabulary_head"] > 0
+    assert decode["components"]["gdp"] > 0
+    assert decode["components"]["sparse_attention"] > 0
+    assert decode["components"]["routing"] > 0
+    assert decode["moe_layers"] == 28 and decode["gdp_layers"] == 32 and decode["sparse_layers"] == 8
+    long = tp.estimate_traffic(stage="decode", prompt_length=4088, context_length=4089)
+    assert long["components"]["sparse_attention"] > decode["components"]["sparse_attention"]
+    prefill = tp.estimate_traffic(stage="prefill", prompt_length=4088)
+    assert (
+        prefill["chunks"] == 8
+        and prefill["components"]["mxfp4_experts"] > decode["components"]["mxfp4_experts"]
+    )
+    with pytest.raises(ValueError, match="stage"):
+        tp.estimate_traffic(stage="other", prompt_length=6)
+    with pytest.raises(ValueError, match="prompt length"):
+        tp.estimate_traffic(stage="decode", prompt_length=0)
+
+
+def test_rank_components_reports_reduction_potential():
+    summary = tp.analyse_events(decode_events(annotated=True), mode="capture")
+    ranking = tp.rank_components(summary)
+    assert ranking[0]["component"] == "projections"
+    assert ranking[0]["saving_25pct_summed_us"] == pytest.approx(5.0)
+    assert ranking[0]["saving_25pct_summed_ms"] == pytest.approx(0.005)
+    assert ranking[0]["saving_25pct_host_pct"] == pytest.approx(5.0)
+    with pytest.raises(ValueError, match="available"):
+        tp.rank_components({"available": False})
