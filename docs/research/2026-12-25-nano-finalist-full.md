@@ -6,9 +6,11 @@ C1 initial scope for
 [#80](https://github.com/n1024829/vllm-mi250/issues/80) on current main
 `632a74c` (#64/#65/#68/#86/#88–#90 merged). Two C1 device attempts, jobs
 `12364` and `12372`, loaded the model and failed in the first parity-off arm
-during evidence capture and extended-reference comparison respectively; both
-are preserved below as failed non-results. The final C1 qualification run and
-the C4 comparison remain for main after review.
+during evidence capture and extended-reference comparison respectively. A
+third submission, job `12377`, was canceled while pending before model load
+for the proactive timed async-batch fix and produced no result. All three are
+preserved below as non-results. The final C1 qualification run and the C4
+comparison remain for main after review.
 
 ## Scope and fixed geometry
 
@@ -282,6 +284,39 @@ remains. The failed logs and summary remain outside Git at
 screen digest/source pin is unchanged (the runner is not a screened source),
 and earlier reports/digests are preserved. No GPU qualification is claimed;
 the final C1 rerun is pending.
+
+## Canceled pending C1 submission · job 12377 (26 December 2026)
+
+**CANCELED, non-result.** Slurm job `12377` at commit
+`3d1d63df98e510f0ed82b7880c238ce390edba58` was submitted and then canceled
+while still pending, before model load and before any arm executed. No engine
+or model weights were loaded and no parity, timing, cutoff or GPU result was
+produced. The cancel was proactive: `run_finalist_model.py::timed` still
+required a nonempty single-row batch from every `engine.step()` call, but vLLM
+0.35 default async scheduling's `step_with_batch_queue` can return an empty
+batch while filling the queue, and parity/timing arms are not wrapped by
+`Evidence` (the same empty-step behavior was already handled in `Evidence` and
+`nf.generate`). `timed()` now ignores empty batches while requiring every
+nonempty batch to contain exactly one matching row and one output with the
+expected prompt and committed prefix, then requiring complete expected tokens,
+finish and valid timing samples. No other direct `engine.step()` call in the
+runner has the per-step nonempty assumption. The canceled submission's scratch
+directory remains outside Git at `runs/pr83/attempts/12377/` (`README.txt`).
+The private screen digest/source pin is unchanged
+(`runs/pr80/screen-pr83-632a74c.json` file SHA-256
+`35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277`, canonical
+`a7c4ff723f03e2c86200e1482a849336931be2e8ee544bd67b0b8898bd1625c0`), and
+earlier reports/digests are preserved. No GPU qualification is claimed; the
+final C1 rerun remains pending.
+
+After canceled job `12377`, the timed async-batch repair passed repository
+Ruff check/format, hygiene, whitespace (with the existing `original.json`
+exclusion), import checks and `git diff --check`, plus the focused CPU
+runner/model files (102 tests). The private screen report file digest remained
+`35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277` with
+canonical digest unchanged, and the offline `check` command accepted it.
+Temporary caches stayed outside the worktree and were removed. This repair
+check is not a device result; the final C1 rerun remains pending.
 
 ## Qualification inputs and procedure
 

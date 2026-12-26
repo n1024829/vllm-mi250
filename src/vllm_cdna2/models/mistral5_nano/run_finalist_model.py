@@ -401,9 +401,16 @@ def timed(engine, name, expected, tag, sync):
     finish = None
     while engine.has_unfinished_requests():
         batch = engine.step()
+        require(isinstance(batch, (list, tuple)), "Incomplete timed batch")
+        if not batch:
+            # Default async scheduling can return an empty batch while filling
+            # the scheduler queue; only nonempty batches carry request output.
+            continue
         require(len(batch) == 1 and batch[0].request_id == tag, "Incomplete timed batch")
         row = batch[0]
-        (output,) = row.outputs
+        outputs = getattr(row, "outputs", None)
+        require(isinstance(outputs, (list, tuple)) and len(outputs) == 1, "Incomplete timed batch")
+        (output,) = outputs
         require(list(row.prompt_token_ids) == prompt, "Changed timed prompt")
         current = list(output.token_ids)
         require(current[: len(tokens)] == tokens and len(current) >= len(tokens), "Changed timed prefix")
@@ -416,13 +423,20 @@ def timed(engine, name, expected, tag, sync):
             finish = output.finish_reason
     sync()
     elapsed = time.perf_counter() - start
+    require(finish is not None, "Missing timed finish")
     require(
         tokens == expected[name]["tokens"]
         and finish == expected[name]["finish"]
         and len(tokens) == DECISIONS,
         "Timed output drift",
     )
-    require(len(times) == DECISIONS and times[-1] > times[0] > 0, "Invalid timed samples")
+    require(
+        len(times) == DECISIONS
+        and all(math.isfinite(t) and t > 0 for t in times)
+        and all(b >= a for a, b in zip(times, times[1:]))
+        and times[-1] > times[0],
+        "Invalid timed samples",
+    )
     gaps = sorted(b - a for a, b in zip(times, times[1:]))
     return {
         "digest": digest(tokens),

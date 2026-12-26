@@ -828,6 +828,182 @@ def test_evidence_hashes_full_decode_step():
     assert all(a != b for a, b in zip(second, first, strict=True))
 
 
+class FakeTimedEngine:
+    def __init__(self, batches):
+        self.batches = [list(batch) for batch in batches]
+        self.added = []
+
+    def add_request(self, request_id, prompt, params):
+        self.added.append((request_id, prompt, params))
+
+    def has_unfinished_requests(self):
+        return bool(self.batches)
+
+    def step(self):
+        return self.batches.pop(0)
+
+
+def timed_row(
+    tag,
+    prompt,
+    tokens,
+    *,
+    finished=False,
+    finish_reason=None,
+    request_id=None,
+    outputs=None,
+):
+    output = NS(token_ids=list(tokens), finish_reason=finish_reason)
+    return NS(
+        request_id=tag if request_id is None else request_id,
+        prompt_token_ids=list(prompt),
+        outputs=[output] if outputs is None else outputs,
+        finished=finished,
+    )
+
+
+def timed_clock(*, start=100.0, step=0.25):
+    value = start
+
+    def now():
+        nonlocal value
+        current = value
+        value += step
+        return current
+
+    return now
+
+
+def patch_timed_clock(monkeypatch, clock=None):
+    monkeypatch.setattr(runner.worker, "sampling", lambda cap, **kwargs: NS(cap=cap, **kwargs))
+    monkeypatch.setattr(runner.time, "perf_counter", timed_clock() if clock is None else clock)
+
+
+def timed_case(name="english"):
+    prompt = runner.nf.CASES[name][1]
+    tokens = [11 + index for index in range(runner.DECISIONS)]
+    expected = {name: {"tokens": tokens, "finish": "length"}}
+    return name, prompt, tokens, expected
+
+
+def test_timed_tolerates_empty_async_batches(monkeypatch):
+    name, prompt, tokens, expected = timed_case()
+    tag = "trial-english-0"
+    batches = [
+        [],
+        [timed_row(tag, prompt, tokens[:7])],
+        [],
+        [],
+        [timed_row(tag, prompt, tokens[:19])],
+        [timed_row(tag, prompt, tokens, finished=True, finish_reason="length")],
+    ]
+    engine = FakeTimedEngine(batches)
+    patch_timed_clock(monkeypatch)
+    result = runner.timed(engine, name, expected, tag, lambda: None)
+    assert engine.added[0][0] == tag
+    assert engine.added[0][1] == {"prompt_token_ids": prompt}
+    assert result["digest"] == digest(tokens)
+    assert result["length"] == runner.DECISIONS
+    assert result["finish"] == "length"
+    assert result["ttft"] == pytest.approx(0.25)
+    assert result["elapsed"] == pytest.approx(1.0)
+    assert result["decode_tps"] == pytest.approx(126.0)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["wrong-request", "multiple-rows", "empty-outputs", "multiple-outputs"],
+)
+def test_timed_rejects_unmatched_or_invalid_batches(monkeypatch, kind):
+    name, prompt, tokens, expected = timed_case()
+    tag = "trial-english-0"
+    row = timed_row(tag, prompt, tokens[:4])
+    if kind == "wrong-request":
+        batches = [[timed_row(tag, prompt, tokens[:4], request_id="other")]]
+    elif kind == "multiple-rows":
+        batches = [[row, timed_row(tag, prompt, tokens[:4])]]
+    elif kind == "empty-outputs":
+        batches = [[timed_row(tag, prompt, tokens[:4], outputs=[])]]
+    else:
+        output = NS(token_ids=list(tokens[:4]), finish_reason=None)
+        batches = [[timed_row(tag, prompt, tokens[:4], outputs=[output, output])]]
+    engine = FakeTimedEngine(batches)
+    patch_timed_clock(monkeypatch)
+    with pytest.raises(ValueError, match="Incomplete timed batch"):
+        runner.timed(engine, name, expected, tag, lambda: None)
+
+
+@pytest.mark.parametrize(
+    "kind,message",
+    [
+        ("prompt", "Changed timed prompt"),
+        ("prefix", "Changed timed prefix"),
+        ("output", "Timed output drift"),
+        ("missing-finish", "Missing timed finish"),
+    ],
+)
+def test_timed_rejects_prompt_prefix_output_and_finish_drift(monkeypatch, kind, message):
+    name, prompt, tokens, expected = timed_case()
+    tag = "trial-english-0"
+    if kind == "prompt":
+        batches = [[timed_row(tag, prompt[:-1], tokens[:4])]]
+    elif kind == "prefix":
+        first = timed_row(tag, prompt, tokens[:7])
+        drifted = tokens[:7].copy()
+        drifted[3] += 100
+        batches = [[first], [timed_row(tag, prompt, drifted)]]
+    elif kind == "output":
+        drifted = tokens[:-1] + [tokens[-1] + 1]
+        batches = [[timed_row(tag, prompt, drifted, finished=True, finish_reason="length")]]
+    else:
+        batches = [[timed_row(tag, prompt, tokens, finished=False)]]
+    engine = FakeTimedEngine(batches)
+    patch_timed_clock(monkeypatch)
+    with pytest.raises(ValueError, match=message):
+        runner.timed(engine, name, expected, tag, lambda: None)
+
+
+def test_timed_rejects_invalid_samples(monkeypatch):
+    name, prompt, tokens, expected = timed_case()
+    tag = "trial-english-0"
+    batches = [[timed_row(tag, prompt, tokens, finished=True, finish_reason="length")]]
+    engine = FakeTimedEngine(batches)
+    patch_timed_clock(monkeypatch, lambda: 100.0)
+    with pytest.raises(ValueError, match="Invalid timed samples"):
+        runner.timed(engine, name, expected, tag, lambda: None)
+
+
+def test_generate_tolerates_empty_async_batches(monkeypatch):
+    name, prompt, _, _ = timed_case()
+    tokens = [11, 12, 13, 14]
+    rows = []
+    for length, finished in ((2, False), (4, True)):
+        ids = tokens[:length]
+        logprobs = [
+            {
+                token: NS(logprob=-0.1 * (index + 1)),
+                token + 100: NS(logprob=-1.0 - index),
+            }
+            for index, token in enumerate(ids)
+        ]
+        output = NS(token_ids=ids, logprobs=logprobs, finish_reason="length" if finished else None)
+        rows.append(
+            NS(
+                request_id=f"short-{name}",
+                prompt_token_ids=list(prompt),
+                outputs=[output],
+                finished=finished,
+            )
+        )
+    engine = FakeTimedEngine([[], [rows[0]], [], [rows[1]]])
+    monkeypatch.setattr(runner.time, "perf_counter", timed_clock())
+    result = runner.nf.generate(engine, prompt, f"short-{name}", object(), cap=len(tokens))
+    assert result["tokens"] == tokens
+    assert result["scores"] == pytest.approx([-0.1, -0.2, -0.3, -0.4])
+    assert result["finish"] == "length"
+    assert result["top_two"][0][0][1] == pytest.approx(-0.1)
+
+
 def test_module_imports_no_device_stack():
     import subprocess
     import sys
