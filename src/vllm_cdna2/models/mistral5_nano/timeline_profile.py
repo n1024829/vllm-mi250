@@ -21,6 +21,7 @@ MAX_TRACE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EVENTS = 8_000_000
 MAX_KERNELS = 2_000_000
 TOP_KERNELS = 20
+ROCM_BUFFER_COPY = "__amd_rocclr_copyBuffer.kd"
 TOP_GAPS = 10
 MAX_CONTEXT = 4096
 MIN_DECODE_BUDGET = 8
@@ -274,6 +275,10 @@ def analyse_events(
     # execution order on both sides, keeping the launch correlation attached.
     if emit_sequence or sequence is not None:
         kernels.sort(key=lambda kernel: kernel[0])
+        # Copy timing can interleave differently with graph execution. Preserve
+        # its original positions and intervals, but match copies separately.
+        copy_positions = [i for i, kernel in enumerate(kernels) if kernel[2] == ROCM_BUFFER_COPY]
+        kernels.sort(key=lambda kernel: kernel[2] == ROCM_BUFFER_COPY)
     sequence_aligned = False
     template_components = []
     if sequence is not None:
@@ -293,7 +298,8 @@ def analyse_events(
             )
             if item[0] != kernel[2]:
                 raise ValueError(
-                    f"Kernel sequence mismatch at index {index}: trace {kernel[2]!r} != template {item[0]!r}"
+                    f"Kernel sequence mismatch at index {index} of {len(kernels)}: "
+                    f"trace {kernel[2][:75]!r} != template {item[0][:75]!r}"
                 )
             template_components.append(item[1])
         sequence_aligned = True
@@ -363,6 +369,9 @@ def analyse_events(
             component = classified if classified != "unattributed" else "unattributed"
         if sequence_aligned:
             component = template_components[index]
+        if (emit_sequence or sequence_aligned) and name == ROCM_BUFFER_COPY:
+            component = "other"
+            explicit = None
         if explicit is not None:
             previous = mapped_capture.get(name)
             if previous is not None and previous != explicit:
@@ -485,6 +494,8 @@ def analyse_events(
             "limits": TRAFFIC_LIMITS,
         },
     }
+    if emit_sequence or sequence_aligned:
+        summary["buffer_copy_positions"] = copy_positions
     if emit_sequence:
         summary["kernel_sequence"] = [
             [name, component]
@@ -1047,6 +1058,14 @@ def validate_summary(summary, *, mode, require_mapping=False):
     for name in conflicts:
         require(
             mapping.get(name) == "unattributed", f"Conflicting kernel mapping is not unattributed: {name}"
+        )
+    if "buffer_copy_positions" in summary:
+        positions = summary["buffer_copy_positions"]
+        require(
+            isinstance(positions, list)
+            and all(type(i) is int and 0 <= i < summary["kernel_count"] for i in positions)
+            and positions == sorted(set(positions)),
+            "Invalid buffer copy positions",
         )
     if "kernel_sequence" in summary:
         kernel_sequence = summary["kernel_sequence"]

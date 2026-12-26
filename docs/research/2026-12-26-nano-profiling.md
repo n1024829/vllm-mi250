@@ -195,7 +195,13 @@ private prompts/tokens.
   logic, and (3) a steady-state graph-replay trace. When the steady replay has
   exactly the same kernel count and ordered kernel-name sequence as the
   first-decode trace, each replay kernel receives its capture component by
-  position (`sequence_aligned: true`, `mapping_source: "capture-sequence"`);
+  position. Both traces use device start time. Job 12419 showed a ROCm
+  buffer copy at the position of an indexing kernel on both short inputs.
+  Match only `__amd_rocclr_copyBuffer.kd` separately at the end of each
+  sequence, requiring identical counts. Keep its actual intervals in
+  `other` and report its original positions in `buffer_copy_positions`.
+  All other kernels must match in order
+  (`sequence_aligned: true`, `mapping_source: "capture-sequence"`);
   `kernel_mapping` from capture is retained (with conflicting names still
   transparently listed in `mapping_conflicts` and mapped to `unattributed`)
   so first-decode and steady-state mapping equality still validates. Any

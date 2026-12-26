@@ -728,6 +728,26 @@ def test_sequence_uses_device_time_independently_of_export_order(shuffle_capture
     assert result["components"]["mxfp4_experts"]["busy_us"] == 10
 
 
+def test_replay_buffer_copy_can_move_without_reordering_compute():
+    events = decode_events(gaps=False)
+    transfer = dict(events[3], name=tp.ROCM_BUFFER_COPY, ts=32, dur=4)
+    events.append(transfer)
+    capture = tp.analyse_events(events, mode="capture", emit_sequence=True)
+    sequence = capture["kernel_sequence"]
+    assert capture["buffer_copy_positions"] == [1]
+    assert sequence[-1] == [tp.ROCM_BUFFER_COPY, "other"]
+    transfer["ts"] = 60
+    replay = tp.analyse_events(events, mode="decode", sequence=sequence)
+    assert replay["buffer_copy_positions"] == [2]
+    assert replay["components"]["other"]["busy_us"] == 4
+    assert replay["components"]["mxfp4_experts"]["busy_us"] == 10
+    events[3]["ts"] = 70
+    with pytest.raises(ValueError, match="Kernel sequence mismatch"):
+        tp.analyse_events(events, mode="decode", sequence=sequence)
+    with pytest.raises(ValueError, match="Kernel sequence length mismatch"):
+        tp.analyse_events(events[:-1], mode="decode", sequence=sequence)
+
+
 def test_sequence_alignment_attributes_duplicate_conflicting_kernel_names():
     capture = trace_summary(tp.analyse_events(conflict_events(), mode="capture", emit_sequence=True))
     assert capture["kernel_sequence"] == [
