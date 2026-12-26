@@ -76,11 +76,10 @@ def test_reverse_replay_stops_at_first_drift(fault):
 def test_mtp_depth_and_rank_consensus():
     from scripts.nano_tp2_eager import matching_trace
 
-    for depth in (1, 2, 3):
-        opts = settings(ENV, depth)
-        assert opts["speculative_config"] == dict(method="cdna2_nano_mtp", num_speculative_tokens=depth)
-        assert opts["tensor_parallel_size"] == 2
-    for depth in (-1, 4, True):
+    opts = settings(ENV, 1)
+    assert opts["speculative_config"] == dict(method="cdna2_nano_mtp", num_speculative_tokens=1)
+    assert opts["tensor_parallel_size"] == 2
+    for depth in (-1, 2, 3, 4, True):
         with pytest.raises(ValueError):
             settings(ENV, depth)
     assert matching_trace([(1, ["a"]), (0, ["a"])]) == ["a"]
@@ -174,3 +173,37 @@ def test_tp2_verification_checks_both_ranks_and_all_layers():
             check_windows(bad, True)
     with pytest.raises(ValueError):
         check_windows([(0, 32), (1, 32)], False)
+
+
+@pytest.mark.parametrize("missing", ["--benchmark", "--ordered", "--row-w2", "digest", None])
+def test_holdout_requires_qualified_tp2_before_loading(monkeypatch, missing):
+    from scripts import nano_tp2_eager as eager
+
+    flags = ["--benchmark", "--ordered", "--row-w2"]
+    argv = ["probe", "identity", "receipt", "--holdout", "held", *(f for f in flags if f != missing)]
+    monkeypatch.setattr("sys.argv", argv)
+    monkeypatch.setattr(eager.os, "environ", ENV.copy())
+    digest = "5b0e5027cd8f71a5ca00cfd69c5475d316c4c695d811b2b0fe33f747e90bb5f3"
+
+    def checksum(path):
+        if path.name == "held":
+            return "bad" if missing == "digest" else digest
+        return "receipt"
+
+    class ReadyToLoad(Exception):
+        pass
+
+    def stop(model):
+        assert eager.os.environ["VLLM_CDNA2_NANO_TP2_ROW_W2"] == "1"
+        assert eager.os.environ["VLLM_CDNA2_NANO_TP2_ORDERED"] == "1"
+        raise ReadyToLoad
+
+    monkeypatch.setattr(eager, "sha", checksum)
+    monkeypatch.setattr(eager, "read", lambda path: {})
+    monkeypatch.setattr(eager.q, "check_mount", stop)
+    if missing:
+        with pytest.raises(ValueError, match="Holdout requires"):
+            eager.main()
+    else:
+        with pytest.raises(ReadyToLoad):
+            eager.main()

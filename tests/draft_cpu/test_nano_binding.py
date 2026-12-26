@@ -123,12 +123,18 @@ def test_opt_in_and_hf_round_trip(binding, monkeypatch, tmp_path):
 @pytest.mark.parametrize("depth,block", [(0, 1408), (1, 1152), (2, 1216), (3, 1280)])
 def test_hybrid_cache_plan(binding, depth, block):
     c = cfg(depth)
-    t = binding.CDNA2NanoForCausalLM(vllm_config=c)
-    ctx = c.compilation_config.static_forward_context
-    assert len(ctx) == 40
+    # Keep synthetic four-snapshot sizing coverage without enabling depth three.
+    t = binding.CDNA2NanoForCausalLM
     assert t.get_mamba_state_shape_from_config(c) == ((depth + 3, 16896), (24, 64, 128))
     mbytes = (depth + 3) * 16896 * 2 + 24 * 64 * 128 * 4
     assert t.get_packed_hybrid_block_size(c, 1024, mbytes, 16) == block
+    if depth == 3:
+        with pytest.raises(ValueError, match="MTP depth"):
+            t(vllm_config=c)
+        return
+    t(vllm_config=c)
+    ctx = c.compilation_config.static_forward_context
+    assert len(ctx) == 40
     assert sum(isinstance(layer, binding.RecurrentLayer) for layer in ctx.values()) == 32
     if depth:
         binding.CDNA2NanoMTP(vllm_config=c)
@@ -144,7 +150,7 @@ def test_hybrid_cache_plan(binding, depth, block):
 
 
 def test_shared_embedding_precedes_mtp_and_full_logits(binding):
-    c = cfg(3)
+    c = cfg(2)
     t = binding.CDNA2NanoForCausalLM(vllm_config=c)
     d = binding.CDNA2NanoMTP(vllm_config=c)
     w = torch.arange(4100 * 4).reshape(-1, 4).to(torch.bfloat16)
@@ -202,7 +208,7 @@ def test_4k_candidate_scope(binding, monkeypatch):
 
 
 def test_reject_unverified_modes(binding):
-    c = cfg(3)
+    c = cfg(2)
     c.cache_config.enable_prefix_caching = True
     with pytest.raises(ValueError):
         binding.CDNA2NanoForCausalLM(vllm_config=c)
@@ -210,7 +216,7 @@ def test_reject_unverified_modes(binding):
     c.model_config.enforce_eager = False
     with pytest.raises(ValueError):
         binding.CDNA2NanoForCausalLM(vllm_config=c)
-    for depth in (0, 4):
+    for depth in (0, 3, 4):
         with pytest.raises(ValueError):
             binding.NanoSpeculatorConfig.adapt_draft_model_config(
                 NS(num_speculative_tokens=depth, draft_lm_head_quantization=None)

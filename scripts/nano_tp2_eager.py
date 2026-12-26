@@ -17,7 +17,7 @@ KIT = Path("/fixtures")
 
 
 def settings(env, depth=0):
-    nf.require(type(depth) is int and 0 <= depth <= 3, "Unsupported MTP depth")
+    nf.require(type(depth) is int and 0 <= depth <= 1, "Unsupported MTP depth")
     required = {
         "SLURM_JOB_PARTITION": "MI210",
         "SLURM_JOB_NUM_NODES": "1",
@@ -377,7 +377,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("identity", type=Path)
     parser.add_argument("digest")
-    parser.add_argument("--depth", type=int, choices=range(4), default=0)
+    parser.add_argument("--depth", type=int, choices=(0, 1), default=0)
     parser.add_argument("--control", type=Path, help="Write serial traces or read them for MTP")
     parser.add_argument("--control-sha256")
     parser.add_argument("--ordered", action="store_true", help="Use ordered TP2 target arithmetic")
@@ -396,8 +396,9 @@ def main():
         nf.require(
             args.benchmark
             and args.ordered
+            and args.row_w2
             and sha(args.holdout) == "5b0e5027cd8f71a5ca00cfd69c5475d316c4c695d811b2b0fe33f747e90bb5f3",
-            "Wrong held-out TP1 control",
+            "Holdout requires --benchmark --ordered --row-w2 and the matched TP1 control",
         )
         held = read(args.holdout)
     os.environ.setdefault("VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS", "30")

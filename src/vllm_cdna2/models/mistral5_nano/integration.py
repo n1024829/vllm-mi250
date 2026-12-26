@@ -56,8 +56,8 @@ class NanoSpeculatorConfig(MTPSpeculatorConfig):
 
     @classmethod
     def adapt_draft_model_config(cls, spec):
-        if spec.num_speculative_tokens not in (1, 2, 3) or spec.draft_lm_head_quantization is not None:
-            raise ValueError("Use one to three proposals with the shared target head")
+        if spec.num_speculative_tokens not in (1, 2) or spec.draft_lm_head_quantization is not None:
+            raise ValueError("Use one or two proposals with the shared target head")
 
 
 class Builder(AttentionMetadataBuilder):
@@ -169,12 +169,15 @@ class Nano(nn.Module):
             or parallel.decode_context_parallel_size != 1
             or parallel.prefill_context_parallel_size != 1
             or parallel.enable_expert_parallel
-            or cfg.num_speculative_tokens not in (0, 1, 2, 3)
         ):
             raise ValueError("Nano requires eager BF16 TP1/2, no prefix cache, ReplaySSM, PP, CP or EP")
         self.tp = get_tensor_model_parallel_world_size()
         if self.tp not in (1, 2):
             raise ValueError("Nano requires TP1 or TP2")
+        if self.tp == 2 and cfg.num_speculative_tokens not in (0, 1):
+            raise ValueError("Nano TP2 supports at most one MTP proposal")
+        if cfg.num_speculative_tokens not in (0, 1, 2):
+            raise ValueError("Unsupported Nano MTP depth")
         device = torch.device(cfg.device_config.device)
         if (
             device.type != "cuda"
@@ -202,10 +205,8 @@ class Nano(nn.Module):
         # The 4K qualification profile remains limited to one proposal.
         # Deeper ordered verification is a separate, explicitly matched experiment.
         deep = os.getenv("VLLM_CDNA2_NANO_MTP_DEPTH")
-        if deep is not None and (
-            flag != "1" or deep not in ("2", "3") or cfg.num_speculative_tokens != int(deep)
-        ):
-            raise ValueError("Expected matching ordered Nano MTP depth 2 or 3")
+        if deep is not None and (flag != "1" or deep != "2" or cfg.num_speculative_tokens != 2):
+            raise ValueError("Expected matching ordered Nano MTP depth 2")
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096
@@ -232,8 +233,8 @@ class Nano(nn.Module):
             raise ValueError("Nano graph 512 requires target-only graph replay")
         reads = os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0")
         verify_graph = os.getenv("VLLM_CDNA2_NANO_MTP_GRAPH", "0")
-        if reads not in ("0", "1") or (reads == "1" and graph != "1" and verify_graph != "1"):
-            raise ValueError("Nano graph metadata batching requires graph replay")
+        if reads not in ("0", "1") or (reads == "1" and graph != "1"):
+            raise ValueError("Nano graph metadata batching requires target-only graph replay")
         if graph == "1":
             if not self.candidate or cfg.num_speculative_tokens:
                 raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
@@ -244,6 +245,8 @@ class Nano(nn.Module):
             verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))
         ):
             raise ValueError("Nano MTP graph requires ordered depth one or two")
+        if os.getenv("VLLM_CDNA2_NANO_MTP_CACHE_METADATA", "0") != "0":
+            raise ValueError("Nano MTP metadata caching was retired")
         if os.getenv("VLLM_CDNA2_NANO_MTP_GROUP_SLOTS", "0") != "0":
             raise ValueError("Pre-replay slot grouping was retired")
         if os.getenv("VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS", "0") != "0":
@@ -260,10 +263,7 @@ class Nano(nn.Module):
 
             if zero == "1":
                 self.zero_graph = DecodeGraph(zero=True)
-            self.decode_graph = DecodeGraph(
-                verify=cfg.num_speculative_tokens,
-                batch_reads=reads == "1",
-            )
+            self.decode_graph = DecodeGraph(verify=cfg.num_speculative_tokens)
 
         from vllm_cdna2.models.mistral5_nano.candidate import (
             experiment_layout,
@@ -293,11 +293,6 @@ class Nano(nn.Module):
         if rows not in ("0", "1") or (rows == "1" and ordered != "1"):
             raise ValueError("Row-sharded W2 requires ordered Nano TP2")
         self.model.row_w2 = rows == "1" and self.ordered_tp2
-        metadata = os.getenv("VLLM_CDNA2_NANO_MTP_CACHE_METADATA", "0")
-        if metadata not in ("0", "1") or (metadata == "1" and not cfg.num_speculative_tokens):
-            raise ValueError("Nano MTP metadata reuse requires speculative decoding and a boolean flag")
-        self.model.cache_mtp_metadata = metadata == "1" and not self.draft
-        self.model.mtp_metadata_hits = 0
         batch = os.getenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "0")
         if batch not in ("0", "1") or (batch == "1" and (flag != "1" or not cfg.num_speculative_tokens)):
             raise ValueError("Batched Nano GDP requires ordered speculative decoding")

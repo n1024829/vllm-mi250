@@ -118,7 +118,6 @@ def admit(model, orders, *, remaining, env):
                 "CONV_SILU",
                 "GATED_RMS",
                 "EXPERT_REUSE",
-                "MTP_CACHE_METADATA",
             )
         ),
         "Expected an isolated graph calibration profile",

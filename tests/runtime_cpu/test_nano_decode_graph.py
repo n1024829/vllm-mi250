@@ -15,9 +15,8 @@ import torch
         ("1", "0", 0, False, "0"),
         ("1", "1", 1, False, "0"),
         ("0", "1", 2, True, "0"),
-        ("0", "1", 3, True, "0"),
         ("1", "1", 2, False, "0"),
-        ("0", "1", 3, False, "1"),
+        ("0", "1", 2, False, "1"),
         ("true", "1", 0, False, "0"),
         ("", "1", 0, False, "0"),
         ("1", "1", 0, True, "1"),
@@ -28,14 +27,14 @@ import torch
     ],
 )
 def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
-    if depth in (2, 3):
+    if depth == 2:
         monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", str(depth))
     else:
         monkeypatch.delenv("VLLM_CDNA2_NANO_MTP_DEPTH", raising=False)
     check_binding(monkeypatch, flag, base, depth, valid, prefill)
 
 
-@pytest.mark.parametrize("flag,depth", [(None, 2), ("3", 2), ("1", 1), ("2", 0), ("bad", 3)])
+@pytest.mark.parametrize("flag,depth", [(None, 2), ("3", 2), ("1", 1), ("2", 0), ("bad", 3), ("3", 3)])
 def test_deep_mtp_requires_exact_opt_in(monkeypatch, flag, depth):
     key = "VLLM_CDNA2_NANO_MTP_DEPTH"
     if flag is None:
@@ -144,13 +143,17 @@ def test_verification_graph_requires_depth_one_ordered_target(monkeypatch):
             check_binding(monkeypatch, "0", base, depth, True, "0")
 
 
-def test_retired_snapshot_switch_fails_closed(monkeypatch):
+@pytest.mark.parametrize("name", ["DIRECT", "GROUP_SLOTS", "CAPTURE_SLOTS", "PAGE_OFFSETS", "CACHE_METADATA"])
+@pytest.mark.parametrize("value", ["1", "true", ""])
+def test_retired_switch_fails_closed(monkeypatch, name, value):
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", "2")
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
+    key = "VLLM_CDNA2_NANO_MTP_" + name
+    monkeypatch.setenv(key, "0")
     check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
-    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DIRECT", "1")
-    with pytest.raises(ValueError, match="Direct snapshots were retired"):
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match="retired"):
         check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
 
 
@@ -169,6 +172,16 @@ def test_metadata_reads_require_graph(monkeypatch):
     check_binding(monkeypatch, "0", "1", 0, False, "0")
 
 
+@pytest.mark.parametrize("depth", [1, 2])
+def test_read_batching_rejects_mtp_graph(monkeypatch, depth):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_BATCH_READS", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    if depth == 2:
+        monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", "2")
+    with pytest.raises(ValueError, match="target-only graph replay"):
+        check_binding(monkeypatch, "0", "1", depth, True, "0", verify=True)
+
+
 def test_tp2_verification_requires_ordered_shards_and_one_draft(monkeypatch):
     monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_ORDERED", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "1")
@@ -179,8 +192,10 @@ def test_tp2_verification_requires_ordered_shards_and_one_draft(monkeypatch):
     assert not bind(1).model.batch_mtp_gdp
     monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_BATCH_VERIFY", "1")
     assert bind(1).model.batch_mtp_gdp
-    for depth in (0, 2):
-        with pytest.raises(ValueError, match="Batched TP2"):
+    with pytest.raises(ValueError, match="Batched TP2"):
+        bind(0)
+    for depth in (2, 3):
+        with pytest.raises(ValueError, match="Nano TP2 supports"):
             bind(depth)
     monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
     with pytest.raises(ValueError, match="Batched TP2"):
