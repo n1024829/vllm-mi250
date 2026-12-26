@@ -55,10 +55,50 @@ def _feedback(cfg, cpu_weights, candidate, depth):
     return results
 
 
-def run(root):
+def _layers(root, device):
+    """Two independent full-width target layers, with the original 512-way gate."""
     import torch
 
+    from vllm_cdna2.models.mistral5 import mistral5 as fixtures
     from vllm_cdna2.models.mistral5 import mistral5_probe as probe
+    from vllm_cdna2.models.mistral5 import mistral5_target as target
+    from vllm_cdna2.models.mistral5.mistral5_context import SparseHistory
+    from vllm_cdna2.models.mistral5_flash import history
+
+    model, lock = fixtures.fixture("flash")
+    cfg = model["config"]
+    samples = probe.load(root, lock)
+    streams = torch.randn(1, 3, cfg["dim"], generator=torch.Generator().manual_seed(512)).bfloat16()
+    result = {}
+    for layer, kind, moe in ((0, "M", False), (5, "*", True)):
+        tensors = probe.sub(samples, f"layers.{layer}.")
+        core = {k: v for k, v in tensors.items() if not k.startswith("experts.")}
+        experts = {k: v for k, v in tensors.items() if k.startswith("experts.")}
+        state = SparseHistory(1, cfg["dsa"]) if moe else None
+
+        def selected(ids, experts=experts):
+            if ids != lock["experts"]:
+                raise ValueError("Changed Flash target CPU route")
+            return experts
+
+        expected, _ = target.block(streams, core, cfg, kind, moe, state, selected)
+        trial = {k: v.to(device) for k, v in core.items()}
+        # _control verifies the independently computed route before reading
+        # any expert weights. Unavailable experts cannot become substitutes.
+        route = (lock["experts"], {k: v.to(device) for k, v in experts.items()}) if moe else None
+        actual, _ = history._control(streams.to(device), trial, cfg, kind, moe, [] if moe else None, route)
+        if actual.device != device:
+            raise ValueError("Unexpected Flash layer device")
+        result[str(layer)] = dict(
+            experts=len(lock["experts"]) if moe else 0,
+            bytes_loaded=sum(t.nbytes for t in tensors.values()),
+            output=_error("target layer", actual, expected),
+        )
+    return result
+
+
+def run(root, *, layers=False):
+    import torch
 
     if not torch.version.hip or torch.cuda.device_count() != 1:
         raise ValueError("Expected one visible ROCm device")
@@ -66,9 +106,19 @@ def run(root):
     if "MI210" not in gpu.name or gpu.gcnArchName.split(":")[0] != "gfx90a":
         raise ValueError("Expected MI210")
     with torch.inference_mode():
-        # Locked prefix decisions use only the sampled vocabulary. The full
-        # vocabulary may change both the first prediction and subsequent routes.
-        probe.run_draft("flash", root, None)
+        if layers:
+            torch.cuda.reset_peak_memory_stats()
+            results = _layers(root, torch.device("cuda:0"))
+            return dict(
+                device=gpu.name,
+                torch=str(torch.__version__),
+                hip=torch.version.hip,
+                layers=results,
+                synthetic_hidden=True,
+                acceptance_measured=False,
+                peak_allocated_bytes=torch.cuda.max_memory_allocated(),
+                peak_reserved_bytes=torch.cuda.max_memory_reserved(),
+            )
         cfg, weights, manifest = store.load(root, "flash")
         free, total = torch.cuda.mem_get_info()
         if free < manifest["size"] + (8 << 30):
@@ -76,6 +126,10 @@ def run(root):
         torch.cuda.reset_peak_memory_stats()
         candidate = {key: value.to("cuda:0") for key, value in weights.items()}
         steps = _feedback(cfg, weights, candidate, cfg["mtp"]["depth"])
+        # Full-vocabulary control from docs/research/2026-12-19-mistral-5.md.
+        # The 1,024-row prefix fixture follows a different trajectory.
+        if [step["token"] for step in steps] != [1380, 1110, 1061]:
+            raise ValueError("Changed Flash full-vocabulary feedback")
         return dict(
             model=manifest["model"],
             revision=manifest["revision"],
@@ -100,7 +154,12 @@ if __name__ == "__main__":
     cli.add_argument("root", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--mi210", action="store_true", required=True)
+    cli.add_argument(
+        "--target-layers",
+        action="store_true",
+        help="Check isolated target layers 0 and 5 instead of the draft",
+    )
     args = cli.parse_args()
     if args.output.exists():
         cli.error("Use a fresh private output")
-    save(args.output, run(args.root))
+    save(args.output, run(args.root, layers=args.target_layers))

@@ -201,3 +201,20 @@ def test_feedback_rejects_bad_scores(value):
 
     with pytest.raises(ValueError, match="logits mismatch"):
         mi210._error("logits", torch.tensor([value]), torch.ones(1))
+
+
+def test_reduced_target_cannot_substitute_a_missing_expert():
+    from vllm_cdna2.models.mistral5_flash import history
+
+    cfg, w = tiny()
+    cfg["moe"]["router_bias_space"] = "logit"
+    # The full gate picks expert 1. Only 0 is staged. Reject before projecting.
+    layer = {
+        "shortcut_moe_reader.read_logit": torch.zeros(3),
+        "shortcut_moe_pre_norm.weight": torch.ones(32),
+        "gate.weight": torch.zeros(2, 32),
+        "router_biases": torch.tensor([0.0, 1.0]),
+    }
+    local = {k.removeprefix("mtp_layers.0."): v for k, v in w.items() if ".experts.0." in k}
+    with pytest.raises(ValueError, match="Changed expert order"):
+        history._control(torch.ones(1, 3, 32).bfloat16(), layer, cfg, "*", True, [], ([0], local))

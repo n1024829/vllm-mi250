@@ -227,7 +227,10 @@ def gdp(x, tensors, config, initial=None):
         raise ValueError("Expected nonempty sequence with matching GDP head counts")
     dims = (h * d, h * r * d, h * r * v)
     if initial is None:
-        initial = GDPState(torch.zeros(width - 1, sum(dims), dtype=BF), torch.zeros(h, v, d))
+        initial = GDPState(
+            torch.zeros(width - 1, sum(dims), dtype=BF, device=x.device),
+            torch.zeros(h, v, d, device=x.device),
+        )
     if initial.conv.shape != (width - 1, sum(dims)) or initial.memory.shape != (h, v, d):
         raise ValueError("Unexpected GDP state")
     conv, memory = initial.conv, initial.memory
