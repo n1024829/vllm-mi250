@@ -62,3 +62,54 @@ Job 12349 repeats the paired run. After each server exits, allow up to
 Python shared-memory names to disappear. Check recovery outputs against
 the first pinned control across both versions. Keep these checks outside
 request timing and report shutdown warnings separately.
+
+## Paired Mini retry and rollback
+
+Job 12349 completed 0:0 in 1h40m09s on one MI210 at
+`21560bb435b3f7f2e2d5caff22b7751b476498f9`. Wheel SHA-256 by image:
+
+- Old (0.35): `520d986ae107930cab9205952c967fed4075a7817da417b14f89903803b36bdd`.
+- New (0.36): `f6f4979b22f64e59fb522ba019e9d7a0b7c45bbf2ca9d6e03a89e78134bfecc1`.
+
+All four runs passed target parity, greedy output and recovery checks.
+The final run restored the original image and wheel. Each run included
+both target-first (0) and DSpark-first (1) launches. Each launch had
+three warmups and five measured requests. The second table reports medians
+(minimum–maximum). Ratios compare DSpark with its paired target within
+the same runtime. None denotes target only. TTFT is in seconds.
+
+| Arm | Accepted/proposed | Paired speedup | Target peak GiB | DSpark peak GiB | Max release s | Tracker warnings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| old-1 | 1065/1505 | 5.411 | 59.797 | 59.889 | 3.5 | 5 |
+| new-1 | 1065/1505 | 5.766 | 59.951 | 60.034 | 3.0 | 5 |
+| new-2 | 1065/1505 | 5.243 | 59.951 | 60.034 | 3.5 | 5 |
+| old-2 | 1065/1505 | 5.535 | 59.797 | 59.889 | 3.5 | 5 |
+
+| Arm | Order | Method | Decode tokens/s | TTFT s | Median paired decode ratio |
+| --- | --- | --- | ---: | ---: | ---: |
+| old-1 | 0 | none | 8.735 (8.665–9.113) | 0.671 (0.671–0.671) | — |
+| old-1 | 0 | dspark | 42.346 (42.222–42.481) | 0.675 (0.674–0.675) | 4.836 (4.661–4.887) |
+| old-1 | 1 | none | 8.273 (8.258–8.275) | 0.673 (0.673–0.675) | — |
+| old-1 | 1 | dspark | 49.130 (49.051–49.326) | 0.676 (0.676–0.677) | 5.949 (5.936–5.962) |
+| new-1 | 0 | none | 9.085 (9.062–9.086) | 0.671 (0.671–0.671) | — |
+| new-1 | 0 | dspark | 47.423 (44.941–47.566) | 0.674 (0.673–0.674) | 5.220 (4.947–5.246) |
+| new-1 | 1 | none | 8.347 (8.341–8.386) | 0.674 (0.674–0.677) | — |
+| new-1 | 1 | dspark | 54.274 (52.481–55.039) | 0.676 (0.675–0.679) | 6.507 (6.286–6.576) |
+| new-2 | 0 | none | 9.195 (9.176–9.214) | 0.672 (0.671–0.672) | — |
+| new-2 | 0 | dspark | 43.071 (42.971–44.544) | 0.675 (0.674–0.675) | 4.684 (4.681–4.835) |
+| new-2 | 1 | none | 8.732 (8.347–8.741) | 0.673 (0.672–0.673) | — |
+| new-2 | 1 | dspark | 49.414 (49.343–49.546) | 0.676 (0.676–0.676) | 5.674 (5.652–5.920) |
+| old-2 | 0 | none | 8.227 (8.200–8.264) | 0.672 (0.671–0.673) | — |
+| old-2 | 0 | dspark | 42.096 (42.081–42.127) | 0.674 (0.674–0.674) | 5.115 (5.097–5.132) |
+| old-2 | 1 | none | 8.202 (8.190–8.208) | 0.673 (0.672–0.673) | — |
+| old-2 | 1 | dspark | 48.893 (48.703–49.113) | 0.676 (0.676–0.677) | 5.962 (5.938–5.984) |
+
+Each of 20 servers logged a shared-memory tracker warning. All shut down
+without forced termination. Within 3.5 seconds each had at least 60 GiB
+free and no additional Python shared-memory names relative to startup.
+These checks ran outside request timing.
+
+The second 0.36 run decoded about 9% slower with DSpark than the first
+in both orders. The compatibility fix passed this workload. Keep 0.35
+pinned pending release review and the [Nano comparison](2026-12-26-nano-prompt-order.md),
+which found no repeatable runtime advantage.
