@@ -6,17 +6,21 @@ below (decision `accept`; default remains off).** Slurm job `12378` on
 `0:0` and state `COMPLETED` on tested head
 `a661b9d37f02d985a178bae6b40d38fc5a3a6dfe`; the offline review action is
 `accept` with no warnings. This change implements the C1 initial scope for
-[#80](https://github.com/n1024829/vllm-mi250/issues/80) on top of main
-`632a74c` (#64/#65/#68/#86/#88–#90 merged). C1 remains opt-in; no default or
-serving configuration changed. C4 remains blocked/gated on
+[#80](https://github.com/n1024829/vllm-mi250/issues/80) based on main
+`632a74c` (#64/#65/#68/#86/#88–#90 merged). Current main is `4cd0b1c` (#82
+merged); this branch was not rebased and review verified that it merges cleanly
+with `4cd0b1c` (the #82 overlap integration resolves), with no new GPU result
+claimed for docs-only edits. C1 remains opt-in; no default or serving
+configuration changed. C4 remains blocked/gated on
 [#69](https://github.com/n1024829/vllm-mi250/pull/69) and is not qualified.
-Two earlier C1 device attempts, jobs `12364` and `12372`, loaded the model and
-failed in the first parity-off arm during evidence capture and
-extended-reference comparison respectively; a third submission, job `12377`,
-was canceled while pending before model load. All three failed/canceled
-non-results are preserved below and under `runs/pr83/attempts/`. Subsequent
-cleanup and documentation-only commits after the tested head do not change code
-or results and claim no new GPU result.
+Earlier non-results preserved under `runs/pr83/attempts/`: job `12362` failed
+before model load because the sbatch working directory was not a git repository;
+jobs `12364` and `12372` loaded the model and failed in the first parity-off arm
+during evidence capture and extended-reference comparison respectively; and job
+`12377` was canceled while pending before model load. All four non-results are
+preserved below and under `runs/pr83/attempts/`. Subsequent cleanup and
+documentation-only commits after the tested head do not change code or results
+and claim no new GPU result.
 
 ## Scope and fixed geometry
 
@@ -36,12 +40,15 @@ weight or precision change, prefill-kernel change, writer fusion or proposal-log
 change is included. Sparse gather, causal mask, live lengths and the intervening
 ordered softmax are the existing ordered implementation.
 
-Current main `632a74c` already contains the retained #64 decode experiment
+The `632a74c` base already contains the retained #64 decode experiment
 (`VLLM_CDNA2_NANO_FUSED_ROUTER`, `decode_experiments.py`, `decode_profile.py`
 and `nano_evidence.py`), #65's restored prefill defaults and #68's
 `VLLM_CDNA2_NANO_MXFP4_STREAM`. This change does not alter those defaults,
 serving configuration, fusion, arithmetic, prefill or decode experiment paths
-when `VLLM_CDNA2_NANO_FINALIST` is unset/`off`.
+when `VLLM_CDNA2_NANO_FINALIST` is unset/`off`. Current main is `4cd0b1c` (#82
+merged); the branch remains based on `632a74c` without rebase, and review
+verified it merges cleanly with `4cd0b1c` (the #82 overlap integration resolves)
+without changing the tested head or claiming a new GPU result.
 
 Issue #80 asks for the ordered full model **with graph replay and speculation
 off**. The parked M2.26 implementation was graph-gated and could not run in that
@@ -79,8 +86,9 @@ Enabling `c1` requires all of the following before `Bank` allocation/weight load
   (`MXFP4_FP16=0`, `MXFP4_INT8=0`), and no conflict with the merged decode
   experiment option (`FUSED_ROUTER` from #64), its legacy switch names
   (`STACK_GDP`, `FUSED_WRITER`, `OVERLAP_EXPERTS`), the MXFP4 streaming path
-  (`MXFP4_STREAM` on main from #68) or four-request flags (`C4`, `C4_EAGER`,
-  `C4_GRAPH` from #69). These guards read only environment variables and import
+  (`MXFP4_STREAM` in the `632a74c` base from #68) or four-request flags (`C4`,
+  `C4_EAGER`, `C4_GRAPH` from #69). These guards read only environment variables
+  and import
   no decode experiment, fusion or #64 module; C1 fails closed when
   `MXFP4_STREAM` is enabled instead of composing with it. Main's existing
   `fusion_options()`/`experiment_options()` checks can reject an incompatible
@@ -113,10 +121,10 @@ control path.
 ## Regenerated offline screen
 
 The old runner pinned source hashes from the parked branch, which no longer
-match current main. A new verified offline screen was generated on this branch
-after rebasing onto main `632a74c` (#64/#65/#68/#86/#88–#90), with the pinned
-CPU interpreter/compiler environment and `--verify --radeon --limit 12`. The
-report remains outside Git at private path
+match the `632a74c` base. A new verified offline screen was generated on this
+branch after rebasing onto the `632a74c` base (#64/#65/#68/#86/#88–#90), with
+the pinned CPU interpreter/compiler environment and
+`--verify --radeon --limit 12`. The report remains outside Git at private path
 `runs/pr80/screen-pr83-632a74c.json`. Its SHA-256 file digest is
 `35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277` and its
 canonical JSON digest is
@@ -144,7 +152,8 @@ models/mistral5/mistral5_fast.py         80a9003433cce09033a7dfe214d3e0125305269
 models/mistral5/mistral5_ops.py          3f5e39987aebcb297886cf7428f742aa1564dea0fc3e0c1e24feab576a5b6e17
 ```
 
-`candidate.py` changed on main from `4fe3db98...` in `cd84468`; `ordered_mx.py`
+`candidate.py` changed in the `632a74c` base from `4fe3db98...` in `cd84468`;
+`ordered_mx.py`
 remains the #68 version (`04521c93...`) and did not change between `cd84468` and
 `632a74c`. `run_finalist_model` pins the new canonical digest and rechecks every
 screened source hash before admission. The previous
@@ -180,7 +189,8 @@ recorded here only as handoff evidence, not as a C4 finalist result. C4
 admission, tests, flags, C4 geometry and C4 claims remain disabled until #69 is
 merged/accepted and a separate C4 change rebases on it.
 
-#64, #65, #68, #86 and #88–#90 are merged on main `632a74c`. This C1 change
+#64, #65, #68, #86 and #88–#90 are merged on the `632a74c` base (current main
+is `4cd0b1c` with #82). This C1 change
 depends on none of #64's decode experiment modules (`decode_profile.py`,
 `nano_evidence.py`, `decode_experiments.py`): the default off path leaves them
 untouched, and its flag guards reject the retained `FUSED_ROUTER` switch and
@@ -189,13 +199,14 @@ legacy #64 names while enabled so a later composition can be explicit.
 #65's restored prefill defaults remain unchanged (`PREFILL_4K` off by default
 and fixed off by the qualification runner).
 
-## Local offline check record · 26 December 2026
+## Local offline check record · d0372e0 snapshot (26 December 2026)
 
-This offline check used no GPU, Slurm job, Apptainer/SIF build, network build or
-device wheel. The offline screen was generated with the pinned CPU interpreter/compiler
+This section is the `d0372e0` offline-check snapshot, not the latest branch test
+count. It used no GPU, Slurm job, Apptainer/SIF build, network build or device
+wheel. The offline screen was generated with the pinned CPU interpreter/compiler
 environment and `--verify --radeon --limit 12` as recorded above, after
-rebasing onto main `632a74c`. On the login host, with at most four logical CPUs
-at nice 15: repo Ruff check and format passed, `.github/hygiene.py`,
+rebasing onto the `632a74c` base. On the login host, with at most four logical
+CPUs at nice 15: repo Ruff check and format passed, `.github/hygiene.py`,
 `.github/whitespace.py` (pre-commit exclusion for the hash-locked `original.json`)
 and `.github/check_imports.py` passed, and `git diff --check` was clean. The
 whole CPU tier passed 1,140 tests using an exec wrapper that keeps
@@ -210,10 +221,31 @@ AVX2 otherwise. Draft/runtime checks used preinstalled CPU runtime site packages
 no device compilation, graph capture or MI210 run was performed. Temporary
 rootfs and tool caches were kept outside the worktree and removed.
 
+Later repair checks are recorded with the non-result and qualification sections
+below: 77 focused runner/model plus 8 draft tests after job `12364`, 91 focused
+and 1,163 whole-CPU tests after job `12372`, and 102 focused runner/model tests
+after job `12377`; the latest focused runner/model count is 102.
+
+## Failed pre-load attempt · job 12362 (26 December 2026)
+
+**FAILED before model load, non-result.** Slurm job `12362` (the preserved
+Slurm files retain the `d0372e0` commit label) failed before model load because
+the sbatch working directory was not a git repository:
+
+```text
+fatal: not a git repository (or any parent up to mount point /)
+Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).
+```
+
+No engine or model weights were loaded and no parity, timing or GPU result was
+produced. The preserved files remain outside Git at `runs/pr83/attempts/12362/`
+(`README.txt`, `slurm-d0372e0-12362.out`, `slurm-d0372e0-12362.err`).
+
 ## Failed MI210 attempt · job 12364 (26 December 2026)
 
-**FAILED, non-result.** The first C1 attempt, Slurm job `12364` at commit
-`d0372e0b227227ac51fb4f1125f3d1ae8ae85178`, ran the `parity-off` arm first. The
+**FAILED, non-result.** The first C1 job to load the model, Slurm job `12364`
+at commit `d0372e0b227227ac51fb4f1125f3d1ae8ae85178`, ran the `parity-off` arm
+first. The
 engine started and loaded the four checkpoint shards (53.08 GiB) with the
 intended arm flags, then failed on the first short-prompt prefill in
 `run_finalist_model.py`:
@@ -252,8 +284,9 @@ below.
 
 ## Failed MI210 attempt · job 12372 (26 December 2026)
 
-**FAILED, non-result.** The second C1 attempt, Slurm job `12372` at commit
-`e9935b0b7248861e32bfc286c1d8be9eb25d645e`, ran on `electra025`. `sacct`
+**FAILED, non-result.** The second C1 job to load the model, Slurm job `12372`
+at commit `e9935b0b7248861e32bfc286c1d8be9eb25d645e`, ran on `electra025`.
+`sacct`
 records it started `2026-12-26T12:57:15` and ended `2026-12-26T13:20:57` with
 state `FAILED` and exit `1:0`. It again ran `parity-off` first. The engine
 started and loaded all four checkpoint shards (53.08 GiB) with the intended
@@ -551,8 +584,8 @@ its parity/warm/timed outputs matched the sealed references and it recorded no
 dispatch receipt, confirming rollback. The SIF was removed after recording its
 digest, and temporary Apptainer sandboxes and run/build caches were removed
 outside the worktree; logs, build records, raw evidence and digests remain under
-`runs/pr83/`. Failed non-result attempts `12364`, `12372` and `12377` remain
-preserved under `runs/pr83/attempts/`.
+`runs/pr83/`. Non-result attempts `12362` (failed before model load), `12364`,
+`12372` and `12377` remain preserved under `runs/pr83/attempts/`.
 
 **Scope and limits.** This qualifies only opt-in C1 on one MI210 with one live
 serial ordered target decode row, eager execution (graph off), prefill off, TP1,
