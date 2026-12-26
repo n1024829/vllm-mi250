@@ -52,3 +52,17 @@ Ruff and wheel build passed, along with 1,104 CPU, 600 draft CPU and
 384 runtime CPU tests. This includes the #65 prefill tests and the TP2
 grouped expert routing checks. The GPU evidence above remains tied to
 `4567891`; the TP2 launcher and inference path are unchanged.
+
+## Final integration checks
+
+Both CPU jobs used the pinned image above and passed Ruff, formatting
+and wheel build. Counts are CPU, draft CPU and runtime CPU respectively.
+
+| Job | Revision | Tests passed | Wheel SHA-256 |
+| --- | --- | --- | --- |
+| 12352 | `f1c36e9` | 1101 / 600 / 384 | `80b568f9101f4a8289548a57f97f210826acd6b1e1cae2b3f2bce1044793c2db` |
+| 12356 | `9ed666b` | 1108 / 600 / 384 | `2d507bf5408d00bfc443ce01c324d885c77b55e54b1b4d2542b7a6ac5608500f` |
+
+The first removed the [adaptive wrapper](2026-12-26-nano-adaptive-depth.md).
+The second incorporated the isolated #51 probe and its tests. Neither
+changed fixed-depth TP2 inference. Job 12340 remains the GPU measurement.
