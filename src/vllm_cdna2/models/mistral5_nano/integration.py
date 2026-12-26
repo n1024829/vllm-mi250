@@ -182,6 +182,9 @@ class Nano(nn.Module):
             or torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] != "gfx90a"
         ):
             raise RuntimeError("Nano runtime requires ROCm gfx90a")
+        from vllm_cdna2.models.mistral5_nano import vocab_head
+
+        self.vocab_head_mode = vocab_head.options()
         flag = os.getenv("VLLM_CDNA2_NANO_4K", "0")
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
@@ -251,8 +254,12 @@ class Nano(nn.Module):
     def load_weights(self, weights):
         self.model.load(weights)
         if not self.draft:
+            from vllm_cdna2.models.mistral5_nano import vocab_head
+
             self.model.embed_tokens = Vocabulary(self.model["tok_embeddings.weight"])
             self.lm_head = Vocabulary(self.model["output.weight"])
+            if self.vocab_head_mode == vocab_head.CACHED_FP32:
+                vocab_head.prepare(self.lm_head, self.vocab_head_mode)
             if self.candidate:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
@@ -275,13 +282,21 @@ class Nano(nn.Module):
         return self._eager_logits(hidden_states)
 
     def _eager_logits(self, hidden_states):
-        if self.candidate and len(hidden_states) > 1:
+        from vllm_cdna2.models.mistral5_nano import vocab_head
+
+        if self.candidate and len(hidden_states) > 1 and self.vocab_head_mode == vocab_head.OFF:
             return torch.cat([self._logits(row) for row in hidden_states.split(1)])
         return self._logits(hidden_states)
 
     def _logits(self, hidden_states):
-        x = hidden_states.float()
-        return torch.cat([F.linear(x, tile.float()) for tile in self.lm_head.weight.split(4096)], -1)
+        from vllm_cdna2.models.mistral5_nano import vocab_head
+
+        if self.vocab_head_mode == vocab_head.OFF:
+            x = hidden_states.float()
+            return torch.cat([F.linear(x, tile.float()) for tile in self.lm_head.weight.split(4096)], -1)
+        if self.vocab_head_mode != vocab_head.CACHED_FP32:
+            raise ValueError(f"Unsupported Nano vocabulary head mode: {self.vocab_head_mode!r}")
+        return vocab_head.logits(hidden_states, self.lm_head, self.vocab_head_mode)
 
     def lookup(self, index):
         meta = get_forward_context().attn_metadata
