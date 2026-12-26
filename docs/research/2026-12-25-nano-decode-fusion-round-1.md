@@ -66,7 +66,7 @@ never retries eagerly after partial cache writes.
 ### Retained router MI210 outcome
 
 Job `12282` (2026-12-25, head `1018a4b`) measured
-`VLLM_CDNA2_NANO_FUSED_ROUTER` with decode throughput up 11.9–13.1% in both
+`VLLM_CDNA2_NANO_FUSED_ROUTER` with decode throughput up 11.9–13.0% in both
 launch orders and on both timing prompts, elapsed time improved, and identical
 peak memory. The router verdict was `accept` in both orders; one order-1
 code-prompt run showed a tiny TTFT/prompt-rate warning. Final qualification at
@@ -163,9 +163,13 @@ evidence directory.
 `bf4e94aaf0af9d69d05707f1b192a1c29138481f`. It was submitted
 2026-12-26T00:01:19, started 00:08:51, ended 01:01:30, and finished
 `COMPLETED` with exit `0:0` in 52m39s. The pinned SIF SHA-256 was
-`8b8e4570d65a3516629deee12cbc16580393c04248a1fe57a9d8649163bf887a` (removed
-after cleanup); the installed wheel SHA-256 was
-`724c3c65c0e8565f0e413bbdb2823cd1f7412987139e859e424bf0a9a8dc5095`; the kit
+`8b8e4570d65a3516629deee12cbc16580393c04248a1fe57a9d8649163bf887a`, recorded
+from the removed image at build/qualification and preserved in the private
+identity record `runs/pr64/hash-bf4e94a.txt`. The verified kit wheel SHA-256
+was `724c3c65c0e8565f0e413bbdb2823cd1f7412987139e859e424bf0a9a8dc5095` (the
+installed package member bytes were verified against it); the wheel built into
+the SIF in `build-bf4e94a.log` had SHA-256
+`2d682181f2964a375118c1b429246af0e88dbfd5236dbb45bb4f3f903adb616f`. The kit
 manifest SHA-256 was
 `e01cd4ad7fbf31ce0bcb47b418cc49a71efc60d98e1eee66316f1da3b32fb42c`.
 Hardware and runtime: one AMD Instinct MI210 `gfx90a:sramecc+:xnack-`,
@@ -297,7 +301,7 @@ time are faster.
 | router | order-2 | code | 5.724009 (5.718248–5.724036) | 5.126529 (5.124159–5.127416) | 0.895619 |
 
 **Summary and warnings.** Every candidate improved median decode throughput in
-both launch orders and both prompts: `router` +11.7–13.2%, `conv` +10.9–13.0%,
+both launch orders and both prompts: `router` +11.7–13.2%, `conv` +10.9–12.9%,
 `rms` +2.3–3.2%, and `both` +14.5–16.8%. Elapsed time improved in every
 comparison (ratios 0.878235–0.980871). The 8 warnings were small TTFT and
 prompt-rate regressions: `rms` order-1 english (TTFT ratio 1.000760, prompt
@@ -317,8 +321,8 @@ manifest `1250992ac36d8c340f2e0d49ef98439d41da429b4c87a1b2d3456c64de2d6aa0`.
 
 | Job | Configs | Status and outcome | Review record (SHA-256) |
 |---|---|---|---|
-| 12273 | off,conv,rms,both | `COMPLETED` 0:0 in 41m04s; action `accept`; isolated conv (+11.1–12.3%), rms (+2.1–3.7%) and both (+14.3–15.2%) and supported the isolation decision | `review-factorial-1018a4b.json` (`708023063521a95662840e34ee5045e08038d7329216f2226c89a1419c35abc5`) |
-| 12282 | off,router,writer | `COMPLETED` 0:0 in 55m58s; action `retain-default`; router `accept` in both orders (+11.9–13.1%, one order-1 code TTFT/prompt warning); writer rejected (order-1 0.9997–0.9999×, order-2 +1.4%, TTFT/prompt/elapsed regressions) and implementation removed | `review-router-1018a4b.json` (`be66825286ff0757ffe8e41cb151f8f9fb3136278f14684f1bcb9ec6153169d8`) |
+| 12273 | off,conv,rms,both | `COMPLETED` 0:0 in 41m04s; action `accept`; isolated conv (+11.2–12.3%), rms (+2.1–3.7%) and both (+14.3–15.2%) and supported the isolation decision | `review-factorial-1018a4b.json` (`708023063521a95662840e34ee5045e08038d7329216f2226c89a1419c35abc5`) |
+| 12282 | off,router,writer | `COMPLETED` 0:0 in 55m58s; action `retain-default`; router `accept` in both orders (+11.9–13.0%, one order-1 code TTFT/prompt warning); writer rejected (order-1 0.9997–0.9999×, order-2 +1.4%, TTFT/prompt/elapsed regressions) and implementation removed | `review-router-1018a4b.json` (`be66825286ff0757ffe8e41cb151f8f9fb3136278f14684f1bcb9ec6153169d8`) |
 | 12283 | off,stack | `COMPLETED` 0:0 in 25m12s; action `accept` for stack but peak allocation `61929882112` vs `58238894592` bytes (+3690987520 bytes, +6.34%, about 3.44 GiB), order-2 TTFT/prompt regressions, extra 3.64 GB resident weights; rejected and implementation removed | `review-stack-1018a4b.json` (`5cd8ee05deff624b86cf74434c75236f162dacd90893297c5ff169b0c8e58b30`) |
 
 Failed attempts before the final head are preserved under
