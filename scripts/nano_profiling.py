@@ -802,6 +802,18 @@ def validate_profiles(row, arm, fixtures):
                 value, mode="capture" if key == "first_decode" else "decode", label=f"{label}/{key}"
             )
         require(
+            isinstance(decode["first_decode"].get("kernel_sequence"), list),
+            f"Missing ordered capture kernel sequence: {label}",
+        )
+        require(
+            decode["steady_state"].get("sequence_aligned") is True,
+            f"Unaligned steady-state kernel sequence: {label}",
+        )
+        require(
+            decode["steady_state"].get("mapping_source") == "capture-sequence",
+            f"Wrong steady-state mapping source: {label}",
+        )
+        require(
             decode["steady_state"]["kernel_mapping"] == decode["first_decode"]["kernel_mapping"],
             f"Steady-state kernel mapping mismatch: {label}",
         )

@@ -7,9 +7,9 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-MAX_TRACE_BYTES = 64 * 1024 * 1024
-MAX_EVENTS = 500_000
-MAX_KERNELS = 200_000
+MAX_TRACE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_EVENTS = 8_000_000
+MAX_KERNELS = 2_000_000
 TOP_KERNELS = 20
 TOP_GAPS = 10
 STEP_LABEL = "nano/decode_step"
@@ -57,7 +57,7 @@ def analyse_events(events, *, host_label=STEP_LABEL):
     if not isinstance(events, list):
         raise ValueError("Missing Kineto traceEvents list")
     if not events or len(events) > MAX_EVENTS:
-        raise ValueError("Unexpected Kineto event count")
+        raise ValueError(f"Unexpected Kineto event count {len(events)} > {MAX_EVENTS}")
     kernels = []
     launches = {}
     annotations = []
@@ -90,7 +90,7 @@ def analyse_events(events, *, host_label=STEP_LABEL):
         if category in ("kernel", "gpu_memcpy", "gpu_memset"):
             kernels.append((start, start + duration, name, correlation, category))
             if len(kernels) > MAX_KERNELS:
-                raise ValueError("Too many Kineto device events")
+                raise ValueError(f"Too many Kineto device events {len(kernels)} > {MAX_KERNELS}")
         elif (
             category in ("cuda_runtime", "hip_runtime", "cuda_driver", "hip_driver")
             and correlation is not None
@@ -178,7 +178,7 @@ def summary_from_path(path, *, host_label=STEP_LABEL):
     path = Path(path)
     size = path.stat().st_size
     if not 0 < size <= MAX_TRACE_BYTES:
-        raise ValueError("Kineto trace size outside bound")
+        raise ValueError(f"Kineto trace size {size} outside bound {MAX_TRACE_BYTES}")
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     try:
@@ -342,7 +342,7 @@ def capture_step(engine, reset, tag, *, prompt, max_tokens=16):
             prof.export_chrome_trace(str(path))
             size = path.stat().st_size
             if not 0 < size <= MAX_TRACE_BYTES:
-                raise ValueError("Kineto trace size outside bound")
+                raise ValueError(f"Kineto trace size {size} outside bound {MAX_TRACE_BYTES}")
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             events = json.loads(path.read_text(encoding="utf-8")).get("traceEvents")
         summary = analyse_events(events)
@@ -411,7 +411,7 @@ def validate_profile(profile):
     if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         raise ValueError("Invalid profile trace hash")
     if type(profile["trace_bytes"]) is not int or not 0 < profile["trace_bytes"] <= MAX_TRACE_BYTES:
-        raise ValueError("Invalid profile trace size")
+        raise ValueError(f"Invalid profile trace size {profile['trace_bytes']} bound {MAX_TRACE_BYTES}")
     if profile["launch_mode"] not in ("correlated", "graph-fallback"):
         raise ValueError("Invalid profile launch mode")
     if type(profile["kernel_count"]) is not int or not 0 < profile["kernel_count"] <= MAX_KERNELS:

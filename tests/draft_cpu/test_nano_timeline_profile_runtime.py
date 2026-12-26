@@ -335,6 +335,12 @@ def test_profile_decode_isolates_first_capture_and_steady_state(monkeypatch):
         "ordered_mv": "projections",
         "_expert_four": "mxfp4_experts",
     }
+    assert summary["first_decode"]["kernel_sequence"] == [
+        ["ordered_mv", "projections"],
+        ["_expert_four", "mxfp4_experts"],
+    ]
+    assert summary["steady_state"]["sequence_aligned"] is True
+    assert summary["steady_state"]["mapping_source"] == "capture-sequence"
     assert summary["steady_state"]["components"]["projections"]["launches"] == 1
     assert engine.params.max_tokens == 16
     assert engine.params.ignore_eos is True
@@ -969,3 +975,90 @@ def test_check_target_accepts_warmed_fusion_and_reset_normalizes(monkeypatch):
     else:
         raise AssertionError("failed fusion reset accepted")
     assert not hasattr(ordered, "conv_count")
+
+
+def test_profile_decode_fails_closed_on_kernel_sequence_mismatch(monkeypatch):
+    payload = {"events": decode_events(annotated=True)}
+    install_fake_profiler(monkeypatch, payload)
+
+    @contextlib.contextmanager
+    def fake_annotated(state):
+        yield
+
+    monkeypatch.setattr(tp, "_annotated", fake_annotated)
+    monkeypatch.setattr(nano_model, "target", lambda w, emb, lookup, reduce: None)
+
+    class Graph:
+        def __init__(self):
+            self.failed = False
+            self.owner = object()
+            self.replay_count = 0
+
+        def invalidate(self):
+            self.owner = None
+            self.replay_count = 0
+
+    graph = Graph()
+    target = NS(decode_graph=graph)
+    prompt = [1, 2, 3, 4, 5, 6]
+
+    class Engine:
+        def __init__(self):
+            self.active = False
+            self.aborts = []
+
+        def add_request(self, tag, inputs, params):
+            self.tag = tag
+            self.prompt = list(inputs["prompt_token_ids"])
+            self.active = True
+
+        def has_unfinished_requests(self):
+            return self.active
+
+        def abort_request(self, ids):
+            self.aborts.append(list(ids))
+            self.active = False
+
+        def step(self):
+            nano_model.target(None, [0] * 6, None, None)
+            return []
+
+    engine = Engine()
+    script = [
+        ([100], 1, 0, [], True),
+        ([100, 101], 1, 1, [0.01], False),
+        ([100, 101, 102], 0, 1, [], False),
+    ]
+    calls = []
+
+    def fake_capture(profiler, torch, engine_obj, state, *, host_label, trace=True):
+        index = len(calls)
+        calls.append(host_label)
+        tokens, body_calls, replay_delta, captures, annotated = script[index]
+        if body_calls:
+            state["body_calls"].append(1)
+        graph.replay_count += replay_delta
+        events = decode_events(annotated=annotated)
+        if index == 2:
+            for row in events:
+                if row.get("cat") == "kernel" and row["name"] == "ordered_mv":
+                    row["name"] = "_expert_four"
+                elif row.get("cat") == "kernel" and row["name"] == "_expert_four":
+                    row["name"] = "ordered_mv"
+        payload["events"] = events
+        rows = [
+            NS(
+                request_id=engine_obj.tag,
+                prompt_token_ids=engine_obj.prompt,
+                finished=False,
+                outputs=[NS(token_ids=tokens)],
+            )
+        ]
+        return rows, captures, json.dumps({"traceEvents": events}).encode()
+
+    monkeypatch.setattr(tp, "_capture_profile_step", fake_capture)
+    summary = tp.profile_decode(engine, target, lambda: None, "decode-tag", prompt, max_tokens=16)
+    assert summary["available"] is False
+    assert set(summary) == {"available", "reason"}
+    assert "Kernel sequence mismatch" in summary["reason"]
+    assert engine.aborts and not engine.active

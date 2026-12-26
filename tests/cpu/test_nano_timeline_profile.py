@@ -269,7 +269,7 @@ def test_analyse_rejects_malformed_empty_and_unlabelled_traces():
         )
 
 
-def test_summary_from_path_hashes_and_bounds(tmp_path):
+def test_summary_from_path_hashes_and_bounds(tmp_path, monkeypatch):
     path = tmp_path / "trace.json"
     path.write_text(json.dumps({"traceEvents": decode_events(annotated=True)}))
     summary = tp.summary_from_path(path, mode="capture")
@@ -277,9 +277,34 @@ def test_summary_from_path_hashes_and_bounds(tmp_path):
     path.write_text("{")
     with pytest.raises(ValueError, match="JSON"):
         tp.summary_from_path(path, mode="capture")
-    path.write_bytes(b"x" * (tp.MAX_TRACE_BYTES + 1))
-    with pytest.raises(ValueError, match="size"):
+    monkeypatch.setattr(tp, "MAX_TRACE_BYTES", 100)
+    path.write_bytes(b"x" * 101)
+    with pytest.raises(ValueError, match=r"size 101 outside bound 100"):
         tp.summary_from_path(path, mode="capture")
+
+
+def test_trace_bounds_are_large_and_report_actual_counts(monkeypatch, tmp_path):
+    assert tp.MAX_TRACE_BYTES == 2 * 1024 * 1024 * 1024
+    assert tp.MAX_EVENTS == 8_000_000
+    assert tp.MAX_KERNELS == 2_000_000
+    events = decode_events(annotated=True)
+    monkeypatch.setattr(tp, "MAX_EVENTS", len(events) - 1)
+    with pytest.raises(ValueError) as exc:
+        tp.analyse_events(events, mode="capture")
+    assert f"event count {len(events)} > {len(events) - 1}" in str(exc.value)
+    monkeypatch.setattr(tp, "MAX_EVENTS", 8_000_000)
+    monkeypatch.setattr(tp, "MAX_KERNELS", 1)
+    with pytest.raises(ValueError) as exc:
+        tp.analyse_events(events, mode="capture")
+    assert "Too many Kineto device events 2 > 1" in str(exc.value)
+    monkeypatch.setattr(tp, "MAX_KERNELS", 2_000_000)
+    path = tmp_path / "small.json"
+    path.write_text(json.dumps({"traceEvents": events}))
+    size = path.stat().st_size
+    monkeypatch.setattr(tp, "MAX_TRACE_BYTES", size - 1)
+    with pytest.raises(ValueError) as exc:
+        tp.summary_from_path(path, mode="capture")
+    assert f"trace size {size} outside bound {size - 1}" in str(exc.value)
 
 
 def test_validate_summary_rejects_tampering():
@@ -687,3 +712,144 @@ def test_validate_graph_capture_checks_steps_and_sums():
     for capture, match in cases:
         with pytest.raises(ValueError, match=match):
             tp.validate_graph_capture(capture)
+
+
+def test_sequence_alignment_attributes_duplicate_conflicting_kernel_names():
+    capture = trace_summary(tp.analyse_events(conflict_events(), mode="capture", emit_sequence=True))
+    assert capture["kernel_sequence"] == [
+        ["ordered_mv", "projections"],
+        ["ordered_mv", "mxfp4_experts"],
+    ]
+    assert capture["mapping_conflicts"] == ["ordered_mv"]
+    assert capture["kernel_mapping"] == {"ordered_mv": "unattributed"}
+    tp.validate_summary(capture, mode="capture", require_mapping=True)
+
+    replay_events = [
+        {"ph": "X", "cat": "user_annotation", "name": tp.STEP_LABEL, "tid": 1, "ts": 0, "dur": 100},
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "hipGraphLaunch",
+            "tid": 1,
+            "ts": 9,
+            "dur": 1,
+            "args": {"correlation": 1},
+        },
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "hipGraphLaunch",
+            "tid": 1,
+            "ts": 39,
+            "dur": 1,
+            "args": {"correlation": 2},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "ordered_mv",
+            "tid": 9,
+            "ts": 10,
+            "dur": 20,
+            "args": {"correlation": 1},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "ordered_mv",
+            "tid": 9,
+            "ts": 40,
+            "dur": 10,
+            "args": {"correlation": 2},
+        },
+    ]
+    steady = trace_summary(
+        tp.analyse_events(
+            replay_events,
+            mode="decode",
+            mapping=capture["kernel_mapping"],
+            sequence=capture["kernel_sequence"],
+        )
+    )
+    assert steady["sequence_aligned"] is True
+    assert steady["mapping_source"] == "capture-sequence"
+    assert steady["kernel_mapping"] == capture["kernel_mapping"]
+    assert steady["components"]["projections"]["launches"] == 1
+    assert steady["components"]["projections"]["summed_us"] == 20
+    assert steady["components"]["mxfp4_experts"]["launches"] == 1
+    assert steady["components"]["mxfp4_experts"]["summed_us"] == 10
+    assert steady["components"]["unattributed"]["launches"] == 0
+    tp.validate_summary(steady, mode="decode", require_mapping=True)
+
+
+def test_sequence_alignment_fails_closed_on_mismatch_and_tamper():
+    capture = trace_summary(tp.analyse_events(conflict_events(), mode="capture", emit_sequence=True))
+    replay_events = [
+        {"ph": "X", "cat": "user_annotation", "name": tp.STEP_LABEL, "tid": 1, "ts": 0, "dur": 100},
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "hipGraphLaunch",
+            "tid": 1,
+            "ts": 9,
+            "dur": 1,
+            "args": {"correlation": 1},
+        },
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "hipGraphLaunch",
+            "tid": 1,
+            "ts": 39,
+            "dur": 1,
+            "args": {"correlation": 2},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "ordered_mv",
+            "tid": 9,
+            "ts": 10,
+            "dur": 20,
+            "args": {"correlation": 1},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "_expert_four",
+            "tid": 9,
+            "ts": 40,
+            "dur": 10,
+            "args": {"correlation": 2},
+        },
+    ]
+    with pytest.raises(ValueError, match="Kernel sequence mismatch at index 1"):
+        tp.analyse_events(
+            replay_events,
+            mode="decode",
+            mapping=capture["kernel_mapping"],
+            sequence=capture["kernel_sequence"],
+        )
+    with pytest.raises(ValueError, match="Kernel sequence length mismatch"):
+        tp.analyse_events(
+            replay_events[:4],
+            mode="decode",
+            mapping=capture["kernel_mapping"],
+            sequence=capture["kernel_sequence"],
+        )
+    with pytest.raises(ValueError, match="Malformed kernel sequence template"):
+        tp.analyse_events(
+            replay_events[:1] + replay_events[-2:],
+            mode="decode",
+            mapping=capture["kernel_mapping"],
+            sequence=[["ordered_mv", "projections"], ["ordered_mv"]],
+        )
+    bad = copy.deepcopy(capture)
+    bad["sequence_aligned"] = True
+    bad["mapping_source"] = "capture"
+    with pytest.raises(ValueError, match="Invalid sequence mapping source"):
+        tp.validate_summary(bad, mode="capture", require_mapping=True)
+    bad = copy.deepcopy(capture)
+    bad["kernel_sequence"][0][1] = "other"
+    with pytest.raises(ValueError, match="Inconsistent kernel sequence counts"):
+        tp.validate_summary(bad, mode="capture", require_mapping=True)

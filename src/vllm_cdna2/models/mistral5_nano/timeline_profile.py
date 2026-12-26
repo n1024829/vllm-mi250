@@ -17,9 +17,9 @@ from unittest.mock import patch
 
 from vllm_cdna2.models.mistral5_nano import prefill_profile
 
-MAX_TRACE_BYTES = 64 * 1024 * 1024
-MAX_EVENTS = 500_000
-MAX_KERNELS = 200_000
+MAX_TRACE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_EVENTS = 8_000_000
+MAX_KERNELS = 2_000_000
 TOP_KERNELS = 20
 TOP_GAPS = 10
 MAX_CONTEXT = 4096
@@ -186,7 +186,10 @@ def _number(value):
 
 def _parse_events(events):
     require(isinstance(events, list), "Missing Kineto traceEvents list")
-    require(bool(events) and len(events) <= MAX_EVENTS, "Unexpected Kineto event count")
+    require(
+        bool(events) and len(events) <= MAX_EVENTS,
+        f"Unexpected Kineto event count {len(events)} > {MAX_EVENTS}",
+    )
     kernels = []
     launches = {}
     annotations = []
@@ -215,7 +218,10 @@ def _parse_events(events):
         correlation = args.get("correlation")
         if category in ("kernel", "gpu_memcpy", "gpu_memset"):
             kernels.append((start, start + duration, name, correlation, category))
-            require(len(kernels) <= MAX_KERNELS, "Too many Kineto device events")
+            require(
+                len(kernels) <= MAX_KERNELS,
+                f"Too many Kineto device events {len(kernels)} > {MAX_KERNELS}",
+            )
         elif (
             category in ("cuda_runtime", "hip_runtime", "cuda_driver", "hip_driver")
             and correlation is not None
@@ -254,13 +260,39 @@ def analyse_events(
     budget=prefill_profile.BUDGET,
     host_label=None,
     mapping=None,
+    emit_sequence=False,
+    sequence=None,
 ):
     """Attribute one bounded prefill/decode/capture trace summary."""
     require(mode in ("prefill", "decode", "capture"), "Unknown profile mode")
+    require(type(emit_sequence) is bool, "Invalid kernel sequence flag")
     if host_label is None:
         host_label = PREFILL_STEP_LABEL if mode == "prefill" else STEP_LABEL
     kernels, launches, annotations, components, phases = _parse_events(events)
     require(bool(kernels), "Expected GPU device activity in trace")
+    sequence_aligned = False
+    template_components = []
+    if sequence is not None:
+        require(
+            isinstance(sequence, (list, tuple)) and len(sequence) == len(kernels),
+            f"Kernel sequence length mismatch: {len(kernels)} kernels vs template "
+            f"{len(sequence) if isinstance(sequence, (list, tuple)) else 'non-list'}",
+        )
+        for index, (item, kernel) in enumerate(zip(sequence, kernels, strict=True)):
+            require(
+                isinstance(item, (list, tuple))
+                and len(item) == 2
+                and isinstance(item[0], str)
+                and item[0]
+                and item[1] in COMPONENTS,
+                f"Malformed kernel sequence template at index {index}",
+            )
+            if item[0] != kernel[2]:
+                raise ValueError(
+                    f"Kernel sequence mismatch at index {index}: trace {kernel[2]!r} != template {item[0]!r}"
+                )
+            template_components.append(item[1])
+        sequence_aligned = True
     labelled = [span for span in annotations if span[3] == host_label]
     require(len(labelled) == 1, f"Expected one labelled {host_label} step with device activity")
     host_tid, host_start, host_end, _ = labelled[0]
@@ -304,7 +336,8 @@ def analyse_events(
         for phase in prefill_profile.PHASES:
             phase_chunk_host[chunk][phase] if False else None
 
-    for start, stop, name, correlation, category in kernels:
+    ordered_components = []
+    for index, (start, stop, name, correlation, category) in enumerate(kernels):
         launch = launches.get(correlation) if correlation is not None else None
         explicit = None
         phase_key = None
@@ -324,12 +357,15 @@ def analyse_events(
         if component is None:
             classified = classify_kernel(name)
             component = classified if classified != "unattributed" else "unattributed"
+        if sequence_aligned:
+            component = template_components[index]
         if explicit is not None:
             previous = mapped_capture.get(name)
             if previous is not None and previous != explicit:
                 mapping_conflicts.add(name)
             else:
                 mapped_capture[name] = explicit
+        ordered_components.append(component)
         component_intervals[component].append((start, stop))
         launch_counts[component] += 1
         kernel_times[name].append(stop - start)
@@ -445,6 +481,16 @@ def analyse_events(
             "limits": TRAFFIC_LIMITS,
         },
     }
+    if emit_sequence:
+        summary["kernel_sequence"] = [
+            [name, component]
+            for (_, _, name, _, _), component in zip(kernels, ordered_components, strict=True)
+        ]
+    if sequence_aligned:
+        summary["sequence_aligned"] = True
+        summary["mapping_source"] = "capture-sequence"
+    elif mode == "decode":
+        summary["sequence_aligned"] = False
     if mode == "prefill":
         chunk_rows = []
         phase_summary = {}
@@ -501,7 +547,7 @@ def analyse_events(
 def summary_from_path(path, **kwargs):
     path = Path(path)
     size = path.stat().st_size
-    require(0 < size <= MAX_TRACE_BYTES, "Kineto trace size outside bound")
+    require(0 < size <= MAX_TRACE_BYTES, f"Kineto trace size {size} outside bound {MAX_TRACE_BYTES}")
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     try:
@@ -808,9 +854,10 @@ def validate_summary(summary, *, mode, require_mapping=False):
         isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest),
         "Invalid profile trace hash",
     )
+    trace_bytes = summary.get("trace_bytes")
     require(
-        type(summary.get("trace_bytes")) is int and 0 < summary["trace_bytes"] <= MAX_TRACE_BYTES,
-        "Invalid profile trace size",
+        type(trace_bytes) is int and 0 < trace_bytes <= MAX_TRACE_BYTES,
+        f"Invalid profile trace size {trace_bytes} bound {MAX_TRACE_BYTES}",
     )
     for key in (
         "host_step_us",
@@ -997,6 +1044,35 @@ def validate_summary(summary, *, mode, require_mapping=False):
         require(
             mapping.get(name) == "unattributed", f"Conflicting kernel mapping is not unattributed: {name}"
         )
+    if "kernel_sequence" in summary:
+        kernel_sequence = summary["kernel_sequence"]
+        require(
+            isinstance(kernel_sequence, list) and len(kernel_sequence) == summary["kernel_count"],
+            "Invalid kernel sequence",
+        )
+        sequence_counts = defaultdict(int)
+        for entry in kernel_sequence:
+            require(
+                isinstance(entry, list)
+                and len(entry) == 2
+                and isinstance(entry[0], str)
+                and entry[0]
+                and entry[1] in COMPONENTS,
+                "Invalid kernel sequence entry",
+            )
+            sequence_counts[entry[1]] += 1
+        for name in COMPONENTS:
+            require(
+                sequence_counts.get(name, 0) == summary["components"][name]["launches"],
+                f"Inconsistent kernel sequence counts: {name}",
+            )
+    if "sequence_aligned" in summary:
+        require(type(summary["sequence_aligned"]) is bool, "Invalid sequence alignment marker")
+        if summary["sequence_aligned"]:
+            require(
+                summary.get("mapping_source") == "capture-sequence",
+                "Invalid sequence mapping source",
+            )
     if mode == "prefill":
         require("phases" in summary and "chunks" in summary, "Missing prefill phase breakdown")
         chunks = summary["chunks"]
@@ -1365,7 +1441,7 @@ def profile_prefill(engine, reset, tag, prompt, *, budget=prefill_profile.BUDGET
             require(not engine.has_unfinished_requests(), "Prefill profile request left active")
             prof.export_chrome_trace(str(path))
             size = path.stat().st_size
-            require(0 < size <= MAX_TRACE_BYTES, "Kineto trace size outside bound")
+            require(0 < size <= MAX_TRACE_BYTES, f"Kineto trace size {size} outside bound {MAX_TRACE_BYTES}")
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             events = json.loads(path.read_text(encoding="utf-8")).get("traceEvents")
         summary = analyse_events(events, mode="prefill", length=length, budget=budget)
@@ -1517,6 +1593,7 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16, ignore_
         first_decode = None
         steady_state = None
         mapping = {}
+        sequence = None
         verified_followup = False
         finish_reason = None
         step_index = 0
@@ -1542,7 +1619,10 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16, ignore_
                 )
                 size = None if raw is None else len(raw)
                 if size is not None:
-                    require(0 < size <= MAX_TRACE_BYTES, "Kineto trace size outside bound")
+                    require(
+                        0 < size <= MAX_TRACE_BYTES,
+                        f"Kineto trace size {size} outside bound {MAX_TRACE_BYTES}",
+                    )
                 require(isinstance(rows, list), "Missing profiled output")
                 if captures:
                     capture_seconds.extend(captures)
@@ -1591,13 +1671,19 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16, ignore_
                         and replay_delta == 0
                         and body_calls > 0
                     ):
-                        summary = analyse_events(events, mode="capture", host_label=STEP_LABEL)
+                        summary = analyse_events(
+                            events,
+                            mode="capture",
+                            host_label=STEP_LABEL,
+                            emit_sequence=True,
+                        )
                         summary["trace_sha256"] = digest
                         summary["trace_bytes"] = size
                         summary["step_progress_tokens"] = len(seen) - before_tokens
                         summary["replay_delta"] = replay_delta
                         summary["body_calls"] = body_calls
                         mapping = dict(summary["kernel_mapping"])
+                        sequence = [list(item) for item in summary["kernel_sequence"]]
                         summary["emitted_kernel_mapping"] = mapping
                         validate_summary(summary, mode="capture")
                         first_decode = summary
@@ -1610,23 +1696,23 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16, ignore_
                         and replay_delta > 0
                         and body_calls == 0
                     ):
-                        try:
-                            summary = analyse_events(
-                                events, mode="decode", host_label=STEP_LABEL, mapping=mapping
-                            )
-                            summary["trace_sha256"] = digest
-                            summary["trace_bytes"] = size
-                            summary["step_progress_tokens"] = len(seen) - before_tokens
-                            summary["replay_delta"] = replay_delta
-                            summary["mapping_source"] = "capture"
-                            validate_summary(summary, mode="decode", require_mapping=True)
-                        except ValueError:
-                            summary = None
-                        if summary is not None:
-                            steady_state = summary
-                            steady_state_step = step_index
-                            pending_replay = True
-                            steady_set = True
+                        summary = analyse_events(
+                            events,
+                            mode="decode",
+                            host_label=STEP_LABEL,
+                            mapping=mapping,
+                            sequence=sequence,
+                        )
+                        summary["trace_sha256"] = digest
+                        summary["trace_bytes"] = size
+                        summary["step_progress_tokens"] = len(seen) - before_tokens
+                        summary["replay_delta"] = replay_delta
+                        summary["mapping_source"] = "capture-sequence"
+                        validate_summary(summary, mode="decode", require_mapping=True)
+                        steady_state = summary
+                        steady_state_step = step_index
+                        pending_replay = True
+                        steady_set = True
                     if pending_replay and steady_state is not None and not steady_set:
                         if progressed:
                             verified_followup = True

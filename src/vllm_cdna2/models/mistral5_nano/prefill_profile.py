@@ -7,6 +7,9 @@ from unittest.mock import patch
 
 from vllm_cdna2.io import read, save, sha
 
+MAX_TRACE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_EVENTS = 8_000_000
+MAX_KERNELS = 2_000_000
 BUDGET = 512
 PROMPT_LENGTHS = (511, 512, 513, 2048, 2049, 3968, 4088)
 PHASES = ("target", "gdp", "attention", "conv_rms", "routed_ffn")
@@ -71,8 +74,8 @@ def analyse(events, length, budget=BUDGET):
     info = expected(length, budget)
     if not isinstance(events, list) or not events:
         raise ValueError("Expected prefill kernel activity")
-    if len(events) > 500_000:
-        raise ValueError("Unexpected Kineto event count")
+    if len(events) > MAX_EVENTS:
+        raise ValueError(f"Unexpected Kineto event count {len(events)} > {MAX_EVENTS}")
     spans = []
     launches = {}
     kernels = []
@@ -102,6 +105,8 @@ def analyse(events, length, budget=BUDGET):
         correlation = args.get("correlation")
         if cat in ("kernel", "gpu_memcpy", "gpu_memset"):
             kernels.append((a, b, name, correlation))
+            if len(kernels) > MAX_KERNELS:
+                raise ValueError(f"Too many Kineto device events {len(kernels)} > {MAX_KERNELS}")
         elif cat in ("cuda_runtime", "hip_runtime", "cuda_driver", "hip_driver") and correlation is not None:
             if "tid" not in event:
                 raise ValueError("Malformed Kineto launch event")
@@ -260,6 +265,9 @@ def record_request(out, *, length, budget=BUDGET):
         raise ValueError(f"Expected prefill rows {info['chunks']}, observed {state['rows']}")
     trace = out / "prefill.private.json"
     prof.export_chrome_trace(str(trace))
+    size = trace.stat().st_size
+    if not 0 < size <= MAX_TRACE_BYTES:
+        raise ValueError(f"Kineto trace size {size} outside bound {MAX_TRACE_BYTES}")
     summary = dict(
         trace_sha256=sha(trace), **prefill_profile.analyse(read(trace)["traceEvents"], length, budget)
     )

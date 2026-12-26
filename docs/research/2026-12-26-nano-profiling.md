@@ -73,7 +73,12 @@ the decode graph recaptured after a capacity change (natural-3968 capacity
 4,096 to short-english limit 128); it is also a failed non-result. Diagnostic
 MI210 probe `12405` at `5ae6e64` failed before profiling because candidate-1's
 engine-warmed `FusionDispatch` receipt was rejected instead of normalized at
-arm start; it is a failed probe/non-result.
+arm start; it is a failed probe/non-result. Diagnostic probe `12407` at
+`b2e00ef` completed candidate load/reset and all decode profiles, but all
+prefill profiles exceeded the old 64 MiB trace bound and steady replay
+kernels with conflicting names were over-attributed to `unattributed`; it is
+a diagnostic non-result. Trace bounds were raised and ordered-sequence steady
+attribution was added below.
 
 ### Fixtures
 
@@ -165,8 +170,11 @@ is promoted here.
 
 Profiling is a separate post-timing diagnostic phase using
 `timeline_profile.py` and `prefill_profile.py` labels. Raw Kineto JSON stays
-only in a temporary directory, is bounded by bytes/events/kernels, hashed with
-SHA-256 and deleted; summaries keep the hashes and discard raw traces and
+only in a temporary directory and is explicitly bounded to 2 GiB, 8,000,000
+trace events and 2,000,000 device kernels across the timeline, decode and
+prefill helpers; there is no silent truncation, failure reasons include the
+actual trace size or event/kernel count, and raw traces are hashed with
+SHA-256 and deleted while summaries retain hashes and discard raw traces and
 private prompts/tokens.
 
 - **Prefill:** one prompt request with `max_tokens=1` is traced through all
@@ -182,13 +190,21 @@ private prompts/tokens.
   from `torch.cuda.graph` contexts (`graph_capture.host_seconds`, count,
   total ms and per-step replay/body-call/token evidence validated for types,
   ranges and sum consistency), (2) the first-decode warmup trace with
-  component annotations and kernel-name mapping, and (3) a steady-state
-  graph-replay trace attributed through the capture kernel-name mapping
-  (falling back to deterministic kernel-name classification and reporting
-  `unattributed`/`other` rather than hiding unknown kernels). Kernel names
-  observed under multiple explicit capture components are not silently
-  dropped: they are listed in `mapping_conflicts` and mapped explicitly to
-  `unattributed` for replay attribution. A possible graph-capture step runs
+  component annotations, kernel-name mapping and an emitted ordered
+  per-kernel `(kernel_name, component)` sequence using the same attribution
+  logic, and (3) a steady-state graph-replay trace. When the steady replay has
+  exactly the same kernel count and ordered kernel-name sequence as the
+  first-decode trace, each replay kernel receives its capture component by
+  position (`sequence_aligned: true`, `mapping_source: "capture-sequence"`);
+  `kernel_mapping` from capture is retained (with conflicting names still
+  transparently listed in `mapping_conflicts` and mapped to `unattributed`)
+  so first-decode and steady-state mapping equality still validates. Any
+  ordered-sequence mismatch fails the profile closed as unavailable with a
+  clear reason rather than silently falling back to name mapping; reviewer
+  validation requires the capture sequence and aligned steady attribution.
+  Outside sequence-aligned evidence the deterministic name fallback remains
+  explicit and reports `unattributed`/`other` rather than hiding unknown
+  kernels. A possible graph-capture step runs
   only under `performance.capture_times`, with no active Kineto profiler or
   export, to avoid profiling HIP graph capture; capture host seconds, step,
   replay delta, body calls and token progress are still recorded. Every
@@ -213,7 +229,9 @@ private prompts/tokens.
   component's share of host step time, kernel sum and busy time. Overlap
   (`summed - union busy`) and outside-chunk kernels are explicit. Host gaps
   are interval gaps in the traced step/prefill window, not proof of a single
-  stall cause.
+  stall cause. Sequence-aligned steady replay preserves per-launch component
+  attribution through duplicate and conflicting generic kernel names instead
+  of collapsing them into `unattributed`.
 - **Byte estimates:** ROCm/Kineto traces do not provide hardware performance
   counters here; every summary explicitly declares
   `hardware_counters.measured: false`. Separate
@@ -234,8 +252,11 @@ private prompts/tokens.
 
 For each stage and arm, components are ranked by measured GPU busy time
 (interval union), then summed kernel time, with launch counts and share of
-host step/prefill time. Time-saving potential is explicitly defined as what
-would be saved if a component's GPU work were reduced by 25%:
+host step/prefill time. Steady-state decode rankings use ordered-sequence
+attribution aligned to the first-decode capture so repeated generic kernel
+names retain their per-launch component rather than inflating `unattributed`.
+Time-saving potential is explicitly defined as what would be saved if a
+component's GPU work were reduced by 25%:
 
 - direct busy-time potential (`saving_25pct_busy_us`) and its percentage of
   the measured host step (`saving_25pct_host_pct`), a lower-bound estimate

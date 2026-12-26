@@ -199,12 +199,17 @@ def profile_block(arm, case, fixture):
         f"{arm}-{case}-prefill",
     )
     first = with_trace(
-        tp.analyse_events(decode_events(annotated=True), mode="capture"),
+        tp.analyse_events(decode_events(annotated=True), mode="capture", emit_sequence=True),
         f"{arm}-{case}-first",
     )
     mapping = first["kernel_mapping"]
     steady = with_trace(
-        tp.analyse_events(decode_events(annotated=False), mode="decode", mapping=mapping),
+        tp.analyse_events(
+            decode_events(annotated=False),
+            mode="decode",
+            mapping=mapping,
+            sequence=first["kernel_sequence"],
+        ),
         f"{arm}-{case}-steady",
     )
     budget = min(16, tp.MAX_CONTEXT - length)
@@ -1567,3 +1572,42 @@ def test_mock_campaign_fusion_baseline_and_warmup_invariants():
             assert 1 <= len(record["captures"]) <= 2
         previous_warmups = receipt["warmups"]
     assert previous_warmups == 6
+
+
+@pytest.mark.parametrize(
+    "mutate,match",
+    [
+        (
+            lambda decode: decode["first_decode"].pop("kernel_sequence"),
+            "Missing ordered capture kernel sequence",
+        ),
+        (
+            lambda decode: decode["steady_state"].__setitem__("sequence_aligned", False),
+            "Unaligned steady-state kernel sequence",
+        ),
+        (
+            lambda decode: decode["steady_state"].pop("sequence_aligned"),
+            "Unaligned steady-state kernel sequence",
+        ),
+        (
+            lambda decode: decode["steady_state"].__setitem__("mapping_source", "capture"),
+            "Invalid sequence mapping source|Wrong steady-state mapping source",
+        ),
+        (
+            lambda decode: decode["first_decode"]["kernel_sequence"][0].__setitem__(1, "other"),
+            "Inconsistent kernel sequence counts",
+        ),
+        (
+            lambda decode: decode["first_decode"]["kernel_sequence"][0].__setitem__(1, "bogus"),
+            "Invalid kernel sequence entry",
+        ),
+    ],
+)
+def test_review_requires_aligned_decode_kernel_sequence(tmp_path, mutate, match):
+    campaign(tmp_path)
+    path = tmp_path / "control-1.json"
+    row = json.loads(path.read_text())
+    mutate(row["profiles"]["short-english"]["decode"])
+    save(path, row)
+    with pytest.raises(ValueError, match=match):
+        np.review(tmp_path)

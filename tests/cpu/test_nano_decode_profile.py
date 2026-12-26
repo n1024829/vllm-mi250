@@ -79,16 +79,41 @@ def test_analyse_rejects_missing_or_malformed_activity():
         dp.analyse_events([])
 
 
-def test_summary_from_path_hashes_without_raw_trace(tmp_path):
+def test_summary_from_path_hashes_without_raw_trace(tmp_path, monkeypatch):
     path = tmp_path / "trace.json"
     path.write_text(json.dumps({"traceEvents": events(correlated=False)}))
     summary = dp.summary_from_path(path)
     assert len(summary["trace_sha256"]) == 64
     assert summary["trace_bytes"] == path.stat().st_size
     assert summary["diagnostic_only"] is True
-    path.write_bytes(b"x" * (dp.MAX_TRACE_BYTES + 1))
-    with pytest.raises(ValueError, match="size"):
+    size = path.stat().st_size
+    monkeypatch.setattr(dp, "MAX_TRACE_BYTES", size - 1)
+    with pytest.raises(ValueError, match=rf"size {size} outside bound {size - 1}"):
         dp.summary_from_path(path)
+
+
+def test_trace_bounds_are_large_and_report_actual_counts(monkeypatch, tmp_path):
+    assert dp.MAX_TRACE_BYTES == 2 * 1024 * 1024 * 1024
+    assert dp.MAX_EVENTS == 8_000_000
+    assert dp.MAX_KERNELS == 2_000_000
+    rows = events(correlated=False)
+    monkeypatch.setattr(dp, "MAX_EVENTS", len(rows) - 1)
+    with pytest.raises(ValueError) as exc:
+        dp.analyse_events(rows)
+    assert f"event count {len(rows)} > {len(rows) - 1}" in str(exc.value)
+    monkeypatch.setattr(dp, "MAX_EVENTS", 8_000_000)
+    monkeypatch.setattr(dp, "MAX_KERNELS", 1)
+    with pytest.raises(ValueError) as exc:
+        dp.analyse_events(rows)
+    assert "Too many Kineto device events 2 > 1" in str(exc.value)
+    monkeypatch.setattr(dp, "MAX_KERNELS", 2_000_000)
+    path = tmp_path / "trace.json"
+    path.write_text(json.dumps({"traceEvents": rows}))
+    size = path.stat().st_size
+    monkeypatch.setattr(dp, "MAX_TRACE_BYTES", size - 1)
+    with pytest.raises(ValueError) as exc:
+        dp.summary_from_path(path)
+    assert f"trace size {size} outside bound {size - 1}" in str(exc.value)
 
 
 def test_validate_profile_available_unavailable_and_tampering(tmp_path):
