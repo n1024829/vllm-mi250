@@ -235,6 +235,33 @@ class FusionDispatch:
             failed=self._failed,
         )
 
+    def reset(self):
+        """Return an idle, healthy dispatch to its fresh pre-run receipt."""
+        if self._active:
+            raise RuntimeError("Cannot reset active Nano fusion dispatch")
+        if self._failed:
+            raise RuntimeError("Cannot reset failed Nano fusion dispatch")
+        if any(
+            type(value) is not int or value < 0 for value in (self._warmups, self._captures, self._replays)
+        ):
+            raise ValueError("Invalid Nano fusion counters")
+        if self._captures > self._warmups:
+            raise ValueError("Inconsistent Nano fusion warmup/capture counts")
+        if any(name not in self.KERNELS for name in self._calls):
+            raise ValueError("Unexpected Nano fusion call")
+        calls = self.calls
+        if self._warmups == 0:
+            if self._replays != 0 or calls != {"conv": 0, "rms": 0}:
+                raise ValueError("Inconsistent Nano fusion receipt")
+        else:
+            if calls != self.expected():
+                raise ValueError("Incomplete Nano fusion calls")
+            if self._captures == 0 and self._replays != 0:
+                raise ValueError("Inconsistent Nano fusion receipt replays")
+        self._calls.clear()
+        self._warmups = self._captures = self._replays = 0
+        return self
+
 
 def expert_options():
     tile = os.getenv("VLLM_CDNA2_NANO_EXPERT_TILE", "16")
