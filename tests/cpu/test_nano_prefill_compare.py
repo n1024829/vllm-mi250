@@ -52,7 +52,6 @@ def make_arm(arm, config=None, *, peak=None):
             "graph_failed": False,
             "prefill_count": state["prefill_count"],
             "fusion": None,
-            "ordered_tile": config["candidate_tile"] if candidate else None,
             "index": config["candidate_index"] if candidate else "scalar",
         }
 
@@ -232,7 +231,6 @@ def make_arm(arm, config=None, *, peak=None):
     dispatch = {
         "prefill": True,
         "graph": bool(config["graph"]),
-        "tile": pc.expected_tile(arm, config),
         "index": pc.expected_index(arm, config),
         "requests": len(sequence),
         "parity_requests": pc.PARITY_CLEARS,
@@ -250,7 +248,6 @@ def make_arm(arm, config=None, *, peak=None):
         "manifest": "1" * 64,
         "identity": IDENTITY,
         "flags": pc.expected_flags(arm, **config),
-        "tile_env": str(config["candidate_tile"]) if candidate else None,
         "wheel": dict(WHEEL),
         "checkpoint": dict(CHECKPOINT),
         "hardware": dict(HARDWARE),
@@ -436,6 +433,20 @@ def test_review_rejects_dispatch_clear_and_capture_drift(tmp_path):
         pc.review(tmp_path)
 
 
+def test_review_rejects_removed_prefill_tile_snapshot_and_dispatch(tmp_path):
+    arms = build(tmp_path)
+    arms["control-1"]["dispatch"]["tile"] = 64
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Removed prefill tile dispatch"):
+        pc.review(tmp_path)
+
+    arms = build(tmp_path)
+    arms["candidate-1"]["parity"]["boundary"]["p511"]["dispatch"]["before"]["ordered_tile"] = 32
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Removed prefill tile snapshot"):
+        pc.review(tmp_path)
+
+
 def test_review_rejects_missing_duplicate_config_and_identity(tmp_path):
     arms = build(tmp_path)
     (tmp_path / "control-2.json").unlink()
@@ -462,9 +473,15 @@ def test_review_rejects_missing_duplicate_config_and_identity(tmp_path):
             pc.review(tmp_path)
 
     arms = build(tmp_path)
-    arms["candidate-1"]["config"] = pc.validate_config(candidate_tile=16)
+    arms["candidate-1"]["config"] = pc.validate_config(candidate_index="mfma", graph=1)
     write(tmp_path, arms)
     with pytest.raises(ValueError, match="Mismatched comparison config|Wrong flags"):
+        pc.review(tmp_path)
+
+    arms = build(tmp_path)
+    arms["candidate-1"]["config"] = {**pc.validate_config(), "candidate_tile": 16}
+    write(tmp_path, arms)
+    with pytest.raises(ValueError, match="Removed prefill tile config"):
         pc.review(tmp_path)
 
     arms = build(tmp_path)
@@ -474,9 +491,9 @@ def test_review_rejects_missing_duplicate_config_and_identity(tmp_path):
         pc.review(tmp_path)
 
     arms = build(tmp_path)
-    arms["control-2"]["tile_env"] = "64"
+    arms["control-2"]["tile_env"] = None
     write(tmp_path, arms)
-    with pytest.raises(ValueError, match="tile environment"):
+    with pytest.raises(ValueError, match="Removed prefill tile field"):
         pc.review(tmp_path)
 
 
@@ -542,11 +559,10 @@ def test_arm_environment_preserves_slurm_visibility_and_rollback_defaults():
         "PATH": "/bin",
         "ROCR_VISIBLE_DEVICES": "5",
         "VLLM_CDNA2_NANO_GRAPH_4K": "0",
-        "VLLM_CDNA2_NANO_PREFILL_TILE": "16",
         "VLLM_CDNA2_FUSION": "A",
         "VLLM_CDNA2_OTHER": "keep-out",
     }
-    env = pc.arm_environment(source, "candidate-1", 32, "mfma", 1)
+    env = pc.arm_environment(source, "candidate-1", "mfma", 1)
     assert env["ROCR_VISIBLE_DEVICES"] == "5" and env["PATH"] == "/bin"
     for key, value in run_4k.ENV.items():
         if key in ("ROCR_VISIBLE_DEVICES", "VLLM_CDNA2_NANO_INDEX"):
@@ -555,19 +571,20 @@ def test_arm_environment_preserves_slurm_visibility_and_rollback_defaults():
     assert env["VLLM_CDNA2_NANO_4K"] == "1"
     assert env["VLLM_CDNA2_NANO_PREFILL_4K"] == "1"
     assert env["VLLM_CDNA2_NANO_GRAPH_4K"] == "1"
-    assert env["VLLM_CDNA2_NANO_PREFILL_TILE"] == "32"
     assert env["VLLM_CDNA2_NANO_INDEX"] == "mfma"
     assert env["VLLM_CDNA2_NANO_CONV_SILU"] == "0"
     assert env["VLLM_CDNA2_NANO_GATED_RMS"] == "0"
+    assert "VLLM_CDNA2_NANO_PREFILL_TILE" not in env
     assert "VLLM_CDNA2_FUSION" not in env and "VLLM_CDNA2_OTHER" not in env
-    control = pc.arm_environment(source, "control-2", 32, "mfma", 1)
-    assert "VLLM_CDNA2_NANO_PREFILL_TILE" not in control
+    control = pc.arm_environment(source, "control-2", "mfma", 1)
     assert control["VLLM_CDNA2_NANO_INDEX"] == "scalar"
     assert "ROCR_VISIBLE_DEVICES" in env and "ROCR_VISIBLE_DEVICES" in control
-    absent = pc.arm_environment({"PATH": "/bin"}, "control-2", 32, "scalar", 0)
+    absent = pc.arm_environment({"PATH": "/bin"}, "control-2", "scalar", 0)
     assert absent["ROCR_VISIBLE_DEVICES"] == "0"
     assert absent["VLLM_CDNA2_NANO_GRAPH_4K"] == "0"
     assert "VLLM_CDNA2_NANO_PREFILL_TILE" not in absent
+    with pytest.raises(ValueError, match="Removed prefill tile flag"):
+        pc.arm_environment({**source, "VLLM_CDNA2_NANO_PREFILL_TILE": "32"}, "candidate-1", "scalar", 1)
 
 
 def test_prefill_profile_and_workload_fixtures():
@@ -605,7 +622,7 @@ def test_reset_qualification_state_rollback():
             self.invalidated += 1
             self.owner = None
 
-    config = pc.validate_config(candidate_tile=32, candidate_index="scalar", graph=1)
+    config = pc.validate_config(candidate_index="scalar", graph=1)
     control_order = NS(prefill_count=5)
     graph = FakeGraph(owner=object(), replay_count=9)
     target = NS(decode_graph=graph, model=NS(ordered=control_order))
@@ -614,17 +631,18 @@ def test_reset_qualification_state_rollback():
     assert control_order.prefill_count == 0
     assert not hasattr(control_order, "prefill_tile") and not hasattr(control_order, "fusion")
 
-    candidate_order = NS(prefill_count=4, prefill_tile=32)
+    candidate_order = NS(prefill_count=4)
     target = NS(decode_graph=FakeGraph(), model=NS(ordered=candidate_order))
     pc.reset_qualification_state(target, "candidate-1", config)
-    assert candidate_order.prefill_count == 0 and candidate_order.prefill_tile == 32
+    assert candidate_order.prefill_count == 0 and not hasattr(candidate_order, "prefill_tile")
 
-    bad_tile = NS(prefill_count=0, prefill_tile=64)
-    with pytest.raises(ValueError, match="Wrong fresh prefill tile"):
+    with pytest.raises(ValueError, match="Removed prefill tile attribute"):
         pc.reset_qualification_state(
-            NS(decode_graph=FakeGraph(), model=NS(ordered=bad_tile)), "candidate-1", config
+            NS(decode_graph=FakeGraph(), model=NS(ordered=NS(prefill_count=0, prefill_tile=64))),
+            "candidate-1",
+            config,
         )
-    with pytest.raises(ValueError, match="Control has candidate tile"):
+    with pytest.raises(ValueError, match="Removed prefill tile attribute"):
         pc.reset_qualification_state(
             NS(decode_graph=FakeGraph(), model=NS(ordered=NS(prefill_count=0, prefill_tile=64))),
             "control-1",
@@ -642,7 +660,7 @@ def test_reset_qualification_state_rollback():
             "control-1",
             config,
         )
-    off = pc.validate_config(candidate_tile=32, candidate_index="scalar", graph=0)
+    off = pc.validate_config(candidate_index="scalar", graph=0)
     with pytest.raises(ValueError, match="Decode graph present"):
         pc.reset_qualification_state(
             NS(decode_graph=FakeGraph(), model=NS(ordered=NS(prefill_count=0))), "control-1", off
@@ -655,11 +673,11 @@ def test_reset_qualification_state_rollback():
 
 
 @pytest.mark.parametrize(
-    "tile,index,graph",
-    [(16, "scalar", 1), (64, "mfma", 0), (128, "mfma", 1)],
+    "index,graph",
+    [("scalar", 1), ("mfma", 0), ("mfma", 1)],
 )
-def test_review_accepts_supported_candidate_configs(tmp_path, tile, index, graph):
-    config = pc.validate_config(candidate_tile=tile, candidate_index=index, graph=graph)
+def test_review_accepts_supported_candidate_configs(tmp_path, index, graph):
+    config = pc.validate_config(candidate_index=index, graph=graph)
     build(tmp_path, config=config)
     report = pc.review(tmp_path)
     assert report["action"] == "accept"
@@ -677,21 +695,27 @@ def test_review_accepts_supported_candidate_configs(tmp_path, tile, index, graph
 
 def test_invalid_config_and_cli_choices():
     for kwargs in (
-        {"candidate_tile": 8},
-        {"candidate_tile": "32"},
         {"candidate_index": "other"},
         {"graph": 2},
         {"graph": True},
     ):
         with pytest.raises(ValueError):
             pc.validate_config(**kwargs)
+    with pytest.raises(TypeError):
+        pc.validate_config(candidate_tile=32)
+    with pytest.raises(ValueError, match="Removed prefill tile config"):
+        pc.check_config({"candidate_tile": 32, "candidate_index": "scalar", "graph": 1})
+    with pytest.raises(ValueError, match="Invalid comparison config"):
+        pc.check_config({"candidate_index": "scalar"})
+    with pytest.raises(SystemExit):
+        pc.main(["run", "model", "kit", "sha", "out", "--candidate-tile", "32"])
 
 
 def test_review_rejects_summary_config_mismatch(tmp_path):
     build(tmp_path)
     save(
         tmp_path / "summary.json",
-        {"config": pc.validate_config(candidate_tile=16)},
+        {"config": pc.validate_config(candidate_index="mfma", graph=1)},
     )
     with pytest.raises(ValueError, match="Summary config mismatch"):
         pc.review(tmp_path)
@@ -828,7 +852,6 @@ def dispatch_record(prompt_length, length, captures, *, graph_delta=None, prefil
             "graph_failed": False,
             "prefill_count": prefills,
             "fusion": None,
-            "ordered_tile": None,
             "index": "scalar",
         }
 

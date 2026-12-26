@@ -25,35 +25,35 @@ Record cold and warm TTFT, device prefill time, prompt rate, output rate, total 
 
 ## Implementation status (25 December 2026, CPU-only)
 
-**No GPU qualification has been run for this comparison yet.** This branch
-adds the opt-in comparison switches, bounded profiling helper, extended
-synthetic boundaries and a paired MI210 runner/reviewer. All changes are
-opt-in/default-preserving; decode kernels, expert layout, serving profiles and
-production defaults are unchanged. The main operator still needs to build a
-kit wheel, run the paired MI210 experiment and append dated evidence.
+This branch retains the comparison runner/reviewer, bounded profiling helper
+and extended synthetic boundaries. No production default is changed: decode
+kernels, expert layout, serving profiles and the default ordered prefill path
+remain those of `main`. The raw trial artifacts for both candidate attempts are
+preserved outside Git under `runs/pr65/attempts/` and the scratch study
+directories; no final evidence tables are recorded here. The documentation
+owner will append full dated results later.
 
-### Opt-in prefill tile and index selection
+Both proposed prefill candidates were rejected on review and their
+PR-specific production paths were removed:
 
-`VLLM_CDNA2_NANO_PREFILL_TILE` selects the query-tile/scratch width in
-`{16, 32, 64, 128}` and defaults to `64` when unset. Setting it explicitly
-requires both `VLLM_CDNA2_NANO_4K=1` and `VLLM_CDNA2_NANO_PREFILL_4K=1`;
-invalid values and combinations raise before `Bank` allocation or ordered
-construction (`integration.Nano.__init__` validates, `candidate.Ordered`
-also re-reads/validates). The effective tile is threaded to
-`prefill_attention.attention_chunk(..., tile=64)` and replaces only the
-`min(64, len(q))` query-row slice width. Validation, exact ordered arithmetic,
-key-column tile 64, unpack products and the sequential wave64 GDP prefill
-`recurrent_chunk` remain unchanged. `Ordered.prefill_count` still increments
-once per eligible GDP/attention layer call; the dispatch contract remains 40
-dispatches per >16-row prefill chunk (32 GDP + 8 sparse), so 511/512/513
-prompts make 40, 2048/2049 make 160 and 3968/4088 make 320 calls. An explicit
-tile creates `Ordered.prefill_tile`; an unset control creates no tile
-attribute and no new counters. The existing `VLLM_CDNA2_NANO_INDEX` switch
-(`scalar` default, `mfma` opt-in) is independent, remains default `scalar`,
-is validated early as well as in `Paged`, and is a comparison candidate only:
-if `mfma` shows parity drift or register spills during MI210 qualification,
-reject that candidate and retain scalar. No serving default enables either
-switch.
+- **Tile-128 candidate (`job 12319`, revision `8bd642e`): rejected and
+  removed.** Review returned `retain-default`: exact parity, routes and
+  boundary outputs, equal peak allocation, but boundary TTFT regressed
+  `+0.17%` / `+0.60%` across the two orders and there were seven decode-rate
+  regression warnings. `VLLM_CDNA2_NANO_PREFILL_TILE`, its validation in
+  `integration.Nano` and `candidate.Ordered`, the `Ordered.prefill_tile`
+  attribute and the `attention_chunk(..., tile=...)` keyword are removed.
+  `prefill_attention.attention_chunk` again uses the `main` slicing rule
+  `size = min(64, len(q))` with no tile override.
+- **Index MFMA candidate (`job 12320`, revision `8bd642e`): rejected; default
+  scalar retained.** The existing `VLLM_CDNA2_NANO_INDEX` switch predates this
+  PR and remains `main`'s opt-in path, defaulting to `scalar`. Review failed
+  closed with `Mismatched first decode state: boundary-4088`: candidate scores
+  drifted about `1e-5` on `boundary-4088`, `natural-3968` and `repeat-3968`
+  even though greedy tokens matched, with parity `max_error` `0.05749`.
+  PR65's early-validation `index_mode()` refactor is reverted to `main`'s
+  inline `Paged` validation, and no new index path is enabled by default.
+  This is a documented negative result, not a promotion of `mfma`.
 
 ### M2.47 / M2.5 profiling and boundaries
 
@@ -99,20 +99,23 @@ WY path is deliberately deferred and no untested production path exists.
 ### Paired MI210 runner and offline review
 
 `python -m scripts.nano_prefill_compare run MODEL KIT MANIFEST_SHA256 OUTDIR
-[--candidate-tile 32] [--candidate-index scalar|mfma] [--graph 0|1]` spawns
-fresh arms in ABBA order `control-1`, `candidate-1`, `candidate-2`,
-`control-2`, each with a per-arm timeout, private new evidence directory and
-fail-closed stops. Control arms use `PREFILL_TILE` unset (effective 64) and
-scalar index; candidate arms get the requested tile/index explicitly (tile
-flag set). It rewrites the child environment from `run_4k.ENV` with
-`NANO_4K=1`, `PREFILL_4K=1`, fixed `GRAPH_4K` (default `1` to make 3968/4088
-affordable; `0` allowed for attribution), both fusion flags `0`, default
-Petit/single/expert layout, speculation off, prefix caching off,
-`max_num_batched_tokens=512`, one active request at a time, and preserves a
-host-set `ROCR_VISIBLE_DEVICES` (default `0` only when absent). Each arm
-verifies the kit manifest, wheel, checkpoint identity, compiler/environment
-and exactly one MI210 gfx90a device, and requires 72-tensor cache clears before
-every request.
+[--candidate-index scalar|mfma] [--graph 0|1]` spawns fresh arms in ABBA order
+`control-1`, `candidate-1`, `candidate-2`, `control-2`, each with a per-arm
+timeout, private new evidence directory and fail-closed stops. The removed
+`PREFILL_TILE` switch is not configurable: the `--candidate-tile` CLI option,
+the `candidate_tile` config key, `tile_env` evidence fields, tile environment
+flags and legacy tile snapshot/dispatch fields are rejected. Both control and
+candidate arms run the single default attention path; control arms use scalar
+index and candidate arms get the requested `--candidate-index` (`scalar` or
+existing `mfma`) explicitly. The runner rewrites the child environment from
+`run_4k.ENV` with `NANO_4K=1`, `PREFILL_4K=1`, fixed `GRAPH_4K` (default `1`
+to make 3968/4088 affordable; `0` allowed for attribution), both fusion flags
+`0`, default Petit/single/expert layout, speculation off, prefix caching off,
+`max_num_batched_tokens=512`, one active request at a time, no removed tile
+flag, and preserves a host-set `ROCR_VISIBLE_DEVICES` (default `0` only when
+absent). Each arm verifies the kit manifest, wheel, checkpoint identity,
+compiler/environment and exactly one MI210 gfx90a device, and requires
+72-tensor cache clears before every request.
 
 Parity runs before timing: the five sealed prompts at 8 decisions and two
 clean 64-decision passes with exact greedy IDs/stops, chosen-token score error
@@ -127,7 +130,7 @@ review requires exact token digests/finish/length across all arms, chosen-token
 score gaps <=0.10 nat, identical first-decode digests, and exact per-request
 `prefill_count` deltas (40 per >16-row chunk), graph replay deltas and capture
 rules. Dispatch snapshots must be continuous and every request records its
-prefill counter, graph replay count, ordered tile attribute and index mode.
+prefill counter, graph replay count, ordered attributes and index mode.
 
 Timing records one cold first-use request per workload (with a fresh decode
 graph capture when graph replay is on) and three warm repeats per workload per
@@ -135,30 +138,33 @@ arm, in both orders. Metrics are TTFT, prompt tokens/s, device/prefill CUDA
 event span, decode tokens/s, output tokens/s, total elapsed, arm peak
 allocation and graph capture times; profiled requests are excluded
 (`profiled=False` is gated). `python -m scripts.nano_prefill_compare review
-OUTDIR` is offline and fails closed on missing/duplicate arms, config/flags/
-tile/index, identity/hardware/compiler/wheel/checkpoint mismatch, parity,
-route, boundary digest/score/first-decode drift, clear/capture/dispatch drift,
-non-repeatable passes and score bounds. It reports medians/ranges, deltas,
-ratios and warnings, and returns `accept` only when the candidate median warm
-TTFT improves on the sealed `boundary-4088` workload in both orders with no
-median decode-rate regression on any timed workload and no peak-allocation
-regression; otherwise it returns `retain-default` (negative/inconclusive).
-Rollback is checked through `control-2` starting in a fresh process with
-`PREFILL_TILE` unset and no candidate tile/fusion attribute or extra counter;
-the runner's environment/review tests cover that default path. The full
-matrix is bounded but long (four fresh engine loads plus long-prompt parity and
-timing); with the historical ~48 s warm 4088 prefill estimate and graph replay
-it is expected to take roughly one to two hours on one MI210, so run it inside
-a fresh private directory with an outer wall-clock allowance and append only
-measured results, hashes and job metadata after the job completes.
+OUTDIR` is offline and fails closed on missing/duplicate arms, removed
+`PREFILL_TILE` config/evidence, config/flags/index, identity/hardware/compiler/
+wheel/checkpoint mismatch, parity, route, boundary digest/score/first-decode
+drift, clear/capture/dispatch drift, non-repeatable passes and score bounds.
+It reports medians/ranges, deltas, ratios and warnings, and returns `accept`
+only when the candidate median warm TTFT improves on the sealed
+`boundary-4088` workload in both orders with no median decode-rate regression
+on any timed workload and no peak-allocation regression; otherwise it returns
+`retain-default` (negative/inconclusive). Rollback is checked through
+`control-2` starting in a fresh process with no tile flag/attribute or extra
+counter and `VLLM_CDNA2_NANO_INDEX=scalar`; the runner's environment/review
+tests cover that default path. The full matrix is bounded but long (four fresh
+engine loads plus long-prompt parity and timing); with the historical ~48 s
+warm 4088 prefill estimate and graph replay it is expected to take roughly one
+to two hours on one MI210, so run it inside a fresh private directory with an
+outer wall-clock allowance and append only measured results, hashes and job
+metadata after the job completes.
 
 ### Rollback and scope
 
-To roll back, unset `VLLM_CDNA2_NANO_PREFILL_TILE` (or remove it and use the
-unset default 64), keep `VLLM_CDNA2_NANO_INDEX=scalar`, restart the target with
-clean caches, and verify the control output, `prefill_count` deltas and that
-no tile/fusion attribute or tile counter exists; for full deployment rollback
-also clear the Nano optimisation flags/profile and restore the approved
-serving route. Scope remains one MI210 gfx90a die, TP1, BF16, greedy, one
-timing request, 512 scheduled tokens and the frozen Nano checkpoint; no
-MI250, TP2, serving capacity or production-default claim is made here.
+There is no `PREFILL_TILE` switch to roll back: the default ordered path is
+the only prefill attention path, with unchanged `min(64, len(q))` slicing. To
+roll back any remaining experiment, keep `VLLM_CDNA2_NANO_INDEX=scalar`
+(default) and restart the target with clean caches, then verify the control
+output, `prefill_count` deltas and that no tile/fusion attribute or extra
+counter exists; for full deployment rollback also clear the Nano optimisation
+flags/profile and restore the approved serving route. Scope remains one MI210
+gfx90a die, TP1, BF16, greedy, one timing request, 512 scheduled tokens and the
+frozen Nano checkpoint; no MI250, TP2, serving capacity or production-default
+claim is made here.

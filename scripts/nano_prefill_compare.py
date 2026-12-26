@@ -40,16 +40,14 @@ COLD_TRIALS = 1
 DECISIONS = 64
 CAP = 8
 ROUTED_LAYERS = 28
-CANDIDATE_TILES = (16, 32, 64, 128)
 INDEX_MODES = ("scalar", "mfma")
-TILE_FLAG = "VLLM_CDNA2_NANO_PREFILL_TILE"
+REMOVED_TILE_FLAG = "VLLM_CDNA2_NANO_PREFILL_TILE"
 INDEX_FLAG = "VLLM_CDNA2_NANO_INDEX"
 FUSION_FLAGS = ("VLLM_CDNA2_NANO_CONV_SILU", "VLLM_CDNA2_NANO_GATED_RMS")
 NANO_FLAGS = (
     "VLLM_CDNA2_NANO_4K",
     "VLLM_CDNA2_NANO_GRAPH_4K",
     "VLLM_CDNA2_NANO_PREFILL_4K",
-    TILE_FLAG,
     INDEX_FLAG,
     *FUSION_FLAGS,
 )
@@ -69,51 +67,31 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def validate_config(candidate_tile=32, candidate_index="scalar", graph=1):
-    require(
-        type(candidate_tile) is int and candidate_tile in CANDIDATE_TILES,
-        "Expected candidate tile 16, 32, 64 or 128",
-    )
+def validate_config(candidate_index="scalar", graph=1):
     require(candidate_index in INDEX_MODES, "Expected candidate index scalar or mfma")
     require(type(graph) is int and graph in (0, 1), "Expected graph flag 0 or 1")
-    return {
-        "candidate_tile": candidate_tile,
-        "candidate_index": candidate_index,
-        "graph": graph,
-    }
+    return {"candidate_index": candidate_index, "graph": graph}
 
 
 def check_config(config):
-    require(
-        isinstance(config, dict)
-        and set(config)
-        == {
-            "candidate_tile",
-            "candidate_index",
-            "graph",
-        },
-        "Invalid comparison config",
-    )
-    return validate_config(config["candidate_tile"], config["candidate_index"], config["graph"])
+    require(isinstance(config, dict), "Invalid comparison config")
+    require("candidate_tile" not in config, "Removed prefill tile config")
+    require(set(config) == {"candidate_index", "graph"}, "Invalid comparison config")
+    return validate_config(config["candidate_index"], config["graph"])
 
 
-def expected_flags(arm, candidate_tile=32, candidate_index="scalar", graph=1):
+def expected_flags(arm, candidate_index="scalar", graph=1):
     require(arm in ARMS, f"Unknown arm: {arm}")
-    config = validate_config(candidate_tile, candidate_index, graph)
+    config = validate_config(candidate_index, graph)
     candidate = arm.startswith("candidate")
     return {
         "VLLM_CDNA2_NANO_4K": "1",
         "VLLM_CDNA2_NANO_GRAPH_4K": str(config["graph"]),
         "VLLM_CDNA2_NANO_PREFILL_4K": "1",
-        TILE_FLAG: str(config["candidate_tile"] if candidate else 64),
         INDEX_FLAG: config["candidate_index"] if candidate else "scalar",
         FUSION_FLAGS[0]: "0",
         FUSION_FLAGS[1]: "0",
     }
-
-
-def expected_tile(arm, config):
-    return config["candidate_tile"] if arm.startswith("candidate") else 64
 
 
 def expected_index(arm, config):
@@ -198,9 +176,8 @@ def snapshot(target, arm, config):
     prefill_count = getattr(ordered, "prefill_count", None)
     require(type(prefill_count) is int and prefill_count >= 0, "Invalid prefill counter")
     require(getattr(ordered, "fusion", None) is None, "Fusion dispatch present")
-    tile_attr = getattr(ordered, "prefill_tile", None)
-    want_tile = expected_tile(arm, config) if arm.startswith("candidate") else None
-    require(tile_attr == want_tile, "Wrong prefill tile attribute")
+    require(not hasattr(ordered, "prefill_tile"), "Removed prefill tile attribute present")
+    require(not hasattr(ordered, "tile_count"), "Unexpected prefill tile counter")
     index = os.environ.get(INDEX_FLAG, "scalar")
     require(index == expected_index(arm, config), "Wrong index mode")
     return {
@@ -208,7 +185,6 @@ def snapshot(target, arm, config):
         "graph_failed": False,
         "prefill_count": prefill_count,
         "fusion": None,
-        "ordered_tile": tile_attr,
         "index": index,
     }
 
@@ -231,15 +207,10 @@ def reset_qualification_state(target, arm, config):
     require(getattr(ordered, "fusion", None) is None, "Fusion dispatch present")
     require(type(getattr(ordered, "prefill_count", None)) is int, "Missing prefill counter")
     ordered.prefill_count = 0
-    if arm.startswith("candidate"):
-        require(
-            getattr(ordered, "prefill_tile", None) == config["candidate_tile"],
-            "Wrong fresh prefill tile",
-        )
-    else:
-        require(not hasattr(ordered, "prefill_tile"), "Control has candidate tile attribute")
-        require(not hasattr(ordered, "fusion"), "Control has candidate fusion attribute")
+    require(not hasattr(ordered, "prefill_tile"), "Removed prefill tile attribute present")
+    require(not hasattr(ordered, "fusion"), "Unexpected fusion dispatch attribute")
     require(not hasattr(ordered, "tile_count"), "Unexpected prefill tile counter")
+    require(REMOVED_TILE_FLAG not in os.environ, "Removed prefill tile flag set")
     return None if graph is None else graph
 
 
@@ -256,16 +227,19 @@ def check_dispatch(arm, config, record, *, observer=False):
     require(isinstance(dispatch, dict), "Missing dispatch record")
     before, after = dispatch.get("before"), dispatch.get("after")
     require(isinstance(before, dict) and isinstance(after, dict), "Missing dispatch snapshot")
-    want_tile = expected_tile(arm, config) if arm.startswith("candidate") else None
     for state in (before, after):
         require(
-            type(state.get("graph_replays")) is int
+            isinstance(state, dict) and "ordered_tile" not in state and "prefill_tile" not in state,
+            "Removed prefill tile snapshot",
+        )
+        require(
+            set(state) == {"graph_replays", "graph_failed", "prefill_count", "fusion", "index"}
+            and type(state.get("graph_replays")) is int
             and state["graph_replays"] >= 0
             and state.get("graph_failed") is False
             and type(state.get("prefill_count")) is int
             and state["prefill_count"] >= 0
             and state.get("fusion") is None
-            and state.get("ordered_tile") == want_tile
             and state.get("index") == expected_index(arm, config),
             "Invalid dispatch snapshot",
         )
@@ -298,15 +272,15 @@ def check_dispatch(arm, config, record, *, observer=False):
 
 def validate_snapshot(state, arm, config):
     require(isinstance(state, dict), "Missing snapshot")
-    want_tile = expected_tile(arm, config) if arm.startswith("candidate") else None
+    require("ordered_tile" not in state and "prefill_tile" not in state, "Removed prefill tile snapshot")
     require(
-        type(state.get("graph_replays")) is int
+        set(state) == {"graph_replays", "graph_failed", "prefill_count", "fusion", "index"}
+        and type(state.get("graph_replays")) is int
         and state["graph_replays"] >= 0
         and state.get("graph_failed") is False
         and type(state.get("prefill_count")) is int
         and state["prefill_count"] >= 0
         and state.get("fusion") is None
-        and state.get("ordered_tile") == want_tile
         and state.get("index") == expected_index(arm, config),
         "Invalid snapshot",
     )
@@ -579,9 +553,9 @@ def validate_dispatch_summary(row, arm, config):
         previous = after
     dispatch = row.get("dispatch")
     require(isinstance(dispatch, dict), f"Missing dispatch summary: {arm}")
+    require("tile" not in dispatch, f"Removed prefill tile dispatch: {arm}")
     require(dispatch.get("prefill") is True, f"Wrong dispatch mode: {arm}")
     require(dispatch.get("graph") is bool(config["graph"]), f"Wrong graph mode: {arm}")
-    require(dispatch.get("tile") == expected_tile(arm, config), f"Wrong dispatch tile: {arm}")
     require(dispatch.get("index") == expected_index(arm, config), f"Wrong dispatch index: {arm}")
     require(dispatch.get("requests") == len(sequence), f"Wrong dispatch request count: {arm}")
     require(dispatch.get("parity_requests") == PARITY_CLEARS, f"Wrong parity request count: {arm}")
@@ -609,8 +583,7 @@ def validate_arm(row, arm):
     require(row.get("stage") == "complete" and row.get("status") == "complete", f"Incomplete arm: {arm}")
     config = check_config(row.get("config"))
     require(row.get("flags") == expected_flags(arm, **config), f"Wrong flags: {arm}")
-    want_env = None if not arm.startswith("candidate") else str(config["candidate_tile"])
-    require(row.get("tile_env") == want_env, f"Wrong tile environment: {arm}")
+    require("tile_env" not in row and "prefill_tile" not in row, f"Removed prefill tile field: {arm}")
     require(isinstance(row.get("manifest"), str) and row["manifest"], f"Missing manifest: {arm}")
     require(isinstance(row.get("identity"), str) and row["identity"], f"Missing identity: {arm}")
     require(
@@ -900,19 +873,19 @@ def review(outdir):
     return {"action": action, "orders": orders, "warnings": warnings, "summary": summary}
 
 
-def arm_environment(source, arm, candidate_tile=32, candidate_index="scalar", graph=1):
+def arm_environment(source, arm, candidate_index="scalar", graph=1):
     from vllm_cdna2.models.mistral5_nano import run_4k
 
     require(arm in ARMS, f"Unknown arm: {arm}")
-    flags = expected_flags(arm, candidate_tile, candidate_index, graph)
+    require(REMOVED_TILE_FLAG not in source, "Removed prefill tile flag in environment")
+    flags = expected_flags(arm, candidate_index, graph)
     env = {key: value for key, value in source.items() if not key.startswith("VLLM_CDNA2_")}
     env.update({key: value for key, value in run_4k.ENV.items() if key != "ROCR_VISIBLE_DEVICES"})
     env["ROCR_VISIBLE_DEVICES"] = source.get(
         "ROCR_VISIBLE_DEVICES", run_4k.ENV.get("ROCR_VISIBLE_DEVICES", "0")
     )
     env.update(flags)
-    if not arm.startswith("candidate"):
-        env.pop(TILE_FLAG, None)
+    env.pop(REMOVED_TILE_FLAG, None)
     return env
 
 
@@ -920,7 +893,6 @@ def spawn_arm(model, kit, checksum, out, arm, identity, config, timeout):
     env = arm_environment(
         os.environ,
         arm,
-        config["candidate_tile"],
         config["candidate_index"],
         config["graph"],
     )
@@ -935,7 +907,6 @@ def spawn_arm(model, kit, checksum, out, arm, identity, config, timeout):
         str(out),
         arm,
         identity,
-        str(config["candidate_tile"]),
         config["candidate_index"],
         str(config["graph"]),
     ]
@@ -974,7 +945,6 @@ def run(
     *,
     launch=None,
     timeout=ARM_TIMEOUT,
-    candidate_tile=32,
     candidate_index="scalar",
     graph=1,
 ):
@@ -982,7 +952,7 @@ def run(
     from vllm_cdna2.models.mistral5_nano import run_4k
     from vllm_cdna2.models.mistral5_nano.nano_full import require as check
 
-    config = validate_config(candidate_tile, candidate_index, graph)
+    config = validate_config(candidate_index, graph)
     out = Path(outdir)
     if out.exists() and any(out.iterdir()):
         raise ValueError("Evidence directory must be new")
@@ -1119,7 +1089,7 @@ def route_observer(mask):
 
 
 def check_target_attrs(target, arm, config):
-    from vllm_cdna2.models.mistral5_nano import candidate, layout, sparse
+    from vllm_cdna2.models.mistral5_nano import candidate, layout
 
     require(
         target.candidate
@@ -1132,11 +1102,9 @@ def check_target_attrs(target, arm, config):
     require(target.model.observer is None, "Observer active")
     require(target.prefill is True and target.model.ordered.prefill is True, "Prefill disabled")
     require(candidate.prefill_enabled() is True, "Prefill flag changed")
-    require(
-        candidate.prefill_tile() == (config["candidate_tile"] if arm.startswith("candidate") else 64),
-        "Wrong tile",
-    )
-    require(sparse.index_mode() == expected_index(arm, config), "Wrong index flag")
+    require(not hasattr(target.model.ordered, "prefill_tile"), "Removed prefill tile attribute present")
+    require(REMOVED_TILE_FLAG not in os.environ, "Removed prefill tile flag set")
+    require(os.environ.get(INDEX_FLAG, "scalar") == expected_index(arm, config), "Wrong index flag")
     require(layout.petit_tiles(candidate=True, draft=False) == (0, 0), "Expected default Petit layout")
     require(layout.single_widths((0, 0)) is None, "Expected default single layout")
     require(candidate.expert_options() == (16, False), "Expected default expert layout")
@@ -1212,7 +1180,7 @@ def run_request(engine, prompt, request_id, params, *, scored, measure_events):
     }
 
 
-def run_arm(model, kit, checksum, outdir, arm, identity_digest, candidate_tile, candidate_index, graph):
+def run_arm(model, kit, checksum, outdir, arm, identity_digest, candidate_index, graph):
     from importlib.metadata import version
 
     import torch
@@ -1227,18 +1195,16 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, candidate_tile, 
     from vllm_cdna2.models.mistral5_nano.nano_full import CASES as CASES_BY_NAME
     from vllm_cdna2.models.mistral5_nano.reference_4k import prefix
 
-    config = validate_config(candidate_tile, candidate_index, graph)
+    config = validate_config(candidate_index, graph)
     require(arm in ARMS, f"Unknown arm: {arm}")
     flags = expected_flags(arm, **config)
+    require(REMOVED_TILE_FLAG not in os.environ, "Removed prefill tile flag set")
     for key, value in run_4k.ENV.items():
         if key in ("ROCR_VISIBLE_DEVICES", INDEX_FLAG):
             continue
         require(os.getenv(key) == value, f"Wrong base environment: {key}")
     for key, value in flags.items():
-        if key == TILE_FLAG and not arm.startswith("candidate"):
-            require(os.getenv(key) is None, "Control arm has tile flag set")
-        else:
-            require(os.getenv(key) == value, f"Wrong arm flag: {key}")
+        require(os.getenv(key) == value, f"Wrong arm flag: {key}")
     run_4k.verify(kit, checksum)
     manifest = read(kit / "manifest.json")
     wheel_name = manifest["wheel"]
@@ -1279,7 +1245,6 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, candidate_tile, 
         "manifest": checksum,
         "identity": identity_digest,
         "flags": flags,
-        "tile_env": os.getenv(TILE_FLAG),
         "wheel": wheel,
         "checkpoint": checkpoint,
         "hardware": hardware,
@@ -1600,7 +1565,6 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest, candidate_tile, 
         dispatch = {
             "prefill": True,
             "graph": bool(config["graph"]),
-            "tile": expected_tile(arm, config),
             "index": expected_index(arm, config),
             "requests": len(sequence),
             "parity_requests": PARITY_CLEARS,
@@ -1638,7 +1602,6 @@ def child_main():
     parser.add_argument("outdir", type=Path)
     parser.add_argument("arm")
     parser.add_argument("identity")
-    parser.add_argument("candidate_tile", type=int)
     parser.add_argument("candidate_index")
     parser.add_argument("graph", type=int)
     args = parser.parse_args()
@@ -1649,7 +1612,6 @@ def child_main():
         args.outdir,
         args.arm,
         args.identity,
-        args.candidate_tile,
         args.candidate_index,
         args.graph,
     )
@@ -1663,7 +1625,6 @@ def main(argv=None):
     run_parser.add_argument("kit", type=Path)
     run_parser.add_argument("manifest_sha256")
     run_parser.add_argument("outdir", type=Path)
-    run_parser.add_argument("--candidate-tile", type=int, default=32)
     run_parser.add_argument("--candidate-index", choices=INDEX_MODES, default="scalar")
     run_parser.add_argument("--graph", type=int, choices=(0, 1), default=1)
     run_parser.add_argument("--timeout", type=int, default=ARM_TIMEOUT)
@@ -1677,7 +1638,6 @@ def main(argv=None):
             args.manifest_sha256,
             args.outdir,
             timeout=args.timeout,
-            candidate_tile=args.candidate_tile,
             candidate_index=args.candidate_index,
             graph=args.graph,
         )

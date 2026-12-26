@@ -30,33 +30,6 @@ def test_prefill_flag(monkeypatch):
             candidate.prefill_enabled()
 
 
-def test_prefill_tile_flag(monkeypatch):
-    monkeypatch.delenv("VLLM_CDNA2_NANO_PREFILL_TILE", raising=False)
-    monkeypatch.delenv("VLLM_CDNA2_NANO_PREFILL_4K", raising=False)
-    monkeypatch.delenv("VLLM_CDNA2_NANO_4K", raising=False)
-    assert candidate.prefill_tile() == 64
-    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
-    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "1")
-    for tile in candidate.PREFILL_TILES:
-        monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_TILE", str(tile))
-        assert candidate.prefill_tile() == tile
-    for bad in ("", "8", "64 ", "true"):
-        monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_TILE", bad)
-        with pytest.raises(ValueError, match="PREFILL_TILE"):
-            candidate.prefill_tile()
-    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_TILE", "32")
-    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
-    with pytest.raises(ValueError, match="requires VLLM_CDNA2_NANO_PREFILL_4K=1"):
-        candidate.prefill_tile()
-    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "1")
-    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "0")
-    with pytest.raises(ValueError, match="requires VLLM_CDNA2_NANO_4K=1"):
-        candidate.prefill_tile()
-    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
-    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_TILE", "64")
-    assert candidate.prefill_tile() == 64
-
-
 @pytest.fixture
 def ordered(monkeypatch):
     obj = object.__new__(candidate.Ordered)
@@ -123,9 +96,7 @@ def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled):
     marker = object()
     monkeypatch.setitem(sys.modules, PACKAGE + "prefill", NS(recurrent_chunk=marker))
     monkeypatch.setattr(Tables, "window", lambda *args, **kwargs: kwargs.get("prefill"))
-    monkeypatch.setitem(
-        sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=lambda *args, **kwargs: marker)
-    )
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=lambda *args: marker))
     monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
     monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
     for n in (1, 17):
@@ -139,41 +110,12 @@ def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled):
         assert ordered.prefill_count == 2 * int(active)
 
 
-def test_attention_tile_dispatch(monkeypatch, ordered):
-    calls = []
-    marker = object()
-
-    def attention_chunk(*args, **kwargs):
-        calls.append(kwargs)
-        return marker
-
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
-    monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=attention_chunk))
-    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
-    batch = NS(maximum=4096, slots=range(17))
-    pages = NS(draft=False, write=lambda *args: None, select=lambda *args: torch.empty(17, 2048))
-    q = torch.zeros(17, 16, 256)
-    assert ordered.attend(pages, batch, q, None, None, None, None) is marker
-    assert calls[-1] == {"tile": 64} and ordered.prefill_count == 1
-    ordered.prefill_tile = 32
-    assert ordered.attend(pages, batch, q, None, None, None, None) is marker
-    assert calls[-1] == {"tile": 32} and ordered.prefill_count == 2
-    ordered.prefill_tile = 128
-    assert ordered.attend(pages, batch, q, None, None, None, None) is marker
-    assert calls[-1] == {"tile": 128} and ordered.prefill_count == 3
-    del ordered.prefill_tile
-    assert ordered.attend(pages, batch, q, None, None, None, None) is marker
-    assert calls[-1] == {"tile": 64} and ordered.prefill_count == 4
-
-
 def test_runner_prefill_deltas(monkeypatch, ordered):
     # Stub computation only. Count real Ordered dispatches across the
     # checkpoint's actual layer pattern and the runner's fixed inputs.
     monkeypatch.setitem(sys.modules, PACKAGE + "prefill", NS(recurrent_chunk=object()))
     monkeypatch.setattr(Tables, "window", lambda *args, **kwargs: None)
-    monkeypatch.setitem(
-        sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=lambda *args, **kwargs: None)
-    )
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=lambda *args: None))
     monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
     monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
 

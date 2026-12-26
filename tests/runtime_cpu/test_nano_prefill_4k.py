@@ -78,40 +78,16 @@ def test_prefill_model_contract(monkeypatch, flag, base, depth, draft, valid):
     "env,error",
     [
         (
-            {
-                "VLLM_CDNA2_NANO_4K": "1",
-                "VLLM_CDNA2_NANO_PREFILL_4K": "1",
-                "VLLM_CDNA2_NANO_PREFILL_TILE": "8",
-            },
-            "NANO_PREFILL_TILE",
+            {"VLLM_CDNA2_NANO_4K": "1", "VLLM_CDNA2_NANO_PREFILL_4K": "other"},
+            "NANO_PREFILL_4K",
         ),
         (
-            {
-                "VLLM_CDNA2_NANO_4K": "1",
-                "VLLM_CDNA2_NANO_PREFILL_4K": "1",
-                "VLLM_CDNA2_NANO_PREFILL_TILE": "",
-            },
-            "NANO_PREFILL_TILE",
+            {"VLLM_CDNA2_NANO_4K": "2"},
+            "NANO_4K",
         ),
         (
-            {
-                "VLLM_CDNA2_NANO_4K": "1",
-                "VLLM_CDNA2_NANO_PREFILL_4K": "0",
-                "VLLM_CDNA2_NANO_PREFILL_TILE": "32",
-            },
-            "NANO_PREFILL_4K=1",
-        ),
-        (
-            {
-                "VLLM_CDNA2_NANO_4K": "0",
-                "VLLM_CDNA2_NANO_PREFILL_4K": "1",
-                "VLLM_CDNA2_NANO_PREFILL_TILE": "32",
-            },
+            {"VLLM_CDNA2_NANO_4K": "0", "VLLM_CDNA2_NANO_PREFILL_4K": "1"},
             "NANO_4K=1",
-        ),
-        (
-            {"VLLM_CDNA2_NANO_4K": "1", "VLLM_CDNA2_NANO_PREFILL_4K": "1", "VLLM_CDNA2_NANO_INDEX": "other"},
-            "NANO_INDEX",
         ),
     ],
 )
@@ -123,8 +99,6 @@ def test_prefill_flags_fail_before_allocation(monkeypatch, env, error):
     for key in (
         "VLLM_CDNA2_NANO_4K",
         "VLLM_CDNA2_NANO_PREFILL_4K",
-        "VLLM_CDNA2_NANO_PREFILL_TILE",
-        "VLLM_CDNA2_NANO_INDEX",
     ):
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
@@ -232,12 +206,12 @@ def test_prefill_interpreter():
     )
 
 
-def test_attention_chunk_tile_slicing_counts_and_validation(monkeypatch):
+def test_attention_chunk_default_slicing_counts(monkeypatch):
     import torch
 
     from vllm_cdna2.models.mistral5_nano import prefill_attention as pa
 
-    def exercise(rows, count, tile):
+    def exercise(rows, count):
         q = torch.arange(rows * 16 * 256, dtype=torch.float32).reshape(rows, 16, 256).bfloat16()
         ids = torch.full((rows, 2048), -1, dtype=torch.int32)
         pages = NS(draft=False, kv=torch.empty(2, 64, 528, dtype=torch.uint8))
@@ -245,16 +219,17 @@ def test_attention_chunk_tile_slicing_counts_and_validation(monkeypatch):
         lut = torch.zeros(256, dtype=torch.float32)
         slices = []
         calls = []
+        size = min(64, rows)
 
         def locations(pages_, batch_, selection, start, width, *, packed=False):
             assert packed and width == count and pages_ is pages
-            size = len(selection)
-            slices.append((start, size))
-            live = torch.arange(width, dtype=torch.int32)[None, :] < batch_.ends[start : start + size, None]
+            n = len(selection)
+            slices.append((start, n))
+            live = torch.arange(width, dtype=torch.int32)[None, :] < batch_.ends[start : start + n, None]
             return (
-                torch.zeros(size, width, dtype=torch.long),
-                torch.zeros(size, width, dtype=torch.long),
-                torch.zeros(size, dtype=torch.bool),
+                torch.zeros(n, width, dtype=torch.long),
+                torch.zeros(n, width, dtype=torch.long),
+                torch.zeros(n, dtype=torch.bool),
                 live,
             )
 
@@ -263,13 +238,12 @@ def test_attention_chunk_tile_slicing_counts_and_validation(monkeypatch):
             assert blocks.shape == (n, width) and offsets.shape == (n, width)
             assert lengths.shape == (n,)
             assert groups == width // 16 and dim == 16
-            assert scratch.shape == (min(tile, rows), width, 256)
+            assert scratch.shape == (size, width, 256)
             assert width == count
             calls.append(("unpack", key, n, groups, dim))
 
         def product(grid, A, B, Out, lengths, width, score, **opts):
             n, heads, cols = grid
-            size = min(tile, rows)
             assert width == count and heads == 16
             if score:
                 assert cols == count // 64 and A.shape == (n, 16, 256)
@@ -295,28 +269,25 @@ def test_attention_chunk_tile_slicing_counts_and_validation(monkeypatch):
         monkeypatch.setattr(
             pa, "vector_softmax", lambda scores, mask: scores.masked_fill(~mask[:, None, :], 0)
         )
-        result = pa.attention_chunk(pages, batch, q, ids, count, lut, tile=tile)
+        result = pa.attention_chunk(pages, batch, q, ids, count, lut)
         return result, slices, calls
 
     for rows, count in ((35, 64), (17, 128), (1, 64), (512, 2048)):
-        base, base_slices, _ = exercise(rows, count, 64)
-        for tile in (16, 32, 64, 128):
-            result, slices, calls = exercise(rows, count, tile)
-            size = min(tile, rows)
-            assert slices == [(start, min(size, rows - start)) for start in range(0, rows, size)]
-            assert all(
-                call[0] == "unpack" and call[3] == count // 16 and call[4] == 16
-                for call in calls
-                if call[0] == "unpack"
-            )
-            assert all(call[3] == 4 for call in calls if call[0] == "product" and not call[1])
-            assert torch.equal(result.view(torch.int16), base.view(torch.int16))
+        result, slices, calls = exercise(rows, count)
+        size = min(64, rows)
+        assert slices == [(start, min(size, rows - start)) for start in range(0, rows, size)]
+        assert all(
+            call[0] == "unpack" and call[3] == count // 16 and call[4] == 16
+            for call in calls
+            if call[0] == "unpack"
+        )
+        assert all(call[3] == 4 for call in calls if call[0] == "product" and not call[1])
+        assert result.shape == (rows, 16, 256)
 
     q = torch.zeros(1, 16, 256, dtype=torch.bfloat16)
     ids = torch.full((1, 2048), -1, dtype=torch.int32)
     pages = NS(draft=False, kv=torch.empty(1, 64, 528, dtype=torch.uint8))
     batch = NS(slots=range(1), ends=torch.tensor([1], dtype=torch.int32))
     lut = torch.zeros(256)
-    for bad in (8, 0, 256, True):
-        with pytest.raises(ValueError, match="query tile"):
-            pa.attention_chunk(pages, batch, q, ids, 64, lut, tile=bad)
+    with pytest.raises(TypeError, match="tile"):
+        pa.attention_chunk(pages, batch, q, ids, 64, lut, tile=64)

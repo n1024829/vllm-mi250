@@ -75,9 +75,7 @@ def _product(A, B, Out, Lengths, N: tl.constexpr, SCORE: tl.constexpr):
         tl.store(Out + row * width + col, (acc + other).to(tl.bfloat16))
 
 
-def attention_chunk(pages, batch, q, ids, count, lut, *, tile=64):
-    if tile not in (16, 32, 64, 128):
-        raise ValueError("Expected prefill query tile 16, 32, 64 or 128")
+def attention_chunk(pages, batch, q, ids, count, lut):
     if (
         count not in (64, 128, 256, 512, 1024, TOP)
         or q.shape != (len(batch.slots), 16, 256)
@@ -88,7 +86,7 @@ def attention_chunk(pages, batch, q, ids, count, lut, *, tile=64):
         raise ValueError("Expected packed target attention rows")
     # Score consumes K before mix needs V. Reuse one allocation on the
     # current stream for [query, dim, key] then [query, key, dim].
-    size = min(tile, len(q))
+    size = min(64, len(q))
     scratch = lut.new_empty((size, count, 256))
     scores = lut.new_empty((size, 16, count))
     result = torch.empty_like(q, memory_format=torch.contiguous_format)

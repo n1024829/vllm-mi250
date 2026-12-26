@@ -32,7 +32,7 @@ from vllm.v1.worker.gpu.spec_decode.mtp.config import MTPSpeculatorConfig
 
 from vllm_cdna2.models.mistral5_nano import model
 from vllm_cdna2.models.mistral5_nano.layout import hf_config, layers, petit_tiles
-from vllm_cdna2.models.mistral5_nano.sparse import Batch, Paged, index_mode, page_bytes
+from vllm_cdna2.models.mistral5_nano.sparse import Batch, Paged, page_bytes
 from vllm_cdna2.models.mistral5_nano.weights import Bank
 
 
@@ -195,13 +195,11 @@ class Nano(nn.Module):
         ):
             raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
         self.decode_graph = None
-        from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled, prefill_tile
+        from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
 
         self.prefill = prefill_enabled()
         if self.prefill and (not self.candidate or cfg.num_speculative_tokens):
             raise ValueError("Nano prefill requires a 4K target without speculation")
-        prefill_tile()
-        index_mode()
         graph = os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0")
         if graph not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_GRAPH_4K=0 or 1")
