@@ -95,6 +95,26 @@ def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def compare_case(name, row, ref, *, cap=DECISIONS):
+    """Compare one complete result against its extended reference case."""
+    require(name in CASES and isinstance(row, dict) and isinstance(ref, dict), f"Missing case: {name}")
+    ids = ref["tokens"]
+    require(
+        ids
+        and len(ids) <= cap
+        and all(type(i) is int and 0 <= i < 262144 for i in ids)
+        and 2 not in ids[:-1]
+        and (ids[-1] == 2 or len(ids) == cap)
+        and row["tokens"] == ids
+        and row["finish"] == ref["finish"] == ("stop" if ids[-1] == 2 else "length"),
+        "Greedy mismatch: " + name,
+    )
+    require(len(row["scores"]) == len(ref["scores"]) == len(ids), "Missing log probabilities")
+    gaps = [abs(x - y) for x, y in zip(row["scores"], ref["scores"], strict=True)]
+    require(all(math.isfinite(x) and x <= ATOL for x in gaps), "Score mismatch: " + name)
+    return max(gaps)
+
+
 def model_schedule(report):
     require(isinstance(report, dict), "Missing model screen report")
     require(
@@ -511,7 +531,7 @@ def run_engine(llm, plan, original, reference, *, trace, selected, sync):
                     recurrent.append(evidence.recurrent_digest())
                     after = snap()
                     record(f"long-{rep}-{name}", len(row["tokens"]), before, after)
-                    error = nf.compare({name: row}, {name: reference[name]}, cap=DECISIONS)[name]
+                    error = compare_case(name, row, reference[name], cap=DECISIONS)
                     q.check_pair(q.prefix(row), original[name])
                     prefix_error = max(
                         abs(a - b)
@@ -591,7 +611,7 @@ def run_engine(llm, plan, original, reference, *, trace, selected, sync):
             )
             after = snap()
             record(f"warm-{name}", len(row["tokens"]), before, after)
-            error = nf.compare({name: row}, {name: reference[name]}, cap=DECISIONS)[name]
+            error = compare_case(name, row, reference[name], cap=DECISIONS)
             q.check_pair(q.prefix(row), original[name])
             require(error <= ATOL, f"Warm score bound: {name}")
             warm[name] = {

@@ -4,10 +4,11 @@
 full-model qualification result is claimed here.** This draft implements the
 C1 initial scope for
 [#80](https://github.com/n1024829/vllm-mi250/issues/80) on current main
-`632a74c` (#64/#65/#68/#86/#88–#90 merged). A first C1 device attempt, job
-`12364`, loaded the model and failed in its first parity-off arm during
-evidence capture; it is preserved below as a failed non-result. The final C1
-qualification run and the C4 comparison remain for main after review.
+`632a74c` (#64/#65/#68/#86/#88–#90 merged). Two C1 device attempts, jobs
+`12364` and `12372`, loaded the model and failed in the first parity-off arm
+during evidence capture and extended-reference comparison respectively; both
+are preserved below as failed non-results. The final C1 qualification run and
+the C4 comparison remain for main after review.
 
 ## Scope and fixed geometry
 
@@ -234,6 +235,54 @@ screen digest/source pin is unchanged (the runner is not a screened source),
 and earlier reports/digests are preserved. No GPU qualification is claimed; the
 final C1 rerun is pending.
 
+## Failed MI210 attempt · job 12372 (26 December 2026)
+
+**FAILED, non-result.** The second C1 attempt, Slurm job `12372` at commit
+`e9935b0b7248861e32bfc286c1d8be9eb25d645e`, ran on `electra025`. `sacct`
+records it started `2026-12-26T12:57:15` and ended `2026-12-26T13:20:57` with
+state `FAILED` and exit `1:0`. It again ran `parity-off` first. The engine
+started and loaded all four checkpoint shards (53.08 GiB) with the intended
+arm flags, passed the five short evidence requests, then failed in the first
+long-history comparison at `run_finalist_model.py` line 514:
+
+```text
+Traceback (most recent call last):
+  File ".../vllm_cdna2/models/mistral5_nano/run_finalist_model.py", line 667, in child
+    report = run_engine(
+  ...
+  File ".../vllm_cdna2/models/mistral5_nano/run_finalist_model.py", line 514, in run_engine
+    error = nf.compare({name: row}, {name: reference[name]}, cap=DECISIONS)[name]
+  File ".../vllm_cdna2/models/mistral5_nano/nano_full.py", line 42, in compare
+    require(set(observed) == set(expected) == set(CASES), "Missing case")
+  File ".../vllm_cdna2/models/mistral5_nano/nano_full.py", line 24, in require
+    raise ValueError(reason)
+ValueError: Missing case
+```
+
+The arm wrapper surfaced that failure as `ValueError: Incomplete arm
+parity-off` from `spawn_arm`'s `require`. The summary stopped at
+`status=failed`, `stage=parity-off`, with
+`attempted_order=[parity-off]`, `order=[]`, null hardware/compiler and no arm
+result. No qualification result, parity result or timing result was produced.
+
+Cause: `nano_full.compare` requires all five `CASES`, but the runner called it
+with a one-case mapping at line 514. The same subset-call defect existed in
+the warm timing comparison at line 594. The runner now uses a strict
+single-case helper, `compare_case(name, row, ref, cap=DECISIONS)`, that keeps
+the exact acceptance checks from `nano_full.compare` for that case: valid
+reference token IDs, length and stop/finish rules, exact greedy tokens,
+score-list lengths and order, and finite score gaps at or below `ATOL`; it
+returns the maximum error. No check was relaxed and no other case is faked.
+Regression tests cover acceptance of a valid single case and rejection of
+greedy-token, finish, missing/extra/reordered-score and
+non-finite/over-limit-score mismatches. No other subset `nf.compare` call
+remains. The failed logs and summary remain outside Git at
+`runs/pr83/attempts/12372/` (`slurm-e9935b0-12372.out`,
+`slurm-e9935b0-12372.err`, `scratch/out/summary.json`, `README.txt`). The
+screen digest/source pin is unchanged (the runner is not a screened source),
+and earlier reports/digests are preserved. No GPU qualification is claimed;
+the final C1 rerun is pending.
+
 ## Qualification inputs and procedure
 
 The qualification needs the private screen report
@@ -315,6 +364,21 @@ the pinned vLLM/Transformers runtime that is not installed on the host
 (`ModuleNotFoundError: transformers`). Temporary caches stayed outside the
 worktree and were removed. This repair check is not a device result; the final
 C1 rerun remains pending.
+
+After failed job `12372`, the single-case comparison repair passed repository
+Ruff check/format, `.github/hygiene.py`, `.github/whitespace.py` (pre-commit
+exclusion for the hash-locked `original.json`) and `.github/check_imports.py`,
+plus `git diff --check`. The focused CPU runner/model files passed 91 tests and
+the whole CPU tier passed 1,163 tests on host Python 3.11 using an exec wrapper
+that restores `libpython3.11` visibility for spawned children. The focused
+lazy-import runtime helper case passed; `draft_cpu` and the remaining runtime
+cases could not be collected on this host because CPU PyTorch and the pinned
+vLLM/Transformers runtime are not installed (`ModuleNotFoundError: torch`).
+The private screen report file digest remained
+`35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277` with
+canonical digest unchanged, and the offline `check` command accepted it.
+Temporary caches stayed outside the worktree and were removed. This repair
+check is not a device result; the final C1 rerun remains pending.
 
 ## Rollback
 

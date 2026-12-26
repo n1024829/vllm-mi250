@@ -79,6 +79,107 @@ def receipt(steps, calls):
     }
 
 
+def compare_inputs(name="english", cap=runner.DECISIONS):
+    tokens = [11 + index for index in range(cap)]
+    ref = {
+        "tokens": tokens,
+        "scores": [-0.25 - 0.01 * index for index in range(cap)],
+        "finish": "length",
+    }
+    row = {"tokens": list(tokens), "scores": list(ref["scores"]), "finish": "length"}
+    return name, row, ref
+
+
+def test_compare_case_accepts_one_valid_case():
+    name, row, ref = compare_inputs()
+    row["scores"][7] += 0.03
+    row["scores"][19] -= 0.07
+    assert runner.compare_case(name, row, ref) == pytest.approx(0.07)
+    assert runner.compare_case(name, row, ref, cap=runner.DECISIONS) == pytest.approx(0.07)
+
+    name, row, ref = compare_inputs()
+    ref["scores"][0] = 0.0
+    row["scores"][0] = runner.ATOL
+    assert runner.compare_case(name, row, ref) == pytest.approx(runner.ATOL)
+
+    stop_tokens = [11, 12, 2]
+    stop_ref = {"tokens": stop_tokens, "scores": [-1.0, -2.0, -3.0], "finish": "stop"}
+    stop_row = {"tokens": list(stop_tokens), "scores": [-1.0, -2.0, -3.001], "finish": "stop"}
+    assert runner.compare_case("code", stop_row, stop_ref) == pytest.approx(0.001)
+
+
+def test_compare_case_rejects_greedy_token_and_finish_mismatch():
+    name, row, ref = compare_inputs()
+    row["tokens"][12] += 1
+    with pytest.raises(ValueError, match="Greedy mismatch"):
+        runner.compare_case(name, row, ref)
+
+    name, row, ref = compare_inputs()
+    row["finish"] = "stop"
+    with pytest.raises(ValueError, match="Greedy mismatch"):
+        runner.compare_case(name, row, ref)
+
+    name, row, ref = compare_inputs()
+    ref["finish"] = "stop"
+    with pytest.raises(ValueError, match="Greedy mismatch"):
+        runner.compare_case(name, row, ref)
+
+
+@pytest.mark.parametrize(
+    "tokens, finish",
+    [
+        ([11, 2, 12], "stop"),
+        ([11, 12, 13], "length"),
+        ([11, 12, 2], "length"),
+        ([11, -1], "length"),
+        ([11, 262144], "length"),
+        ([11, True], "length"),
+        ([11] * 65, "length"),
+    ],
+)
+def test_compare_case_rejects_invalid_reference_tokens(tokens, finish):
+    name, row, ref = compare_inputs()
+    ref.update(tokens=tokens, scores=[-0.1] * len(tokens), finish=finish)
+    row.update(tokens=list(tokens), scores=list(ref["scores"]), finish=finish)
+    with pytest.raises(ValueError, match="Greedy mismatch"):
+        runner.compare_case(name, row, ref)
+
+
+def test_compare_case_rejects_missing_extra_or_reordered_scores():
+    name, row, ref = compare_inputs()
+    row["scores"].pop()
+    with pytest.raises(ValueError, match="Missing log probabilities"):
+        runner.compare_case(name, row, ref)
+
+    name, row, ref = compare_inputs()
+    row["scores"].append(0.0)
+    with pytest.raises(ValueError, match="Missing log probabilities"):
+        runner.compare_case(name, row, ref)
+
+    name, row, ref = compare_inputs()
+    ref["scores"].pop()
+    with pytest.raises(ValueError, match="Missing log probabilities"):
+        runner.compare_case(name, row, ref)
+
+    name, row, ref = compare_inputs()
+    ref["scores"].append(0.0)
+    with pytest.raises(ValueError, match="Missing log probabilities"):
+        runner.compare_case(name, row, ref)
+
+    name, row, ref = compare_inputs()
+    row["scores"].reverse()
+    with pytest.raises(ValueError, match="Score mismatch"):
+        runner.compare_case(name, row, ref)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), runner.ATOL + 0.001])
+def test_compare_case_rejects_nonfinite_or_over_limit_scores(value):
+    name, row, ref = compare_inputs()
+    row["scores"][0] = value
+    with pytest.raises(ValueError, match="Score mismatch"):
+        runner.compare_case(name, row, ref)
+
+
 def dispatch_block(arm, selected):
     if arm in runner.PARITY_ARMS:
         labels = [f"short-{name}" for name in runner.CASES]
