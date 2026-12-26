@@ -248,6 +248,14 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
   - [#12](https://github.com/n1024829/vllm-mi250/pull/12) adds [bounded target histories](docs/research/2026-12-22-flash-history.md), independent CPU checks and resumable fixtures. One four-position trace passed all 224 layer comparisons and reproduced its full manifest and BF16 hidden rows offline. M3.2 can use this private fixture. Review the limited coverage before closing M3.1. Keep serving disabled.
 - [ ] M3.2 Establish memory fit, device parity and MTP acceptance before serving.
 
+**M3.2 on one MI210 · @n1024829.** While MI250 is offline, work through these checks in order. Continue through the longest correct text generation that fits the allocation. Defer only MI250 placement, interconnect and full-scale qualification.
+
+- [ ] Reproduce the M3.1 fixture offline and review the [parked CPU replay](https://github.com/n1024829/vllm-mi250/pull/30) before reuse. Budget device memory for weights, KV, workspace, staging and allocator headroom. Cap host memory and transfer volume separately. The [checkpoint study](docs/research/2026-12-19-mistral-5.md) estimates 200.70 GiB of remaining routed experts after sample reuse, so plan for partial residency.
+- [ ] Run the official Flash draft on the verified hidden rows. Compare logits, token IDs and cache rebuilds after rejection with the CPU oracle at depths one through three. Report fixture matches separately from acceptance on new prompts.
+- [ ] Check embeddings, attention, routing, selected experts and the output head against CPU intermediates. Preserve [publisher precision](docs/decisions/0001-preserve-publisher-precision.md). Stream locked layers and routed experts within the measured budget. Let the device compute routes independently. Aim to reproduce all 224 layer comparisons and three greedy decisions before extending target-only decode.
+- [ ] Increase prompt diversity, context and generated length within budget. After target parity, verify MTP against target-only output, including rejection and fallback. Record the largest passing workload, first limiting resource, peak memory, bytes transferred and time spent staging. If blocked, publish the last passing component and exact gap.
+- [ ] Time matched runs in both launch orders after parity. Report median and spread for first-token latency and decode speed, plus accepted and eligible proposals by depth. Keep serving disabled pending two clean qualification passes and tested rollback. Fall back to target-only for MTP failures and offline CPU replay for target failures.
+
 ## M4 · Inkling 2 Small
 
 - [ ] M4.1 Check TP8 placement, full expert geometry, DSpark cache and rollback.
