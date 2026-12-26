@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from vllm_cdna2.io import canonical, digest, read, rows, save
+from vllm_cdna2.models.inkling2_mini.draft_evidence import worker_directories, worker_evidence
 
 MARKER = "draft-observe.json"
 SCHEDULE = "draft-schedule.jsonl"
@@ -122,12 +123,23 @@ def _drained(directory, phase, native_size=None):
         return False
     workers, calls = rows(directory / WORKER), rows(directory / "draft-calls.jsonl")
     phases = [s["phase"] for s in issued]
-    for stream in (workers, calls):
-        if [s["seq"] for s in stream] != list(range(len(stream))):
-            raise ValueError("Missing or reordered DSpark call")
-        if [s["phase"] for s in stream if s["phase"] != "startup"] != phases:
+    directories = worker_directories(directory)
+    counts = None
+    for stream_dir in directories:
+        stream_workers = workers if stream_dir == directory else rows(stream_dir / WORKER)
+        stream_calls = calls if stream_dir == directory else rows(stream_dir / "draft-calls.jsonl")
+        for stream in (stream_workers, stream_calls):
+            if [s["seq"] for s in stream] != list(range(len(stream))):
+                raise ValueError("Missing or reordered DSpark call")
+            if [s["phase"] for s in stream if s["phase"] != "startup"] != phases:
+                return False
+        if len(stream_workers) != len(stream_calls):
             return False
-    return len(workers) == len(calls)
+        if counts is None:
+            counts = len(stream_workers)
+        elif len(stream_workers) != counts:
+            return False
+    return True
 
 
 def wait_for_returns(directory, phase, timeout=15, *, native_size=None):
@@ -151,7 +163,7 @@ def wait_for_returns(directory, phase, timeout=15, *, native_size=None):
 
 
 def _write(path, record):
-    # Each stream has exactly one writer in TP1. No raw request IDs or device reads.
+    # Each stream has one writer per rank. No raw request IDs or device reads.
     with path.open("a", encoding="utf-8") as f:
         f.write(canonical(record) + "\n")
 
@@ -270,9 +282,13 @@ def _instrument_scheduler(cls, directory, start):
     cls._update_after_schedule, cls.update_from_output = scheduled, completed
 
 
-def observe_worker(worker, directory):
+def observe_worker(worker, directory, *, output=None):
     """Wrap one instance. Preserve the fixed call stream byte for byte."""
     directory = Path(directory)
+    if output is None:
+        output = worker_evidence(worker, directory)[0]
+    else:
+        output = Path(output)
     start = _start(directory)
     if not start:
         return
@@ -355,7 +371,7 @@ def observe_worker(worker, directory):
         launches = getattr(worker, "_verifier_launches", None)
         if launches is not None:
             launches.flush()
-        _write(directory / WORKER, row)
+        _write(output / WORKER, row)
         return result
 
     worker.propose, worker._precompute_context_kv, worker._generate_draft = observed, storage, generated

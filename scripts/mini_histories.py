@@ -10,8 +10,9 @@ from tests.helpers.dspark_pair import require
 from vllm_cdna2 import serve
 from vllm_cdna2.io import digest, read, save
 from vllm_cdna2.models.inkling2_mini.mini_kv_dspark import SHARED_WINDOW
+from vllm_cdna2.models.inkling2_mini.mini_profiles import profile
 
-BASE = 262144
+BASE = profile("256k-shared").input_tokens
 CODES = ("745193", "382657", "916284")
 PROFILES = {"chats": "mini-256k", "shared": "mini-shared-256k"}
 RECALL_ATTEMPTS = 6

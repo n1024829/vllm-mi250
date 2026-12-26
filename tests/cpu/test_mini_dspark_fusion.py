@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from vllm_cdna2.catalog import DATA
+from vllm_cdna2.catalog import DATA, MINI, models
 from vllm_cdna2.io import read
 from vllm_cdna2.models.inkling2 import dspark
 from vllm_cdna2.plugin import METHOD
@@ -50,14 +50,28 @@ def mini_worker(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "constructed_formats", lambda _, formats: formats)
     monkeypatch.setattr(module, "check_version", lambda: "0.35.0+synthetic")
     monkeypatch.setattr("vllm_cdna2.runtime.site_hash", lambda _: "synthetic")
+    monkeypatch.setattr("vllm_cdna2.catalog.checkpoint_check", lambda *args, **kwargs: [])
     monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path))
     monkeypatch.delenv("VLLM_CDNA2_DSPARK_FUSION", raising=False)
+    text = NS(**models()[MINI]["config"]["text_config"])
+    text.loop_share_cache = False
+    text.num_loop_passes = 3
+    text.loop_core_layers = range(6, 18)
     target = NS(
         dtype="bfloat16",
+        model="/model",
+        max_model_len=4096,
+        logits_processors=None,
         quantization=METHOD,
-        hf_config=NS(model_type="inkling2_loop", text_config=NS(num_loop_passes=3)),
+        hf_config=NS(model_type="inkling2_loop", text_config=text),
     )
-    parallel = NS(tensor_parallel_size=1, pipeline_parallel_size=1)
+    parallel = NS(
+        tensor_parallel_size=1,
+        pipeline_parallel_size=1,
+        data_parallel_size=1,
+        decode_context_parallel_size=1,
+        prefill_context_parallel_size=1,
+    )
     c = dspark.profile()
     hf = NS(
         **c,
@@ -70,6 +84,7 @@ def mini_worker(monkeypatch, tmp_path):
     draft = NS(
         method="dspark",
         custom_method=None,
+        use_local_argmax_reduction=False,
         num_speculative_tokens=7,
         capture=tuple(c["target_layer_ids"]),
         target_model_config=target,
@@ -87,7 +102,9 @@ def mini_worker(monkeypatch, tmp_path):
         speculative_config=draft,
         model_config=target,
         parallel_config=parallel,
-        cache_config=NS(cache_dtype="bfloat16", enable_prefix_caching=False),
+        scheduler_config=NS(max_num_seqs=4, max_num_batched_tokens=512),
+        cache_config=NS(cache_dtype="bfloat16", enable_prefix_caching=False, block_size=32),
+        load_config=NS(load_format="safetensors", model_loader_extra_config={}),
         quant_config=NS(formats=["nvfp4"] * 20 + ["mxfp8"] * 4),
     )
 
@@ -147,6 +164,7 @@ def test_reject_wrong_build(mini_worker, arm, request_arm):
         ("speculative_config.draft_sample_method", "random"),
         ("speculative_config.rejection_sample_method", "synthetic"),
         ("parallel_config.tensor_parallel_size", 2),
+        ("parallel_config.tensor_parallel_size", 4),
         ("parallel_config.pipeline_parallel_size", 2),
         ("cache_config.enable_prefix_caching", True),
         ("experts.ep_size", 2),

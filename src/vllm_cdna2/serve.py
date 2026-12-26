@@ -18,6 +18,7 @@ from vllm_cdna2.io import append, digest, read, rows, save, save_rows
 from vllm_cdna2.isolation import GEOMETRIES, GREEDY_TOKENS, greedy_checks, inputs, matrix, seeds
 from vllm_cdna2.kernels.common.reference.numerics import visits
 from vllm_cdna2.models.inkling2.precision import expert_formats
+from vllm_cdna2.models.inkling2_mini import mini_profiles
 from vllm_cdna2.oracle import validate
 from vllm_cdna2.speculation import method, spec_args
 
@@ -446,12 +447,12 @@ def graph_counts(log):
     return counts
 
 
-MINI_256K = 262144 + 512 + 256
-MINI_CHAT_INPUT = 262144
+MINI_256K = mini_profiles.profile("256k-chat").max_model_len
+MINI_CHAT_INPUT = mini_profiles.profile("256k-chat").input_tokens
 MINI_CHAT_OUTPUT = 8192
 MINI_CHAT_LEN = MINI_CHAT_INPUT + MINI_CHAT_OUTPUT
 MINI_CHAT_INTERVALS = (16384, 8192, 4096)
-MINI_1M = 1048576
+MINI_1M = mini_profiles.profile("1m-shared").max_model_len
 MINI_SCAN_LENGTHS = (8192 + 128, 16384 + 128)
 MINI_SCAN_BUDGETS = (512, 1024, 2048, 4096, 8192, 16384)
 
@@ -506,20 +507,24 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
     return _serve_args(trial, spec, max_model_len, retention, response_policy)
 
 
-def mini_dspark_command(sampler, length, *, bundled=False):
+def mini_dspark_command(sampler, length, *, bundled=False, tp=1):
     """Preserve the benchmark mount unless the 4K snapshot profile is requested."""
     from vllm_cdna2.models.inkling2_mini.mini_kv_dspark import SAMPLERS, WIDTHS
 
     if sampler not in SAMPLERS or type(length) is not int or length not in (4096, MINI_256K):
         raise ValueError("Expected a Mini DSpark sampler and supported context")
     long = length == MINI_256K
+    if type(tp) is not int or tp not in (1, 2, 4, 8):
+        raise ValueError("Expected Mini DSpark TP1, TP2, TP4 or TP8")
+    if tp > 1 and long:
+        raise ValueError("Mini DSpark TP2/TP4/TP8 supports only the direct 4096-token profile, not 256K")
     if type(bundled) is not bool or (bundled and long):
         raise ValueError("Bundled Mini serving requires the 4096-token profile")
     trial = dict(
         runtime="plugin",
         mode="decode-graph",
         prefix_cache=long,
-        tp=1,
+        tp=tp,
         chunk_budget=4096 if long else 512,
         max_seqs=4,
         api_validation=True,
@@ -682,17 +687,28 @@ def _serve_args(trial, spec, max_model_len, retention, response_policy, *, captu
 
 
 def worker_evidence(trial, output, formats, version):
+    tp = trial.get("tp")
+    if type(tp) is not int or tp < 1:
+        raise ValueError("Expected positive Mini tensor-parallel size")
+    output = Path(output)
+    expected = [f"worker-{rank}.json" for rank in range(tp)]
+    extra = (
+        sorted(path.name for path in output.glob("worker-*.json") if path.name not in expected)
+        if output.is_dir()
+        else []
+    )
     workers = []
-    for rank in range(trial["tp"]):
+    for rank in range(tp):
         record = read(output / f"worker-{rank}.json")
         if trial["tp"] == 2 and "nccl_p2p_disable" in trial:
-            expected = trial["nccl_p2p_disable"]
-            if record.get("nccl_p2p_disable") != (str(expected) if expected is not None else None):
+            expected_flag = trial["nccl_p2p_disable"]
+            if record.get("nccl_p2p_disable") != (str(expected_flag) if expected_flag is not None else None):
                 raise ValueError("Wrong worker transport")
         if record.get("method", "none") != method(trial):
             raise ValueError("Unexpected speculative method on Mini worker")
         if (
             record["vllm"] != version
+            or type(record.get("rank")) is not int
             or record["rank"] != rank
             or record["model"] != "vllm_cdna2.models.inkling2_mini.mini"
             or record["experts"] != "vllm_cdna2.models.inkling2.backend.moe"
@@ -712,6 +728,8 @@ def worker_evidence(trial, output, formats, version):
             ):
                 raise ValueError(f"Missing pass or dtype evidence on worker {rank}")
         workers.append(record)
+    if extra:
+        raise ValueError(f"Unexpected worker evidence file {extra[0]}")
     return workers
 
 

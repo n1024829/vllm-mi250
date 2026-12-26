@@ -6,20 +6,24 @@ from types import SimpleNamespace
 
 from vllm_cdna2.io import save
 from vllm_cdna2.models.inkling2 import dspark
-from vllm_cdna2.models.inkling2_mini import mini_kv, mini_width
+from vllm_cdna2.models.inkling2_mini import mini_kv, mini_profiles, mini_width
 
 ARM = None
 ENV = "VLLM_CDNA2_MINI_KV_DSPARK"
 SAMPLERS = ("greedy", "probabilistic")
 WIDTHS = (8, 16, 24, 32)
 TABLE = dict(expert={f"{n}/nvfp4": "packed_both" for n in WIDTHS}, linear={})
-LONG = 262144 + 512 + 256
-SHARED_WINDOW = 262928  # Includes 16 positions for in-flight verification.
-SHARED_SCHEDULER = "vllm_cdna2.models.inkling2_mini.mini_shared.SharedPrefixScheduler"
-CHAT_BATCH = 4096  # Allocation ceiling and solo prefill budget.
-CHAT_CONTENDED = 64  # Per request when more than one is running or waiting.
-CHAT_SLOTS = 2  # One TP1 replica per MI250 die.
-CHAT_MEMORY = 0.92
+PROFILE_ENV = mini_profiles.PROFILE_ENV
+_4K = mini_profiles.profile("4k")
+_256K_CHAT = mini_profiles.profile("256k-chat")
+_256K_SHARED = mini_profiles.profile("256k-shared")
+LONG = _256K_CHAT.input_tokens + _256K_CHAT.suffix_tokens + _256K_CHAT.reply_tokens
+SHARED_WINDOW = _256K_SHARED.max_model_len  # Includes 16 positions for in-flight verification.
+SHARED_SCHEDULER = mini_profiles.SHARED_SCHEDULER
+CHAT_BATCH = _256K_CHAT.batch_tokens
+CHAT_CONTENDED = _256K_CHAT.long_prefill_threshold
+CHAT_SLOTS = _256K_CHAT.slots_for(1)
+CHAT_MEMORY = _256K_CHAT.gpu_memory_utilization
 POLICY = "vllm_cdna2.models.inkling2_mini.dspark_config:MiniSamplingPolicy"
 
 
@@ -28,7 +32,11 @@ def direct(spec):
     if spec is None or spec.method != "dspark":
         return False
     if ARM is None:
-        return spec.draft_sample_method == "probabilistic"
+        return (
+            spec.draft_sample_method in SAMPLERS
+            and "VLLM_CDNA2_DSPARK_FUSION" not in os.environ
+            and mini_width.ENV not in os.environ
+        )
     return ARM == "bf16" and ENV not in os.environ and "VLLM_CDNA2_EVIDENCE_DIR" not in os.environ
 
 
@@ -54,17 +62,54 @@ def configure_draft(spec, triton_attn):
         raise ValueError("Mini DSpark requires TRITON_ATTN for the draft")
 
 
+def _tp(spec):
+    return getattr(getattr(spec, "target_parallel_config", None), "tensor_parallel_size", 1)
+
+
+def _spec_profile(spec):
+    length = getattr(getattr(spec, "target_model_config", None), "max_model_len", 4096)
+    tp = _tp(spec)
+    if not mini_profiles.allows_tp(length, tp):
+        raise ValueError("Mini DSpark context/TP requires a supported explicit profile")
+    return mini_profiles.selected_profile()
+
+
 def configure_admission(spec):
     target = spec.target_model_config
-    shared = ARM in (None, "bf16") and target.max_model_len == SHARED_WINDOW
+    parallel = spec.target_parallel_config
+    tp = _tp(spec)
+    selected = _spec_profile(spec)
+    if selected is not None and ARM not in (None, "bf16"):
+        raise ValueError("Packed Mini DSpark benchmark paths require TP1")
     if (
         spec.model != spec.draft_model_config.model
         or spec.draft_load_config is not None
         or spec.draft_model_config.max_model_len != target.max_model_len
-        or (target.max_model_len > 4096 and not shared)
-        or spec.target_parallel_config.data_parallel_size != 1
+        or getattr(parallel, "data_parallel_size", 1) != 1
+        or tp not in (1, 2, 4, 8)
+        or getattr(parallel, "pipeline_parallel_size", 1) != 1
+        or getattr(parallel, "decode_context_parallel_size", 1) != 1
+        or getattr(parallel, "prefill_context_parallel_size", 1) != 1
+        or getattr(spec, "draft_tensor_parallel_size", tp) != tp
+        or (
+            tp > 1
+            and (
+                ARM is not None
+                or getattr(spec, "kv_cache_dtype", "bfloat16") not in ("auto", "bfloat16")
+                or any(
+                    key in os.environ
+                    for key in (
+                        ENV,
+                        mini_width.ENV,
+                        "VLLM_CDNA2_MINI_INT8_KV",
+                        "VLLM_CDNA2_DSPARK_VARIANT",
+                        "VLLM_CDNA2_DSPARK_FUSION",
+                    )
+                )
+            )
+        )
     ):
-        raise ValueError("Use one local BF16 draft with a Mini 4K or packed 256K profile")
+        raise ValueError("Use one local BF16 draft with a supported Mini context profile")
     if spec.draft_sample_method == "probabilistic":
         from importlib.metadata import entry_points
 
@@ -103,7 +148,13 @@ def validate_sampling(params):
 
 
 def settings(spec=None):
+    tp = _tp(spec)
     if direct(spec):
+        if tp not in (1, 2, 4, 8):
+            raise ValueError("Mini DSpark direct serving supports TP1, TP2, TP4 or TP8")
+        if tp > 1 and ARM is not None:
+            raise ValueError("Packed Mini DSpark benchmark paths require TP1")
+        _spec_profile(spec)
         if spec.draft_sample_method not in SAMPLERS or any(
             key in os.environ
             for key in (
@@ -123,9 +174,15 @@ def settings(spec=None):
         or sampler not in SAMPLERS
         or flag != ("1" if ARM == "int8" else None)
         or not os.environ.get("VLLM_CDNA2_EVIDENCE_DIR")
+        or tp != 1
         or any(
             key in os.environ
-            for key in (mini_width.ENV, "VLLM_CDNA2_DSPARK_VARIANT", "VLLM_CDNA2_DSPARK_FUSION")
+            for key in (
+                mini_profiles.PROFILE_ENV,
+                mini_width.ENV,
+                "VLLM_CDNA2_DSPARK_VARIANT",
+                "VLLM_CDNA2_DSPARK_FUSION",
+            )
         )
     ):
         raise ValueError("Expected isolated packed Mini DSpark site, sampler and matching target KV")
@@ -134,6 +191,7 @@ def settings(spec=None):
 
 def validate_draft(spec, capture):
     sampler = settings(spec)
+    tp = _tp(spec)
     if (
         spec is None
         or spec.custom_method
@@ -141,20 +199,65 @@ def validate_draft(spec, capture):
         or mini_width.schedule(spec) is not None
         or getattr(spec, "dspark_draft_topk", None) is not None
         or getattr(spec, "draft_lm_head_quantization", None) is not None
+        or tp not in (1, 2, 4, 8)
+        or (tp > 1 and (ARM is not None or "VLLM_CDNA2_MINI_INT8_KV" in os.environ))
     ):
         raise ValueError("Expected full-vocabulary bundled Mini DSpark with fixed width")
     dspark.validate_spec(spec, capture, sampler=sampler)
 
 
-def retain_draft_history(coordinator, draft_type):
-    """Publish the known branch point on this scheduler's local draft managers."""
+def _profile_boundary(profile, replay_boundary=None):
+    if profile is None:
+        raise ValueError("A Mini DSpark profile is required for draft history retention")
+    if profile.replay_boundary is None or profile.replay_prompt_tokens is None:
+        raise ValueError(f"Profile {profile.name} has no draft replay branch")
+    if replay_boundary is not None:
+        if type(replay_boundary) is not int or replay_boundary != profile.replay_boundary:
+            raise ValueError("Unsupported Mini DSpark draft replay boundary")
+    boundary = profile.replay_boundary
+    if (
+        type(boundary) is not int
+        or boundary < 1
+        or boundary % mini_profiles.BLOCK_SIZE
+        or boundary != profile.input_tokens
+    ):
+        raise ValueError("Invalid Mini DSpark draft replay boundary")
+    return profile, boundary
+
+
+def retain_draft_history(coordinator, draft_type, profile=None, *, replay_boundary=None):
+    """Publish the profile branch point on this scheduler's local draft managers."""
+    selected = mini_profiles.selected_profile()
+    if type(profile) is int and replay_boundary is None:
+        replay_boundary, profile = profile, None
+    if isinstance(profile, str):
+        profile = mini_profiles.profile(profile)
+    elif profile is not None and not isinstance(profile, mini_profiles.MiniDSparkProfile):
+        raise ValueError("Expected a Mini DSpark profile")
+    if profile is not None and selected is not None and profile.name != selected.name:
+        raise ValueError("Mini DSpark profile selection does not match the active profile")
+    if profile is None:
+        if selected is not None:
+            profile = selected
+        elif replay_boundary is not None:
+            matches = [
+                candidate
+                for candidate in mini_profiles.PROFILES.values()
+                if candidate.replay_boundary == replay_boundary
+            ]
+            if len(matches) != 1:
+                raise ValueError("Unsupported Mini DSpark draft replay boundary")
+            profile = matches[0]
+        else:
+            profile = _256K_SHARED
+    profile, boundary = _profile_boundary(profile, replay_boundary)
     draft = [m for m in coordinator.single_type_managers if type(m) is draft_type]
     if not draft or any(
-        m.block_size != 32
-        or m.cache_hit_alignment_tokens != 32
-        or m.retention_interval != 16384
+        m.block_size != mini_profiles.BLOCK_SIZE
+        or m.cache_hit_alignment_tokens != mini_profiles.BLOCK_SIZE
+        or m.retention_interval != profile.retention_interval
         or not m.enable_caching
-        or m.manager_config.params.sliding_window != 1024
+        or m.manager_config.params.sliding_window != profile.draft_sliding_window
         or m.dcp_world_size != 1
         for m in draft
     ):
@@ -165,8 +268,8 @@ def retain_draft_history(coordinator, draft_type):
             # DSpark normally keeps only the producer's prompt tails. The
             # shorter sibling needs more earlier context. Use the manager's
             # own mask and keep all normal null-page and hash checks.
-            if request.num_prompt_tokens == 262144 + 512:
-                replay_boundaries = (*replay_boundaries, 262144)
+            if request.num_prompt_tokens == profile.replay_prompt_tokens:
+                replay_boundaries = (*replay_boundaries, boundary)
             return original(
                 request,
                 num_tokens,
@@ -181,47 +284,79 @@ def retain_draft_history(coordinator, draft_type):
     return len(draft)
 
 
-def validate_shared(config):
+def _long_profile_for(config, kind):
+    tp = getattr(getattr(config, "parallel_config", None), "tensor_parallel_size", 1)
+    length = config.model_config.max_model_len
+    selected = mini_profiles.selected_profile()
+    if selected is not None:
+        if selected.max_model_len != length or tp not in selected.allowed_tp:
+            raise ValueError("Mini DSpark profile does not match context or TP")
+        if kind == "chat" and selected.scheduler_cls is not None:
+            raise ValueError("Mini DSpark profile is not an independent chat profile")
+        if kind == "shared" and selected.scheduler_cls is None:
+            raise ValueError("Mini DSpark profile is not a shared-prefix profile")
+        return selected
+    name = "256k-chat" if kind == "chat" else "256k-shared"
+    candidate = mini_profiles.profile(name)
+    if length != candidate.max_model_len or tp not in candidate.implicit_tp:
+        raise ValueError("Mini DSpark long context requires an explicit profile")
+    return candidate
+
+
+def _validate_long_profile(config, profile):
+    tp = getattr(getattr(config, "parallel_config", None), "tensor_parallel_size", 1)
+    spec = config.speculative_config
     sched, cache = config.scheduler_config, config.cache_config
-    if (
+    return not (
         ARM not in (None, "bf16")
-        or not direct(config.speculative_config)
-        or config.model_config.max_model_len != SHARED_WINDOW
-        or sched.scheduler_cls != SHARED_SCHEDULER
+        or not direct(spec)
+        or tp not in profile.allowed_tp
+        or config.model_config.max_model_len != profile.max_model_len
+        or sched.scheduler_cls != profile.scheduler_cls
         or not sched.async_scheduling
-        or sched.async_scheduling_depth != 2
+        or getattr(sched, "async_scheduling_depth", None) != profile.async_depth
         or not sched.enable_chunked_prefill
-        or sched.max_num_seqs != 4
-        or sched.max_num_batched_tokens != 4096
+        or sched.max_num_seqs != profile.slots_for(tp)
+        or sched.max_num_batched_tokens != profile.batch_tokens
+        or getattr(sched, "max_num_scheduled_tokens", None) not in (None, profile.batch_tokens)
         or not cache.enable_prefix_caching
-        or cache.prefix_cache_retention_interval != 16384
-    ):
-        raise ValueError("Use the packed Mini shared 256K profile with draft history retention")
+        or getattr(cache, "prefix_cache_retention_interval", None) != profile.retention_interval
+        or (
+            profile.long_prefill_threshold is not None
+            and (
+                getattr(sched, "long_prefill_token_threshold", None) != profile.long_prefill_threshold
+                or getattr(sched, "long_prefill_token_threshold_adaptive", False)
+            )
+        )
+        or (
+            profile.gpu_memory_utilization is not None
+            and getattr(cache, "gpu_memory_utilization", None) != profile.gpu_memory_utilization
+        )
+        or (profile.probabilistic_only and spec.draft_sample_method != "probabilistic")
+    )
+
+
+def validate_shared(config):
+    try:
+        profile = _long_profile_for(config, "shared")
+    except ValueError as exc:
+        raise ValueError(
+            "Use the packed Mini shared long-context profile with draft history retention"
+        ) from exc
+    if not _validate_long_profile(config, profile):
+        raise ValueError(f"Use the packed Mini {profile.name} shared profile with draft history retention")
+    return profile
 
 
 def validate_chats(config):
     """Independent conversations extend the last prompt using stock async scheduling."""
-    sched, cache = config.scheduler_config, config.cache_config
-    spec = config.speculative_config
-    if (
-        ARM not in (None, "bf16")
-        or not direct(spec)
-        or spec.draft_sample_method != "probabilistic"
-        or config.model_config.max_model_len != SHARED_WINDOW
-        or sched.scheduler_cls is not None
-        or not sched.async_scheduling
-        or sched.async_scheduling_depth != 2
-        or not sched.enable_chunked_prefill
-        or sched.max_num_seqs != CHAT_SLOTS
-        or sched.max_num_batched_tokens != CHAT_BATCH
-        or sched.max_num_scheduled_tokens not in (None, CHAT_BATCH)
-        or sched.long_prefill_token_threshold != CHAT_CONTENDED
-        or sched.long_prefill_token_threshold_adaptive
-        or not cache.enable_prefix_caching
-        or cache.prefix_cache_retention_interval != 0
-        or cache.gpu_memory_utilization != CHAT_MEMORY
-    ):
-        raise ValueError("Use the packed Mini 256K independent chat profile")
+    try:
+        profile = _long_profile_for(config, "chat")
+    except ValueError as exc:
+        raise ValueError("Use the packed Mini independent long-context chat profile") from exc
+    if not _validate_long_profile(config, profile):
+        raise ValueError(f"Use the packed Mini {profile.name} independent chat profile")
+    return profile
 
 
 def validate_target(config):
@@ -231,6 +366,26 @@ def validate_target(config):
     if spec is None:
         raise ValueError("DSpark is required for this Mini KV site")
     validate_draft(spec, get_eagle3_aux_layers_from_config(spec))
+    parallel = config.parallel_config
+    tp = parallel.tensor_parallel_size
+    if (
+        tp not in (1, 2, 4, 8)
+        or getattr(parallel, "pipeline_parallel_size", 1) != 1
+        or getattr(parallel, "decode_context_parallel_size", 1) != 1
+        or getattr(parallel, "prefill_context_parallel_size", 1) != 1
+        or getattr(parallel, "data_parallel_size", 1) != 1
+        or _tp(spec) != tp
+        or spec.draft_tensor_parallel_size != tp
+    ):
+        raise ValueError("Invalid Mini DSpark TP/PP/CP/DP configuration")
+    if tp > 1:
+        if ARM is not None or "VLLM_CDNA2_MINI_INT8_KV" in os.environ:
+            raise ValueError("Packed Mini DSpark benchmark paths require TP1")
+        if getattr(config.cache_config, "cache_dtype", "bfloat16") not in (
+            "auto",
+            "bfloat16",
+        ) or getattr(config.cache_config, "kv_cache_dtype_skip_layers", None):
+            raise ValueError("Mini DSpark TP2/TP4/TP8 requires BF16 KV")
     # Apply the ordinary wheel's geometry and precision rules to the target
     # alone. The separate draft above never uses the target's INT8 allocator.
     mini_kv.validate(
@@ -243,27 +398,36 @@ def validate_target(config):
             kv_transfer_config=getattr(config, "kv_transfer_config", None),
         ),
         "1",
+        dspark=ARM is None,
     )
     length = config.model_config.max_model_len
     long = length == LONG
     sched, cache = config.scheduler_config, config.cache_config
     if direct(spec):
+        selected = mini_profiles.selected_profile()
+        if selected is not None and (selected.max_model_len != length or tp not in selected.allowed_tp):
+            raise ValueError("Mini DSpark profile does not match context or TP")
         if spec.draft_sample_method == "probabilistic" and config.model_config.logits_processors != [POLICY]:
             raise ValueError("Missing Mini probabilistic request validation")
-        if length == SHARED_WINDOW and sched.scheduler_cls is None:
-            validate_chats(config)
-        elif length == SHARED_WINDOW:
-            validate_shared(config)
-        elif (
-            cache.enable_prefix_caching
-            or length > 4096
-            or not 1 <= sched.max_num_seqs <= 4
-            or sched.max_num_batched_tokens > 512
-        ):
-            raise ValueError(
-                "Use the Mini 4K serving profile with prefix caching disabled, "
-                "up to four slots and a 512-token batch budget"
-            )
+        if length == _4K.max_model_len:
+            if selected is not None and selected.name != _4K.name:
+                raise ValueError("Selected Mini DSpark profile requires its own context length")
+            if (
+                cache.enable_prefix_caching
+                or not 1 <= sched.max_num_seqs <= _4K.slots
+                or sched.max_num_batched_tokens > _4K.batch_tokens
+            ):
+                raise ValueError(
+                    "Use the Mini 4K serving profile with prefix caching disabled, "
+                    "up to four slots and a 512-token batch budget"
+                )
+        elif selected is not None or length == SHARED_WINDOW:
+            if sched.scheduler_cls is None:
+                validate_chats(config)
+            else:
+                validate_shared(config)
+        else:
+            raise ValueError("Use a supported Mini DSpark context profile")
         if (
             config.load_config.load_format not in ("auto", "safetensors")
             or config.load_config.model_loader_extra_config
@@ -277,11 +441,11 @@ def validate_target(config):
             raise ValueError(f"Invalid Mini target snapshot: {missing}")
         return
     if (
-        length not in (4096, LONG)
-        or sched.max_num_seqs != 4
-        or sched.max_num_batched_tokens != (4096 if long else 512)
+        length not in (_4K.max_model_len, LONG)
+        or sched.max_num_seqs != _4K.slots
+        or sched.max_num_batched_tokens != (_256K_SHARED.batch_tokens if long else _4K.batch_tokens)
         or cache.enable_prefix_caching != long
-        or (long and cache.prefix_cache_retention_interval != 16384)
+        or (long and cache.prefix_cache_retention_interval != _256K_SHARED.retention_interval)
     ):
         raise ValueError("Unexpected Mini DSpark context, cache or scheduler")
 
@@ -289,7 +453,7 @@ def validate_target(config):
 def sampler_record(worker):
     sampler = settings(worker.speculative_config)
     slots = worker.scheduler_config.max_num_seqs if direct(worker.speculative_config) else 4
-    logits = worker.draft_logits
+    logits = getattr(worker, "draft_logits", None)
     want = sampler == "probabilistic"
     shape = None if logits is None else list(logits.values.shape)
     if (
@@ -314,23 +478,52 @@ def sampler_record(worker):
     return dict(target=ARM or "bf16", sampler=sampler, rejection="standard", logits_shape=shape)
 
 
-def layout(arm):
-    """Expected [KV heads, tokens per block, elements per cell] on bound tensors."""
+def layout(arm, tp_size=1):
+    """Expected [KV heads, tokens per block, elements per cell] on bound tensors.
+
+    Derived from pinned vLLM 0.35 page unification. Target/draft attention
+    pages hold ``(8 // tp) * 32 * 256`` BF16 elements. Inkling2 conv states
+    replicate the hidden streams across ranks (``hidden_size * tp``), keeping
+    the packed head width at 1024/2048/4096/8192 for TP1/2/4/8; with the 4-token
+    kernel window their pages hold ``(8 // tp) * 4 * head_width`` elements.
+    Unifying to the larger page gives 128 KiB pages at TP1 and 64 KiB pages
+    at TP2/TP4/TP8, scaling the smaller page's block size by the integer ratio.
+    """
     if arm not in ("bf16", "int8"):
         raise ValueError("Unknown target KV format")
-    mixed = arm == "int8"
-    bf16 = ("bfloat16", (8, 32, 256))
+    if tp_size not in (1, 2, 4, 8):
+        raise ValueError("Mini DSpark supports TP1, TP2, TP4 or TP8")
+    heads = 8 // tp_size
+    if arm == "int8":
+        if tp_size != 1:
+            raise ValueError("Mixed INT8 Mini KV supports TP1 only")
+        bf16 = ("bfloat16", (heads, 32, 256))
+        return dict(
+            full=("int8", (heads, 64, 264)),
+            local=bf16,
+            draft=bf16,
+            conv=("bfloat16", (heads, 8, 1024)),
+        )
+    raw_conv_width = 2 * 128 + 2 * ((2304 * tp_size) // 8)
+    conv_width = 1 << (raw_conv_width - 1).bit_length()
+    attn_page = heads * 32 * 256 * 2
+    conv_page = heads * 4 * conv_width * 2
+    page = max(attn_page, conv_page)
+    if page % attn_page or page % conv_page:
+        raise ValueError("Unsupported Mini TP page geometry")
+    attn_block = 32 * (page // attn_page)
+    conv_block = 4 * (page // conv_page)
+    attention = ("bfloat16", (heads, attn_block, 256))
     return dict(
-        full=("int8", (8, 64, 264)) if mixed else bf16,
-        local=bf16,
-        draft=bf16,
-        # vLLM doubles the control's 4-token conv block when unifying pages.
-        conv=("bfloat16", (8, 8, 1024)),
+        full=attention,
+        local=attention,
+        draft=attention,
+        conv=("bfloat16", (heads, conv_block, conv_width)),
     )
 
 
-def check_caches(layers, draft, arm):
-    expected = layout(arm)
+def check_caches(layers, draft, arm, tp_size=1):
+    expected = layout(arm, tp_size)
     tensors = {name: [] for name in expected}
     for layer in layers:
         kind = "local" if layer.attn.is_local else "full"
@@ -352,10 +545,13 @@ def check_caches(layers, draft, arm):
     return counts
 
 
-def record_caches(worker, layers):
-    counts = check_caches(layers, worker.model, ARM)
+def record_caches(worker, layers, tp_size=1):
+    if ARM is not None and tp_size != 1:
+        raise ValueError("Packed Mini DSpark benchmark paths require TP1")
+    arm = ARM or "bf16"
+    counts = check_caches(layers, worker.model, arm, tp_size)
     worker._verifier_launches.flush()
     save(
         Path(os.environ["VLLM_CDNA2_EVIDENCE_DIR"]) / "joint.json",
-        dict(worker._joint_sampler, bound=counts, layout=layout(ARM)),
+        dict(worker._joint_sampler, bound=counts, layout=layout(arm, tp_size)),
     )

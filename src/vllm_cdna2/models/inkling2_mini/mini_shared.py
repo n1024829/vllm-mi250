@@ -11,5 +11,5 @@ class SharedPrefixScheduler(AsyncScheduler):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        validate_shared(self.vllm_config)
-        retain_draft_history(self.kv_cache_manager.coordinator, DFlashSlidingWindowManager)
+        profile = validate_shared(self.vllm_config)
+        retain_draft_history(self.kv_cache_manager.coordinator, DFlashSlidingWindowManager, profile=profile)

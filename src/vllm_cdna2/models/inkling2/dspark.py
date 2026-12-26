@@ -11,6 +11,7 @@ from pathlib import Path
 from vllm_cdna2.catalog import MINI, git_blob_id, models
 from vllm_cdna2.io import sha
 from vllm_cdna2.kernels.common.reference.numerics import visits
+from vllm_cdna2.models.inkling2_mini import mini_profiles
 
 SMALL = "thinkingmachines/Inkling-2-Small"
 REVISION = "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9"
@@ -53,14 +54,19 @@ def validate_spec(spec, capture, *, sampler="greedy"):
     c = profile()
     target, draft = spec.target_model_config, spec.draft_model_config
     parallel = spec.target_parallel_config
+    tp = parallel.tensor_parallel_size
     hf = draft.hf_config
     if (
         target.hf_config.model_type != "inkling2_loop"
         or target.quantization != METHOD
         or target.hf_config.text_config.num_loop_passes != 3
-        or parallel.tensor_parallel_size != 1
+        or tp not in (1, 2, 4, 8)
+        or (tp > 1 and not mini_profiles.allows_tp(getattr(target, "max_model_len", 4096), tp))
+        or getattr(parallel, "data_parallel_size", 1) != 1
         or parallel.pipeline_parallel_size != 1
-        or spec.draft_tensor_parallel_size != 1
+        or getattr(parallel, "decode_context_parallel_size", 1) != 1
+        or getattr(parallel, "prefill_context_parallel_size", 1) != 1
+        or spec.draft_tensor_parallel_size != tp
         or spec.num_speculative_tokens != c["block_size"] - 1
         or spec.method != "dspark"
         or sampler not in ("greedy", "probabilistic")
@@ -128,13 +134,26 @@ def bindings(target, draft, worker):
         )
     ):
         raise ValueError("Incorrect DSpark bindings or KV owners")
+    from vllm_cdna2.models.inkling2_mini.mini_width import ENV, check_worker
+
+    if hasattr(draft, "config"):
+        config = draft.config
+        vocab = getattr(config, "vocab_size", None)
+        if type(vocab) is not int or vocab <= 0:
+            raise ValueError("DSpark draft config is missing global vocab_size")
+    else:
+        # Synthetic CPU bindings without a config may only supply the local
+        # vocabulary used by dspark_argmax/sampling.
+        vocab = getattr(draft, "valid_vocab", None)
+        if type(vocab) is not int or vocab <= 0:
+            raise ValueError("DSpark draft is missing valid_vocab")
     record = dict(
         method="dspark",
         speculator=type(worker).__name__,
         model=type(draft).__name__,
         module=type(draft).__module__,
         capture=list(target.model.aux_hidden_state_layers),
-        vocab=draft.valid_vocab,
+        vocab=vocab,
         steps=worker.num_speculative_steps,
         embedding_norm=type(draft.model.embed_norm).__name__,
         shared=True,
@@ -143,8 +162,6 @@ def bindings(target, draft, worker):
         kv=str(worker.dtype).removeprefix("torch."),
         non_causal=worker.requires_non_causal,
     )
-    from vllm_cdna2.models.inkling2_mini.mini_width import ENV, check_worker
-
     arm = os.environ.get(ENV)
     if arm is not None:
         record.update(check_worker(worker, arm))
