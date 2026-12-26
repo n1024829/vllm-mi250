@@ -96,7 +96,11 @@ class Tables:
     def write(self, streams, update, bank, key, limit):
         if limit != 0.1:
             raise ValueError("Unexpected retention")
-        return write(streams, update, self.writer[key])
+        result = write(streams, update, self.writer[key])
+        evidence = getattr(self, "evidence", None)
+        if evidence is not None:
+            evidence.record_residual(key, result)
+        return result
 
     def window(self, w, a, x, conv, state, *, prefill=None):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
