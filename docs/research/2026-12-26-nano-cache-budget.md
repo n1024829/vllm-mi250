@@ -22,3 +22,14 @@ observed cache budget, that leaves 472 spare blocks for one user or a
 101-block deficit for four. These figures describe cache demand only.
 Long-context workspace, graph pools and model correctness still require
 device checks. Keep the 4K configuration and qualify one user first.
+
+## Offline validation
+
+Job 12324 at `57c8d0c114550253bcad133e5e49e2234f470bbc` completed in 12m09s
+with exit 0:0 on the pinned image above. Ruff and wheel build passed;
+956 CPU, 526 draft CPU and 332 runtime CPU tests passed.
+Wheel SHA-256: `91e3a0092b982e5ac89f0505d8b635e3129752396afd45284909b3d12eed9e7a`.
+The tests cover both observed allocation boundaries and a one-byte
+shortfall. Job 12317 had aborted during runtime collection on duplicate
+LLVM option registration. The retry used the Torch-first test imports
+from #51. Long-context inference remains untested.
