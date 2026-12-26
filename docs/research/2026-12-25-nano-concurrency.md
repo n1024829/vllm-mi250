@@ -58,8 +58,8 @@ Use distinct prompts and serial references for every surviving request.
 | M2.4 replay | After eager parity, repeat length transitions, evictions and slot permutations with graphs | Verify replay dispatch, state parity and steady memory over repeated cycles. |
 
 Stop on a mismatch. Record the first divergent layer, slot and step without
-logging private inputs. Disable the four-slot path, unset
-`VLLM_CDNA2_NANO_C4_EAGER` and confirm that the two-slot control still passes.
+logging private inputs. Unset both C4 flags and `VLLM_CDNA2_NANO_GRAPH_4K`,
+restart with two sequences and verify the eager control.
 
 ## Decision
 
@@ -123,8 +123,10 @@ Speculation and prefix caching stayed disabled.
 
 Both fresh workers passed solo and joint checks, reversing request order
 in the second. Seven decode steps matched solo KV and recurrent fingerprints
-across 40 layers with one consistent request permutation per step. The check
-also included the final hidden row, not each layer's routes. Three live
+across 40 layers with one consistent request permutation per step. Job 12272 sampled
+cache state and the final hidden row after the graph call, including six
+replays. The wrapper passed no routes to the observer. Job 12239 separately
+checked routes where present in eager mode. Three live
 requests were cancelled while the survivor progressed. All four completed
 after refill. The mixed batch included one 4,088 + 8 history. Four simultaneous
 full-length histories are a separate check.
@@ -141,5 +143,10 @@ Median (minimum–maximum) across warm bursts follows.
 Peak allocated 54.321 GiB, mapped cache 4.598 GiB, 4.676 GiB free after
 drain in both orders. Aggregate was 2.04× and 2.03× the respective eager
 C4 medians from 12242. These are separate jobs, without interleaved
-eager/graph launch orders. Disable the C4 graph flag for eager rollback,
-or disable both C4 flags and restart with two sequences.
+eager/graph launch orders. For four-slot eager rollback keep
+`VLLM_CDNA2_NANO_C4_EAGER=1`, clear both `VLLM_CDNA2_NANO_C4_GRAPH`
+and `VLLM_CDNA2_NANO_GRAPH_4K`, then restart. For two-slot eager also
+clear `VLLM_CDNA2_NANO_C4_EAGER` and restart with two sequences.
+
+Four-slot graph transitions across 128/129 and 2,048/2,049 positions
+and forced eviction stress remain unverified.

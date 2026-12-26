@@ -62,6 +62,7 @@ def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, slots=2):
     target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
     if flag == "1":
         assert target.decode_graph.replay_count == 0
+        assert target.decode_graph.four is (slots == 4)
     else:
         assert target.decode_graph is None
 

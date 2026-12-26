@@ -478,3 +478,45 @@ def test_off_path_has_no_fusion_dispatch(engine, monkeypatch):
     second = t.decode_graph(t, x)
     assert torch.equal(t.decode_graph(t, x), second)
     assert t.decode_graph.replay_count == 2
+
+
+def test_four_row_partial_drain_and_resume(engine, monkeypatch):
+    class Input(torch.Tensor):
+        is_cuda = True
+
+    def replay(*, warmup, rows=1):
+        assert rows in (1, 4)
+        return Frozen(warmup=warmup)
+
+    monkeypatch.setattr(dg, "Replay", replay)
+    monkeypatch.setattr(model, "target", lambda bank, x, lookup, reduce: x)
+    g = dg.DecodeGraph(four=True)
+    engine.pool = (torch.zeros(5, 3, 1), torch.zeros(5, 1))
+    engine.m.num_decodes = 4
+    engine.m.non_spec_state_indices_tensor = torch.arange(1, 5)
+    engine.m.non_spec_query_start_loc = torch.arange(5)
+    engine.s = sparse.Batch(
+        torch.arange(1, 5, dtype=torch.int32)[:, None],
+        torch.arange(1, 5) * 256 + 9,
+        torch.arange(4, dtype=torch.int32),
+        torch.full((4,), 10, dtype=torch.int32),
+        10,
+    )
+    engine.s.is_prefilling = torch.zeros(4, dtype=torch.bool)
+    x = torch.zeros(4, 3072, dtype=torch.bfloat16).as_subclass(Input)
+    g(engine, x)
+    body = g.body
+    assert g.inputs.rows == 4 and body.warm
+    for width in (2, 3):
+        partial = x[:width]
+        assert g(engine, partial) is partial
+        assert g.body is body and not g.pending_head and not body.calls
+    g(engine, x)
+    assert g.body is body and body.calls == 1
+    engine.m.non_spec_state_indices_tensor[0] = 2
+    with pytest.raises(ValueError, match="recurrent slot"):
+        g.inputs.update(engine.lookup)
+    engine.m, engine.s = recurrent(1), batch(10)
+    g(engine, x[:1])
+    assert engine.stream.syncs == 1
+    assert g.rows == 1 and g.body is not body and g.body.warm and not g.body.calls
