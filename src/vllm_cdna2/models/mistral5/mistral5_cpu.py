@@ -136,7 +136,9 @@ def expert_slots(x, ids, experts, up, down, limit):
         slots = [-1 if i == -1 else local[i] for i in ids.flatten().tolist()]
     except KeyError as exc:
         raise ValueError(f"Missing routed expert {exc}") from exc
-    routing = tuple(torch.tensor(a, dtype=torch.int32) for a in packed.align(slots, 0, len(local)))
+    routing = tuple(
+        torch.tensor(a, dtype=torch.int32, device=x.device) for a in packed.align(slots, 0, len(local))
+    )
 
     def project(a, pair, repeat):
         p = packed.Projection("mxfp4", len(local), pair[0].shape[1], a.shape[1], repeat)
