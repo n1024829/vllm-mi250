@@ -258,7 +258,7 @@ class Nano(nn.Module):
 
             self.model.embed_tokens = Vocabulary(self.model["tok_embeddings.weight"])
             self.lm_head = Vocabulary(self.model["output.weight"])
-            if self.vocab_head_mode != vocab_head.OFF:
+            if self.vocab_head_mode == vocab_head.CACHED_FP32:
                 vocab_head.prepare(self.lm_head, self.vocab_head_mode)
             if self.candidate:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
@@ -294,6 +294,8 @@ class Nano(nn.Module):
         if self.vocab_head_mode == vocab_head.OFF:
             x = hidden_states.float()
             return torch.cat([F.linear(x, tile.float()) for tile in self.lm_head.weight.split(4096)], -1)
+        if self.vocab_head_mode != vocab_head.CACHED_FP32:
+            raise ValueError(f"Unsupported Nano vocabulary head mode: {self.vocab_head_mode!r}")
         return vocab_head.logits(hidden_states, self.lm_head, self.vocab_head_mode)
 
     def lookup(self, index):

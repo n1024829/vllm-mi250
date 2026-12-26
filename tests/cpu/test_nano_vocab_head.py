@@ -47,12 +47,6 @@ BASE_METRICS = {
         "prompt_tps": [120.0, 121.0, 122.0],
         "elapsed": [1.5, 1.6, 1.7],
     },
-    "tiled_bf16": {
-        "decode_tps": [15.0, 16.0, 17.0],
-        "ttft": [0.9, 1.0, 1.1],
-        "prompt_tps": [110.0, 111.0, 112.0],
-        "elapsed": [1.6, 1.7, 1.8],
-    },
 }
 
 
@@ -154,10 +148,13 @@ def write(root, arms):
 def test_selector_defaults_values_and_memory_cost(monkeypatch):
     monkeypatch.delenv(vocab_head.FLAG, raising=False)
     assert vocab_head.options() == vocab_head.OFF
+    assert vocab_head.MODES == (vocab_head.OFF, vocab_head.CACHED_FP32)
+    assert not hasattr(vocab_head, "TILED_BF16")
+    assert not hasattr(vocab_head, "tiled_reference")
     for mode in vocab_head.MODES:
         monkeypatch.setenv(vocab_head.FLAG, mode)
         assert vocab_head.options() == mode
-    for bad in ("", "1", "0", "cached", "tiled", "Off", " cached_fp32", "both"):
+    for bad in ("", "1", "0", "cached", "tiled", "tiled_bf16", "Off", " cached_fp32", "both"):
         monkeypatch.setenv(vocab_head.FLAG, bad)
         with pytest.raises(ValueError, match=vocab_head.FLAG):
             vocab_head.options()
@@ -167,10 +164,10 @@ def test_selector_defaults_values_and_memory_cost(monkeypatch):
     for shape in ((), (1,), (1, 2, 3), (0, 4), (4, -1), (True, 4), (4.0, 5)):
         with pytest.raises(ValueError):
             vocab_head.cache_bytes(shape)
-    for mode in ("unknown", None, 1):
+    for mode in ("unknown", "tiled_bf16", None, 1):
         with pytest.raises(ValueError):
             vocab_head.check_mode(mode)
-    assert vocab_head.check_mode(vocab_head.TILED_BF16) == vocab_head.TILED_BF16
+    assert vocab_head.check_mode(vocab_head.CACHED_FP32) == vocab_head.CACHED_FP32
 
 
 def test_selector_and_review_imports_stay_light():
@@ -180,6 +177,7 @@ def test_selector_and_review_imports_stay_light():
         "from vllm_cdna2.models.mistral5_nano import vocab_head\n"
         "from scripts import nano_vocab_head as runner\n"
         "assert vocab_head.options() == 'off'\n"
+        "assert vocab_head.MODES == ('off', 'cached_fp32')\n"
         "assert not {'torch', 'triton', 'vllm',\n"
         "    'vllm_cdna2.models.mistral5_nano.vocab_head_kernel'}.intersection(sys.modules)\n"
     )
@@ -190,21 +188,20 @@ def test_selector_and_review_imports_stay_light():
 
 
 def test_arm_modes_flags_and_head_expectations():
+    assert runner.MODES == ("off", "cached_fp32")
+    assert runner.CANDIDATES == ("cached_fp32",)
     assert [runner.arm_mode(arm) for arm in runner.ARMS] == [
         "off",
         "cached_fp32",
-        "tiled_bf16",
-        "tiled_bf16",
         "cached_fp32",
         "off",
     ]
     assert runner.expected_flags("cached-1")[vocab_head.FLAG] == "cached_fp32"
-    assert runner.expected_flags("tiled-2")[vocab_head.FLAG] == "tiled_bf16"
+    assert runner.expected_flags("cached-2")[vocab_head.FLAG] == "cached_fp32"
     assert runner.expected_head("off-1")["kernel_loaded"] is False
     assert runner.expected_head("cached-1")["cache_bytes"] == vocab_head.PUBLISHER_CACHE_BYTES
     assert runner.expected_head("cached-1")["persistent_excluded"] is True
-    assert runner.expected_head("tiled-1")["kernel_loaded"] is True
-    assert runner.expected_head("tiled-1")["cache_present"] is False
+    assert runner.expected_head("cached-1")["kernel_loaded"] is False
     for arm in runner.ARMS:
         flags = runner.expected_flags(arm)
         assert set(flags) == {
@@ -215,28 +212,24 @@ def test_arm_modes_flags_and_head_expectations():
             *runner.CONTROL_FLAGS,
         }
         assert all(flags[name] == "0" for name in runner.CONTROL_FLAGS)
-    with pytest.raises(ValueError, match="Unknown arm"):
-        runner.arm_mode("other-1")
-    with pytest.raises(ValueError, match="Unknown arm"):
-        runner.expected_flags("other-1")
+    for arm in ("other-1", "tiled-1", "tiled-2"):
+        with pytest.raises(ValueError, match="Unknown arm"):
+            runner.arm_mode(arm)
+        with pytest.raises(ValueError, match="Unknown arm"):
+            runner.expected_flags(arm)
+        with pytest.raises(ValueError, match="Unknown arm"):
+            runner.expected_head(arm)
 
 
-def test_review_accepts_paired_improvement_for_both_candidates(tmp_path):
+def test_review_accepts_paired_improvement_for_cached(tmp_path):
     build(tmp_path)
     report = runner.review(tmp_path)
     assert report["action"] == "accept"
-    assert report["decisions"] == {"cached_fp32": "accept", "tiled_bf16": "accept"}
-    assert [order["candidate"] for order in report["orders"]] == [
-        "cached_fp32",
-        "cached_fp32",
-        "tiled_bf16",
-        "tiled_bf16",
-    ]
+    assert report["decisions"] == {"cached_fp32": "accept"}
+    assert [order["candidate"] for order in report["orders"]] == ["cached_fp32", "cached_fp32"]
     assert [order["order"] for order in report["orders"]] == [
         ["off-1", "cached-1"],
         ["cached-2", "off-2"],
-        ["off-1", "tiled-1"],
-        ["tiled-2", "off-2"],
     ]
     for order in report["orders"]:
         for name in runner.TIMED:
@@ -245,11 +238,8 @@ def test_review_accepts_paired_improvement_for_both_candidates(tmp_path):
             assert prompt["candidate"]["decode_tps"]["median"] > 11.0
             assert prompt["delta"]["ttft"] < 0
             assert prompt["speedup"]["decode_tps"] > 1
-        if order["candidate"] == "cached_fp32":
-            assert order["peak_bytes"]["delta"] == vocab_head.PUBLISHER_CACHE_BYTES
-            assert order["peak_bytes"]["ratio"] > 1
-        else:
-            assert order["peak_bytes"]["delta"] == 0
+        assert order["peak_bytes"]["delta"] == vocab_head.PUBLISHER_CACHE_BYTES
+        assert order["peak_bytes"]["ratio"] > 1
     assert report["summary"]["cached_head_bytes"] == vocab_head.PUBLISHER_CACHE_BYTES
     assert report["summary"]["parity_max_error"] == max(ERRORS.values())
     assert {warning["metric"] for warning in report["warnings"]} == {"peak_bytes"}
@@ -260,14 +250,12 @@ def test_review_retains_default_on_regressions_and_reports_warnings(tmp_path):
     metrics = {
         mode: {key: list(values) for key, values in item.items()} for mode, item in BASE_METRICS.items()
     }
-    metrics["tiled_bf16"]["decode_tps"] = [8.0, 9.0, 10.0]
     metrics["cached_fp32"]["ttft"] = [2.0, 2.1, 2.2]
     metrics["cached_fp32"]["prompt_tps"] = [50.0, 51.0, 52.0]
     metrics["cached_fp32"]["elapsed"] = [3.0, 3.1, 3.2]
     build(tmp_path, metrics=metrics)
     report = runner.review(tmp_path)
     assert report["decisions"]["cached_fp32"] == "accept"
-    assert report["decisions"]["tiled_bf16"] == "retain-default"
     assert report["action"] == "accept"
     by_metric = {(warning["candidate"], warning["metric"]) for warning in report["warnings"]}
     assert {
@@ -280,7 +268,7 @@ def test_review_retains_default_on_regressions_and_reports_warnings(tmp_path):
     build(other, metrics=metrics)
     report = runner.review(other)
     assert report["action"] == "retain-default"
-    assert report["decisions"] == {"cached_fp32": "retain-default", "tiled_bf16": "retain-default"}
+    assert report["decisions"] == {"cached_fp32": "retain-default"}
 
 
 @pytest.mark.parametrize(
@@ -310,9 +298,9 @@ def test_review_rejects_tampering(tmp_path, mutate, match):
         runner.review(tmp_path)
 
 
-def test_review_rejects_missing_duplicate_and_unknown_arms(tmp_path):
+def test_review_rejects_missing_duplicate_unknown_and_removed_tiled_arms(tmp_path):
     arms = build(tmp_path)
-    (tmp_path / "tiled-2.json").unlink()
+    (tmp_path / "cached-2.json").unlink()
     with pytest.raises(ValueError, match="Missing arm"):
         runner.review(tmp_path)
 
@@ -323,6 +311,11 @@ def test_review_rejects_missing_duplicate_and_unknown_arms(tmp_path):
     (tmp_path / "duplicate.json").unlink()
 
     save(tmp_path / "unknown.json", {"arm": "other-1"})
+    with pytest.raises(ValueError, match="Unknown arm"):
+        runner.review(tmp_path)
+    (tmp_path / "unknown.json").unlink()
+
+    save(tmp_path / "tiled-2.json", {"arm": "tiled-2"})
     with pytest.raises(ValueError, match="Unknown arm"):
         runner.review(tmp_path)
 
@@ -413,3 +406,5 @@ def test_arm_environment_preserves_slurm_visibility():
     assert all(absent[name] == "0" for name in runner.CONTROL_FLAGS)
     with pytest.raises(ValueError, match="Unknown arm"):
         runner.arm_environment({}, "bad-1")
+    with pytest.raises(ValueError, match="Unknown arm"):
+        runner.arm_environment({}, "tiled-1")

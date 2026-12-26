@@ -1,5 +1,7 @@
-"""CPU contracts for Nano vocabulary head caches, kernels and fallbacks."""
+"""CPU contracts for Nano vocabulary head cache, fallbacks and removed kernel."""
 
+import importlib
+import importlib.util
 import sys
 
 import pytest
@@ -7,6 +9,8 @@ import torch
 from torch import nn
 
 from vllm_cdna2.models.mistral5_nano import vocab_head
+
+KERNEL_MODULE = "vllm_cdna2.models.mistral5_nano.vocab_head_kernel"
 
 
 class Head(nn.Module):
@@ -18,7 +22,7 @@ class Head(nn.Module):
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     monkeypatch.delenv(vocab_head.FLAG, raising=False)
-    monkeypatch.delitem(sys.modules, "vllm_cdna2.models.mistral5_nano.vocab_head_kernel", raising=False)
+    monkeypatch.delitem(sys.modules, KERNEL_MODULE, raising=False)
 
 
 def dyadic(rows, width, *, seed):
@@ -39,11 +43,11 @@ def test_off_preserves_original_and_allocates_nothing(monkeypatch):
     monkeypatch.setattr(vocab_head, "cache_bytes", lambda shape: pytest.fail("off computed cache cost"))
     assert vocab_head.prepare(head, vocab_head.OFF) is None
     assert not hasattr(head, vocab_head.CACHE_ATTR) and not hasattr(head, vocab_head.SOURCE_ATTR)
-    assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
+    assert KERNEL_MODULE not in sys.modules
     result = vocab_head.logits(hidden, head, vocab_head.OFF)
     assert torch.equal(result.view(torch.int32), expected.view(torch.int32))
     assert not hasattr(head, vocab_head.CACHE_ATTR)
-    assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
+    assert KERNEL_MODULE not in sys.modules
     assert vocab_head.release(head) is False
     with pytest.raises(ValueError, match="mode"):
         vocab_head.logits(hidden, head, "cached")
@@ -140,80 +144,58 @@ def test_cached_memory_guard_and_stale_detection(monkeypatch):
 )
 def test_head_layout_and_arithmetic_rejection(bad_weight):
     head = Head(bad_weight)
-    for mode in (vocab_head.CACHED_FP32, vocab_head.TILED_BF16):
-        with pytest.raises(ValueError):
-            vocab_head.prepare(head, mode, available_bytes=1 << 30)
-        with pytest.raises(ValueError):
-            vocab_head.logits(torch.zeros(1, 3, dtype=torch.bfloat16), head, mode)
+    with pytest.raises(ValueError):
+        vocab_head.prepare(head, vocab_head.CACHED_FP32, available_bytes=1 << 30)
+    with pytest.raises(ValueError):
+        vocab_head.logits(torch.zeros(1, 3, dtype=torch.bfloat16), head, vocab_head.CACHED_FP32)
 
 
 def test_hidden_layout_bounds_and_arithmetic_validation():
     weight = torch.randn(13, 11).bfloat16()
     head = Head(weight)
     vocab_head.prepare(head, vocab_head.CACHED_FP32, available_bytes=1 << 30)
-    for mode in (vocab_head.CACHED_FP32, vocab_head.TILED_BF16):
-        for hidden in (
-            torch.zeros(0, 11, dtype=torch.bfloat16),
-            torch.zeros(vocab_head.MAX_ROWS + 1, 11, dtype=torch.bfloat16),
-            torch.zeros(2, 10, dtype=torch.bfloat16),
-            torch.zeros(2, 11, dtype=torch.int32),
-            torch.zeros(11, dtype=torch.bfloat16),
-            torch.zeros(4, 22, dtype=torch.bfloat16)[:, ::2],
-        ):
-            with pytest.raises(ValueError):
-                vocab_head.logits(hidden, head, mode)
-    rows = torch.zeros(vocab_head.MAX_ROWS, 2, dtype=torch.bfloat16)
-    tiny = Head(torch.randn(3, 2).bfloat16())
-    assert vocab_head.logits(rows, tiny, vocab_head.TILED_BF16).shape == (vocab_head.MAX_ROWS, 3)
-    tn, tk = 7, 8
-    for bad_k in (0, 5, 16):
+    for hidden in (
+        torch.zeros(0, 11, dtype=torch.bfloat16),
+        torch.zeros(vocab_head.MAX_ROWS + 1, 11, dtype=torch.bfloat16),
+        torch.zeros(2, 10, dtype=torch.bfloat16),
+        torch.zeros(2, 11, dtype=torch.int32),
+        torch.zeros(11, dtype=torch.bfloat16),
+        torch.zeros(4, 22, dtype=torch.bfloat16)[:, ::2],
+    ):
         with pytest.raises(ValueError):
-            vocab_head.tiled_reference(rows, tiny.weight, tile_n=tn, tile_k=bad_k)
-    assert vocab_head.tiled_reference(rows, tiny.weight, tile_n=tn, tile_k=tk).shape == (
-        vocab_head.MAX_ROWS,
-        3,
-    )
+            vocab_head.logits(hidden, head, vocab_head.CACHED_FP32)
+    rows = torch.zeros(vocab_head.MAX_ROWS, 11, dtype=torch.bfloat16)
+    assert vocab_head.logits(rows, head, vocab_head.CACHED_FP32).shape == (vocab_head.MAX_ROWS, 13)
 
 
-@pytest.mark.parametrize(
-    "vocab,width,rows",
-    [(1, 1, 1), (7, 5, 1), (8, 8, 2), (17, 21, 3), (33, 17, 4), (9, 9, 5), (19, 23, 7)],
-)
-def test_tiled_reference_tails_rows_and_determinism(vocab, width, rows):
-    weight, base = dyadic(vocab, width, seed=vocab + width)
-    hidden = base[:1].expand(rows, -1).contiguous()
-    reference = vocab_head.tiled_reference(hidden, weight)
-    assert torch.equal(
-        reference.view(torch.int32), vocab_head.tiled_reference(hidden, weight).view(torch.int32)
-    )
-    head = Head(weight)
-    assert torch.equal(
-        vocab_head.logits(hidden, head, vocab_head.TILED_BF16).view(torch.int32),
-        reference.view(torch.int32),
-    )
-    original = vocab_head.logits(hidden, head, vocab_head.OFF)
-    assert torch.equal(reference.view(torch.int32), original.view(torch.int32))
-    assert reference.shape == (rows, vocab) and torch.isfinite(reference).all()
-    assert not hasattr(head, vocab_head.CACHE_ATTR)
-    assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
-
-
-def test_tiled_prepare_is_allocation_free_and_rejects_repeat():
+def test_removed_tiled_mode_fails_closed_and_kernel_is_absent(monkeypatch):
+    assert not hasattr(vocab_head, "TILED_BF16")
+    assert not hasattr(vocab_head, "tiled_reference")
     weight = torch.randn(35, 17).bfloat16()
     original = weight.clone()
     head = Head(weight)
-    assert vocab_head.prepare(head, vocab_head.TILED_BF16) is None
+    monkeypatch.setattr(
+        vocab_head, "device_free_bytes", lambda tensor: pytest.fail("removed mode queried memory")
+    )
+    monkeypatch.setattr(
+        vocab_head, "cache_bytes", lambda shape: pytest.fail("removed mode computed cache cost")
+    )
+    for mode in ("tiled_bf16", "tiled"):
+        monkeypatch.setenv(vocab_head.FLAG, mode)
+        with pytest.raises(ValueError, match=vocab_head.FLAG):
+            vocab_head.options()
+        with pytest.raises(ValueError, match="mode"):
+            vocab_head.prepare(head, mode)
+        with pytest.raises(ValueError, match="mode"):
+            vocab_head.logits(torch.randn(2, 17).bfloat16(), head, mode)
     assert not hasattr(head, vocab_head.CACHE_ATTR) and not hasattr(head, vocab_head.SOURCE_ATTR)
     assert list(head.state_dict()) == ["weight"]
     assert torch.equal(head.weight, original)
-    assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
-    hidden = torch.randn(2, 17).bfloat16()
-    assert torch.equal(
-        vocab_head.logits(hidden, head, vocab_head.TILED_BF16).view(torch.int32),
-        vocab_head.tiled_reference(hidden, weight).view(torch.int32),
-    )
-    with pytest.raises(ValueError):
-        vocab_head.prepare(head, "both")
+    assert KERNEL_MODULE not in sys.modules
+    assert importlib.util.find_spec(KERNEL_MODULE) is None
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(KERNEL_MODULE)
+    assert KERNEL_MODULE not in sys.modules
 
 
 def test_cached_and_original_parity_and_multi_row_mtp_shapes():
@@ -232,14 +214,10 @@ def test_cached_and_original_parity_and_multi_row_mtp_shapes():
                 [vocab_head.logits(rows[i : i + 1], head, vocab_head.CACHED_FP32) for i in range(len(rows))]
             ).view(torch.int32),
         )
-        tiled = vocab_head.logits(rows, head, vocab_head.TILED_BF16)
         assert torch.equal(
-            tiled.view(torch.int32),
-            torch.cat(
-                [vocab_head.logits(rows[i : i + 1], head, vocab_head.TILED_BF16) for i in range(len(rows))]
-            ).view(torch.int32),
+            vocab_head.logits(rows, head, vocab_head.CACHED_FP32).view(torch.int32),
+            original[:count].view(torch.int32),
         )
-        assert torch.equal(tiled.view(torch.int32), original[:count].view(torch.int32))
 
 
 def test_tp2_local_head_semantics_match_without_collective():
@@ -250,8 +228,7 @@ def test_tp2_local_head_semantics_match_without_collective():
     a = vocab_head.logits(hidden, rank0, vocab_head.CACHED_FP32)
     b = vocab_head.logits(hidden, rank1, vocab_head.CACHED_FP32)
     assert torch.equal(a.view(torch.int32), b.view(torch.int32))
-    ta = vocab_head.logits(hidden, rank0, vocab_head.TILED_BF16)
-    tb = vocab_head.logits(hidden, rank1, vocab_head.TILED_BF16)
-    assert torch.equal(ta.view(torch.int32), tb.view(torch.int32))
-    assert torch.equal(ta.view(torch.int32), a.view(torch.int32))
+    assert torch.equal(
+        a.view(torch.int32), vocab_head.logits(hidden, rank0, vocab_head.OFF).view(torch.int32)
+    )
     assert torch.equal(rank0.weight, rank1.weight)

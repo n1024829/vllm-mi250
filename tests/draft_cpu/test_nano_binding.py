@@ -239,18 +239,16 @@ def test_vocab_head_modes_are_opt_in_and_keep_head_weight(binding, monkeypatch):
         assert torch.equal(target._logits(hidden).view(torch.int32), expected.view(torch.int32))
         assert target.lm_head.weight.data_ptr() == pointer
         assert torch.equal(target.lm_head.weight, weight)
+        assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
         if mode == vocab_head.OFF:
             assert not hasattr(target.lm_head, vocab_head.CACHE_ATTR)
-            assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
-        elif mode == vocab_head.CACHED_FP32:
+        else:
+            assert mode == vocab_head.CACHED_FP32
             assert vocab_head.CACHE_ATTR in target.lm_head._buffers
             assert vocab_head.CACHE_ATTR not in target.lm_head.state_dict()
             assert getattr(target.lm_head, vocab_head.CACHE_ATTR).dtype == torch.float32
             draft.lm_head = target.lm_head
             assert torch.equal(draft.compute_logits(hidden).view(torch.int32), expected.view(torch.int32))
-        else:
-            assert not hasattr(target.lm_head, vocab_head.CACHE_ATTR)
-            assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
 
     monkeypatch.setenv(vocab_head.FLAG, "off")
     off = binding.CDNA2NanoForCausalLM(vllm_config=cfg(0))
@@ -268,12 +266,14 @@ def test_vocab_head_invalid_flag_and_memory_failure_fail_before_cache(binding, m
     from vllm_cdna2.models.mistral5_nano import vocab_head
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "0")
-    monkeypatch.setenv(vocab_head.FLAG, "both")
     monkeypatch.setattr(
         binding, "Bank", lambda *args, **kwargs: pytest.fail("Bank allocated before validation")
     )
-    with pytest.raises(ValueError, match=vocab_head.FLAG):
-        binding.CDNA2NanoForCausalLM(vllm_config=cfg(0))
+    for bad in ("both", "tiled_bf16", "tiled"):
+        monkeypatch.setenv(vocab_head.FLAG, bad)
+        with pytest.raises(ValueError, match=vocab_head.FLAG):
+            binding.CDNA2NanoForCausalLM(vllm_config=cfg(0))
+        assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
 
     monkeypatch.setattr(binding, "Bank", lambda device, *args: weights.Bank("cpu", *args))
     monkeypatch.setenv(vocab_head.FLAG, vocab_head.CACHED_FP32)

@@ -1,12 +1,11 @@
-"""Opt-in Nano vocabulary head projections; the original tiled path is default."""
+"""Opt-in Nano vocabulary head projections; the original split-head path is default."""
 
 import os
 
 FLAG = "VLLM_CDNA2_NANO_VOCAB_HEAD"
 OFF = "off"
 CACHED_FP32 = "cached_fp32"
-TILED_BF16 = "tiled_bf16"
-MODES = (OFF, CACHED_FP32, TILED_BF16)
+MODES = (OFF, CACHED_FP32)
 CACHE_ATTR = "fp32_weight"
 SOURCE_ATTR = "_vocab_head_source"
 FP32_BYTES = 4
@@ -22,13 +21,13 @@ def options():
     """Read the selector once. Absent is the original path; unknown values fail."""
     value = os.getenv(FLAG, OFF)
     if value not in MODES:
-        raise ValueError(f"Expected {FLAG}=off, cached_fp32 or tiled_bf16")
+        raise ValueError(f"Expected {FLAG}=off or cached_fp32")
     return value
 
 
 def check_mode(mode):
     if mode not in MODES:
-        raise ValueError(f"Expected Nano vocab head mode off, cached_fp32 or tiled_bf16, got {mode!r}")
+        raise ValueError(f"Expected Nano vocab head mode off or cached_fp32, got {mode!r}")
     return mode
 
 
@@ -114,8 +113,6 @@ def prepare(head, mode, *, available_bytes=None):
     torch = _check_weight(weight)
     if hasattr(head, CACHE_ATTR) or hasattr(head, SOURCE_ATTR):
         raise RuntimeError("Nano vocabulary head was already prepared")
-    if mode == TILED_BF16:
-        return None
     required = cache_bytes(tuple(weight.shape))
     free = available_bytes if available_bytes is not None else device_free_bytes(weight)
     if free is not None and free < required:
@@ -203,52 +200,6 @@ def _original(hidden_states, weight):
     return torch.cat([F.linear(x, tile.float()) for tile in weight.split(4096)], -1)
 
 
-def _reduce8(acc):
-    """Match the kernel's fixed eight-lane FP32 reduction tree."""
-    lead = acc.shape[:-1]
-    split = acc.reshape(*lead, 2, 4)
-    pair = split[..., 0, :] + split[..., 1, :]
-    pair = pair.reshape(*lead, 2, 2)
-    two = pair[..., 0] + pair[..., 1]
-    return two[..., 0] + two[..., 1]
-
-
-def tiled_reference(hidden_states, weight, *, tile_n=8, tile_k=8):
-    """Deterministic CPU helper matching the tiled BF16-load/FP32-accumulate kernel."""
-    torch = _check_weight(weight)
-    _check_hidden(hidden_states, weight)
-    if type(tile_n) is not int or type(tile_k) is not int or tile_n <= 0 or tile_k != 8:
-        raise ValueError("Expected a positive vocab tile and the fixed eight-lane K tile")
-    rows, width = hidden_states.shape
-    vocab = weight.shape[0]
-    x = hidden_states.float()
-    out = torch.zeros((rows, vocab), dtype=torch.float32, device=weight.device)
-    for row_start in range(0, rows, 4):
-        count = min(4, rows - row_start)
-        for n_start in range(0, vocab, tile_n):
-            n_count = min(tile_n, vocab - n_start)
-            acc = torch.zeros((count, tile_n, tile_k), dtype=torch.float32, device=weight.device)
-            for k_start in range(0, width, tile_k):
-                k_count = min(tile_k, width - k_start)
-                x_block = torch.zeros((count, tile_k), dtype=torch.float32, device=weight.device)
-                x_block[:, :k_count] = x[row_start : row_start + count, k_start : k_start + k_count]
-                w_block = torch.zeros((tile_n, tile_k), dtype=torch.float32, device=weight.device)
-                w_block[:n_count, :k_count] = weight[
-                    n_start : n_start + n_count, k_start : k_start + k_count
-                ].float()
-                acc = acc + w_block[None, :, :] * x_block[:, None, :]
-            out[row_start : row_start + count, n_start : n_start + n_count] = _reduce8(acc)[:, :n_count]
-    return out
-
-
-def _tiled(hidden_states, weight):
-    if hidden_states.is_cuda:
-        from vllm_cdna2.models.mistral5_nano import vocab_head_kernel
-
-        return vocab_head_kernel.project(hidden_states, weight)
-    return tiled_reference(hidden_states, weight)
-
-
 def logits(hidden_states, head, mode):
     """Project hidden rows to vocabulary logits while retaining the original fallback."""
     check_mode(mode)
@@ -257,9 +208,5 @@ def logits(hidden_states, head, mode):
         return _original(hidden_states, weight)
     torch = _check_weight(weight)
     _check_hidden(hidden_states, weight)
-    if mode == CACHED_FP32:
-        cache = _cached(head, weight)
-        return torch.nn.functional.linear(hidden_states.float(), cache)
-    if mode == TILED_BF16:
-        return _tiled(hidden_states, weight)
-    raise AssertionError(mode)
+    cache = _cached(head, weight)
+    return torch.nn.functional.linear(hidden_states.float(), cache)

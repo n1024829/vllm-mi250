@@ -13,9 +13,9 @@ from pathlib import Path
 
 from vllm_cdna2.io import digest, read, save, sha
 
-MODES = ("off", "cached_fp32", "tiled_bf16")
-CANDIDATES = ("cached_fp32", "tiled_bf16")
-ARMS = ("off-1", "cached-1", "tiled-1", "tiled-2", "cached-2", "off-2")
+MODES = ("off", "cached_fp32")
+CANDIDATES = ("cached_fp32",)
+ARMS = ("off-1", "cached-1", "cached-2", "off-2")
 TIMED = ("english", "code")
 CASES = ("english", "french", "code", "maths", "json")
 FLAG = "VLLM_CDNA2_NANO_VOCAB_HEAD"
@@ -45,7 +45,7 @@ def require(ok, reason):
 
 def arm_mode(arm):
     require(arm in ARMS, f"Unknown arm: {arm}")
-    return {"off": "off", "cached": "cached_fp32", "tiled": "tiled_bf16"}[arm.split("-", 1)[0]]
+    return {"off": "off", "cached": "cached_fp32"}[arm.split("-", 1)[0]]
 
 
 def expected_flags(arm):
@@ -69,7 +69,7 @@ def expected_head(arm):
         "cache_bytes": CACHE_BYTES if cached else 0,
         "persistent_excluded": cached,
         "source_valid": cached,
-        "kernel_loaded": mode == "tiled_bf16",
+        "kernel_loaded": False,
         "probe_shape": [PROBE_ROWS, PROBE_VOCAB],
         "weight_unchanged": True,
     }
@@ -297,7 +297,7 @@ def review(outdir):
     warnings = []
     decisions = {}
     for mode in CANDIDATES:
-        prefix = {"cached_fp32": "cached", "tiled_bf16": "tiled"}[mode]
+        prefix = {"cached_fp32": "cached"}[mode]
         pairs = (
             ("off-first", ("off-1", f"{prefix}-1")),
             ("candidate-first", (f"{prefix}-2", "off-2")),
@@ -711,20 +711,16 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
         )
         sample = torch.cat((head.weight[:2].clone(), head.weight[-2:].clone()))
         initial = vocab_head.receipt(head)
+        require(KERNEL_MODULE not in sys.modules, "Removed tiled kernel loaded")
         if mode == "off":
             require(not initial["cache_present"] and not initial["source_present"], "Off arm has cache state")
-            require(KERNEL_MODULE not in sys.modules, "Off arm loaded tiled kernel")
-        elif mode == "cached_fp32":
+        else:
             require(
                 initial["cache_present"]
                 and initial["source_valid"]
                 and initial["persistent_excluded"]
                 and initial["cache_bytes"] == CACHE_BYTES,
                 "Invalid cached FP32 head state",
-            )
-        else:
-            require(
-                not initial["cache_present"] and not initial["source_present"], "Tiled arm has cache state"
             )
         with torch.no_grad():
             probe = target._logits(
@@ -737,7 +733,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
             "Invalid vocabulary head probe",
         )
         final = vocab_head.receipt(head)
-        require((KERNEL_MODULE in sys.modules) == (mode == "tiled_bf16"), "Wrong tiled kernel dispatch")
+        require(KERNEL_MODULE not in sys.modules, "Removed tiled kernel loaded")
         if mode == "cached_fp32":
             require(final["source_valid"] and final["cache_bytes"] == CACHE_BYTES, "Stale cached head")
         reset_qualification_state(target, arm)
