@@ -210,7 +210,7 @@ def test_config_and_worker_contract():
                 dspark.validate_spec(spec, capture)
 
 
-@pytest.mark.parametrize("tp", [1, 4, 8])
+@pytest.mark.parametrize("tp", [1, 2, 4, 8])
 def test_tp_parallel_contract(tp):
     c = dspark.profile()
     hf = NS(
@@ -249,8 +249,8 @@ def test_tp_parallel_contract(tp):
     capture = tuple(c["target_layer_ids"])
     dspark.validate_spec(spec, capture)
     for owner, key, value in [
-        (parallel, "tensor_parallel_size", 2),
         (parallel, "tensor_parallel_size", 3),
+        (parallel, "tensor_parallel_size", 6),
         (parallel, "tensor_parallel_size", 16),
         (parallel, "pipeline_parallel_size", 2),
         (parallel, "decode_context_parallel_size", 2),
