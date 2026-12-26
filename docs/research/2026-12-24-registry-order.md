@@ -30,3 +30,23 @@ test in the isolated worker. Check exact device counts, exit codes, wheel
 digests and completion markers. Keep full studies blocked until their own
 evidence exists. Discard the scratch directory and use the prior worker for
 rollback.
+
+## Nano follow-up · 26 December 2026
+
+The isolated launchers for jobs 12340 and 12334 used the same embedded
+`sitecustomize.py` bytes as `scripts/mi210_tp2_probe.sh` at `bbdf66c`.
+The following results belong to the indicated feature revisions:
+
+- [12340 on two MI210s](https://github.com/n1024829/vllm-mi250/blob/1bb25d4ab7b7b0fe7268b81ba831085947b0a658/docs/research/2026-12-26-nano-tp2-integrated.md)
+  at `4567891` resolved `CDNA2NanoForCausalLM` in all four launches and
+  `CDNA2NanoMTP` in both depth-one launches. Both target traces matched
+  and each worker released both devices.
+- [12334 on one MI210](https://github.com/n1024829/vllm-mi250/blob/c97f0f23ba962b8b5a55a9ac0026b62532e0099a/docs/research/2026-12-26-nano-runtime-pair.md)
+  at `85fe939` passed target and MTP checks on 0.35 and 0.36 and restored
+  the pinned image and wheel.
+
+These runs demonstrate architecture resolution and generation with the
+bootstrap installed. They did not trace library loading inside each
+registry child. Job 12079 remains the direct library-order diagnostic.
+The [isolated probe](2026-12-24-tp2-spawn.md) at `bbdf66c` supplies the
+separate spawn marker and two-rank startup evidence for this branch.
