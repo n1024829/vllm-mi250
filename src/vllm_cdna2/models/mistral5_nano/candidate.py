@@ -17,6 +17,7 @@ def context_limit(cfg, *, candidate):
     if (
         value not in ("8192", "16384", "32768", "65536", "131072", "262144")
         or not candidate
+        or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
         or cfg.model_config.max_model_len != int(value)
         or cfg.num_speculative_tokens
         or cfg.scheduler_config.max_num_seqs != 1

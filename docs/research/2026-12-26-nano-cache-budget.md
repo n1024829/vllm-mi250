@@ -33,3 +33,23 @@ The tests cover both observed allocation boundaries and a one-byte
 shortfall. Job 12317 had aborted during runtime collection on duplicate
 LLVM option registration. The retry used the Torch-first test imports
 from #51. Long-context inference remains untested.
+
+## Single-request consistency at 8K
+
+Job 12399 completed in 13m47s on one MI210 at
+`a9acd30ab5f13cefe06380842cec7f5f99a9f8e2` with the pinned image above
+and wheel `5ae198f634b2085ac500e7bf8a17287b155107296834a06a9aa8e9664449383f`.
+Job 12388 passed 1,123 CPU, 571 draft and 368 runtime tests.
+Both ordered TP1 eager workers passed the five short controls before
+processing the same 8,184-token synthetic survey and eight forced outputs.
+Greedy tokens and length stops matched across chunks, with chosen log
+probabilities within 0.10 nat. Speculation, graphs and fused prefill were off.
+
+| Prefill chunk | Peak allocated bytes | Mapped cache bytes | Committed blocks |
+| ---: | ---: | ---: | ---: |
+| 512 | 57,869,929,472 | 5,278,531,584 | 710 |
+| 256 | 57,482,099,712 | 6,224,347,136 | 837 |
+
+This checks consistency only. Independent long-history output parity and
+longer lengths remain open. Clear `VLLM_CDNA2_NANO_LONG_CONTEXT` and
+restart with the 4,096-position profile to roll back.

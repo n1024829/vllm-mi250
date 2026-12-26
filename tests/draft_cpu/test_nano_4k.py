@@ -129,6 +129,10 @@ def test_long_context_is_independent_and_fail_closed(monkeypatch):
         with pytest.raises(ValueError):
             candidate.context_limit(cfg, candidate=True)
     monkeypatch.setenv(key, "262144")
+    with monkeypatch.context() as isolated:
+        isolated.setenv("VLLM_CDNA2_NANO_FINALIST", "enabled")
+        with pytest.raises(ValueError, match="single-request"):
+            candidate.context_limit(cfg, candidate=True)
     for active, slots, depth, graph in [
         (False, 1, 0, "0"),
         (True, 2, 0, "0"),

@@ -231,6 +231,7 @@ class Nano(nn.Module):
         stream = mxfp4_options()
         if stream and not self.candidate:
             raise ValueError("Nano MXFP4 stream requires the ordered 4K target")
+        tile, reuse, single = 16, False, None
         if self.candidate:
             tile, reuse, single = expert_layout(tiles)
             fusion_layout(fusion, tiles, single, tile, reuse)
@@ -238,6 +239,24 @@ class Nano(nn.Module):
             experiment_layout(experiments, tiles, single, tile, reuse, fusion)
         elif any(experiments):
             raise ValueError("Nano experiments require the ordered 4K target")
+        finalist = os.getenv("VLLM_CDNA2_NANO_FINALIST", "off")
+        if finalist != "off":
+            from vllm_cdna2.models.mistral5_nano import finalist_model
+
+            self.finalist_plan = finalist_model.select(
+                finalist,
+                candidate=self.candidate,
+                draft=self.draft,
+                tp=self.tp,
+                spec=cfg.num_speculative_tokens,
+                graph=graph,
+                prefill=self.prefill,
+                tiles=tiles,
+                single=single,
+                tile=tile,
+                reuse=reuse,
+                fusion=fusion,
+            )
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         self.model.embed_tokens = None
         self.lm_head = None
@@ -266,8 +285,14 @@ class Nano(nn.Module):
             if self.candidate:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
-                self.model.ordered = Ordered(self.model, prefill=self.prefill)
-                self.model.ordered.context_limit = self.context_limit
+                plan = getattr(self, "finalist_plan", None)
+                if plan is None:
+                    self.model.ordered = Ordered(self.model, prefill=self.prefill)
+                    self.model.ordered.context_limit = self.context_limit
+                else:
+                    from vllm_cdna2.models.mistral5_nano import finalist_model
+
+                    self.model.ordered = finalist_model.ordered(self.model, plan, prefill=self.prefill)
                 self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()
@@ -338,6 +363,10 @@ class CDNA2NanoForCausalLM(Nano, HasInnerState, IsHybrid):
         x = self.embed_input_ids(input_ids) if inputs_embeds is None else inputs_embeds
         if self.decode_graph is not None:
             return self.decode_graph(self, x)
+        ordered = getattr(self.model, "ordered", None)
+        dispatch = getattr(ordered, "finalist", None) if ordered is not None else None
+        if dispatch is not None:
+            return dispatch.run(self, x, lambda: model.target(self.model, x, self.lookup, self.reduce))
         return model.target(self.model, x, self.lookup, self.reduce)
 
 
