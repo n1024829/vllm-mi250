@@ -3,8 +3,11 @@
 **Status: draft implementation and CPU evidence only. No GPU results are claimed.**
 This branch implements two independent opt-in candidates under [#77](https://github.com/n1024829/vllm-mi250/issues/77)
 while preserving the existing tiled BF16→FP32 conversion path as the default
-and fallback. MI210 parity, timing, memory, MTP and TP2 qualification remain
-pending and are handed off below.
+and fallback. It was rebased cleanly onto `main` at `632a74c` (including
+#64/#65/#68/#86/#88/#89/#90) on 26 December 2026, replaying only the M2.62
+commits; main's default ordered path and serving defaults are unchanged when
+`VLLM_CDNA2_NANO_VOCAB_HEAD` is unset/off. MI210 parity, timing, memory, MTP and
+TP2 qualification remain pending and are handed off below.
 
 ## Provenance and hypothesis
 
@@ -23,7 +26,9 @@ vocabulary head is a material decode/verification cost and that either:
 Both candidates are isolated behind one selector and leave publication weights,
 greedy IDs, stops, log-probability handling, sampler, MTP proposal logic,
 graph identity and TP2 collectives unchanged. No default or serving profile
-changes.
+changes. The open [#87](https://github.com/n1024829/vllm-mi250/issues/87)
+full-step profiling work will quantify the vocabulary head's share of prefill
+and decode; this document claims no measured vocabulary share or profile result.
 
 ## Flag contract
 
@@ -38,11 +43,14 @@ weight-bank or graph allocation, and captured on the model instance:
 
 Any other value raises `ValueError` before model buffers are allocated. The
 selector is exclusive: cached and tiled candidates cannot be enabled together.
-Invalid existing Nano 4K, graph, prefill, layout, fusion or arithmetic flag
-values continue to fail through their existing parsers; the new candidates do
-not silently override them. Existing expert layout and arithmetic switches are
-orthogonal because they never change the publisher output head, while the
-qualification runner holds them at the fixed control values.
+Invalid existing Nano 4K, graph, prefill, layout, fusion, experiment, MXFP4
+stream or arithmetic flag values continue to fail through their existing
+parsers; the new candidates do not silently override them. Existing layout,
+fusion, router-experiment, MXFP4 stream and arithmetic switches are orthogonal
+because they never change the publisher output head. The qualification runner
+rewrites all `VLLM_CDNA2_*` variables and holds fusion, router experiment,
+MXFP4 stream and arithmetic controls at `0` with default Petit/single/expert
+layout.
 
 Both candidates require a two-dimensional contiguous publisher BF16 head and
 two-dimensional contiguous BF16/FP32 hidden rows with a matching width and
@@ -126,12 +134,13 @@ budget yet.
   shared-head draft logits; GPU MTP verification remains a #55 handoff.
 - TP1/TP2: the head is local on each rank and the projection adds no
   collective or reduction. TP2 local semantics are covered by CPU duplicate
-  head determinism tests; two-MI210 TP2 qualification remains with #55/#51.
+  head determinism tests; two-MI210 TP2 qualification remains with #55
+  (two-rank startup is verified in #51).
 - DecodeGraph: `lm_head.weight` address is unchanged, so existing graph
   identity/replay checks remain valid; the cached buffer is stable after load
-  and the tiled kernel is capture-safe by construction (no host allocation or
-  metadata mutation inside the projection). Graph replay and short/long
-  context parity still require GPU qualification.
+  and the tiled kernel performs no host readback or weight/cache mutation.
+  Graph-capture safety and replay parity still require MI210 qualification;
+  the runner holds main's fusion and router-experiment switches off.
 
 ## Rollback
 
@@ -148,19 +157,21 @@ budget yet.
 ## CPU and offline evidence
 
 Local environment: Python 3.11.3, CPU PyTorch `2.13.0.dev20260516+rocm7.2`,
-Triton 3.7.0, Ruff 0.14.10; vLLM and `transformers` are not installed in this
-checkout, so focused tests were run with `--noconftest` and the binding checks
-were exercised with a temporary local `transformers` stand-in in addition to
-the normal environment path. This is not the pinned runtime image.
+Triton 3.7.0, pytest 9.0.3, Ruff 0.14.10; vLLM and `transformers` are not
+installed in this checkout, so focused tests were run with `--noconftest` and
+the integration binding file was exercised with a temporary local
+`transformers` stand-in. This is not the pinned runtime image; CI was not run
+for this rebase.
 
 | Check | Result |
 |---|---|
-| CPU selector, memory-cost and offline runner/reviewer tests (`tests/cpu/test_nano_vocab_head.py`) | 17 passed |
+| CPU selector, memory-cost, offline runner/reviewer and controller tests (`tests/cpu/test_nano_vocab_head.py`) | 19 passed |
 | Draft cache lifecycle, stale detection, tiled tails/rows, MTP multi-row, TP2 local tests (`tests/draft_cpu/test_nano_vocab_head.py`) | 21 passed |
 | Runtime gfx90a compile, interpreter tail/row tree parity and light-import checks (`tests/runtime_cpu/test_nano_vocab_head.py`) | 5 passed |
-| New integration binding checks (with local stand-in; CI draft env pending) | 2 passed |
-| Ruff check/format (whole checkout), `.github/hygiene.py`, `.github/whitespace.py` | passed |
+| Integration binding checks (`tests/draft_cpu/test_nano_binding.py`, whole file with temporary local `transformers` stand-in) | 11 passed |
 | Focused existing decode graph / throughput regression tests | 24 + 16 passed |
+| Focused main decode-fusion runner regression (`tests/cpu/test_nano_decode_fusion_runner.py`) | 22 passed |
+| Ruff check/format (whole checkout), `.github/hygiene.py`, `.github/whitespace.py`, `git diff --check` | passed |
 | GPU qualification | **not run; no GPU results claimed** |
 
 Focused CPU/draft/runtime coverage includes: flag default/values/invalid values;
@@ -171,18 +182,27 @@ reference/kernel parity for vocab/K/row tails, 1–512 row bounds, deterministic
 repeat and MTP-shaped rows; cache/tiled multi-row behavior; TP2 duplicate-rank
 local determinism; integration validation before bank allocation and shared
 draft head; runner/reviewer ABBA ordering, tamper rejection, identity/flags/head
-receipt checks, timing/memory summaries and failure stop.
+receipt checks, main fusion/router/MXFP4 control-flag rewriting and rejection,
+timing/memory summaries and failure stop.
 
 ## MI210 qualification runner and reviewer (bounded, device work pending)
 
-`scripts/nano_vocab_head.py` is self-contained and depends only on modules
-present on main (`run_4k`, `qualification`, `nano_full`,
-`qualification_worker`, `decode_graph`, `integration`); it does not import or
-require unmerged #64/#65/#68 files such as `decode_profile.py` or experiment
-modules.
+`scripts/nano_vocab_head.py` is self-contained and depends only on modules on
+the rebased main (`run_4k`, `qualification`, `nano_full`,
+`qualification_worker`, `decode_graph`, `integration`, and the default
+`candidate`/`layout` parsers); it does not import #64/#65/#68 profiling or
+experiment modules (`decode_profile.py`, `decode_experiments.py`,
+`ordered_router_fused.py`) or any removed stack/writer path.
 
 Run (`MODEL`, `KIT`, `MANIFEST_SHA256` follow the existing Nano kit procedure;
-use one MI210 gfx90a allocation, four CPUs and the pinned wheel/image):
+use one MI210 gfx90a allocation, four CPUs and the pinned wheel/image). `MODEL`
+is the locked Nano checkpoint directory, with `config.json` and `tekken.json`
+mounted as the two-file `/nano-tokenizer` namespace required by `q.settings`.
+`KIT` is the verified existing Nano 4K kit containing `nano-plan.json`,
+`original.json`, `reference.json`, the pinned wheel, `nano-4k.sh`, `nano-4k.yaml`
+and `manifest.json`; `MANIFEST_SHA256` is the SHA-256 of that manifest, whose
+runtime, wheel and file digests are re-verified before each arm. `OUTDIR` must
+be new or empty; keep raw evidence outside Git:
 
 ```sh
 python -m scripts.nano_vocab_head run MODEL KIT MANIFEST_SHA256 OUTDIR
@@ -191,16 +211,21 @@ python -m scripts.nano_vocab_head review OUTDIR
 
 Six fresh-process arms run in the order `off-1`, `cached-1`, `tiled-1`,
 `tiled-2`, `cached-2`, `off-2` (ABBA-style paired orders for each candidate vs
-off; per-arm timeout 1800 s). The child verifies the kit/identity/checkpoint,
-one MI210 gfx90a device, fixed default Petit/single/expert layout, fusion off,
-arithmetic experiments off and `target.vocab_head_mode`. It verifies the head
-receipt (no cache/kernel when off; exact derived bytes, persistent exclusion
-and source validity when cached; kernel loaded after a direct projection probe
-when tiled), keeps a small BF16 weight sample to prove no publisher mutation,
-then runs short 8-decision and two clean 64-decision parity passes over the five
-sealed cases, followed by three unscored 64-token English/code timed trials
-with cache resets. Evidence records flags, head receipt, graph-reset state,
-parity errors/signatures/outputs, timed metrics, peak memory and clears.
+off; per-arm timeout 1800 s, a six-arm serial bound of 3 h, and a planning
+estimate of roughly 30–45 min wall time on one MI210; no GPU duration is
+measured or claimed here). The child verifies the kit/identity/checkpoint, one
+MI210 gfx90a device, fixed default Petit/single/expert layout, fusion off,
+router experiment off, MXFP4 stream off, arithmetic experiments off, prefill
+off and `target.vocab_head_mode`, and rejects unexpected fusion or experiment
+dispatch attributes. It verifies the head receipt (no cache/kernel when off;
+exact derived bytes, persistent exclusion and source validity when cached;
+kernel loaded after a direct projection probe when tiled), keeps a small BF16
+weight sample to prove no publisher mutation, then runs short 8-decision and two
+clean 64-decision parity passes over the five sealed cases, followed by three
+unscored 64-token English/code timed trials with cache resets. Evidence records
+flags, head receipt, graph-reset state, parity errors/signatures/outputs, timed
+metrics, peak memory and clears. A host-set `ROCR_VISIBLE_DEVICES` is preserved
+(defaulting to `0` only when absent) while one gfx90a device is required.
 
 `review` is offline and imports no GPU runtime. It fails closed on missing,
 duplicate, unknown or mismatched arms/identities/hardware/wheels/checkpoints,
@@ -215,32 +240,43 @@ reported for #72 review rather than treated as a #72 qualification.
 
 ## Handoffs and dependencies
 
-- **#64 decode fusion:** avoid shared projection/stack files
-  (`candidate.py`, `decode_experiments.py`, `decode_profile.py`,
-  `ordered_*.py` stay untouched); only `integration.py` has small hooks at the
-  top import block, `Nano.__init__` before the 4K flag parse, `load_weights`,
-  and `_eager_logits`/`_logits`. Rebase/retest combined layout/fusion flags
-  before composition. Candidate methods do not replace other projection
-  interfaces.
-- **#65 prefill:** no prefill files changed; the same `compute_logits` path is
-  used when prefill emits logits, so rerun prefill/short-context parity after
-  rebase and use #55 fixtures for long-context coverage.
-- **#68 MXFP4 experts:** publisher packed expert weights and arithmetic flags
-  are untouched; qualification fixes arithmetic off and preserves BF16 head
-  precision. Coordinate arithmetic selector conflicts if a later composition
-  change couples them.
+- **#64 decode fusion and #90 staging:** merged on the rebased base. This
+  branch touches only the documented hooks in `integration.py`; it does not
+  edit `candidate.py`, `decode_experiments.py`, `decode_profile.py` or
+  `ordered_*.py`, and it does not import removed stack/writer paths. Main's
+  `DecodeGraph` `after_step` hook and fusion/router experiment dispatch remain
+  unchanged when their switches are off; the runner strips all
+  `VLLM_CDNA2_*` variables, sets fusion, router-experiment and MXFP4
+  stream/arithmetic controls to `0`, and checks the target has no fusion or
+  experiment dispatch. GPU composition with those opt-in switches enabled is
+  not qualified here.
+- **#65 prefill:** merged on the rebased base; no prefill files are changed.
+  The same `compute_logits` path is used when prefill emits logits, while this
+  runner holds `VLLM_CDNA2_NANO_PREFILL_4K=0` and checks prefill is off. Rerun
+  prefill/short-context parity for a composed prefill+head qualification on
+  MI210 and use #55 fixtures for long-context coverage.
+- **#68 MXFP4 experts:** merged on the rebased base; publisher packed expert
+  weights and arithmetic flags are untouched. The runner holds
+  `VLLM_CDNA2_NANO_MXFP4_STREAM` and both arithmetic flags at `0` and checks
+  `arithmetic.selected() is None`. Coordinate composition if a later change
+  couples the head and expert selectors.
 - **#72 memory limits:** cached mode adds exactly 3,221,225,472 bytes per rank
   (3 GiB) while retaining the 1.5 GiB BF16 head; fail-closed free-memory check
   occurs before allocation, but #72's measured admission limits and per-slot
   budget remain the deciding gate before promotion.
-- **#55 TP2/MTP:** this runner is speculation-off TP1 on one MI210. Hand off
-  two-die TP2 parity, MTP depth-one verification parity, accepted/rejected
-  token/stop checks and whether depth-one MTP becomes cheaper or changes its
-  break-even point to #55; shared target/draft head cache and multi-row shapes
-  are implemented and CPU-tested here.
+- **#55 TP2/MTP:** this runner is speculation-off TP1 on one MI210 (two-rank
+  startup is verified in #51). Hand off two-die TP2 parity, MTP depth-one
+  verification parity, accepted/rejected token/stop checks and whether
+  depth-one MTP becomes cheaper or changes its break-even point to #55; shared
+  target/draft head cache and multi-row shapes are implemented and CPU-tested
+  here.
 - **#69 C4 controls:** C4 controls at commit `9498a5d` / job `12272` are
   available for later C4 qualification, but simultaneous full 4K histories
   remain pending; no C4 full-history or long-context GPU result is claimed.
+- **#87 profiling:** the open full-step profile will quantify prefill and
+  decode vocabulary-head cost and host gaps. This branch claims no measured
+  vocabulary share; use #87 evidence to prioritise promotion and confirm the
+  timing attribution before changing defaults.
 - **#77 qualification gate:** run the bounded runner on a claimed commit/image
   in both orders, review offline evidence, verify parity before timing, record
   peak memory against #72, and perform clean rollback before requesting review

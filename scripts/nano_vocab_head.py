@@ -19,6 +19,11 @@ ARMS = ("off-1", "cached-1", "tiled-1", "tiled-2", "cached-2", "off-2")
 TIMED = ("english", "code")
 CASES = ("english", "french", "code", "maths", "json")
 FLAG = "VLLM_CDNA2_NANO_VOCAB_HEAD"
+FUSION_FLAGS = ("VLLM_CDNA2_NANO_CONV_SILU", "VLLM_CDNA2_NANO_GATED_RMS")
+EXPERIMENT_FLAGS = ("VLLM_CDNA2_NANO_FUSED_ROUTER",)
+STREAM_FLAG = "VLLM_CDNA2_NANO_MXFP4_STREAM"
+ARITHMETIC_FLAGS = ("VLLM_CDNA2_NANO_MXFP4_FP16", "VLLM_CDNA2_NANO_MXFP4_INT8")
+CONTROL_FLAGS = (*FUSION_FLAGS, *EXPERIMENT_FLAGS, STREAM_FLAG, *ARITHMETIC_FLAGS)
 KERNEL_MODULE = "vllm_cdna2.models.mistral5_nano.vocab_head_kernel"
 CACHE_BYTES = 262144 * 3072 * 4
 PROBE_ROWS = 2
@@ -44,13 +49,15 @@ def arm_mode(arm):
 
 
 def expected_flags(arm):
-    require(arm_mode(arm) in MODES, f"Unknown arm: {arm}")
-    return {
+    mode = arm_mode(arm)
+    flags = {
         "VLLM_CDNA2_NANO_4K": "1",
         "VLLM_CDNA2_NANO_GRAPH_4K": "1",
         "VLLM_CDNA2_NANO_PREFILL_4K": "0",
-        FLAG: arm_mode(arm),
+        FLAG: mode,
     }
+    flags.update(dict.fromkeys(CONTROL_FLAGS, "0"))
+    return flags
 
 
 def expected_head(arm):
@@ -612,6 +619,8 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
     require(layout.single_widths((0, 0)) is None, "Requires default single layout")
     require(candidate.expert_options() == (16, False), "Requires default expert layout")
     require(candidate.fusion_options() == (False, False), "Requires fusion experiments off")
+    require(candidate.experiment_options() == (False,), "Requires router experiment off")
+    require(candidate.mxfp4_options() is False, "Requires MXFP4 stream off")
 
     compiler = worker.check_environment(torch)
     device_name = torch.cuda.get_device_name(0)
@@ -679,6 +688,11 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
             and isinstance(target.model.ordered, candidate.Ordered)
             and target.model.serial_projections,
             "Missing ordered TP1 target",
+        )
+        require(
+            getattr(target.model.ordered, "fusion", None) is None
+            and getattr(target.model.ordered, "experiments", None) is None,
+            "Unexpected fusion or experiment dispatch",
         )
         require(isinstance(target.decode_graph, DecodeGraph), "Missing single-row decode graph")
         require(target.model.observer is None, "Observer active")

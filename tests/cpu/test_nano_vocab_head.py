@@ -205,6 +205,16 @@ def test_arm_modes_flags_and_head_expectations():
     assert runner.expected_head("cached-1")["persistent_excluded"] is True
     assert runner.expected_head("tiled-1")["kernel_loaded"] is True
     assert runner.expected_head("tiled-1")["cache_present"] is False
+    for arm in runner.ARMS:
+        flags = runner.expected_flags(arm)
+        assert set(flags) == {
+            "VLLM_CDNA2_NANO_4K",
+            "VLLM_CDNA2_NANO_GRAPH_4K",
+            "VLLM_CDNA2_NANO_PREFILL_4K",
+            vocab_head.FLAG,
+            *runner.CONTROL_FLAGS,
+        }
+        assert all(flags[name] == "0" for name in runner.CONTROL_FLAGS)
     with pytest.raises(ValueError, match="Unknown arm"):
         runner.arm_mode("other-1")
     with pytest.raises(ValueError, match="Unknown arm"):
@@ -283,6 +293,8 @@ def test_review_retains_default_on_regressions_and_reports_warnings(tmp_path):
         ),
         (lambda row, arm: row["head"].__setitem__("cache_bytes", 1), "vocabulary head dispatch"),
         (lambda row, arm: row["flags"].__setitem__(vocab_head.FLAG, "off"), "Wrong flags"),
+        (lambda row, arm: row["flags"].__setitem__("VLLM_CDNA2_NANO_FUSED_ROUTER", "1"), "Wrong flags"),
+        (lambda row, arm: row["flags"].__setitem__("VLLM_CDNA2_NANO_MXFP4_STREAM", "1"), "Wrong flags"),
         (lambda row, arm: row["timing"]["code"][1].__setitem__("digest", "0" * 64), "Unmatched|drift"),
         (lambda row, arm: row["clears"].pop(), "clear"),
         (lambda row, arm: row["timing"]["english"].pop(), "Missing timed trials"),
@@ -376,6 +388,10 @@ def test_arm_environment_preserves_slurm_visibility():
         "PATH": "/bin",
         "ROCR_VISIBLE_DEVICES": "5",
         "VLLM_CDNA2_NANO_GRAPH_4K": "0",
+        "VLLM_CDNA2_NANO_CONV_SILU": "1",
+        "VLLM_CDNA2_NANO_FUSED_ROUTER": "1",
+        "VLLM_CDNA2_NANO_MXFP4_STREAM": "1",
+        "VLLM_CDNA2_NANO_MXFP4_FP16": "1",
         vocab_head.FLAG: "off",
         "VLLM_CDNA2_OTHER": "keep-out",
     }
@@ -389,9 +405,11 @@ def test_arm_environment_preserves_slurm_visibility():
     assert env["VLLM_CDNA2_NANO_GRAPH_4K"] == "1"
     assert env["VLLM_CDNA2_NANO_PREFILL_4K"] == "0"
     assert env[vocab_head.FLAG] == "cached_fp32"
+    assert all(env[name] == "0" for name in runner.CONTROL_FLAGS)
     assert "VLLM_CDNA2_OTHER" not in env
     absent = runner.arm_environment({"PATH": "/bin"}, "off-2")
     assert absent["ROCR_VISIBLE_DEVICES"] == "0"
     assert absent[vocab_head.FLAG] == "off"
+    assert all(absent[name] == "0" for name in runner.CONTROL_FLAGS)
     with pytest.raises(ValueError, match="Unknown arm"):
         runner.arm_environment({}, "bad-1")
