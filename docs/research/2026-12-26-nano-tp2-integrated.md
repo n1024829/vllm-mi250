@@ -42,3 +42,13 @@ Compared with the adjacent target, depth one increased decode rates by
 29.89–62.39%. Keep this opt-in. Omit depth and batched verification to
 restore the target control. The subsequent #65 integration added prefill
 measurement code and tests outside this TP2 execution path.
+
+## Prefill test integration
+
+Job 12348 at `8fc492d7fedad14cfc898961bda158d0c425d640` completed 0:0
+in 12m42s with the pinned image above. Wheel SHA-256
+`5183c86178e099712ab445d71a42eddc07f0b9a2a3a333f4fb10e4417d9a6561`.
+Ruff and wheel build passed, along with 1,104 CPU, 600 draft CPU and
+384 runtime CPU tests. This includes the #65 prefill tests and the TP2
+grouped expert routing checks. The GPU evidence above remains tied to
+`4567891`; the TP2 launcher and inference path are unchanged.
