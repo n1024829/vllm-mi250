@@ -90,5 +90,8 @@ Adaptive elapsed time exceeded target-only time in nine of ten case and
 order comparisons. Passage was 5.27% faster in reverse and 2.58% slower
 forward. No case beat both fixed controls in both orders.
 Only continuation beat fixed depth one on elapsed time in both orders.
-Keep adaptive depth experimental. Restore target-only execution as in the
-final zero-2 worker.
+Retire the experimental BreakEven policy and its scheduler wrapper.
+The tested implementation remains at `4567891`. No in-tree inference
+caller used the wrapper. Keep fixed-depth admission and the independently
+[measured zero-depth graph](2026-12-25-nano-depth.md) available.
+Restore target-only execution as in the final zero-2 worker.

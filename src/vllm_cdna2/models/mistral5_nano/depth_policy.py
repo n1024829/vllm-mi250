@@ -1,7 +1,6 @@
 """Opt-in depth selection for isolated single-request engine launches."""
 
 import math
-import time
 from dataclasses import dataclass
 from statistics import median
 
@@ -135,93 +134,3 @@ def admit(model, orders, *, remaining, env):
     env["VLLM_CDNA2_NANO_MTP_GRAPH"] = str(int(depth > 0))
     env["VLLM_CDNA2_NANO_MTP_BATCH_GDP"] = str(int(depth > 0))
     return depth, options
-
-
-@dataclass
-class BreakEven:
-    """One-way depth-one fallback for an isolated, unpadded request.
-
-    Consume only completed nonterminal verification steps. Target rate must
-    represent the actual fallback path, including any remaining draft work.
-    """
-
-    target_tps: float
-    minimum: int = 12
-
-    def __post_init__(self):
-        require(
-            math.isfinite(self.target_tps)
-            and self.target_tps > 0
-            and type(self.minimum) is int
-            and self.minimum >= 2,
-            "Invalid fallback calibration",
-        )
-        self.reset()
-
-    def reset(self):
-        self.steps = 0
-        self.committed = 0
-        self.seconds = 0.0
-        self.depth = 1
-
-    def observe(self, committed, seconds):
-        require(
-            self.depth == 1
-            and type(committed) is int
-            and committed in (1, 2)
-            and math.isfinite(seconds)
-            and seconds > 0,
-            "Invalid depth-one observation",
-        )
-        self.steps += 1
-        self.committed += committed
-        self.seconds += seconds
-        if self.steps >= self.minimum and self.committed <= self.seconds * self.target_tps:
-            self.depth = 0
-        return self.depth
-
-
-def adaptive_generate(engine, prompt, request_id, params, *, gate, cap=64):
-    """Run one exclusive qualification request with stock dynamic depth scheduling.
-
-    Only adjust the next proposal budget. In-flight proposals must still be
-    verified by vLLM. Keep TTFT, terminal steps and empty polls out of the
-    sample count, but charge intervening polls to the next delivered step.
-    """
-    from vllm_cdna2.models.mistral5_nano.nano_full import generate
-
-    require(not engine.has_unfinished_requests(), "Fallback needs an idle engine")
-    scheduler = engine.engine_core.engine_core.scheduler
-    lookup = scheduler.dynamic_sd_lookup
-    require(
-        scheduler.num_spec_tokens == 1 and lookup is not None and lookup[1] == 1,
-        "Expected dynamic depth one",
-    )
-    gate.reset()
-
-    class Exclusive:
-        add_request = engine.add_request
-        has_unfinished_requests = engine.has_unfinished_requests
-        previous = None
-        delivered = 0
-
-        def step(self):
-            rows = engine.step()
-            if not rows or not gate.depth:
-                return rows
-            (row,) = rows
-            require(row.request_id == request_id, "Unexpected concurrent request")
-            (output,) = row.outputs
-            count = len(output.token_ids)
-            if not row.finished and count > self.delivered:
-                now = time.perf_counter()
-                if self.previous is not None:
-                    lookup[1] = gate.observe(count - self.delivered, now - self.previous)
-                self.previous = now
-                self.delivered = count
-            return rows
-
-    try:
-        return generate(Exclusive(), prompt, request_id, params, cap=cap)
-    finally:
-        lookup[1] = 1
