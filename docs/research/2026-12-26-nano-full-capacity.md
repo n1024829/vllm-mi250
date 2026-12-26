@@ -27,3 +27,25 @@ Both workers peaked at 54.138 GiB allocated and 54.623 GiB reserved,
 with 664 committed cache blocks mapping 4.598 GiB. Keep four-slot admission
 opt-in. Disable the four-slot and graph flags to restore two-slot eager
 execution. Repeat on the integrated branch before promotion.
+
+## Integrated replay check
+
+Job 12337 at `10a8f76134aec349a26d37d2e4d93a0673c15ee9` completed 0:0
+in 30m50s on one MI210 with the same image and settings. Wheel SHA-256
+`5d41889b28603281f079d912e24ac098581d3ef259295f2ae76a403d5167c7ea`.
+Job 12326 passed 1,051 CPU, 547 draft and 362 runtime tests.
+
+Both orders matched solo controls and passed short refill. Each presented
+31 batches of 512 rows, one of 48, 103 of four and eight each of three,
+two and one. That accounts for 16,380 rows: four times 3,968 inputs plus
+127 decode inputs per user. The last sampled token ends generation.
+Body and head counts agreed at 102 four-row and seven one-row replays.
+Peak allocation remained 54.138 GiB with 664 committed cache blocks.
+
+| Order | Joint elapsed (s) | Aggregate tokens/s | Per-user TTFT (s) | Per-user decode tokens/s |
+| --- | ---: | ---: | ---: | ---: |
+| Forward | 325.849 | 1.571 | 193.416 (81.011–289.708) | 1.057 (0.533–3.514) |
+| Reverse | 332.254 | 1.541 | 198.212 (83.232–296.262) | 1.046 (0.523–3.529) |
+
+These instrumented capacity runs use the same median and range convention
+as above. Retain the two-slot eager rollback and opt-in admission.
