@@ -264,11 +264,16 @@ def test_failure_after_write_never_reruns(engine, monkeypatch):
     assert not g.replay_count and not t.eager and int(t.pages.keys.sum()) == 2
 
 
-@pytest.mark.parametrize("end", [127, 128, 129, 2047, 2048, 2049, 4095, 4096])
-def test_bucket_and_eager_selection_softmax_parity(engine, end):
+@pytest.mark.parametrize("end", [127, 128, 129, 511, 512, 513, 2047, 2048, 2049, 4095, 4096])
+@pytest.mark.parametrize("medium", [False, True])
+def test_bucket_and_eager_selection_softmax_parity(engine, end, medium):
     t = engine
     t.s = batch(end, True)
-    limit = dg.capacity(t.lookup)
+    limit = dg.capacity(t.lookup, medium=medium)
+    if 128 < end <= 512:
+        assert limit == (512 if medium else 2048)
+    if end == 513:
+        assert limit == 2048
     staged = ordered_graph.Buffers(limit).update(t.lookup)
     _, m = next(v for v in staged.values() if isinstance(v[1], sparse.Batch))
     pages = t.pages
@@ -338,6 +343,60 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
     restarted = dg.DecodeGraph()
     restarted(t, x)
     assert restarted.replay_count == 0 and restarted.body is not g.body
+
+
+@pytest.mark.parametrize("batch_reads", [True, False])
+def test_verification_replay_selects_live_snapshot_and_writes_both_rows(engine, monkeypatch, batch_reads):
+    t = engine
+    g = dg.DecodeGraph(verify=True, batch_reads=batch_reads)
+    monkeypatch.setattr(g, "eligible_shape", lambda x: x.shape == (2, 1))
+    monkeypatch.setattr(g, "new_replay", lambda: Frozen(warmup=True))
+    t.pool = (torch.arange(16.0).view(4, 4, 1), torch.arange(4.0).view(4, 1))
+    t.m = NS(
+        num_prefills=0,
+        non_spec_state_indices_tensor=None,
+        spec_query_start_loc=torch.tensor([0, 2]),
+        spec_token_indx=torch.tensor([0, 1]),
+    )
+
+    def window(bank, prefix, x, history, state):
+        states = state + x.cumsum(0)
+        return states + history[0], torch.cat([history[1:], x]), states
+
+    monkeypatch.setattr(model, "gdp_window", window)
+    for step, (slots, incoming) in enumerate([([1, 2], 1), ([1, 2], 2), ([2, 3], 1), ([2, 3], 2)]):
+        t.m.spec_state_indices_tensor = torch.tensor([slots])
+        t.m.num_accepted_tokens = torch.tensor([incoming])
+        t.s = batch(10 + step)
+        t.s.ends = torch.tensor([9 + step, 10 + step], dtype=torch.int32)
+        t.s.requests = torch.zeros(2, dtype=torch.int32)
+        t.s.slots = torch.cat((t.s.slots - 1, t.s.slots))
+        x = torch.tensor([[2.0], [3.0]])
+        history = t.pool[0][slots[0], incoming - 1 : incoming + 2].clone()
+        state = t.pool[1][slots[incoming - 1]].clone()
+        expected, past, states = window(None, "", x, history, state)
+        result = g(t, x)
+        assert torch.equal(result, expected)
+        assert torch.equal(g.logits(t, result), t._eager_logits(expected))
+        assert torch.equal(t.pool[0][slots[0]], past)
+        assert torch.equal(t.pool[1][slots], states)
+    assert g.replay_count == g.head.calls == 3
+    t.m.num_accepted_tokens.fill_(3)
+    assert torch.equal(g(t, x), x) and t.eager == 1
+    assert g.replay_count == 3
+
+
+@pytest.mark.parametrize("slots", [[0, 1], [1, 1], [1, 3]])
+def test_verification_rejects_bad_snapshot_slots(slots):
+    meta = NS(
+        non_spec_state_indices_tensor=None,
+        spec_state_indices_tensor=torch.tensor([slots]),
+        spec_token_indx=None,
+        spec_query_start_loc=torch.tensor([0, 2]),
+        num_accepted_tokens=torch.tensor([1]),
+    )
+    with pytest.raises(ValueError, match="slots"):
+        ordered_graph.verification_slots(meta, 3)
 
 
 class CaptureReplay:
@@ -478,3 +537,92 @@ def test_off_path_has_no_fusion_dispatch(engine, monkeypatch):
     second = t.decode_graph(t, x)
     assert torch.equal(t.decode_graph(t, x), second)
     assert t.decode_graph.replay_count == 2
+
+
+@pytest.mark.parametrize("width", [2, 3])
+def test_snapshot_reuses_dirty_slots_after_each_prefix(width, monkeypatch):
+    def window(bank, prefix, x, past, state):
+        states = state + x.cumsum(0)
+        return states + past[0], torch.cat((past[1:], x)), states
+
+    monkeypatch.setattr(model, "gdp_window", window)
+    bank = NS(ordered=NS(window=window))
+    x = torch.arange(1, width + 1, dtype=torch.float32)[:, None]
+    slots = [3, 1, 2][:width]
+    reference = (
+        torch.arange(5 * (width + 2), dtype=torch.float32).reshape(5, width + 2, 1),
+        torch.arange(5.0)[:, None],
+    )
+    actual = tuple(t.clone() for t in reference)
+    for accepted in [1, width, *range(1, width + 1), 1]:
+        meta = NS(
+            non_spec_state_indices_tensor=None,
+            spec_state_indices_tensor=torch.tensor([slots]),
+            spec_token_indx=None,
+            spec_query_start_loc=torch.tensor([0, width]),
+            num_accepted_tokens=torch.tensor([accepted]),
+        )
+        indices = ordered_graph.verification_slots(meta, 5, width)
+        conv, memory = reference
+        past = conv[slots[0], accepted - 1 : accepted + 2].clone()
+        states = memory[slots[accepted - 1]].clone() + x.cumsum(0)
+        expected = states + past[0]
+        conv[slots[0]] = torch.cat((past[1:], x))
+        memory[slots] = states
+        observed = ordered_graph.recurrent_one(bank, "", x, actual, indices)
+        assert torch.equal(expected, observed)
+        for left, right in zip(reference, actual, strict=True):
+            assert torch.equal(left, right)
+        slots = slots[1:] + slots[:1]
+
+
+def test_packed_validation_rechecks_slots_and_prefill_every_step(engine, monkeypatch):
+    graph = dg.DecodeGraph(batch_reads=True)
+    x = torch.ones(1, 1)
+    original = torch.Tensor.cpu
+    copies = []
+
+    def copy(t):
+        copies.append(t.numel())
+        return original(t)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", copy)
+    graph(engine, x)
+    engine.m.non_spec_state_indices_tensor.fill_(2)
+    graph(engine, x)
+    assert graph.replay_count == 1
+    engine.m.non_spec_state_indices_tensor.fill_(0)
+    graph(engine, x)
+    assert engine.eager == 1
+    engine.s.is_prefilling.fill_(True)
+    graph(engine, x)
+    assert engine.eager == 2 and copies == [5] * 4
+
+
+def test_zero_draft_step_consumes_previous_acceptance(engine, monkeypatch):
+    t = engine
+    g = dg.DecodeGraph(zero=True)
+    t.pool = (torch.arange(16.0).view(4, 4, 1), torch.arange(4.0)[:, None])
+    t.m = NS(
+        num_prefills=0,
+        non_spec_state_indices_tensor=None,
+        spec_query_start_loc=torch.tensor([0, 1]),
+        spec_token_indx=torch.tensor([0]),
+    )
+    x = torch.tensor([[3.0]])
+    for step, (slots, accepted) in enumerate([([1, 2], 2), ([2, 3], 1), ([3, 1], 2), ([1, 2], 1)]):
+        t.m.spec_state_indices_tensor = torch.tensor([slots])
+        t.m.num_accepted_tokens = torch.tensor([accepted])
+        t.s = batch(10 + step)
+        conv, mem = (v.clone() for v in t.pool)
+        history = conv[slots[0], accepted - 1 : accepted + 2].clone()
+        expected = x + mem[slots[accepted - 1]] + history[0]
+        conv[slots[0], :3] = torch.cat([history[1:], x])
+        mem[slots[0]] = expected[0]
+        result = g(t, x)
+        assert torch.equal(result, expected)
+        assert torch.equal(g.logits(t, result), t._eager_logits(expected))
+        assert torch.equal(t.pool[0], conv) and torch.equal(t.pool[1], mem)
+    assert g.replay_count == 3
+    t.m.num_accepted_tokens.fill_(3)
+    assert torch.equal(g(t, x), x) and t.eager == 1

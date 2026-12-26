@@ -1,15 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Instance-local replay for single-row ordered target decode on an eager host."""
+"""Instance-local replay for ordered target decode and bounded verification on an eager host."""
 
 import torch
 
 from vllm_cdna2.models.mistral5_nano import model
 from vllm_cdna2.models.mistral5_nano.layout import layers
-from vllm_cdna2.models.mistral5_nano.ordered_graph import Buffers, Replay, address
+from vllm_cdna2.models.mistral5_nano.ordered_graph import (
+    Buffers,
+    Replay,
+    address,
+    live,
+    validation_reader,
+)
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
-def capacity(lookup):
+def capacity(lookup, rows=1, *, medium=False, read=live, zero=False):
     """Reject profiling, padding and even a one-row prefill before any writes."""
     maximum = None
     seen = set()
@@ -23,24 +29,37 @@ def capacity(lookup):
             continue
         seen.add(id(meta))
         if kind == "M":
-            if meta.num_prefills or meta.num_decodes != 1 or meta.non_spec_state_indices_tensor is None:
+            if rows > 1 or zero:
+                if meta.num_prefills or meta.spec_state_indices_tensor is None:
+                    return None
+            elif meta.num_prefills or meta.num_decodes != 1 or meta.non_spec_state_indices_tensor is None:
                 return None
         else:
             prefilling = meta.is_prefilling
             if (
                 prefilling is None
                 or prefilling.shape != (1,)
-                or prefilling.item()
+                or read(prefilling).item()
                 or len(meta.table) != 1
-                or len(meta.ends) != 1
-                or not 1 < meta.ends.item() <= meta.maximum <= min(4096, pool.p * meta.table.size(1))
+                or len(meta.ends) != rows
+                or not 1 < read(meta.ends)[0].item() <= meta.maximum - rows + 1
+                or meta.maximum > min(4096, pool.p * meta.table.size(1))
+                or (
+                    rows > 1
+                    and (
+                        read(meta.ends).tolist()
+                        != list(range(read(meta.ends)[0].item(), read(meta.ends)[0].item() + rows))
+                        or read(meta.requests).tolist() != [0] * rows
+                    )
+                )
                 or (maximum is not None and maximum != meta.maximum)
             ):
                 return None
             maximum = meta.maximum
     # Keep short requests cheap, and avoid the indexer until sparse selection
     # is needed. Ordered attention uses live lengths for paired reductions.
-    return next(width for width in (128, TOP, 4096) if maximum <= width)
+    widths = (128, 512, TOP, 4096) if medium else (128, TOP, 4096)
+    return next(width for width in widths if maximum <= width)
 
 
 def single_row(x):
@@ -50,13 +69,29 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self):
+    def __init__(self, *, verify=False, medium=False, batch_reads=False, zero=False):
+        self.zero = zero
+        self.batch_reads = batch_reads
+        if medium and verify:
+            raise ValueError("Medium bucket requires target only")
+        self.medium = medium
+        if verify not in (0, 1, 2):
+            raise ValueError("Unsupported verification depth")
+        self.rows = int(verify) + 1
         self.replay_count = 0
         self.failed = False
         self.pending_head = False
         self.inputs = self.body = self.head = None
         self.owner = self.identity = None
         self.after_step = None
+
+    def eligible_shape(self, x):
+        if self.rows == 1:
+            return single_row(x)
+        return x.shape == (self.rows, 3072) and x.dtype == torch.bfloat16 and x.is_cuda
+
+    def new_replay(self):
+        return Replay(warmup=True, rows=self.rows) if self.rows > 1 else Replay(warmup=True)
 
     def invalidate(self):
         if self.owner is not None:
@@ -76,7 +111,7 @@ class DecodeGraph:
         def eager():
             return model.target(bank, x, target.lookup, target.reduce)
 
-        eligible = single_row(x) and bank.observer is None
+        eligible = self.eligible_shape(x) and bank.observer is None
         if not eligible and self.owner is None:
             return eager()
         stream = torch.cuda.current_stream(x.device)
@@ -93,7 +128,8 @@ class DecodeGraph:
         ):
             raise ValueError("Expected ordered TP1 target")
         current = {i: target.lookup(i) for i, kind, _ in layers() if kind != "-"}
-        limit = capacity(current.__getitem__)
+        read = validation_reader(current, self.rows) if self.batch_reads else live
+        limit = capacity(current.__getitem__, self.rows, medium=self.medium, read=read, zero=self.zero)
         if limit is None:
             return eager()
         # Bank.load forbids weight reload. Pin the ordered tables and head too.
@@ -103,15 +139,15 @@ class DecodeGraph:
         if self.owner is None:
             self.owner = stream
             self.identity = identity
-            self.head = Replay(warmup=True)
+            self.head = self.new_replay()
         if self.inputs is None or self.inputs.limit != limit:
             # The vocabulary operation is independent of the attention width.
             if self.inputs is not None:
                 self.owner.synchronize()
-            self.inputs = Buffers(limit)
-            self.body = Replay(warmup=True)
+            self.inputs = Buffers(limit, rows=self.rows, zero=self.zero)
+            self.body = self.new_replay()
         try:
-            prepared = self.inputs.update(current.__getitem__)
+            prepared = self.inputs.update(current.__getitem__, read)
         except ValueError:
             # Grouping, layout or backing storage changed, or no live slot.
             # No cache writes have been submitted yet.
@@ -155,7 +191,7 @@ class DecodeGraph:
         if (
             not pending
             or target.model.observer is not None
-            or not single_row(hidden)
+            or not self.eligible_shape(hidden)
             or self.owner != torch.cuda.current_stream(hidden.device)
             or self.identity[2] != address(target.lm_head.weight)
         ):

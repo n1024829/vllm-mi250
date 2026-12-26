@@ -1,4 +1,4 @@
-"""Per-target ordered TP1 candidate. No global model or kernel replacements."""
+"""Per-target ordered arithmetic. No global model or kernel replacements."""
 
 import os
 from collections import Counter
@@ -293,14 +293,20 @@ class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
 
-    def __init__(self, bank, *, prefill):
+    def __init__(self, bank, *, prefill, sharded=False):
         self.prefill = prefill
         self.prefill_count = 0
         from vllm_cdna2.models.mistral5_nano.ordered_device import rms
         from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
 
-        if bank.draft or bank.tp != 1 or torch.backends.cpu.get_cpu_capability() != "AVX2":
-            raise ValueError("Expected AVX2 and one TP1 target")
+        if sharded and (prefill or any(bank.tiles)):
+            raise ValueError("Ordered TP2 cannot use fused prefill or Petit tiles")
+        if (
+            bank.draft
+            or bank.tp != (2 if sharded else 1)
+            or torch.backends.cpu.get_cpu_capability() != "AVX2"
+        ):
+            raise ValueError("Expected AVX2 and matching target topology")
         tile, self.expert_reuse, single = expert_layout(bank.tiles)
         fuse_conv, fuse_rms = fusion_options()
         fusion_layout((fuse_conv, fuse_rms), bank.tiles, single, tile, self.expert_reuse)
@@ -360,6 +366,10 @@ class Ordered(Tables):
             return super().window(w, a, x, conv, state)
         if not 1 < len(x) <= 4:
             raise ValueError("Invalid speculation width")
+        if getattr(w, "batch_mtp_gdp", False):
+            result = super().window(w, a, x, conv, state, verify=True)
+            w.mtp_batched_windows += 1
+            return result
         # Keep every accepted-prefix snapshot, even when only one row commits.
         outputs, history, states = [], [conv[1:]], []
         for row in x.split(1):

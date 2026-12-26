@@ -291,3 +291,21 @@ def test_attention_chunk_default_slicing_counts(monkeypatch):
     lut = torch.zeros(256)
     with pytest.raises(TypeError, match="tile"):
         pa.attention_chunk(pages, batch, q, ids, 64, lut, tile=64)
+
+
+@pytest.mark.parametrize("rows,block", [(1, None), (4, None), (5, 16), (64, 16), (256, 32)])
+def test_ordered_tp2_keeps_grouped_expert_prefill(monkeypatch, rows, block):
+    from importlib import import_module
+
+    from vllm_cdna2.models.mistral5_nano.weights import Bank
+
+    module = import_module("vllm.model_executor.layers.fused_moe.moe_align_block_size")
+    ids = list(range(rows))
+    monkeypatch.setattr(
+        module, "moe_align_block_size", lambda x, b, n, pad_sorted_ids: (x, b, n, pad_sorted_ids)
+    )
+    target = NS(tp=2, ordered=NS(expert_routes=lambda _: "tp1"))
+    result = Bank.expert_routing(target, ids)
+    assert result == ((ids, block, 512, True) if block else None)
+    target.tp = 1
+    assert Bank.expert_routing(target, ids) == "tp1"

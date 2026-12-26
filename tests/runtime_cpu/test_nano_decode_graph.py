@@ -14,6 +14,9 @@ import torch
         ("1", "1", 0, True, "0"),
         ("1", "0", 0, False, "0"),
         ("1", "1", 1, False, "0"),
+        ("0", "1", 2, True, "0"),
+        ("1", "1", 2, False, "0"),
+        ("0", "1", 2, False, "1"),
         ("true", "1", 0, False, "0"),
         ("", "1", 0, False, "0"),
         ("1", "1", 0, True, "1"),
@@ -24,6 +27,25 @@ import torch
     ],
 )
 def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
+    if depth == 2:
+        monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", str(depth))
+    else:
+        monkeypatch.delenv("VLLM_CDNA2_NANO_MTP_DEPTH", raising=False)
+    check_binding(monkeypatch, flag, base, depth, valid, prefill)
+
+
+@pytest.mark.parametrize("flag,depth", [(None, 2), ("3", 2), ("1", 1), ("2", 0), ("bad", 3), ("3", 3)])
+def test_deep_mtp_requires_exact_opt_in(monkeypatch, flag, depth):
+    key = "VLLM_CDNA2_NANO_MTP_DEPTH"
+    if flag is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, flag)
+    with pytest.raises(ValueError, match="Nano 4K|MTP depth"):
+        check_binding(monkeypatch, "0", "1", depth, True, "0")
+
+
+def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=False, tp=1):
     from vllm_cdna2.models.mistral5_nano import integration as api
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", base)
@@ -33,7 +55,7 @@ def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
         monkeypatch.delenv(key, raising=False)
     else:
         monkeypatch.setenv(key, flag)
-    monkeypatch.setattr(api, "get_tensor_model_parallel_world_size", lambda: 1)
+    monkeypatch.setattr(api, "get_tensor_model_parallel_world_size", lambda: tp)
     monkeypatch.setattr(api, "get_tensor_model_parallel_rank", lambda: 0)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: NS(gcnArchName="gfx90a"))
     monkeypatch.setattr(api, "Bank", lambda *args: NS())
@@ -51,15 +73,21 @@ def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
         device_config=NS(device="cuda"),
         compilation_config=NS(static_forward_context={}),
     )
+    if tp == 2:
+        cfg.model_config.max_model_len = 256
+        cfg.scheduler_config = NS(max_num_batched_tokens=64, max_num_seqs=1)
     if not valid:
         with pytest.raises(ValueError, match="Nano graph|NANO_GRAPH|Nano prefill|NANO_PREFILL"):
             api.CDNA2NanoForCausalLM(vllm_config=cfg)
         return
     target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
-    if flag == "1":
+    if verify:
+        assert target.decode_graph.rows == depth + 1
+    elif flag == "1":
         assert target.decode_graph.replay_count == 0
     else:
         assert target.decode_graph is None
+    return target
 
 
 def test_builder_retains_single_row_prefill():
@@ -105,3 +133,87 @@ def test_compile_graph_sparse_index():
         options=index_options(False),
     )
     assert compiled.asm["hsaco"]
+
+
+def test_verification_graph_requires_depth_one_ordered_target(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    check_binding(monkeypatch, "0", "1", 1, True, "0", verify=True)
+    for base, depth in (("0", 1), ("1", 0)):
+        with pytest.raises(ValueError, match="MTP graph"):
+            check_binding(monkeypatch, "0", base, depth, True, "0")
+
+
+@pytest.mark.parametrize("name", ["DIRECT", "GROUP_SLOTS", "CAPTURE_SLOTS", "PAGE_OFFSETS", "CACHE_METADATA"])
+@pytest.mark.parametrize("value", ["1", "true", ""])
+def test_retired_switch_fails_closed(monkeypatch, name, value):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", "2")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
+    key = "VLLM_CDNA2_NANO_MTP_" + name
+    monkeypatch.setenv(key, "0")
+    check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match="retired"):
+        check_binding(monkeypatch, "0", "1", 2, True, "0", verify=True)
+
+
+def test_medium_bucket_is_explicit_and_target_only(monkeypatch):
+    key = "VLLM_CDNA2_NANO_GRAPH_512"
+    monkeypatch.setenv(key, "1")
+    check_binding(monkeypatch, "1", "1", 0, True, "0")
+    check_binding(monkeypatch, "0", "1", 0, False, "0")
+    monkeypatch.setenv(key, "true")
+    check_binding(monkeypatch, "1", "1", 0, False, "0")
+
+
+def test_metadata_reads_require_graph(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_BATCH_READS", "1")
+    check_binding(monkeypatch, "1", "1", 0, True, "0")
+    check_binding(monkeypatch, "0", "1", 0, False, "0")
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_read_batching_rejects_mtp_graph(monkeypatch, depth):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_BATCH_READS", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    if depth == 2:
+        monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", "2")
+    with pytest.raises(ValueError, match="target-only graph replay"):
+        check_binding(monkeypatch, "0", "1", depth, True, "0", verify=True)
+
+
+def test_tp2_verification_requires_ordered_shards_and_one_draft(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_ORDERED", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "1")
+
+    def bind(depth):
+        return check_binding(monkeypatch, "0", "0", depth, True, "0", tp=2)
+
+    assert not bind(1).model.batch_mtp_gdp
+    monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_BATCH_VERIFY", "1")
+    assert bind(1).model.batch_mtp_gdp
+    with pytest.raises(ValueError, match="Batched TP2"):
+        bind(0)
+    for depth in (2, 3):
+        with pytest.raises(ValueError, match="Nano TP2 supports"):
+            bind(depth)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
+    with pytest.raises(ValueError, match="Batched TP2"):
+        bind(1)
+
+
+def test_zero_graph_requires_depth_one(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "1")
+    with pytest.raises(ValueError, match="K=0"):
+        check_binding(monkeypatch, "1", "1", 0, True, "0")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    target = check_binding(monkeypatch, "0", "1", 1, True, "0", verify=True)
+    assert target.zero_graph.zero and target.zero_graph.rows == 1
+    assert target.decode_graph.rows == 2
+
+
+@pytest.mark.parametrize("tp,depth", [(1, 1), (2, 0), (2, 1)])
+def test_cached_head_requires_target_only_tp1(monkeypatch, tp, depth):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "cached_fp32")
+    with pytest.raises(ValueError, match="TP1 without speculation"):
+        check_binding(monkeypatch, "0", "0", depth, True, "0", tp=tp)

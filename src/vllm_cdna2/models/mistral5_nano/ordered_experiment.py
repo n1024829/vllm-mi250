@@ -102,23 +102,36 @@ class Tables:
             evidence.record_residual(key, result)
         return result
 
-    def window(self, w, a, x, conv, state, *, prefill=None):
+    def window(self, w, a, x, conv, state, *, prefill=None, verify=False):
         from vllm_cdna2.models.mistral5_nano import ordered_device as ordered
 
-        if not x.is_cuda or (
-            len(x) != 1 and not (getattr(w, "ordered", None) is self and 16 < len(x) <= 512)
-        ):
-            raise ValueError("Expected single-token GDP or ordered prefill")
-        raw = torch.cat([w.linear(x, a + "w" + part) for part in "qkv"], -1)
+        owned = getattr(w, "ordered", None) is self
+        if verify:
+            if not (x.is_cuda and owned and 2 <= len(x) <= 4 and prefill is None):
+                raise ValueError("Expected one ordered verification window")
+            from vllm_cdna2.models.mistral5_nano.ordered_mv import project
+
+            # These seven GDP matrices are BF16. The existing projection
+            # launches independent rows with the same per-row sum order.
+            def linear(rows, name):
+                return project(rows, w[name + ".weight"])
+
+        else:
+            if not x.is_cuda or (len(x) != 1 and not (owned and 16 < len(x) <= 512)):
+                raise ValueError("Expected single-token GDP or ordered prefill")
+            linear = w.linear
+
+        raw = torch.cat([linear(x, a + "w" + part) for part in "qkv"], -1)
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
         mixed, history = self._mix(conv, raw, kernel, release=prefill is not None)
         if prefill is not None:
             del raw
         q, k, v = mixed.split((3072, 9216, 4608), -1)
-        beta = self.beta[_index(w.linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
-        decay = self.decay[a][_index(w.linear(x, a + "w_decay")), self.head]
+        beta = self.beta[_index(linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
+        decay = self.decay[a][_index(linear(x, a + "w_decay")), self.head]
         # Only independent projections batch. Advance recurrence in order, keeping
-        # just the last state for prefill. Multi-token verification uses window() per row.
+        # every snapshot for verification and only the final state for prefill.
+        snapshots = []
         if prefill is not None:
             outputs, state = prefill(state, q, k, v, beta, decay)
         else:
@@ -134,8 +147,14 @@ class Tables:
                     divide=self.divide_readout,
                 )
                 outputs.append(y)
-        z = self._readout(outputs, w.linear(x, a + "wo_gate"), w[a + "o_norm.weight"].view(24, 64))
-        return w.linear(z.view(len(x), -1), a + "wo"), history, state[None]
+                if verify:
+                    snapshots.append(state)
+        z = self._readout(outputs, linear(x, a + "wo_gate"), w[a + "o_norm.weight"].view(24, 64))
+        return (
+            linear(z.view(len(x), -1), a + "wo"),
+            history,
+            torch.stack(snapshots) if verify else state[None],
+        )
 
     def _mix(self, conv, raw, kernel, *, release=False):
         history = torch.cat((conv, raw))

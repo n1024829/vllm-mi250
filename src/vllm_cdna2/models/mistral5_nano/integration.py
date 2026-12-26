@@ -56,8 +56,8 @@ class NanoSpeculatorConfig(MTPSpeculatorConfig):
 
     @classmethod
     def adapt_draft_model_config(cls, spec):
-        if spec.num_speculative_tokens not in (1, 2, 3) or spec.draft_lm_head_quantization is not None:
-            raise ValueError("Use one to three proposals with the shared target head")
+        if spec.num_speculative_tokens not in (1, 2) or spec.draft_lm_head_quantization is not None:
+            raise ValueError("Use one or two proposals with the shared target head")
 
 
 class Builder(AttentionMetadataBuilder):
@@ -169,12 +169,15 @@ class Nano(nn.Module):
             or parallel.decode_context_parallel_size != 1
             or parallel.prefill_context_parallel_size != 1
             or parallel.enable_expert_parallel
-            or cfg.num_speculative_tokens not in (0, 1, 2, 3)
         ):
             raise ValueError("Nano requires eager BF16 TP1/2, no prefix cache, ReplaySSM, PP, CP or EP")
         self.tp = get_tensor_model_parallel_world_size()
         if self.tp not in (1, 2):
             raise ValueError("Nano requires TP1 or TP2")
+        if self.tp == 2 and cfg.num_speculative_tokens not in (0, 1):
+            raise ValueError("Nano TP2 supports at most one MTP proposal")
+        if cfg.num_speculative_tokens not in (0, 1, 2):
+            raise ValueError("Unsupported Nano MTP depth")
         device = torch.device(cfg.device_config.device)
         if (
             device.type != "cuda"
@@ -185,19 +188,43 @@ class Nano(nn.Module):
         from vllm_cdna2.models.mistral5_nano import vocab_head
 
         self.vocab_head_mode = vocab_head.options()
+        if self.vocab_head_mode != vocab_head.OFF and (self.tp != 1 or cfg.num_speculative_tokens):
+            raise ValueError("Nano cached vocabulary head requires TP1 without speculation")
         flag = os.getenv("VLLM_CDNA2_NANO_4K", "0")
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        ordered = os.getenv("VLLM_CDNA2_NANO_TP2_ORDERED", "0")
+        if ordered not in ("0", "1") or (
+            ordered == "1"
+            and (
+                self.tp != 2
+                or flag != "0"
+                or cfg.model_config.max_model_len > 256
+                or cfg.scheduler_config.max_num_batched_tokens > 64
+                or cfg.scheduler_config.max_num_seqs != 1
+            )
+        ):
+            raise ValueError("Ordered Nano TP2 requires one short request and the standard layout")
+        self.ordered_tp2 = ordered == "1" and not self.draft
+        # The 4K qualification profile remains limited to one proposal.
+        # Deeper ordered verification is a separate, explicitly matched experiment.
+        deep = os.getenv("VLLM_CDNA2_NANO_MTP_DEPTH")
+        if deep is not None and (flag != "1" or deep != "2" or cfg.num_speculative_tokens != 2):
+            raise ValueError("Expected matching ordered Nano MTP depth 2")
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096
-            or cfg.num_speculative_tokens > 1
+            or (cfg.num_speculative_tokens > 1 and deep is None)
             or cfg.scheduler_config.max_num_batched_tokens > 512
             or cfg.scheduler_config.max_num_seqs > 2
         ):
-            raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
+            raise ValueError(
+                "Nano 4K requires TP1, <=512 rows, <=2 requests and explicit opt-in above depth one"
+            )
         self.decode_graph = None
+        self.zero_graph = None
+        self.active_graph = None
         from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
 
         self.prefill = prefill_enabled()
@@ -206,12 +233,43 @@ class Nano(nn.Module):
         graph = os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0")
         if graph not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_GRAPH_4K=0 or 1")
+        medium = os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0")
+        if medium not in ("0", "1") or (medium == "1" and graph != "1"):
+            raise ValueError("Nano graph 512 requires target-only graph replay")
+        reads = os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0")
+        verify_graph = os.getenv("VLLM_CDNA2_NANO_MTP_GRAPH", "0")
+        if reads not in ("0", "1") or (reads == "1" and graph != "1"):
+            raise ValueError("Nano graph metadata batching requires target-only graph replay")
         if graph == "1":
             if not self.candidate or cfg.num_speculative_tokens:
                 raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph()
+            self.decode_graph = DecodeGraph(medium=medium == "1", batch_reads=reads == "1")
+        if verify_graph not in ("0", "1") or (
+            verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))
+        ):
+            raise ValueError("Nano MTP graph requires ordered depth one or two")
+        if os.getenv("VLLM_CDNA2_NANO_MTP_CACHE_METADATA", "0") != "0":
+            raise ValueError("Nano MTP metadata caching was retired")
+        if os.getenv("VLLM_CDNA2_NANO_MTP_GROUP_SLOTS", "0") != "0":
+            raise ValueError("Pre-replay slot grouping was retired")
+        if os.getenv("VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS", "0") != "0":
+            raise ValueError("Capture-stream slot grouping was retired")
+        if os.getenv("VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS", "0") != "0":
+            raise ValueError("Cached Nano page offsets were retired")
+        zero = os.getenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "0")
+        if zero not in ("0", "1") or (
+            zero == "1" and (verify_graph != "1" or cfg.num_speculative_tokens != 1)
+        ):
+            raise ValueError("Nano K=0 replay requires a depth-one verification graph")
+        if verify_graph == "1" and self.candidate:
+            from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
+
+            if zero == "1":
+                self.zero_graph = DecodeGraph(zero=True)
+            self.decode_graph = DecodeGraph(verify=cfg.num_speculative_tokens)
+
         from vllm_cdna2.models.mistral5_nano.candidate import (
             experiment_layout,
             experiment_options,
@@ -255,6 +313,22 @@ class Nano(nn.Module):
                 fusion=fusion,
             )
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
+        rows = os.getenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
+        if rows not in ("0", "1") or (rows == "1" and ordered != "1"):
+            raise ValueError("Row-sharded W2 requires ordered Nano TP2")
+        self.model.row_w2 = rows == "1" and self.ordered_tp2
+        batch = os.getenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "0")
+        if batch not in ("0", "1") or (batch == "1" and (flag != "1" or not cfg.num_speculative_tokens)):
+            raise ValueError("Batched Nano GDP requires ordered speculative decoding")
+        paired = os.getenv("VLLM_CDNA2_NANO_TP2_BATCH_VERIFY", "0")
+        if paired not in ("0", "1") or (
+            paired == "1" and (rows != "1" or ordered != "1" or cfg.num_speculative_tokens != 1)
+        ):
+            raise ValueError("Batched TP2 verification requires ordered row W2 at depth one")
+        self.model.batch_mtp_gdp = (batch == "1" and self.candidate) or (paired == "1" and self.ordered_tp2)
+        if os.getenv("VLLM_CDNA2_NANO_MTP_DIRECT", "0") != "0":
+            raise ValueError("Direct snapshots were retired after qualification")
+        self.model.mtp_batched_windows = 0
         self.model.embed_tokens = None
         self.lm_head = None
         self.cache_layers = nn.ModuleDict()
@@ -279,11 +353,13 @@ class Nano(nn.Module):
             self.lm_head = Vocabulary(self.model["output.weight"])
             if self.vocab_head_mode == vocab_head.CACHED_FP32:
                 vocab_head.prepare(self.lm_head, self.vocab_head_mode)
-            if self.candidate:
+            if self.candidate or self.ordered_tp2:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
                 plan = getattr(self, "finalist_plan", None)
-                if plan is None:
+                if self.ordered_tp2:
+                    self.model.ordered = Ordered(self.model, prefill=False, sharded=True)
+                elif plan is None:
                     self.model.ordered = Ordered(self.model, prefill=self.prefill)
                 else:
                     from vllm_cdna2.models.mistral5_nano import finalist_model
@@ -303,13 +379,20 @@ class Nano(nn.Module):
 
     def compute_logits(self, hidden_states):
         if self.decode_graph is not None:
+            if getattr(self, "active_graph", None) is not None:
+                graph, self.active_graph = self.active_graph, None
+                return graph.logits(self, hidden_states)
             return self.decode_graph.logits(self, hidden_states)
         return self._eager_logits(hidden_states)
 
     def _eager_logits(self, hidden_states):
         from vllm_cdna2.models.mistral5_nano import vocab_head
 
-        if self.candidate and len(hidden_states) > 1 and self.vocab_head_mode == vocab_head.OFF:
+        if (
+            (self.candidate or self.ordered_tp2)
+            and len(hidden_states) > 1
+            and self.vocab_head_mode == vocab_head.OFF
+        ):
             return torch.cat([self._logits(row) for row in hidden_states.split(1)])
         return self._logits(hidden_states)
 
@@ -358,6 +441,9 @@ class CDNA2NanoForCausalLM(Nano, HasInnerState, IsHybrid):
     def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None):
         x = self.embed_input_ids(input_ids) if inputs_embeds is None else inputs_embeds
         if self.decode_graph is not None:
+            if getattr(self, "zero_graph", None) is not None:
+                self.active_graph = self.zero_graph if len(x) == 1 else self.decode_graph
+                return self.active_graph(self, x)
             return self.decode_graph(self, x)
         ordered = getattr(self.model, "ordered", None)
         dispatch = getattr(ordered, "finalist", None) if ordered is not None else None

@@ -119,6 +119,18 @@ def check_nano(upstream, package):
     return count
 
 
+def speculative_metrics_module(upstream, *, drift):
+    """Recognize the upstream move only for unqualified candidate inspections."""
+    if (
+        drift
+        and not (upstream / "vllm/v1/spec_decode/metrics.py").exists()
+        and (upstream / "vllm/v1/metrics/spec_decode.py").is_file()
+    ):
+        print("Review speculative metrics relocation to vllm.v1.metrics.spec_decode.")
+        return "vllm.v1.metrics.spec_decode"
+    return "vllm.v1.spec_decode.metrics"
+
+
 def check_source(upstream, site=None, *, drift=False):
     if not drift:
         fingerprint = check_release(upstream)
@@ -158,7 +170,10 @@ def check_source(upstream, site=None, *, drift=False):
             "self._mask_outside_vocab(logits, lm_head)",
             "cutoff = self.org_vocab_size -",
         ),
-        "vllm.v1.spec_decode.metrics": ("spec_decode_num_verified_tokens", "spec_decode_num_drafts"),
+        speculative_metrics_module(upstream, drift=drift): (
+            "spec_decode_num_verified_tokens",
+            "spec_decode_num_drafts",
+        ),
         "vllm.v1.metrics.loggers": ("request_prefill_time_seconds", "request_decode_time_seconds"),
         "vllm.v1.worker.gpu.model_runner": (
             "batch_desc.cg_mode == CUDAGraphMode.FULL",

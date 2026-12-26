@@ -40,25 +40,25 @@ def inventory(model, plan, *, verify):
 
 def compare(observed, expected, *, cap=CAP):
     require(set(observed) == set(expected) == set(CASES), "Missing case")
-    errors = {}
-    for name, ref in expected.items():
-        row = observed[name]
-        ids = ref["tokens"]
-        require(
-            ids
-            and len(ids) <= cap
-            and all(type(i) is int and 0 <= i < 262144 for i in ids)
-            and 2 not in ids[:-1]
-            and (ids[-1] == 2 or len(ids) == cap)
-            and row["tokens"] == ids
-            and row["finish"] == ref["finish"] == ("stop" if ids[-1] == 2 else "length"),
-            "Greedy mismatch: " + name,
-        )
-        require(len(row["scores"]) == len(ref["scores"]) == len(ids), "Missing log probabilities")
-        gaps = [abs(x - y) for x, y in zip(row["scores"], ref["scores"], strict=True)]
-        require(all(math.isfinite(x) and x <= ATOL for x in gaps), "Score mismatch: " + name)
-        errors[name] = max(gaps)
-    return errors
+    return {name: compare_case(name, observed[name], ref, cap=cap) for name, ref in expected.items()}
+
+
+def compare_case(name, row, ref, *, cap=CAP):
+    ids = ref["tokens"]
+    require(
+        ids
+        and len(ids) <= cap
+        and all(type(i) is int and 0 <= i < 262144 for i in ids)
+        and 2 not in ids[:-1]
+        and (ids[-1] == 2 or len(ids) == cap)
+        and row["tokens"] == ids
+        and row["finish"] == ref["finish"] == ("stop" if ids[-1] == 2 else "length"),
+        "Greedy mismatch: " + name,
+    )
+    require(len(row["scores"]) == len(ref["scores"]) == len(ids), "Missing log probabilities")
+    gaps = [abs(x - y) for x, y in zip(row["scores"], ref["scores"], strict=True)]
+    require(all(math.isfinite(x) and x <= ATOL for x in gaps), "Score mismatch: " + name)
+    return max(gaps)
 
 
 def layer_observer(records, *, decisions=CAP):
@@ -173,7 +173,7 @@ def cache_is_zero(tensors):
     return not torch.stack(flags).any().item()
 
 
-def clear_state(engine, target, *, draft=None):
+def clear_state(engine, target, *, draft=None, depth=None):
     import torch
 
     from vllm_cdna2.models.mistral5_nano.layout import layers
@@ -185,6 +185,12 @@ def clear_state(engine, target, *, draft=None):
         and target.model.observer is None,
         "Cannot reset an active or draft model",
     )
+    if depth is None:
+        depth = int(draft is not None)
+    require(
+        type(depth) is int and depth in (0, 1, 2, 3) and bool(depth) == (draft is not None),
+        "Invalid draft cache depth",
+    )
     expected = {str(i): kind for i, kind, _ in layers() if kind != "-"}
     require(len(expected) == 40 and set(target.cache_layers) == set(expected), "Missing cache layers")
     tensors = []
@@ -193,7 +199,7 @@ def clear_state(engine, target, *, draft=None):
         if kind == "M":
             conv, memory = pool
             require(
-                conv.shape[1:] == (3 + int(draft is not None), 16896)
+                conv.shape[1:] == (3 + depth, 16896)
                 and memory.shape[1:] == (24, 64, 128)
                 and conv.dtype == torch.bfloat16
                 and memory.dtype == torch.float32,
