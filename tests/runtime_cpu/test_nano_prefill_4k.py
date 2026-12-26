@@ -74,6 +74,57 @@ def test_prefill_model_contract(monkeypatch, flag, base, depth, draft, valid):
     assert target.model.ordered.prefill is (flag == "1")
 
 
+@pytest.mark.parametrize(
+    "env,error",
+    [
+        (
+            {"VLLM_CDNA2_NANO_4K": "1", "VLLM_CDNA2_NANO_PREFILL_4K": "other"},
+            "NANO_PREFILL_4K",
+        ),
+        (
+            {"VLLM_CDNA2_NANO_4K": "2"},
+            "NANO_4K",
+        ),
+        (
+            {"VLLM_CDNA2_NANO_4K": "0", "VLLM_CDNA2_NANO_PREFILL_4K": "1"},
+            "NANO_4K=1",
+        ),
+    ],
+)
+def test_prefill_flags_fail_before_allocation(monkeypatch, env, error):
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import integration as api
+
+    for key in (
+        "VLLM_CDNA2_NANO_4K",
+        "VLLM_CDNA2_NANO_PREFILL_4K",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(api, "get_tensor_model_parallel_world_size", lambda: 1)
+    monkeypatch.setattr(api, "get_tensor_model_parallel_rank", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: NS(gcnArchName="gfx90a"))
+    cfg = NS(
+        model_config=NS(enforce_eager=True, dtype=torch.bfloat16, max_model_len=4096),
+        cache_config=NS(enable_prefix_caching=False, use_replayssm=False),
+        parallel_config=NS(
+            pipeline_parallel_size=1,
+            decode_context_parallel_size=1,
+            prefill_context_parallel_size=1,
+            enable_expert_parallel=False,
+        ),
+        num_speculative_tokens=0,
+        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=2),
+        device_config=NS(device="cuda"),
+        compilation_config=NS(static_forward_context={}),
+    )
+    monkeypatch.setattr(api, "Bank", lambda *args: pytest.fail("Allocated before validation"))
+    with pytest.raises(ValueError, match=error):
+        api.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
 @pytest.mark.parametrize("width", [64, 128, 256, 512, 1024, 2048])
 def test_compile_prefill_attention(width):
     from vllm_cdna2.models.mistral5_nano.prefill_attention import _product, _unpack
@@ -153,6 +204,93 @@ def test_prefill_interpreter():
     subprocess.run(
         [sys.executable, str(path)], env={**os.environ, "TRITON_INTERPRET": "1"}, timeout=150, check=True
     )
+
+
+def test_attention_chunk_default_slicing_counts(monkeypatch):
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import prefill_attention as pa
+
+    def exercise(rows, count):
+        q = torch.arange(rows * 16 * 256, dtype=torch.float32).reshape(rows, 16, 256).bfloat16()
+        ids = torch.full((rows, 2048), -1, dtype=torch.int32)
+        pages = NS(draft=False, kv=torch.empty(2, 64, 528, dtype=torch.uint8))
+        batch = NS(slots=range(rows), ends=torch.arange(1, rows + 1, dtype=torch.int32))
+        lut = torch.zeros(256, dtype=torch.float32)
+        slices = []
+        calls = []
+        size = min(64, rows)
+
+        def locations(pages_, batch_, selection, start, width, *, packed=False):
+            assert packed and width == count and pages_ is pages
+            n = len(selection)
+            slices.append((start, n))
+            live = torch.arange(width, dtype=torch.int32)[None, :] < batch_.ends[start : start + n, None]
+            return (
+                torch.zeros(n, width, dtype=torch.long),
+                torch.zeros(n, width, dtype=torch.long),
+                torch.zeros(n, dtype=torch.bool),
+                live,
+            )
+
+        def unpack(grid, kv, blocks, offsets, lengths, lut_, scratch, stride, width, key, **opts):
+            n, groups, dim = grid
+            assert blocks.shape == (n, width) and offsets.shape == (n, width)
+            assert lengths.shape == (n,)
+            assert groups == width // 16 and dim == 16
+            assert scratch.shape == (size, width, 256)
+            assert width == count
+            calls.append(("unpack", key, n, groups, dim))
+
+        def product(grid, A, B, Out, lengths, width, score, **opts):
+            n, heads, cols = grid
+            assert width == count and heads == 16
+            if score:
+                assert cols == count // 64 and A.shape == (n, 16, 256)
+                assert B.shape == (size, count, 256) and Out.shape == (size, 16, count)
+                Out.zero_()
+                Out[:n, :, 0] = A[:, :, 0].float()
+            else:
+                assert cols == 4 and A.shape == (n, 16, count) and Out.shape == (n, 16, 256)
+                Out.copy_(A[:, :, :1].to(torch.bfloat16).expand_as(Out))
+            calls.append(("product", score, n, cols))
+
+        monkeypatch.setattr(pa, "locations", locations)
+        monkeypatch.setattr(
+            pa,
+            "_unpack",
+            type("K", (), {"__getitem__": lambda self, g: lambda *a, **k: unpack(g, *a, **k)})(),
+        )
+        monkeypatch.setattr(
+            pa,
+            "_product",
+            type("K", (), {"__getitem__": lambda self, g: lambda *a, **k: product(g, *a, **k)})(),
+        )
+        monkeypatch.setattr(
+            pa, "vector_softmax", lambda scores, mask: scores.masked_fill(~mask[:, None, :], 0)
+        )
+        result = pa.attention_chunk(pages, batch, q, ids, count, lut)
+        return result, slices, calls
+
+    for rows, count in ((35, 64), (17, 128), (1, 64), (512, 2048)):
+        result, slices, calls = exercise(rows, count)
+        size = min(64, rows)
+        assert slices == [(start, min(size, rows - start)) for start in range(0, rows, size)]
+        assert all(
+            call[0] == "unpack" and call[3] == count // 16 and call[4] == 16
+            for call in calls
+            if call[0] == "unpack"
+        )
+        assert all(call[3] == 4 for call in calls if call[0] == "product" and not call[1])
+        assert result.shape == (rows, 16, 256)
+
+    q = torch.zeros(1, 16, 256, dtype=torch.bfloat16)
+    ids = torch.full((1, 2048), -1, dtype=torch.int32)
+    pages = NS(draft=False, kv=torch.empty(1, 64, 528, dtype=torch.uint8))
+    batch = NS(slots=range(1), ends=torch.tensor([1], dtype=torch.int32))
+    lut = torch.zeros(256)
+    with pytest.raises(TypeError, match="tile"):
+        pa.attention_chunk(pages, batch, q, ids, 64, lut, tile=64)
 
 
 @pytest.mark.parametrize("rows,block", [(1, None), (4, None), (5, 16), (64, 16), (256, 32)])
