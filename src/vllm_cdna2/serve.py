@@ -18,6 +18,7 @@ from vllm_cdna2.io import append, digest, read, rows, save, save_rows
 from vllm_cdna2.isolation import GEOMETRIES, GREEDY_TOKENS, greedy_checks, inputs, matrix, seeds
 from vllm_cdna2.kernels.common.reference.numerics import visits
 from vllm_cdna2.models.inkling2.precision import expert_formats
+from vllm_cdna2.models.inkling2_mini import mini_profiles
 from vllm_cdna2.oracle import validate
 from vllm_cdna2.speculation import method, spec_args
 
@@ -446,12 +447,12 @@ def graph_counts(log):
     return counts
 
 
-MINI_256K = 262144 + 512 + 256
-MINI_CHAT_INPUT = 262144
+MINI_256K = mini_profiles.profile("256k-chat").max_model_len
+MINI_CHAT_INPUT = mini_profiles.profile("256k-chat").input_tokens
 MINI_CHAT_OUTPUT = 8192
 MINI_CHAT_LEN = MINI_CHAT_INPUT + MINI_CHAT_OUTPUT
 MINI_CHAT_INTERVALS = (16384, 8192, 4096)
-MINI_1M = 1048576
+MINI_1M = mini_profiles.profile("1m-shared").max_model_len
 MINI_SCAN_LENGTHS = (8192 + 128, 16384 + 128)
 MINI_SCAN_BUDGETS = (512, 1024, 2048, 4096, 8192, 16384)
 

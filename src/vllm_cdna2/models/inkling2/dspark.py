@@ -11,6 +11,7 @@ from pathlib import Path
 from vllm_cdna2.catalog import MINI, git_blob_id, models
 from vllm_cdna2.io import sha
 from vllm_cdna2.kernels.common.reference.numerics import visits
+from vllm_cdna2.models.inkling2_mini import mini_profiles
 
 SMALL = "thinkingmachines/Inkling-2-Small"
 REVISION = "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9"
@@ -60,7 +61,7 @@ def validate_spec(spec, capture, *, sampler="greedy"):
         or target.quantization != METHOD
         or target.hf_config.text_config.num_loop_passes != 3
         or tp not in (1, 4, 8)
-        or (tp > 1 and getattr(target, "max_model_len", 4096) != 4096)
+        or (tp > 1 and not mini_profiles.allows_tp(getattr(target, "max_model_len", 4096), tp))
         or getattr(parallel, "data_parallel_size", 1) != 1
         or parallel.pipeline_parallel_size != 1
         or getattr(parallel, "decode_context_parallel_size", 1) != 1
