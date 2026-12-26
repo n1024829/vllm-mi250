@@ -1,5 +1,9 @@
 # M2.42 · Short Nano eager checkpoint diagnostic
 
+> **Historical procedure.** These early commands predate the qualified
+> sharding configuration. Use the [ordered row-W2 procedure](2026-12-25-nano-tp2.md)
+> and [integrated results](2026-12-26-nano-tp2-integrated.md) for current runs.
+
 After [M2.41](https://github.com/n1024829/vllm-mi250/pull/54) checks the
 packed reduction and [R1.21](https://github.com/n1024829/vllm-mi250/pull/51)
 qualifies spawned engine startup, compare eager TP2 with the sealed

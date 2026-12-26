@@ -10,16 +10,15 @@ traffic without a reproducible decode win. The direct write path was retired.
 Job 12277 at `2a6ef6bb3da9ceae0d72a0c5da506b2243b83467` passed
 963 CPU, 573 draft CPU and 352 runtime CPU tests. CPU wheel SHA-256:
 `a7021a80d345e35d9e11524912457eee22f97008aaa645e86bbe2e3bac28ba3d`.
-Single-MI210 job 12296 compared fixed depth one with and without
-`VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS=1` in both orders. Require sharing
-across all 32 recurrent layers during capture and serial state parity.
-Leave the flag off for rollback.
+[Job 12296](#capture-stream-slot-expansion) verified sharing across all
+32 recurrent layers and serial state parity in both orders on one MI210.
+The benefit did not repeat and the capture-stream path was retired.
 
 TP2 job 12261 at `9bf1adc269ff6cbd23fc152f35a0c05338336e38`
 passed its first target control and released both MI210s. SIGKILL
 interrupted the first MTP startup two seconds after a colocated CPU
 job ended. The cause is unknown. Retry 12294 at the same revision
-repeats target / batched depth one / batched depth one / target.
+repeated target / batched depth one / batched depth one / target.
 All four arms passed in 36m44s. See the [held-out TP2 results](2026-12-25-nano-tp2.md#held-out-code-and-edit).
 
 ## Zero-proposal replay on the depth-one worker
@@ -53,20 +52,41 @@ then edit; reverse runs edit then code. Peak allocated memory rose from
 
 The 2.25–2.34× decode gain applies only to the K=0 fallback on this
 worker. The final stock arm verified rollback with the flag disabled.
-Job 12304 at `2a6ef6b` will compare target-only, fixed depth one and
-adaptive selection in both orders. Require transitions after acceptance
-and rejection, serial state, exact tokens, score checks and reset.
-Keep target-only available and leave adaptive selection experimental.
+[Jobs 12304 and 12335](2026-12-26-nano-switching.md) stopped without
+covering the required scored switch after rejection. [Job 12343](2026-12-26-nano-adaptive-depth.md)
+covered both offsets. Adaptive selection took longer than target-only in
+nine of ten comparisons. The wrapper was removed. The separately tested
+zero-proposal replay above remains opt-in.
 
 ## Sparse page offset comparison
 
 Job 12264 at `d8718cfbc82861393cb2ace05a5af68652fe5a74` stopped after
 short parity in the first candidate arm. The private launcher compared
 input and position tuples to JSON arrays decoded as lists. This failed
-even for identical values on all five saved control histories. Job 12299
-repeats all four arms on one MI210 with list pairs on both sides. Exact
-proposal, position, accepted window and serial state comparisons remain
-required. Leave `VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS` off pending evidence.
+even for identical values on all five saved control histories. [Job 12299](2026-12-26-nano-page-offsets.md)
+normalised list pairs and passed short parity and state checks in all four
+arms. TTFT and elapsed time increased in every pair. Page offset caching
+was retired.
+
+## Current qualification limits
+
+The runtime rejects any value other than `0` for these retired switches.
+Leave them unset. Historical settings below identify earlier builds only.
+
+- `VLLM_CDNA2_NANO_MTP_DIRECT`
+- `VLLM_CDNA2_NANO_MTP_GROUP_SLOTS`
+- `VLLM_CDNA2_NANO_MTP_CAPTURE_SLOTS`
+- `VLLM_CDNA2_NANO_MTP_PAGE_OFFSETS`
+- `VLLM_CDNA2_NANO_MTP_CACHE_METADATA` (unmeasured, deferred under M2.65)
+
+Depth two has TP1 evidence from 12216 and 12220. TP1 depth three and
+TP2 depths two and three had only CPU or synthetic coverage. Job 12177
+produced no TP2 device result. These depths are now blocked on the
+respective paths. Synthetic four-snapshot tests remain useful for rollback.
+[Jobs 12215 and 12223](2026-12-25-nano-timings.md#transfer-and-admission-follow-up)
+tested `VLLM_CDNA2_NANO_BATCH_READS` only on the target graph. Combining
+it with `VLLM_CDNA2_NANO_MTP_GRAPH`, including at depth two, lacks GPU
+qualification and is now rejected.
 
 ## Controls and receipts
 
@@ -77,7 +97,8 @@ separate diagnostics. Each delivered 64 outputs except route, which passed
 immediate EOS and has no decode rate. Reuse the target-only settings for
 zero. For one use the [depth-one settings](2026-12-25-nano-timings.md#depth-one-at-the-context-limit).
 For two set `VLLM_CDNA2_NANO_MTP_DEPTH=2` and two speculative tokens.
-On the tested revisions direct added `VLLM_CDNA2_NANO_MTP_DIRECT=1` to depth one. Current builds reject this flag. Unset the extra
+Historical direct runs added `VLLM_CDNA2_NANO_MTP_DIRECT=1` to depth one.
+Current builds reject this flag. Unset the extra
 switches and restart at depth zero for rollback.
 
 - 12210 at `e95c05431c0049619b4444cbc7a3f448eb7bf294` stopped after

@@ -12,8 +12,8 @@ offset 2 at the first single-row replay. Rejections elsewhere in a history
 do not establish a safe transition immediately after rejection (offset 1).
 No adaptive timing or reverse comparison qualified.
 
-Retry 12335 varies the forced minimum across two, three and four observations,
-records every replay width and checks scheduler restoration after each audit.
+Retry 12335 varied the forced minimum across two, three and four observations,
+recorded every replay width and checked scheduler restoration after each audit.
 Require both offsets before timing with the original calibrated policy.
 Keep fixed depth and disable the zero graph for rollback.
 
@@ -25,8 +25,7 @@ where present. Code and maths rejected at frame three and accepted at
 frame four. Later minima moved fallback further out or past the limit.
 Only offset 2 was observed. No adaptive timing qualified.
 
-Job 12343 at `4567891` adds an audit-only switch request after the first
-observation to target frame three. Require both offsets on scored rows;
-terminal lookahead alone cannot satisfy coverage. The timed policy keeps
-its original calibration and minimum. This diagnostic tests the state
-transition independently of how often the timed policy selects it.
+[Job 12343](2026-12-26-nano-adaptive-depth.md) at `4567891` used an
+audit-only switch after the first observation. Both offsets appeared on
+scored rows. The timed policy kept its original calibration and minimum.
+The adaptive wrapper was retired following both timing orders.
