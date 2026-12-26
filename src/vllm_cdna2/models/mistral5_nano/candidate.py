@@ -101,6 +101,41 @@ def fusion_layout(options, tiles, single, tile, reuse):
         raise ValueError("Nano fusion requires default Petit, single and expert layout")
 
 
+EXPERIMENT_FLAGS = ("VLLM_CDNA2_NANO_FUSED_ROUTER",)
+
+
+def experiment_enabled(name):
+    if name not in EXPERIMENT_FLAGS:
+        raise ValueError(f"Unknown Nano experiment flag: {name}")
+    flag = os.getenv(name, "0")
+    if flag not in ("0", "1"):
+        raise ValueError(f"Expected {name}=0 or 1")
+    if flag == "1":
+        if os.getenv("VLLM_CDNA2_NANO_4K") != "1":
+            raise ValueError(f"{name} requires VLLM_CDNA2_NANO_4K=1")
+        if os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1":
+            raise ValueError(f"{name} requires VLLM_CDNA2_NANO_GRAPH_4K=1")
+    return flag == "1"
+
+
+def experiment_options():
+    return tuple(experiment_enabled(name) for name in EXPERIMENT_FLAGS)
+
+
+def experiment_layout(options, tiles, single, tile, reuse, fusion=(False, False)):
+    if len(options) != len(EXPERIMENT_FLAGS):
+        raise ValueError("Incomplete Nano experiment options")
+    if any(options):
+        if any(fusion):
+            raise ValueError("Nano experiments require fusion disabled")
+        if mxfp4_options():
+            raise ValueError("Nano experiments conflict with Nano MXFP4 stream")
+        if sum(bool(value) for value in options) != 1:
+            raise ValueError("Nano experiments are independent; enable one at a time")
+        if any(tiles) or single is not None or tile != 16 or reuse:
+            raise ValueError("Nano experiments require default Petit, single and expert layout")
+
+
 class FusionDispatch:
     """Bounded fusion dispatch, active only while one graph body executes."""
 
@@ -237,6 +272,40 @@ def expert_layout(tiles):
     return tile, reuse, single
 
 
+MXFP4_STREAM = "VLLM_CDNA2_NANO_MXFP4_STREAM"
+
+
+def mxfp4_options():
+    """Read the M2.49 stream switch without importing kernels."""
+    stream = os.getenv(MXFP4_STREAM, "0")
+    if stream not in ("0", "1"):
+        raise ValueError(f"Expected {MXFP4_STREAM}=0 or 1")
+    return stream == "1"
+
+
+def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
+    """Fail closed on unsupported M2.49 combinations before weight loads."""
+    stream = mxfp4_options()
+    if not stream:
+        return False
+    if tiles != (0, 0) or single is not None:
+        raise ValueError("Nano MXFP4 stream requires default Petit and single layout")
+    if tile != 16 or reuse:
+        raise ValueError("Nano MXFP4 stream requires default expert layout")
+    from vllm_cdna2.models.mistral5_nano import arithmetic
+
+    mode = arithmetic.selected()
+    if mode is not None:
+        raise ValueError(f"Nano MXFP4 stream conflicts with {arithmetic.FLAGS[mode]}")
+    if fusion is None:
+        fusion = fusion_options()
+    if any(fusion):
+        raise ValueError("Nano MXFP4 stream conflicts with Nano fusion switches")
+    if any(experiment_options()):
+        raise ValueError("Nano MXFP4 stream conflicts with Nano experiment switches")
+    return stream
+
+
 class Ordered(Tables):
     context_limit = 4096
     wide_read = Tables.read
@@ -253,12 +322,22 @@ class Ordered(Tables):
         tile, self.expert_reuse, single = expert_layout(bank.tiles)
         fuse_conv, fuse_rms = fusion_options()
         fusion_layout((fuse_conv, fuse_rms), bank.tiles, single, tile, self.expert_reuse)
+        stream = mxfp4_layout(bank.tiles, single, tile, self.expert_reuse, fusion=(fuse_conv, fuse_rms))
+        if stream:
+            self.expert_stream = True
+        experiment = experiment_options()
+        experiment_layout(experiment, bank.tiles, single, tile, self.expert_reuse, (fuse_conv, fuse_rms))
         super().__init__(bank.values, convolution="vector", reference_tail=True)
         if len(self.writer) != 72 or len(self.decay) != 32:
             raise ValueError("Incomplete ordered target")
         self.divide_readout = True
         if fuse_conv or fuse_rms:
             self.fusion = FusionDispatch(conv=fuse_conv, rms=fuse_rms)
+        if any(experiment):
+            from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
+
+            (router,) = experiment
+            self.experiments = ExperimentDispatch(router=router)
         self.rms = rms
         self.petit_dispatch = Counter()
         self.expert_dispatch = Counter()
@@ -273,6 +352,7 @@ class Ordered(Tables):
             expert_tile=tile,
             reuse=self.expert_reuse,
             expert_dispatch=self.expert_dispatch,
+            stream=stream,
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 

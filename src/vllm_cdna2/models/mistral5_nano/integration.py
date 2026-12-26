@@ -182,6 +182,9 @@ class Nano(nn.Module):
             or torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] != "gfx90a"
         ):
             raise RuntimeError("Nano runtime requires ROCm gfx90a")
+        from vllm_cdna2.models.mistral5_nano import vocab_head
+
+        self.vocab_head_mode = vocab_head.options()
         flag = os.getenv("VLLM_CDNA2_NANO_4K", "0")
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
@@ -212,13 +215,29 @@ class Nano(nn.Module):
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
             self.decode_graph = DecodeGraph()
-        from vllm_cdna2.models.mistral5_nano.candidate import expert_layout, fusion_layout, fusion_options
+        from vllm_cdna2.models.mistral5_nano.candidate import (
+            experiment_layout,
+            experiment_options,
+            expert_layout,
+            fusion_layout,
+            fusion_options,
+            mxfp4_layout,
+            mxfp4_options,
+        )
 
         fusion = fusion_options()
+        experiments = experiment_options()
         tiles = petit_tiles(candidate=self.candidate, draft=self.draft)
+        stream = mxfp4_options()
+        if stream and not self.candidate:
+            raise ValueError("Nano MXFP4 stream requires the ordered 4K target")
         if self.candidate:
             tile, reuse, single = expert_layout(tiles)
             fusion_layout(fusion, tiles, single, tile, reuse)
+            mxfp4_layout(tiles, single, tile, reuse, fusion=fusion)
+            experiment_layout(experiments, tiles, single, tile, reuse, fusion)
+        elif any(experiments):
+            raise ValueError("Nano experiments require the ordered 4K target")
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         self.model.embed_tokens = None
         self.lm_head = None
@@ -238,8 +257,12 @@ class Nano(nn.Module):
     def load_weights(self, weights):
         self.model.load(weights)
         if not self.draft:
+            from vllm_cdna2.models.mistral5_nano import vocab_head
+
             self.model.embed_tokens = Vocabulary(self.model["tok_embeddings.weight"])
             self.lm_head = Vocabulary(self.model["output.weight"])
+            if self.vocab_head_mode == vocab_head.CACHED_FP32:
+                vocab_head.prepare(self.lm_head, self.vocab_head_mode)
             if self.candidate:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
@@ -263,13 +286,21 @@ class Nano(nn.Module):
         return self._eager_logits(hidden_states)
 
     def _eager_logits(self, hidden_states):
-        if self.candidate and len(hidden_states) > 1:
+        from vllm_cdna2.models.mistral5_nano import vocab_head
+
+        if self.candidate and len(hidden_states) > 1 and self.vocab_head_mode == vocab_head.OFF:
             return torch.cat([self._logits(row) for row in hidden_states.split(1)])
         return self._logits(hidden_states)
 
     def _logits(self, hidden_states):
-        x = hidden_states.float()
-        return torch.cat([F.linear(x, tile.float()) for tile in self.lm_head.weight.split(4096)], -1)
+        from vllm_cdna2.models.mistral5_nano import vocab_head
+
+        if self.vocab_head_mode == vocab_head.OFF:
+            x = hidden_states.float()
+            return torch.cat([F.linear(x, tile.float()) for tile in self.lm_head.weight.split(4096)], -1)
+        if self.vocab_head_mode != vocab_head.CACHED_FP32:
+            raise ValueError(f"Unsupported Nano vocabulary head mode: {self.vocab_head_mode!r}")
+        return vocab_head.logits(hidden_states, self.lm_head, self.vocab_head_mode)
 
     def lookup(self, index):
         meta = get_forward_context().attn_metadata
