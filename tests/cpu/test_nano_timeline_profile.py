@@ -714,6 +714,20 @@ def test_validate_graph_capture_checks_steps_and_sums():
             tp.validate_graph_capture(capture)
 
 
+@pytest.mark.parametrize("shuffle_capture", [True, False])
+def test_sequence_uses_device_time_independently_of_export_order(shuffle_capture):
+    capture = decode_events(gaps=False)
+    replay = decode_events(annotated=False, replay=True, gaps=False)
+    shuffled = capture if shuffle_capture else replay
+    shuffled.reverse()
+    template = tp.analyse_events(capture, mode="capture", emit_sequence=True)["kernel_sequence"]
+    assert template == [["ordered_mv", "projections"], ["_expert_four", "mxfp4_experts"]]
+    result = tp.analyse_events(replay, mode="decode", sequence=template)
+    assert result["sequence_aligned"]
+    assert result["components"]["projections"]["busy_us"] == 20
+    assert result["components"]["mxfp4_experts"]["busy_us"] == 10
+
+
 def test_sequence_alignment_attributes_duplicate_conflicting_kernel_names():
     capture = trace_summary(tp.analyse_events(conflict_events(), mode="capture", emit_sequence=True))
     assert capture["kernel_sequence"] == [

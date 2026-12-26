@@ -270,6 +270,10 @@ def analyse_events(
         host_label = PREFILL_STEP_LABEL if mode == "prefill" else STEP_LABEL
     kernels, launches, annotations, components, phases = _parse_events(events)
     require(bool(kernels), "Expected GPU device activity in trace")
+    # Kineto can serialize device records out of timestamp order. Compare
+    # execution order on both sides, keeping the launch correlation attached.
+    if emit_sequence or sequence is not None:
+        kernels.sort(key=lambda kernel: kernel[0])
     sequence_aligned = False
     template_components = []
     if sequence is not None:
