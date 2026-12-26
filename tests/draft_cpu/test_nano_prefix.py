@@ -158,3 +158,50 @@ def test_four_turns_evict_and_refill_with_unrelated_histories():
         assert torch.equal(cold[16:], warm) and torch.equal(scores[16:], suffix)
         assert torch.equal(state.memory, resumed.memory) and torch.equal(state.conv, resumed.conv)
         assert torch.equal(pages, actual)
+
+
+def test_divergent_turns_survive_generation_retirement():
+    rng = torch.Generator().manual_seed(7403)
+    cfg, weights = reduced_gdp(rng)
+    table = torch.randn(64, 8, generator=rng).bfloat16()
+    common = tuple(range(16))
+    branches = (common + tuple(range(16, 32)), common + tuple(range(32, 48)))
+    old, peer, new = Namespace("a", "v1"), Namespace("b", "v1"), Namespace("a", "v2")
+    store = Prefixes(200000, block=16, sparse_layers=1, recurrent_layers=1, state_bytes=784)
+
+    def publish(scope, prompt, source=None):
+        _, state, pages, _ = run(prompt, table, cfg, weights, source)
+        snap = Snapshot(
+            tuple(packed(page) for page in pages[1:]),
+            (packed(state.conv) + packed(state.memory),),
+        )
+        assert store.publish(scope, prompt, snap)
+        return snap
+
+    base = publish(old, common)
+    publish(peer, common)
+    for branch in branches:
+        end, hit = store.resume(old, branch)
+        assert end == 16 and hit == base
+        publish(old, branch, hit)
+
+    held = []
+    for branch in branches:
+        prompt = branch + (55, 56, 57)
+        end, hit = store.resume(old, prompt)
+        assert end == 32
+        held.append((prompt, hit))
+        assert store.resume(peer, prompt) == (16, base)
+        assert store.resume(new, prompt) == (0, None)
+
+    store.invalidate(old)
+    assert store.used == base.nbytes
+    publish(new, common)
+    for prompt, hit in reversed(held):
+        assert store.resume(old, prompt) == (0, None)
+        assert store.resume(new, prompt) == store.resume(peer, prompt) == (16, base)
+        cold, state, pages, scores = run(prompt, table, cfg, weights)
+        warm, resumed, actual, suffix = run(prompt, table, cfg, weights, hit)
+        assert torch.equal(cold[32:], warm) and torch.equal(scores[32:], suffix)
+        assert torch.equal(state.conv, resumed.conv) and torch.equal(state.memory, resumed.memory)
+        assert torch.equal(pages, actual)
