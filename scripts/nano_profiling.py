@@ -200,14 +200,14 @@ def _validate_fusion_startup_receipt(receipt, *, conv=None, rms=None):
         and all(type(value) is int and 0 <= value <= 32 for value in calls.values()),
         "Invalid fusion calls",
     )
-    require(receipt["warmups"] == receipt["captures"], "Inconsistent fusion warmup/capture counts")
+    require(receipt["captures"] <= receipt["warmups"], "Inconsistent fusion warmup/capture counts")
     if receipt["warmups"] == 0:
-        require(
-            receipt["replays"] == 0 and calls == {"conv": 0, "rms": 0},
-            "Inconsistent fusion receipt counters",
-        )
+        require(receipt["replays"] == 0, "Inconsistent fusion receipt counters: replays")
+        require(calls == {"conv": 0, "rms": 0}, "Inconsistent fusion receipt counters: calls")
     else:
-        require(receipt["captures"] > 0 and calls == expected, "Incomplete fusion call counts")
+        require(calls == expected, "Incomplete fusion call counts")
+        if receipt["captures"] == 0:
+            require(receipt["replays"] == 0, "Inconsistent fusion receipt counters: replays")
     return receipt
 
 

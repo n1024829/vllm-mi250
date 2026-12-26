@@ -1108,6 +1108,17 @@ def warmed_fusion_receipt():
     return receipt
 
 
+def partial_warmed_fusion_receipt():
+    receipt = fresh_fusion_receipt()
+    receipt.update(
+        warmups=1,
+        captures=0,
+        replays=0,
+        calls={"conv": 32, "rms": 32},
+    )
+    return receipt
+
+
 class FakeFusion:
     def __init__(self, state):
         self.state = state
@@ -1145,11 +1156,15 @@ def test_reset_dispatch_state_resets_graph_and_prefill_only():
     assert ordered.experiments is None
 
 
-@pytest.mark.parametrize("warmed", [False, True])
-def test_reset_dispatch_state_normalizes_fusion_receipt(warmed):
+@pytest.mark.parametrize("mode", ["fresh", "warmed", "partial"])
+def test_reset_dispatch_state_normalizes_fusion_receipt(mode):
     from types import SimpleNamespace as NS
 
-    receipt = warmed_fusion_receipt() if warmed else fresh_fusion_receipt()
+    receipt = {
+        "fresh": fresh_fusion_receipt,
+        "warmed": warmed_fusion_receipt,
+        "partial": partial_warmed_fusion_receipt,
+    }[mode]()
     fusion = FakeFusion(receipt)
     graph = FakeResetGraph(owner=object(), replay_count=7)
     ordered = NS(prefill_count=32, experiments=None, fusion=fusion)
@@ -1184,10 +1199,13 @@ def test_reset_dispatch_state_normalizes_fusion_receipt(warmed):
         ("bad_warmups", "Invalid fusion warmups"),
         ("bad_captures", "Invalid fusion captures"),
         ("bad_replays", "Invalid fusion replays"),
-        ("warmup_capture_mismatch", "Inconsistent fusion warmup/capture counts"),
-        ("zero_warmup_replays", "Inconsistent fusion receipt counters"),
-        ("zero_warmup_calls", "Inconsistent fusion receipt counters"),
+        ("captures_exceed_warmups", "Inconsistent fusion warmup/capture counts"),
+        ("zero_warmup_replays", "Inconsistent fusion receipt counters: replays"),
+        ("zero_warmup_calls", "Inconsistent fusion receipt counters: calls"),
+        ("zero_warmup_captures", "Inconsistent fusion warmup/capture counts"),
+        ("captures_zero_replays", "Inconsistent fusion receipt counters: replays"),
         ("warmed_bad_calls", "Incomplete fusion call counts"),
+        ("warmed_incomplete_calls", "Incomplete fusion call counts"),
         ("expected_mismatch", "Wrong fusion expected counts"),
         ("bad_expected", "Invalid fusion receipt"),
         ("control_counts", "Control arm has fusion counters"),
@@ -1218,14 +1236,15 @@ def test_reset_dispatch_state_fails_closed(case, match):
         ordered.experiments = object()
     elif case == "control_counts":
         ordered.conv_count = 0
-    elif case.startswith(
-        ("active_", "failed_", "bad_", "warmup_", "zero_", "warmed_", "expected_", "control_")
-    ):
-        receipt = (
-            warmed_fusion_receipt()
-            if case.startswith(("active_fusion", "failed_fusion", "warmed_bad_calls"))
-            else fresh_fusion_receipt()
-        )
+    else:
+        if case in ("active_fusion", "failed_fusion", "warmed_bad_calls", "warmed_incomplete_calls"):
+            receipt = warmed_fusion_receipt()
+        elif case in ("captures_zero_replays", "warmed_bad_calls", "warmed_incomplete_calls"):
+            receipt = partial_warmed_fusion_receipt()
+        elif case == "zero_warmup_captures":
+            receipt = fresh_fusion_receipt()
+        else:
+            receipt = fresh_fusion_receipt()
         if case == "active_fusion":
             receipt["active"] = True
         elif case == "failed_fusion":
@@ -1242,13 +1261,22 @@ def test_reset_dispatch_state_fails_closed(case, match):
             receipt["captures"] = -1
         elif case == "bad_replays":
             receipt["replays"] = "0"
-        elif case == "warmup_capture_mismatch":
+        elif case == "captures_exceed_warmups":
+            receipt = partial_warmed_fusion_receipt()
             receipt["warmups"] = 1
+            receipt["captures"] = 2
         elif case == "zero_warmup_replays":
             receipt["replays"] = 1
         elif case == "zero_warmup_calls":
             receipt["calls"] = {"conv": 1, "rms": 0}
+        elif case == "zero_warmup_captures":
+            receipt["captures"] = 1
+        elif case == "captures_zero_replays":
+            receipt["replays"] = 1
         elif case == "warmed_bad_calls":
+            receipt["calls"] = {"conv": 31, "rms": 32}
+        elif case == "warmed_incomplete_calls":
+            receipt = partial_warmed_fusion_receipt()
             receipt["calls"] = {"conv": 31, "rms": 32}
         elif case == "expected_mismatch":
             receipt["expected"] = {"conv": 31, "rms": 32}

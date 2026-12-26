@@ -216,13 +216,48 @@ def test_dispatch_reset_normalizes_warmed_receipt_and_fails_closed():
         failed=False,
     )
 
-    single = FusionDispatch(conv=True, rms=False)
-    single.forward(lambda: [single.note("conv") for _ in range(32)], capture=False)
+    partial = FusionDispatch(conv=True, rms=False)
+    partial.forward(lambda: [partial.note("conv") for _ in range(32)], capture=False)
+    assert partial.receipt() == dict(
+        conv=True,
+        rms=False,
+        expected={"conv": 32, "rms": 0},
+        warmups=1,
+        captures=0,
+        replays=0,
+        calls={"conv": 32, "rms": 0},
+        active=False,
+        failed=False,
+    )
+    assert partial.reset() is partial
+    assert partial.receipt() == dict(
+        conv=True,
+        rms=False,
+        expected={"conv": 32, "rms": 0},
+        warmups=0,
+        captures=0,
+        replays=0,
+        calls={"conv": 0, "rms": 0},
+        active=False,
+        failed=False,
+    )
+
+    capture_only = FusionDispatch(conv=True, rms=False)
+    capture_only.forward(lambda: [capture_only.note("conv") for _ in range(32)], capture=True)
     with pytest.raises(ValueError, match="warmup/capture"):
-        single.reset()
-    single.forward(lambda: [single.note("conv") for _ in range(32)], capture=True)
-    assert single.reset() is single
-    assert single.receipt() == dict(
+        capture_only.reset()
+
+    partial_replays = FusionDispatch(conv=True, rms=False)
+    partial_replays.forward(lambda: [partial_replays.note("conv") for _ in range(32)], capture=False)
+    partial_replays.note_replays(1)
+    with pytest.raises(ValueError, match="replay"):
+        partial_replays.reset()
+
+    warmups = FusionDispatch(conv=True, rms=False)
+    warmups.forward(lambda: [warmups.note("conv") for _ in range(32)], capture=False)
+    warmups.forward(lambda: [warmups.note("conv") for _ in range(32)], capture=True)
+    assert warmups.reset() is warmups
+    assert warmups.receipt() == dict(
         conv=True,
         rms=False,
         expected={"conv": 32, "rms": 0},

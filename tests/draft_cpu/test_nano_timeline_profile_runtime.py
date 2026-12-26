@@ -830,6 +830,17 @@ def test_check_target_accepts_warmed_fusion_and_reset_normalizes(monkeypatch):
         )
         return target, ordered, graph
 
+    fresh_fusion_receipt = {
+        "conv": True,
+        "rms": True,
+        "expected": {"conv": 32, "rms": 32},
+        "warmups": 0,
+        "captures": 0,
+        "replays": 0,
+        "calls": {"conv": 0, "rms": 0},
+        "active": False,
+        "failed": False,
+    }
     dispatch = candidate.FusionDispatch(conv=True, rms=True)
 
     def body():
@@ -866,24 +877,78 @@ def test_check_target_accepts_warmed_fusion_and_reset_normalizes(monkeypatch):
     assert snapshot["graph_replays"] == snapshot["prefill_count"] == 0
     assert snapshot["fusion"] == fresh
 
+    def limb(dispatch, capture):
+        return dispatch.forward(
+            lambda: [dispatch.note("conv") for _ in range(32)] + [dispatch.note("rms") for _ in range(32)],
+            capture=capture,
+        )
+
     partial = candidate.FusionDispatch(conv=True, rms=True)
-    partial.forward(
-        lambda: [partial.note("conv") for _ in range(32)] + [partial.note("rms") for _ in range(32)],
-        capture=False,
-    )
+    limb(partial, False)
+    assert partial.receipt()["warmups"] == 1
+    assert partial.receipt()["captures"] == partial.receipt()["replays"] == 0
+    assert partial.receipt()["calls"] == {"conv": 32, "rms": 32}
     target, ordered, graph = make_target(partial)
+    np._check_target(target, "candidate-1", config)
+    np.reset_dispatch_state(target)
+    assert ordered.prefill_count == 0 and graph.replay_count == 0 and graph.owner is None
+    assert partial.receipt() == fresh_fusion_receipt
+    assert np.snapshot(target)["fusion"] == fresh_fusion_receipt
+
+    capture_only = candidate.FusionDispatch(conv=True, rms=True)
+    limb(capture_only, True)
+    target, ordered, graph = make_target(capture_only)
     try:
         np._check_target(target, "candidate-1", config)
     except ValueError as exc:
         assert "warmup/capture" in str(exc)
     else:
-        raise AssertionError("partial fusion warmup accepted")
+        raise AssertionError("capture without warmup accepted")
     try:
         np.reset_dispatch_state(target)
     except ValueError as exc:
         assert "warmup/capture" in str(exc)
     else:
-        raise AssertionError("partial fusion warmup reset accepted")
+        raise AssertionError("capture without warmup reset accepted")
+
+    partial_replays = candidate.FusionDispatch(conv=True, rms=True)
+    limb(partial_replays, False)
+    partial_replays.note_replays(1)
+    target, ordered, graph = make_target(partial_replays)
+    try:
+        np._check_target(target, "candidate-1", config)
+    except ValueError as exc:
+        assert "replays" in str(exc)
+    else:
+        raise AssertionError("partial warmup with replays accepted")
+    try:
+        np.reset_dispatch_state(target)
+    except ValueError as exc:
+        assert "replays" in str(exc)
+    else:
+        raise AssertionError("partial warmup with replays reset accepted")
+
+    class IncompleteFusion(candidate.FusionDispatch):
+        def receipt(self):
+            receipt = super().receipt()
+            receipt["calls"] = {"conv": 31, "rms": 32}
+            return receipt
+
+    incomplete = IncompleteFusion(conv=True, rms=True)
+    limb(incomplete, False)
+    target, ordered, graph = make_target(incomplete)
+    try:
+        np._check_target(target, "candidate-1", config)
+    except ValueError as exc:
+        assert "Incomplete fusion call counts" in str(exc)
+    else:
+        raise AssertionError("incomplete fusion calls accepted")
+    try:
+        np.reset_dispatch_state(target)
+    except ValueError as exc:
+        assert "Incomplete fusion call counts" in str(exc)
+    else:
+        raise AssertionError("incomplete fusion calls reset accepted")
 
     failed = candidate.FusionDispatch(conv=True, rms=True)
     try:

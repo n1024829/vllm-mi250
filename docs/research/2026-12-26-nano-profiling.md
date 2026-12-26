@@ -60,10 +60,11 @@ before any timing, then uninstrumented timing trials, then diagnostic profiles.
 Profiles never enter timing records (`profiled: false` everywhere in
 parity/timing). Immediately after target checks and before the initial
 dispatch snapshot, each arm resets dispatch state: it accepts only a coherent
-idle fusion receipt (including an engine-warmed one), invalidates the decode
-graph, zeroes the graph replay, ordered prefill and fusion
-warmup/capture/replay/call counters while preserving fusion flags and expected
-counts, and keeps experiment dispatch off. MI210 attempt `12400` at `7a27abc`
+idle fusion receipt (including an engine-warmed one or a single engine warmup
+step with zero captures yet), invalidates the decode graph, zeroes the graph
+replay, ordered prefill and fusion warmup/capture/replay/call counters while
+preserving fusion flags and expected counts, and keeps experiment dispatch
+off. MI210 attempt `12400` at `7a27abc`
 failed after control-1 loaded because that reset was missing (initial
 `prefill_count=40` and a changed graph capture state made the short-English
 replay delta 5 instead of 6); it is a failed non-result. MI210 attempt `12403`
