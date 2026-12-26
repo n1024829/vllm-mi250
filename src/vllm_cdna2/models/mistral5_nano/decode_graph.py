@@ -66,6 +66,7 @@ class DecodeGraph:
         self.pending_head = False
         self.inputs = self.body = self.head = None
         self.owner = self.identity = None
+        self.after_step = None
 
     def invalidate(self):
         if self.owner is not None:
@@ -73,6 +74,7 @@ class DecodeGraph:
             self.owner.synchronize()
         self.inputs = self.body = self.head = None
         self.owner = self.identity = None
+        self.after_step = None
         self.pending_head = False
 
     def __call__(self, target, x):
@@ -133,9 +135,13 @@ class DecodeGraph:
             return model.target(bank, buf, prepared.__getitem__, target.reduce)
 
         fusion = getattr(bank.ordered, "fusion", None)
-        selected = fusion is not None and len(x) == 1
+        experiments = getattr(bank.ordered, "experiments", None)
+        selected = len(x) == 1 and (fusion is not None or experiments is not None)
         if selected:
-            forward = fusion.bind(forward)
+            if experiments is not None:
+                forward = experiments.bind(forward)
+            if fusion is not None:
+                forward = fusion.bind(forward)
         # Once warmup or replay begins, a failure can leave partial KV/GDP
         # writes. Never retry the same input eagerly, even on a clone failure.
         self.failed = True
@@ -144,9 +150,15 @@ class DecodeGraph:
         delta = self.body.calls - before
         self.replay_count += delta
         if selected:
-            fusion.note_replays(delta)
+            if fusion is not None:
+                fusion.note_replays(delta)
+            if experiments is not None:
+                experiments.note_replays(delta)
         self.pending_head = True
         self.failed = False
+        hook = self.after_step
+        if hook is not None:
+            hook()
         return output
 
     def logits(self, target, hidden):

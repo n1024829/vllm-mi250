@@ -36,6 +36,17 @@ def recurrent_one(bank, prefix, x, pool, indices):
     y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
     conv.index_copy_(0, indices, past[None])
     memory.index_copy_(0, indices, states)
+    ordered = getattr(bank, "ordered", None)
+    evidence = getattr(ordered, "evidence", None)
+    if evidence is not None:
+        # Device index_select/select views are graph-capture safe; tensor-scalar
+        # indexing such as conv[indices[0]] is rejected during HIP capture.
+        evidence.record_recurrent(
+            prefix,
+            conv.index_select(0, indices)[0, :3],
+            memory.index_select(0, indices)[0],
+            indices,
+        )
     return y
 
 
