@@ -162,10 +162,7 @@ def snapshot(target):
     require(graph is not None and not graph.failed, "Missing or failed decode graph")
     replays = graph.replay_count
     require(type(replays) is int and replays >= 0, "Invalid graph replay counter")
-    require(target.vocab_head_mode == "off", "Vocabulary head selector must be off")
-    require(getattr(target, "finalist_plan", None) is None, "Finalist plan must be off")
     ordered = target.model.ordered
-    require(getattr(ordered, "finalist", None) is None, "Finalist dispatch must be off")
     fusion = getattr(ordered, "fusion", None)
     prefill_count = getattr(ordered, "prefill_count", None)
     require(type(prefill_count) is int and prefill_count >= 0, "Invalid prefill counter")
@@ -1337,7 +1334,10 @@ def _check_target(target, arm, config):
     require(candidate.experiment_options() == (False,), "Router experiment must be off")
     require(candidate.mxfp4_options() is False, "MXFP4 stream must be off")
     require(isinstance(target.decode_graph, DecodeGraph), "Missing decode graph")
+    require(target.vocab_head_mode == "off", "Vocabulary head selector must be off")
+    require(getattr(target, "finalist_plan", None) is None, "Finalist plan must be off")
     ordered = target.model.ordered
+    require(getattr(ordered, "finalist", None) is None, "Finalist dispatch must be off")
     fusion = getattr(ordered, "fusion", None)
     if config["conv"] or config["rms"]:
         require(isinstance(fusion, candidate.FusionDispatch), "Missing fusion dispatch")
