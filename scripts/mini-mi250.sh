@@ -23,7 +23,12 @@
 # clean source; creates $ATTEMPT_ROOT/$SLURM_JOB_ID/{evidence,scratch,run.log};
 # mounts only read-only source/model/wheel/reference plus writable
 # scratch/evidence; and runs the offline inventory or TP device/engine gate.
-# Review a wrapper attempt with:
+# Supplied visibility masks must match the allocated SLURM_JOB_GPUS mask. If
+# ROCR_VISIBLE_DEVICES is absent on the host, the wrapper derives and exports
+# an effective mask from SLURM_JOB_GPUS and passes/records it into Apptainer;
+# absent HIP_VISIBLE_DEVICES/CUDA_VISIBLE_DEVICES/GPU_DEVICE_ORDINAL stay absent.
+# Review a wrapper attempt from the exact attempt commit (or matching wheel/SIF
+# package), because validate_runtime recomputes the producer site_hash:
 #   python -m scripts.mini_mi250 review --gate inventory --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
 #   python -m scripts.mini_mi250 review --gate tp4 --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
 # Optional Slurm accounting JSON (slurm-accounting.json, sacct.json or
@@ -78,25 +83,39 @@ if [[ -v SLURMD_NODENAME && $SLURMD_NODENAME != electra018 ]]; then
 fi
 case "$gate" in
     inventory | tp8)
-        [[ ${SLURM_GPUS_ON_NODE:-} == 8 && ${SLURM_JOB_GPUS:-} == 0,1,2,3,4,5,6,7 ]] ||
-            die 'Expected eight allocated GPUs'
+        [[ ${SLURM_GPUS_ON_NODE:-} == 8 ]] ||
+            die "Expected eight allocated GPUs: got '${SLURM_GPUS_ON_NODE:-}', expected '8'"
+        [[ ${SLURM_JOB_GPUS:-} == 0,1,2,3,4,5,6,7 ]] ||
+            die "Expected unchanged eight-GPU Slurm job mask: got '${SLURM_JOB_GPUS:-}', expected '0,1,2,3,4,5,6,7'"
         for key in SLURM_STEP_GPUS ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
             if [[ -v $key && ${!key} != 0,1,2,3,4,5,6,7 ]]; then
-                die "Ambiguous or narrowed $key mask"
+                die "Ambiguous or narrowed $key mask: got '${!key}', expected '0,1,2,3,4,5,6,7'"
             fi
         done
         ;;
     tp4)
-        [[ ${SLURM_GPUS_ON_NODE:-} == 4 ]] || die 'Expected four allocated GPUs'
+        [[ ${SLURM_GPUS_ON_NODE:-} == 4 ]] ||
+            die "Expected four allocated GPUs: got '${SLURM_GPUS_ON_NODE:-}', expected '4'"
         job_mask=${SLURM_JOB_GPUS:-}
-        has_unique_gpu_ids "$job_mask" 4 || die 'Expected four-GPU Slurm job mask'
+        has_unique_gpu_ids "$job_mask" 4 ||
+            die "Expected four-GPU Slurm job mask: got '$job_mask', expected four unique GPU IDs in 0..7"
         for key in SLURM_STEP_GPUS ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
             if [[ -v $key && ${!key} != "$job_mask" ]]; then
-                die "Ambiguous or narrowed $key mask"
+                die "Ambiguous or narrowed $key mask: got '${!key}', expected '$job_mask'"
             fi
         done
         ;;
 esac
+
+# Apptainer --rocm may expose every die when ROCr has no mask. Export the
+# validated allocation mask only when the host left ROCR_VISIBLE_DEVICES unset;
+# supplied masks were checked above and other absent masks stay absent.
+if [[ ! -v ROCR_VISIBLE_DEVICES ]]; then
+    export ROCR_VISIBLE_DEVICES=$SLURM_JOB_GPUS
+    derived_rocr=1
+else
+    derived_rocr=''
+fi
 
 command -v git >/dev/null || die 'Missing git'
 [[ $(git rev-parse HEAD) == "$HEAD_SHA" ]] || die 'Checkout HEAD differs from HEAD_SHA'
@@ -146,6 +165,10 @@ log="$attempt/run.log"
 {
     echo "MI250 gate $gate job $SLURM_JOB_ID partition $SLURM_JOB_PARTITION host $node"
     echo "commit $HEAD_SHA source $SOURCE_SHA256"
+    echo "GPU mask $SLURM_JOB_GPUS ROCR_VISIBLE_DEVICES $ROCR_VISIBLE_DEVICES"
+    if [[ -n $derived_rocr ]]; then
+        echo "ROCR_VISIBLE_DEVICES derived from SLURM_JOB_GPUS"
+    fi
     echo "SIF $SIF_SHA256 $sif"
     echo "wheel $WHEEL_SHA256 $wheel_name"
     echo "model $weights"

@@ -273,7 +273,7 @@ def test_tp_parallel_contract(tp):
                 dspark.validate_spec(spec, capture)
 
 
-def test_actual_binding_identity():
+def binding_fixture():
     norm = type("Inkling2RMSNorm", (), {})()
     model = NS(embed_tokens=object(), embed_norm=norm, aux_hidden_state_layers=(5, 23, 41, 48))
     target = NS(model=model, lm_head=object())
@@ -293,6 +293,11 @@ def test_actual_binding_identity():
     draft.model = NS(
         embed_tokens=model.embed_tokens, embed_norm=norm, layers=[NS(self_attn=NS(attn=a)) for a in owners]
     )
+    return target, draft, worker, owners
+
+
+def test_actual_binding_identity():
+    target, draft, worker, owners = binding_fixture()
     draft.lm_head, draft.valid_vocab = target.lm_head, 200058
     assert dspark.bindings(target, draft, worker) == dspark.expected_dispatch()
     for obj, key in (
@@ -303,6 +308,19 @@ def test_actual_binding_identity():
     ):
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(obj, key, object())
+            with pytest.raises(ValueError):
+                dspark.bindings(target, draft, worker)
+
+
+def test_sharded_binding_uses_global_vocab_from_config():
+    target, draft, worker, _ = binding_fixture()
+    draft.lm_head, draft.valid_vocab = target.lm_head, 49290
+    draft.config = NS(vocab_size=200058)
+    assert dspark.bindings(target, draft, worker) == dspark.expected_dispatch()
+    assert draft.valid_vocab == 49290
+    for config in (NS(vocab_size=201024), NS(), None):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(draft, "config", config)
             with pytest.raises(ValueError):
                 dspark.bindings(target, draft, worker)
 

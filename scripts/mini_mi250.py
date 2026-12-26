@@ -172,6 +172,26 @@ def parse_gpu_mask(value, count=None):
     return ids
 
 
+def allocation_environment(environment):
+    """Capture allocation env, deriving the effective ROCr mask when absent."""
+    env = {}
+    for key in ALLOCATION_KEYS:
+        if key in environment:
+            env[key] = environment[key]
+        elif key == "ROCR_VISIBLE_DEVICES":
+            mask = environment.get("SLURM_JOB_GPUS")
+            if not isinstance(mask, str) or not mask:
+                raise ValueError("Missing SLURM_JOB_GPUS for effective ROCr visibility")
+            env[key] = mask
+    return env
+
+
+def export_effective_rocr(environment, allocation):
+    """Expose the validated effective ROCr mask to device child processes."""
+    if "ROCR_VISIBLE_DEVICES" not in environment:
+        environment["ROCR_VISIBLE_DEVICES"] = allocation["env"]["ROCR_VISIBLE_DEVICES"]
+
+
 def allocation_error(environment, hostname=None, gate=GATE, *, gpus=None):
     """Return why an allocation is not the expected MI250 job for the gate."""
     if gpus is None:
@@ -192,30 +212,40 @@ def allocation_error(environment, hostname=None, gate=GATE, *, gpus=None):
         return "Expected electra018 host"
     if "SLURMD_NODENAME" in environment and environment["SLURMD_NODENAME"] != EXPECTED_HOSTNAME:
         return "Expected electra018 Slurm node"
+    on_node = environment.get("SLURM_GPUS_ON_NODE")
     if count == 8:
-        if environment.get("SLURM_GPUS_ON_NODE") != str(EXPECTED_GPU_COUNT):
-            return "Expected eight allocated GPUs"
-        if environment.get("SLURM_JOB_GPUS") != GPU_MASK:
-            return "Expected unchanged eight-GPU Slurm job mask"
+        if on_node != str(EXPECTED_GPU_COUNT):
+            return f"Expected eight allocated GPUs: got {on_node!r}, expected '8'"
+        job_mask = environment.get("SLURM_JOB_GPUS")
+        if job_mask != GPU_MASK:
+            return f"Expected unchanged eight-GPU Slurm job mask: got {job_mask!r}, expected {GPU_MASK!r}"
         for key in OPTIONAL_MASK_KEYS:
             if key in environment and environment[key] != GPU_MASK:
-                return f"Ambiguous or narrowed {key} mask"
+                return f"Ambiguous or narrowed {key} mask: got {environment[key]!r}, expected {GPU_MASK!r}"
         return None
-    if environment.get("SLURM_GPUS_ON_NODE") != "4":
-        return "Expected four allocated GPUs"
+    if on_node != "4":
+        return f"Expected four allocated GPUs: got {on_node!r}, expected '4'"
+    job_mask = environment.get("SLURM_JOB_GPUS")
     try:
-        job_ids = parse_gpu_mask(environment.get("SLURM_JOB_GPUS"), 4)
+        job_ids = parse_gpu_mask(job_mask, 4)
     except ValueError:
-        return "Expected four-GPU Slurm job mask and unchanged visibility"
+        return (
+            "Expected four-GPU Slurm job mask and unchanged visibility: "
+            f"got SLURM_JOB_GPUS={job_mask!r}, expected four unique GPU IDs in 0..7"
+        )
     for key in OPTIONAL_MASK_KEYS:
         if key not in environment:
             continue
+        value = environment[key]
         try:
-            optional = parse_gpu_mask(environment[key], 4)
+            optional = parse_gpu_mask(value, 4)
         except ValueError:
-            return f"Ambiguous or narrowed {key} mask"
+            return (
+                f"Ambiguous or narrowed {key} mask: got {value!r}, "
+                f"expected {job_mask!r} (four unique GPU IDs)"
+            )
         if optional != job_ids:
-            return f"Ambiguous or narrowed {key} mask"
+            return f"Ambiguous or narrowed {key} mask: got {value!r}, expected {job_mask!r}"
     return None
 
 
@@ -224,7 +254,7 @@ def validate_allocation(environment, hostname=None, gate=GATE, *, gpus=None):
     error = allocation_error(environment, host, gate, gpus=gpus)
     if error:
         raise ValueError(error)
-    env = {key: environment[key] for key in ALLOCATION_KEYS if key in environment}
+    env = allocation_environment(environment)
     record = {
         "job_id": env["SLURM_JOB_ID"],
         "partition": env["SLURM_JOB_PARTITION"],
@@ -1749,6 +1779,7 @@ def inventory(model, output):
     stage = "allocation"
     try:
         allocation = validate_allocation(os.environ)
+        export_effective_rocr(os.environ, allocation)
         identity["allocation"] = allocation
         append(events_path, {"event": "progress", "gate": GATE, "stage": stage})
         stage = "provenance"
@@ -1996,6 +2027,7 @@ def worker(tp, output):
     stage = "environment"
     try:
         environment = validate_worker_environment(os.environ, tp=tp)
+        export_effective_rocr(os.environ, environment["allocation"])
         rank = environment["rank"]
         out.mkdir(parents=True, exist_ok=True)
         rank_dir = out / f"rank-{rank}"
@@ -2260,6 +2292,44 @@ def _prepare_tp_output(out, tp):
         out.mkdir(parents=True)
 
 
+PROCESS_TERM_TIMEOUT_SECONDS = 30.0
+PROCESS_KILL_TIMEOUT_SECONDS = 10.0
+
+
+def _process_group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def stop_process_group(
+    process,
+    *,
+    term_timeout=PROCESS_TERM_TIMEOUT_SECONDS,
+    kill_timeout=PROCESS_KILL_TIMEOUT_SECONDS,
+):
+    """Signal the recorded process group, escalating after bounded waits."""
+    pgid = process.pid
+    for sig, timeout in ((signal.SIGTERM, term_timeout), (signal.SIGKILL, kill_timeout)):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + timeout
+        while True:
+            process.poll()
+            if not _process_group_alive(pgid):
+                process.poll()
+                return process.returncode
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+    process.poll()
+    raise RuntimeError(f"Process group {pgid} did not exit after SIGKILL")
+
+
 def tp_gate(tp, model, output, reference=None):
     if tp not in (4, 8):
         raise ValueError("Expected TP4 or TP8 gate")
@@ -2279,6 +2349,7 @@ def tp_gate(tp, model, output, reference=None):
     stage = "allocation"
     try:
         allocation = validate_allocation(os.environ, gate=gate)
+        export_effective_rocr(os.environ, allocation)
         identity["allocation"] = allocation
         append(events, {"event": "progress", "gate": gate, "stage": stage})
         stage = "provenance"
@@ -2365,16 +2436,13 @@ def tp_gate(tp, model, output, reference=None):
             append(events, {"event": "progress", "gate": gate, "stage": stage})
             time.sleep(GRAPH_DRAIN_SECONDS)
         finally:
-            if process is not None and process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
-            if log_handle is not None:
-                log_handle.close()
-            sampler.stop()
+            try:
+                if process is not None:
+                    stop_process_group(process)
+            finally:
+                if log_handle is not None:
+                    log_handle.close()
+                sampler.stop()
         stage = "receipts"
         validate_engine_receipts(out, gate, identity_summary)
         append(events, {"event": "progress", "gate": gate, "stage": stage})

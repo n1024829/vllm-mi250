@@ -31,3 +31,12 @@ def test_proposal_history_stays_with_owner():
     events[1]["slots"][0]["verified"] = 6
     with pytest.raises(ValueError, match="Clipped"):
         histories(events)
+
+
+def test_tp_isolation_strips_mini_profile_and_tp1_overrides():
+    env = {key: "1" for key in live.TP1_ONLY_ENV}
+    env["VLLM_CDNA2_MINI_PROFILE"] = "256k-chat"
+    env["UNRELATED"] = "keep"
+    assert live.strip_overrides(env, 4) == {"UNRELATED": "keep"}
+    kept = {"VLLM_CDNA2_MINI_PROFILE": "256k-chat", "UNRELATED": "keep"}
+    assert live.strip_overrides(kept, 1) == {"VLLM_CDNA2_MINI_PROFILE": "256k-chat", "UNRELATED": "keep"}

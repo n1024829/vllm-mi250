@@ -149,6 +149,31 @@ def process(directory, argv, env):
                     child.wait()
 
 
+TP1_ONLY_ENV = (
+    "VLLM_CDNA2_DSPARK_VARIANT",
+    "VLLM_CDNA2_MINI_PROFILE",
+    "VLLM_CDNA2_MINI_WIDTH",
+    "VLLM_CDNA2_MINI_KV_DSPARK",
+    "VLLM_CDNA2_MINI_INT8_KV",
+    "VLLM_CDNA2_FUSION",
+    "VLLM_CDNA2_DSPARK_FUSION",
+    "VLLM_CDNA2_TRAFFIC",
+    "VLLM_CDNA2_SLOT_DIAGNOSTIC",
+    "VLLM_CDNA2_CHUNK_DIAGNOSTIC",
+    "VLLM_CDNA2_LAYER_DIAGNOSTIC",
+    "VLLM_CDNA2_UNSPLIT_DIAGNOSTIC",
+    "VLLM_CDNA2_TEACHER_TILE_DIAGNOSTIC",
+)
+
+
+def strip_overrides(env, tp=1):
+    """Keep TP>1 isolation runs free of TP1-only profile and diagnostic overrides."""
+    if tp != 1:
+        for key in TP1_ONLY_ENV:
+            env.pop(key, None)
+    return env
+
+
 @contextmanager
 def server(directory, identity, *, sampler="greedy", fusion=None, config=None, profile=False, tp=1):
     require(tp in (1, 4, 8), "Expected TP1, TP4 or TP8")
@@ -173,22 +198,7 @@ def server(directory, identity, *, sampler="greedy", fusion=None, config=None, p
             "Wrong fusion profile",
         )
         env.update(VLLM_CDNA2_FUSION=fusion, VLLM_CDNA2_DSPARK_FUSION=fusion)
-    if tp != 1:
-        for key in (
-            "VLLM_CDNA2_DSPARK_VARIANT",
-            "VLLM_CDNA2_MINI_WIDTH",
-            "VLLM_CDNA2_MINI_KV_DSPARK",
-            "VLLM_CDNA2_MINI_INT8_KV",
-            "VLLM_CDNA2_FUSION",
-            "VLLM_CDNA2_DSPARK_FUSION",
-            "VLLM_CDNA2_TRAFFIC",
-            "VLLM_CDNA2_SLOT_DIAGNOSTIC",
-            "VLLM_CDNA2_CHUNK_DIAGNOSTIC",
-            "VLLM_CDNA2_LAYER_DIAGNOSTIC",
-            "VLLM_CDNA2_UNSPLIT_DIAGNOSTIC",
-            "VLLM_CDNA2_TEACHER_TILE_DIAGNOSTIC",
-        ):
-            env.pop(key, None)
+    strip_overrides(env, tp)
     argv = command(sampler, config, tp=tp)
     if profile:
         traces = directory.resolve() / "traces"

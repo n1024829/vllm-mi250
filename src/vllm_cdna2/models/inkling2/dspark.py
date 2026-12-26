@@ -134,13 +134,26 @@ def bindings(target, draft, worker):
         )
     ):
         raise ValueError("Incorrect DSpark bindings or KV owners")
+    from vllm_cdna2.models.inkling2_mini.mini_width import ENV, check_worker
+
+    if hasattr(draft, "config"):
+        config = draft.config
+        vocab = getattr(config, "vocab_size", None)
+        if type(vocab) is not int or vocab <= 0:
+            raise ValueError("DSpark draft config is missing global vocab_size")
+    else:
+        # Synthetic CPU bindings without a config may only supply the local
+        # vocabulary used by dspark_argmax/sampling.
+        vocab = getattr(draft, "valid_vocab", None)
+        if type(vocab) is not int or vocab <= 0:
+            raise ValueError("DSpark draft is missing valid_vocab")
     record = dict(
         method="dspark",
         speculator=type(worker).__name__,
         model=type(draft).__name__,
         module=type(draft).__module__,
         capture=list(target.model.aux_hidden_state_layers),
-        vocab=draft.valid_vocab,
+        vocab=vocab,
         steps=worker.num_speculative_steps,
         embedding_norm=type(draft.model.embed_norm).__name__,
         shared=True,
@@ -149,8 +162,6 @@ def bindings(target, draft, worker):
         kv=str(worker.dtype).removeprefix("torch."),
         non_causal=worker.requires_non_causal,
     )
-    from vllm_cdna2.models.inkling2_mini.mini_width import ENV, check_worker
-
     arm = os.environ.get(ENV)
     if arm is not None:
         record.update(check_worker(worker, arm))

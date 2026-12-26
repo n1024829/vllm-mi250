@@ -3,8 +3,10 @@
 import copy
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -312,6 +314,36 @@ def test_allocation_rejects_wrong_hostname():
     no_node = allocation_env()
     no_node.pop("SLURMD_NODENAME")
     assert inv.allocation_error(no_node, "electra018") is None
+
+
+def test_inventory_records_effective_rocr_mask_when_absent():
+    environment = allocation_env()
+    environment.pop("ROCR_VISIBLE_DEVICES")
+    for key in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
+        environment.pop(key, None)
+    record = inv.validate_allocation(environment, "electra018")
+    assert record["env"]["ROCR_VISIBLE_DEVICES"] == inv.GPU_MASK
+    for key in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
+        assert key not in record["env"]
+    assert "ROCR_VISIBLE_DEVICES" not in environment
+    inv.export_effective_rocr(environment, record)
+    assert environment["ROCR_VISIBLE_DEVICES"] == inv.GPU_MASK
+    for key in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
+        assert key not in environment
+
+
+def test_mask_rejections_report_actual_and_expected():
+    environment = allocation_env()
+    environment["ROCR_VISIBLE_DEVICES"] = "0,1,2"
+    error = inv.allocation_error(environment, "electra018")
+    assert error and "'0,1,2'" in error and inv.GPU_MASK in error
+    environment = tp_allocation_env(4, "4,5,6,7")
+    environment["HIP_VISIBLE_DEVICES"] = "0,1,2,3"
+    error = inv.allocation_error(environment, "electra018", gate="tp4")
+    assert error and "'0,1,2,3'" in error and "'4,5,6,7'" in error
+    environment = tp_allocation_env(4, "0,1,2")
+    error = inv.allocation_error(environment, "electra018", gate="tp4")
+    assert error and "'0,1,2'" in error and "four unique" in error
 
 
 def test_provenance_validation():
@@ -1265,6 +1297,19 @@ def test_tp_allocation_accepts_subset_or_full_mi250(tp, mask):
 
 
 @pytest.mark.parametrize(
+    "tp,mask",
+    [(4, "0,1,2,3"), (4, "4,5,6,7"), (8, inv.GPU_MASK)],
+)
+def test_tp_allocation_derives_missing_rocr_mask(tp, mask):
+    env = tp_allocation_env(tp, mask)
+    env.pop("ROCR_VISIBLE_DEVICES")
+    result = inv.validate_allocation(env, "electra018", gate=f"tp{tp}")
+    assert result["env"]["ROCR_VISIBLE_DEVICES"] == mask
+    for key in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
+        assert key not in result["env"]
+
+
+@pytest.mark.parametrize(
     "tp,change",
     [
         (4, {"SLURM_GPUS_ON_NODE": "8"}),
@@ -1297,6 +1342,51 @@ def test_tp4_rejects_masks_not_matching_job():
     env["ROCR_VISIBLE_DEVICES"] = "0,1,2,3"
     with pytest.raises(ValueError):
         inv.validate_allocation(env, "electra018", gate="tp4")
+
+
+def _wait_until(predicate, timeout=10):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_stop_process_group_kills_descendants_after_leader_exit(tmp_path):
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import subprocess, sys\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "open(sys.argv[1], 'w').write(str(child.pid))\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(pid_file)],
+        start_new_session=True,
+    )
+    _wait_until(lambda: pid_file.exists() and pid_file.read_text().strip())
+    child_pid = int(pid_file.read_text())
+    process.wait(timeout=10)
+    assert process.poll() == 0
+    inv.stop_process_group(process, term_timeout=2, kill_timeout=2)
+    with pytest.raises(ProcessLookupError):
+        os.killpg(process.pid, 0)
+    _wait_until(lambda: not Path(f"/proc/{child_pid}").exists())
+
+
+def test_stop_process_group_escalates_to_kill(tmp_path):
+    ready = tmp_path / "ready"
+    script = (
+        "import signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "open(sys.argv[1], 'w').write('ready')\n"
+        "time.sleep(60)\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(ready)],
+        start_new_session=True,
+    )
+    _wait_until(ready.exists)
+    inv.stop_process_group(process, term_timeout=0.2, kill_timeout=2)
+    assert process.returncode == -signal.SIGKILL
 
 
 @pytest.mark.parametrize("tp", [4, 8])
