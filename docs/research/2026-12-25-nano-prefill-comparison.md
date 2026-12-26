@@ -23,37 +23,170 @@ Use the [paired MI210 measurements](2026-12-21-mi210-qualification-results.md) t
 
 Record cold and warm TTFT, device prefill time, prompt rate, output rate, total elapsed time and peak allocation. Give medians and ranges across repeated trials. Check that the shorter prompt phase does not shift a regression into decode. Restore the ordered baseline and verify dispatch after reload. Report inconclusive or negative results with the tested revision and remove rejected paths.
 
-## Implementation status (25 December 2026, CPU-only)
+## MI210 qualification · 26 December 2026
+
+**Decision: negative; retain `main` defaults.** Both PR65 prefill
+candidates were tested on the `electra019` partition (AMD Instinct MI210
+`gfx90a:sramecc+:xnack-`, one GPU and four CPUs per job) at candidate head
+`8bd642e5dd9f65540613c9c25888c2ddb221b387`. Neither is promoted:
+tile-128/scalar was rejected by review (`retain-default`) for decode-rate
+regressions despite small warm-TTFT gains, and index `mfma`/tile64 was
+rejected because review failed closed on first-decode parity drift. The
+cleanup/final head `2e52c0ddc4e8c8e4543afbe23578478502ecb8b2` (rebased onto
+`main` `4e4bfa3`) is docs plus removal of the rejected PR65-only tile path;
+no new GPU result is claimed for that cleanup. Final default ordered prefill
+is image/tile64/scalar, equivalent to `main`.
+
+### Identity, jobs and hashes
+
+- Runtime: torch `2.13.0+rocm10.1.0`, vLLM `0.35.0+rocm101`, HIP
+  `7.16.26385`, Triton `3.8.0` / `3.8.0+git669b31ac.rocm10.1.0`.
+- Checkpoint revision `734979ee6f2e51b194a223139ce58b00f7a6dde2`; files
+  `c51846cb549fbfe78103434dd5c9849c953f19e37b31d64aa87a10043961a5d1`,
+  reference `da55a41563f9adb768714798f1aee46f91d88668985743f827cc311f51055317`,
+  plan `3f48f9eb3b696672da50b737485b655044a55705ba6571dc268469e5df7d0d0d`,
+  prompts `076bef3d5b2b8e8dc4bdea0069ae5fcda92d8182fcd36ae2df133698b5b64b63`,
+  identity `9b870f722a7716b46a7fc4bb697b90d5ab3c346c057f071f24adcb929ee6e7a2`.
+- Candidate jobs at `8bd642e` used SIF
+  `5ad0720015ed17c609136134eb8caf12c7cf35278810e2c8a38660a4df418df1`
+  (removed after cleanup, recorded in `runs/pr65/hash-8bd642e.txt`),
+  build-log/kit wheel
+  `11e6945d7e72466355bc7821983e22f06bef8447922f43e2295ab33ba18e7d1f`,
+  and manifest
+  `7aa6de90f17ca87a77a01addb783a7b0c11d9250caed47f6b416a12fb11edc96`.
+- Job `12319` (tile-128/scalar): COMPLETED `0:0`, 1h34m16s, submitted
+  `01:22:33`, started `01:34:56`, ended `03:09:12`. Fresh arms
+  `control-1`, `candidate-1`, `candidate-2`, `control-2`; 60 clears per arm
+  (72 tensors per clear); graph `1`.
+- Job `12320` (index-mfma/tile64): COMPLETED `0:0`, 1h33m25s, submitted
+  `01:22:33`, started `03:11:56`, ended `04:45:21`. Same fresh arms and
+  clears; graph `1`.
+- Raw artifacts remain outside Git under `runs/pr65/`: the two scratch study
+  directories, `attempts/`, Slurm logs, build/kit/wheel records and
+  `hash-8bd642e.txt`. The tile-128 review JSON is
+  `review-tile128-8bd642e.json` (SHA256
+  `05fc1c61ac398a94bda79503740ed312a228562f4d2fb3de93f750461942989d`);
+  the index-MFMA review error log is `review-indexmfma-8bd642e.err`.
+
+### Tile-128/scalar result (job 12319)
+
+Review action: `retain-default`. All four arms had the exact parity signature
+`064e92b8145ba66c8a0cd7803919182e30bb2a119a5dc2263dcb94ec3532d62e`,
+parity max error `0.05749177932739258` nat, route signature
+`ab1cbf824dcbfc9e0c53e235e6d58cd786cfeb134dd278bb9aca0e06a47cbbe5`,
+identical boundary output/prompt/first-decode digests and identical peak
+allocation `58238894592` bytes. Warm medians with `[minimum, maximum]` TTFT
+ranges (seconds) across three trials per workload and arm are below; prompt
+and decode rates are median tokens/s.
+
+Control-first order (`control-1` then `candidate-1`):
+
+| Workload | Control TTFT s | Candidate TTFT s | TTFT ratio | Control prompt tok/s | Candidate prompt tok/s | Control decode tok/s | Candidate decode tok/s |
+|---|---|---|---|---|---|---|---|
+| boundary-4088 | 48.0434 [48.0171, 48.0440] | 47.9618 [47.9352, 48.0276] | 0.9983 | 85.0897 | 85.2345 | 11.2394 | 11.2169 |
+| natural-3968 | 46.9248 [46.9177, 46.9390] | 46.8482 [46.8480, 46.8615] | 0.9984 | 84.5608 | 84.6992 | 11.2206 | 11.1600 |
+| p2048 | 23.7107 [23.7092, 23.7243] | 23.6506 [23.6495, 23.6795] | 0.9975 | 86.3744 | 86.5939 | 11.2523 | 11.2641 |
+| p2049 | 23.8308 [23.8100, 23.8312] | 23.7626 [23.7486, 23.8010] | 0.9971 | 85.9812 | 86.2280 | 11.2556 | 11.2082 |
+| p511 | 5.8159 [5.8134, 5.8249] | 5.8149 [5.8022, 5.8150] | 0.9998 | 87.8622 | 87.8784 | 11.3837 | 11.4176 |
+| p512 | 5.8238 [5.8224, 5.8262] | 5.8152 [5.8114, 5.8220] | 0.9985 | 87.9157 | 88.0458 | 11.3803 | 11.4196 |
+| p513 | 5.9140 [5.9092, 5.9145] | 5.9035 [5.8996, 5.9040] | 0.9982 | 86.7432 | 86.8975 | 11.3756 | 11.4138 |
+| repeat-3968 | 46.4562 [46.4473, 46.4957] | 46.3214 [46.3122, 46.3281] | 0.9971 | 85.4138 | 85.6623 | 11.2191 | 11.1631 |
+
+Candidate-first order (`candidate-2` then `control-2`):
+
+| Workload | Control TTFT s | Candidate TTFT s | TTFT ratio | Control prompt tok/s | Candidate prompt tok/s | Control decode tok/s | Candidate decode tok/s |
+|---|---|---|---|---|---|---|---|
+| boundary-4088 | 48.1279 [48.0254, 48.1337] | 47.8410 [47.8047, 47.9585] | 0.9940 | 84.9403 | 85.4498 | 11.2596 | 11.2511 |
+| natural-3968 | 46.9647 [46.9212, 46.9652] | 46.7976 [46.7850, 46.8177] | 0.9964 | 84.4891 | 84.7907 | 11.1542 | 11.1960 |
+| p2048 | 23.7369 [23.7300, 23.7419] | 23.6355 [23.6331, 23.6534] | 0.9957 | 86.2790 | 86.6493 | 11.2506 | 11.2523 |
+| p2049 | 23.8331 [23.8173, 23.8439] | 23.7210 [23.7186, 23.7303] | 0.9953 | 85.9728 | 86.3793 | 11.2475 | 11.2479 |
+| p511 | 5.8332 [5.8214, 5.8422] | 5.8133 [5.7980, 5.8204] | 0.9966 | 87.6013 | 87.9019 | 11.3963 | 11.4011 |
+| p512 | 5.8368 [5.8364, 5.8417] | 5.8122 [5.8023, 5.8146] | 0.9958 | 87.7197 | 88.0906 | 11.4012 | 11.3982 |
+| p513 | 5.9231 [5.9216, 5.9262] | 5.8976 [5.8970, 5.8980] | 0.9957 | 86.6101 | 86.9846 | 11.3883 | 11.4054 |
+| repeat-3968 | 46.4963 [46.4590, 46.4994] | 46.3581 [46.3320, 46.3590] | 0.9970 | 85.3402 | 85.5946 | 11.2119 | 11.2065 |
+
+`boundary-4088` warm TTFT was only about `0.17%` / `0.60%` lower
+(`47.9618` vs `48.0434` s, ratio `0.9983`; `47.8410` vs `48.1279` s, ratio
+`0.9940`), matching prompt-rate gains of `+0.17%` / `+0.60%`, but review
+reported seven decode-rate regression warnings: control-first `p2049`,
+`boundary-4088`, `repeat-3968`, `natural-3968`; candidate-first `p512`,
+`boundary-4088`, `repeat-3968`. Peak allocation was equal in every arm.
+The candidate is rejected, default tile 64 is retained, and the new tile
+switch was removed.
+
+### Index-MFMA/tile64 result (job 12320)
+
+Offline review failed closed with `Mismatched first decode state:
+boundary-4088` (saved in `review-indexmfma-8bd642e.err` and
+`attempts/12320/`). Greedy token digests, finish reasons and lengths matched
+controls across all eight boundary cases, the parity max error remained
+`0.05749177932739258` nat with repeatable signature
+`064e92b8145ba66c8a0cd7803919182e30bb2a119a5dc2263dcb94ec3532d62e`, and
+route digests matched (`ab1cbf824dcbfc9e0c53e235e6d58cd786cfeb134dd278bb9aca0e06a47cbbe5`);
+however candidate logits/scores drifted about `1e-5` on `boundary-4088`,
+`natural-3968` and `repeat-3968`, so the first-decode digests differed:
+
+- `boundary-4088`: control `68a9dcfa7d05741c493c6c2a7fe8c6b76c4bfc2922e047b8e253e2478a3240b3`
+  vs candidate `c4fcb8c00b6499a611e25aa170df3a6ea76555201ff5b9537adb91506f48a980`;
+  absolute first-two score differences `2.86e-6` and `4.65e-6`.
+- `natural-3968`: control `b69193c4023a9c57b6b01472c8b18716b517bd79db5df74d43f44a62e6a6e415`
+  vs candidate `c99c7b3f64c8943c9c64947b54bf2717e6f4c467ac15d35f1ef672cc64b2733b`;
+  absolute first-two score differences `2.38e-7` and `8.34e-7`.
+- `repeat-3968`: control `3ad9526e6487e86f0383e71d122cb4267d9e91c2baf1b7a8a7314f13e1aea4da`
+  vs candidate `2438e03634420cc70631bf2d39bc50ea23f1f14e1a4e94089f7853c5001b15d8`;
+  absolute first-two score differences `2.26e-5` and `3.93e-6`.
+- `p2048`, `p2049`, `p511`, `p512` and `p513` matched first-decode digests
+  and scores exactly.
+
+The candidate is rejected, default scalar index is retained, and no timing
+review result is claimed from the fail-closed run.
+
+### Failed non-result attempts
+
+Preserved under `runs/pr65/attempts/`; none is a result:
+
+- Job `12284` (tile-128/scalar, old head `13ccf8d`): FAILED `1:0`, 6m56s.
+  The observer layer range check failed on a valid Nano layer
+  (`Unexpected observer layer`); fixed in `3e75344` by validating the route
+  observer inventory/prefix against the Nano layer layout.
+- Job `12285` (index-mfma): canceled.
+- Job `12307` (tile-128/scalar, head `3e75344`): FAILED `1:0`, 7m48s.
+  Dispatch check failed on a one-row prefill tail replay (`Wrong graph replay
+  delta 8 for length 8`); fixed in `8bd642e` by accounting for one-row
+  prefill tail graph replays.
+- Job `12308` (index-mfma): canceled.
+
+The final reviewer fails closed on the legacy tile schema by design; raw
+attempt/evidence files remain readable, and the saved tile-128 review JSON
+from tested code `8bd642e` remains preserved.
+
+### Cleanup, rollback and follow-ups
+
+- Cleanup head `2e52c0d` (rebased onto `main` `4e4bfa3`) removes the rejected
+  PR65-only `PREFILL_TILE` production switch/plumbing and restores `main`
+  candidate/integration/prefill-attention/sparse default behavior, while
+  retaining `prefill_profile.py`, extended `prefill_boundary.py`, and the
+  runner/reviewer adapted to the removed tile schema and
+  scalar-vs-existing-`mfma` negative tooling.
+- Default ordered prefill is image/tile64/scalar, equivalent to `main`;
+  default scalar index and default tile 64 were restored in `control-2` and
+  final cleanup. No new serving default is enabled.
+- `M2.50` WY Householder chunked GDP remains deferred with no production
+  path. `M2.47`/`M2.5` profiling/boundary helpers and tests are retained; no
+  full-step profile summary is claimed from these runs (`profiled` flags are
+  false and the runner excludes profiles). Follow-up profiling must still
+  attribute prompt time before any WY implementation, and any future tile or
+  index candidate needs its own opt-in change and fresh MI210 qualification.
+
+## Implementation status (26 December 2026)
 
 This branch retains the comparison runner/reviewer, bounded profiling helper
 and extended synthetic boundaries. No production default is changed: decode
 kernels, expert layout, serving profiles and the default ordered prefill path
-remain those of `main`. The raw trial artifacts for both candidate attempts are
-preserved outside Git under `runs/pr65/attempts/` and the scratch study
-directories; no final evidence tables are recorded here. The documentation
-owner will append full dated results later.
-
-Both proposed prefill candidates were rejected on review and their
-PR-specific production paths were removed:
-
-- **Tile-128 candidate (`job 12319`, revision `8bd642e`): rejected and
-  removed.** Review returned `retain-default`: exact parity, routes and
-  boundary outputs, equal peak allocation, but boundary TTFT regressed
-  `+0.17%` / `+0.60%` across the two orders and there were seven decode-rate
-  regression warnings. `VLLM_CDNA2_NANO_PREFILL_TILE`, its validation in
-  `integration.Nano` and `candidate.Ordered`, the `Ordered.prefill_tile`
-  attribute and the `attention_chunk(..., tile=...)` keyword are removed.
-  `prefill_attention.attention_chunk` again uses the `main` slicing rule
-  `size = min(64, len(q))` with no tile override.
-- **Index MFMA candidate (`job 12320`, revision `8bd642e`): rejected; default
-  scalar retained.** The existing `VLLM_CDNA2_NANO_INDEX` switch predates this
-  PR and remains `main`'s opt-in path, defaulting to `scalar`. Review failed
-  closed with `Mismatched first decode state: boundary-4088`: candidate scores
-  drifted about `1e-5` on `boundary-4088`, `natural-3968` and `repeat-3968`
-  even though greedy tokens matched, with parity `max_error` `0.05749`.
-  PR65's early-validation `index_mode()` refactor is reverted to `main`'s
-  inline `Paged` validation, and no new index path is enabled by default.
-  This is a documented negative result, not a promotion of `mfma`.
+remain those of `main`. Both candidates were rejected on MI210 review and
+their PR-specific production paths were removed as recorded in the dated
+qualification section above; raw trial artifacts remain outside Git under
+`runs/pr65/attempts/` and the scratch study directories.
 
 ### M2.47 / M2.5 profiling and boundaries
 
@@ -153,7 +286,7 @@ tests cover that default path. The full matrix is bounded but long (four fresh
 engine loads plus long-prompt parity and timing); with the historical ~48 s
 warm 4088 prefill estimate and graph replay it is expected to take roughly one
 to two hours on one MI210, so run it inside a fresh private directory with an
-outer wall-clock allowance and append only measured results, hashes and job
+outer wall-clock allowance and record only measured results, hashes and job
 metadata after the job completes.
 
 ### Rollback and scope
