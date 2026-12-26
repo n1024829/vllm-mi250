@@ -65,6 +65,10 @@ fresh fusion/experiment receipts without altering their counters. MI210
 attempt `12400` at `7a27abc` failed after control-1 loaded because that reset
 was missing (initial `prefill_count=40` and a changed graph capture state made
 the short-English replay delta 5 instead of 6); it is a failed non-result.
+MI210 attempt `12403` at `cbb1ff8` then passed parity but failed on the first
+timing request when the decode graph recaptured after a capacity change
+(natural-3968 capacity 4,096 to short-english limit 128); it is also a failed
+non-result.
 
 ### Fixtures
 
@@ -133,15 +137,24 @@ must not be described as proving one.
 
 ### Uninstrumented timing
 
-After parity warms each capacity (128 and 4,096), each arm runs three
-uninstrumented trials per workload with cache clears, no profiler and no graph
-capture. Each trial records `ttft`, `prompt_tps`, `decode_tps`, `elapsed`,
-`output_tps`, `last_token_time` and peak allocated bytes. Output digests,
-finishes and lengths must match the parity fixture and across arms. Review
-reports per-order medians and min–max ranges for all metrics, deltas, ratios
-and warning flags for TTFT, prompt-rate, decode-rate, elapsed-time and
-peak-memory regressions. The result action is `report-only`; no production
-default is promoted here.
+After the four parity fixture requests, each workload uses one untimed
+first-use warmup before its three timed trials. For each workload the arm
+resets caches, invalidates the decode graph fail-closed without resetting
+replay or fusion counters, and runs one scored warmup request with the same
+prompt, cap and stop mode. This `timing-warmup` request is recorded under
+`timing.warmups[case]` and validated for length, finish, digest, scores,
+prefix, first-decode digest and dispatch continuity; it must show 1–2 graph
+captures for the new workload capacity. The three following uninstrumented
+timed trials are capture-free (`captures == []`) and are the only records used
+for medians, ranges, deltas, ratios and warning flags. Each timed trial
+records `ttft`, `prompt_tps`, `decode_tps`, `elapsed`, `output_tps`,
+`last_token_time` and peak allocated bytes. Output digests, finishes and
+lengths must match the parity fixture and across arms. Timing clears are
+`(TRIALS + 1) * 4 = 16` per arm, so campaign clears are
+`PARITY_CLEARS + TIMING_CLEARS = 19 + 16 = 35`. Review fails closed on missing
+or invalid warmups, captures during timed trials, dispatch gaps or warmup and
+timed output drift. The result action is `report-only`; no production default
+is promoted here.
 
 ### Profiling protocol
 
@@ -279,7 +292,8 @@ python -m scripts.nano_profiling review OUTDIR > review.json
 ```
 
 `run` is expected to take roughly 45–75 MI210 minutes for four fresh engine
-loads, parity, 12 timed trials per arm, and prefill/decode profiles on the
+loads, parity, 12 timed trials plus four untimed first-use warmup requests per
+arm (16 timing clears; 35 total clears), and prefill/decode profiles on the
 four fixtures; allow 90 minutes with margin and a 3,600 s per-arm timeout.
 Run only on `--partition=MI210`, one GPU, TP1, prefix reuse off, speculation
 off. Suggested Slurm pattern on the login host (operator supplies the signed

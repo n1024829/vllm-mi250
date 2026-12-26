@@ -51,7 +51,7 @@ ATOL = 0.10
 TRIALS = 3
 DECISIONS = 64
 PARITY_CLEARS = 3 * len(SEALED_CASES) + len(WORKLOADS)
-TIMING_CLEARS = TRIALS * len(WORKLOADS)
+TIMING_CLEARS = (TRIALS + 1) * len(WORKLOADS)
 CLEARS = PARITY_CLEARS + TIMING_CLEARS
 ARM_TIMEOUT = 3600
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -193,6 +193,27 @@ def reset_dispatch_state(target):
             and all(type(value) is int and value == 0 for value in receipt["calls"].values()),
             "Fusion dispatch not fresh",
         )
+    return graph
+
+
+def invalidate_decode_graph(target):
+    """Invalidate the decode graph for a first-use capture without resetting counters."""
+    graph = target.decode_graph
+    require(graph is not None and not graph.failed, "Missing or failed decode graph")
+    ordered = target.model.ordered
+    require(getattr(ordered, "experiments", None) is None, "Experiment dispatch present")
+    fusion = getattr(ordered, "fusion", None)
+    receipt = getattr(fusion, "receipt", None) if fusion is not None else None
+    receipt_before = copy.deepcopy(receipt()) if callable(receipt) else None
+    replays = getattr(graph, "replay_count", None)
+    require(type(replays) is int and replays >= 0, "Invalid graph replay counter")
+    graph.invalidate()
+    require(
+        graph.failed is False and graph.owner is None and graph.replay_count == replays,
+        "Decode graph did not invalidate cleanly",
+    )
+    if callable(receipt):
+        require(receipt() == receipt_before, "Fusion dispatch changed during graph invalidation")
     return graph
 
 
@@ -483,14 +504,76 @@ def validate_fixture_like_sealed(record, arm, kind):
     require(hex_digest(record.get("prompt_digest")), f"Missing parity prompt digest: {arm}/{kind}")
 
 
+def validate_timing_warmup(row, arm, fixtures, case, record):
+    label = f"{arm}/{case}/timing-warmup"
+    require(isinstance(record, dict), f"Missing timing warmup: {label}")
+    require(record.get("case") == case, f"Wrong timing warmup case: {label}")
+    require(record.get("phase") == "timing-warmup", f"Wrong timing warmup phase: {label}")
+    require(record.get("profiled") is False, f"Profiled timing warmup: {label}")
+    require(
+        record.get("prompt_length") == fixtures[case]["prompt_length"],
+        f"Wrong timing warmup prompt length: {label}",
+    )
+    require(
+        record.get("prompt_digest") == fixtures[case]["prompt_digest"],
+        f"Wrong timing warmup prompt digest: {label}",
+    )
+    info = FIXTURE_INFO[case]
+    require(record.get("cap") == info["cap"], f"Wrong timing warmup cap: {label}")
+    require(record.get("ignore_eos") is info["ignore_eos"], f"Wrong timing warmup stop mode: {label}")
+    require(
+        record.get("length") == info["cap"] and record.get("finish") == "length",
+        f"Wrong timing warmup stop: {label}",
+    )
+    reference = row["parity"]["fixtures"][case]
+    require(hex_digest(record.get("digest")), f"Missing timing warmup digest: {label}")
+    require(record.get("digest") == reference["digest"], f"Timing warmup output drift: {label}")
+    require(
+        record.get("finish") == reference["finish"] and record.get("length") == reference["length"],
+        f"Timing warmup stop drift: {label}",
+    )
+    captures = record.get("captures")
+    require(
+        isinstance(captures, list)
+        and 1 <= len(captures) <= 2
+        and all(number(value) and value > 0 for value in captures),
+        f"Invalid timing warmup captures: {label}",
+    )
+    scores = record.get("scores")
+    require(
+        isinstance(scores, list)
+        and len(scores) == record["length"]
+        and all(number(value) for value in scores),
+        f"Invalid timing warmup scores: {label}",
+    )
+    prefix = record.get("prefix_tokens")
+    require(
+        isinstance(prefix, list)
+        and len(prefix) == min(2, record["length"])
+        and all(type(token) is int and 0 <= token < 262144 for token in prefix),
+        f"Invalid timing warmup prefix: {label}",
+    )
+    require(
+        record.get("first_decode") == digest([prefix, scores[:2]]),
+        f"Wrong timing warmup first-decode digest: {label}",
+    )
+    check_dispatch_record(arm, record, label)
+
+
 def validate_timing(row, arm, fixtures):
     timing = row.get("timing")
     require(isinstance(timing, dict), f"Missing timing: {arm}")
     require(timing.get("clear_count") == TIMING_CLEARS, f"Wrong timing clears: {arm}")
-    require(set(timing) == {"clear_count", "cases"}, f"Unexpected timing fields: {arm}")
+    require(set(timing) == {"clear_count", "warmups", "cases"}, f"Unexpected timing fields: {arm}")
+    warmups = timing.get("warmups")
+    require(
+        isinstance(warmups, dict) and set(warmups) == set(WORKLOADS),
+        f"Missing timing warmups: {arm}",
+    )
     cases = timing["cases"]
     require(isinstance(cases, dict) and set(cases) == set(WORKLOADS), f"Missing timing cases: {arm}")
     for case in WORKLOADS:
+        validate_timing_warmup(row, arm, fixtures, case, warmups[case])
         trials = cases[case]
         require(isinstance(trials, list) and len(trials) == TRIALS, f"Missing timed trials: {arm}/{case}")
         info = FIXTURE_INFO[case]
@@ -545,6 +628,7 @@ def collect_requests(row, arm):
         sequence.extend(record["requests"])
     sequence.extend(parity["fixtures"][case] for case in WORKLOADS)
     for case in WORKLOADS:
+        sequence.append(row["timing"]["warmups"][case])
         sequence.extend(row["timing"]["cases"][case])
     return sequence
 
@@ -1696,12 +1780,49 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
         report["parity"] = parity
         progress("parity")
 
-        timing = {"clear_count": 0, "cases": {}}
+        timing = {"clear_count": 0, "warmups": {}, "cases": {}}
         report["timing"] = timing
         for case in WORKLOADS:
             prompt = prompts[case]
             info = FIXTURE_INFO[case]
             reference = parity["fixtures"][case]
+            reset()
+            invalidate_decode_graph(target)
+            before = snapshot(target)
+            row, captures = execute(
+                prompt,
+                f"{arm}-timing-warmup-{case}",
+                info["cap"],
+                scored=True,
+                ignore_eos=info["ignore_eos"],
+                measure_events=False,
+            )
+            after = snapshot(target)
+            require(1 <= len(captures) <= 2, "Missing first-use timing capture")
+            require(row["finish"] == "length" and row["length"] == info["cap"], "Timing warmup stop drift")
+            require(
+                (digest(row["tokens"]), row["finish"], row["length"])
+                == (reference["digest"], reference["finish"], reference["length"]),
+                "Timing warmup output drift",
+            )
+            warmup = request_record(
+                case,
+                prompt,
+                fixtures[case]["prompt_digest"],
+                row,
+                before,
+                after,
+                captures,
+                phase="timing-warmup",
+                cap=info["cap"],
+                ignore_eos=info["ignore_eos"],
+                scores=row["scores"],
+                prefix_tokens=row["tokens"][:2],
+                first_decode=digest([row["tokens"][:2], row["scores"][:2]]),
+            )
+            check_dispatch_record(arm, warmup, f"{arm}/timing-warmup/{case}")
+            timing["warmups"][case] = warmup
+            progress(f"timing-warmup-{case}")
             trials = []
             for index in range(TRIALS):
                 reset()

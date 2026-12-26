@@ -441,12 +441,27 @@ def make_arm(arm, *, name_digest=None):
             first_decode=digest([prefix_tokens, scores[:2]]),
         )
 
-    timing = {"clear_count": np.TIMING_CLEARS, "cases": {}}
+    timing = {"clear_count": np.TIMING_CLEARS, "warmups": {}, "cases": {}}
     factor = 1.2 if candidate else 1.0
     for case in np.WORKLOADS:
         fixture = fixtures_def[case]
         info = np.FIXTURE_INFO[case]
         reference = parity["fixtures"][case]
+        warmup = record(
+            case,
+            fixture["prompt_length"],
+            info["cap"],
+            reference["digest"],
+            [0.1, 0.2],
+            phase="timing-warmup",
+            prompt_digest=fixture["prompt_digest"],
+            cap=info["cap"],
+            ignore_eos=info["ignore_eos"],
+            scores=list(reference["scores"]),
+            prefix_tokens=list(reference["prefix_tokens"]),
+            first_decode=reference["first_decode"],
+        )
+        timing["warmups"][case] = warmup
         trials = []
         for index in range(np.TRIALS):
             ttft = 1.0
@@ -476,7 +491,9 @@ def make_arm(arm, *, name_digest=None):
     final = snap()
     sequence = short_requests + [r for p in long_passes for r in p["requests"]]
     sequence += [parity["fixtures"][case] for case in np.WORKLOADS]
-    sequence += [trial for case in np.WORKLOADS for trial in timing["cases"][case]]
+    for case in np.WORKLOADS:
+        sequence.append(timing["warmups"][case])
+        sequence.extend(timing["cases"][case])
     assert len(sequence) == np.CLEARS
     profiles = {case: profile_block(arm, case, fixtures_def[case]) for case in np.WORKLOADS}
     row = {
@@ -1197,3 +1214,189 @@ def test_run_arm_resets_dispatch_state_before_initial_snapshot():
     reset = source.index("reset_dispatch_state(target)")
     initial = source.index('report["initial"] = snapshot(target)')
     assert checked < reset < initial
+
+
+def test_timing_clear_counts_include_untimed_warmups():
+    assert np.TRIALS == 3
+    assert np.TIMING_CLEARS == (np.TRIALS + 1) * len(np.WORKLOADS) == 16
+    assert np.CLEARS == np.PARITY_CLEARS + np.TIMING_CLEARS == 35
+    row = make_arm("control-1")
+    timing = row["timing"]
+    assert timing["clear_count"] == 16
+    assert len(row["clears"]) == row["clear_count"] == np.CLEARS == 35
+    assert set(timing["warmups"]) == set(np.WORKLOADS)
+    assert row["dispatch"]["timing_requests"] == 16
+    assert row["dispatch"]["requests"] == 35
+    for case in np.WORKLOADS:
+        warmup = timing["warmups"][case]
+        assert warmup["phase"] == "timing-warmup" and warmup["profiled"] is False
+        assert 1 <= len(warmup["captures"]) <= 2
+        assert len(timing["cases"][case]) == 3
+        assert all(trial["captures"] == [] for trial in timing["cases"][case])
+    sequence = np.collect_requests(row, "control-1")
+    assert len(sequence) == 35
+    assert sequence[19]["phase"] == "timing-warmup"
+    assert sequence[19]["case"] == np.WORKLOADS[0]
+
+
+@pytest.mark.parametrize(
+    "mutate,match",
+    [
+        (lambda warmup: warmup.__setitem__("phase", "timing"), "Wrong timing warmup phase"),
+        (lambda warmup: warmup.__setitem__("profiled", True), "Profiled timing warmup"),
+        (lambda warmup: warmup.__setitem__("captures", []), "Invalid timing warmup captures"),
+        (lambda warmup: warmup.__setitem__("captures", [0.1, 0.2, 0.3]), "Invalid timing warmup captures"),
+        (lambda warmup: warmup.__setitem__("captures", [0.0, 0.2]), "Invalid timing warmup captures"),
+        (lambda warmup: warmup.__setitem__("digest", "e" * 64), "Timing warmup output drift"),
+        (lambda warmup: warmup.__setitem__("scores", warmup["scores"][:-1]), "Invalid timing warmup scores"),
+        (
+            lambda warmup: warmup.__setitem__("scores", ["bad", *warmup["scores"][1:]]),
+            "Invalid timing warmup scores",
+        ),
+        (lambda warmup: warmup.__setitem__("prefix_tokens", [999999, 101]), "Invalid timing warmup prefix"),
+        (
+            lambda warmup: warmup.__setitem__("first_decode", "f" * 64),
+            "Wrong timing warmup first-decode digest",
+        ),
+        (lambda warmup: warmup.__setitem__("cap", 7), "Wrong timing warmup cap"),
+        (lambda warmup: warmup.__setitem__("ignore_eos", True), "Wrong timing warmup stop mode"),
+        (lambda warmup: warmup.__setitem__("prompt_digest", "e" * 64), "Wrong timing warmup prompt digest"),
+        (lambda warmup: warmup.__setitem__("finish", "stop"), "Wrong timing warmup stop"),
+    ],
+)
+def test_review_rejects_invalid_timing_warmup(tmp_path, mutate, match):
+    campaign(tmp_path)
+    path = tmp_path / "control-1.json"
+    row = json.loads(path.read_text())
+    mutate(row["timing"]["warmups"]["short-english"])
+    save(path, row)
+    with pytest.raises(ValueError, match=match):
+        np.review(tmp_path)
+
+
+def test_review_rejects_missing_timing_warmups_and_clear_count(tmp_path):
+    campaign(tmp_path)
+    path = tmp_path / "control-1.json"
+    row = json.loads(path.read_text())
+    row["timing"]["warmups"].pop("natural-3968")
+    save(path, row)
+    with pytest.raises(ValueError, match="Missing timing warmups|timing warmup"):
+        np.review(tmp_path)
+
+    root = tmp_path / "clears"
+    root.mkdir()
+    campaign(root)
+    path = root / "control-1.json"
+    row = json.loads(path.read_text())
+    row["timing"]["clear_count"] = 12
+    save(path, row)
+    with pytest.raises(ValueError, match="Wrong timing clears"):
+        np.review(root)
+
+
+class FakeInvalidateGraph:
+    def __init__(self, *, owner=object(), failed=False, replay_count=7, after_invalidate=None):
+        self.owner = owner
+        self.failed = failed
+        self.replay_count = replay_count
+        self.invalidated = 0
+        self.after_invalidate = after_invalidate
+
+    def invalidate(self):
+        self.invalidated += 1
+        self.owner = None
+        if self.after_invalidate is not None:
+            self.after_invalidate(self)
+
+
+def test_invalidate_decode_graph_preserves_counters_and_fails_closed():
+    from types import SimpleNamespace as NS
+
+    receipt = fresh_fusion_receipt()
+    receipt["warmups"] = receipt["captures"] = 2
+    receipt["replays"] = 11
+    receipt["calls"] = {"conv": 32, "rms": 32}
+
+    class Fusion:
+        def receipt(self):
+            return dict(receipt)
+
+    graph = FakeInvalidateGraph(owner=object(), replay_count=11)
+    ordered = NS(prefill_count=40, experiments=None, fusion=Fusion())
+    target = NS(decode_graph=graph, model=NS(ordered=ordered))
+    assert np.invalidate_decode_graph(target) is graph
+    assert graph.invalidated == 1 and graph.owner is None and graph.replay_count == 11
+    assert ordered.prefill_count == 40
+    assert ordered.fusion.receipt() == receipt
+
+    cases = [
+        (NS(decode_graph=None, model=NS(ordered=NS(experiments=None))), "Missing or failed decode graph"),
+        (
+            NS(
+                decode_graph=FakeInvalidateGraph(failed=True),
+                model=NS(ordered=NS(experiments=None)),
+            ),
+            "Missing or failed decode graph",
+        ),
+        (
+            NS(
+                decode_graph=FakeInvalidateGraph(after_invalidate=lambda g: setattr(g, "owner", object())),
+                model=NS(ordered=NS(experiments=None)),
+            ),
+            "did not invalidate cleanly",
+        ),
+        (
+            NS(
+                decode_graph=FakeInvalidateGraph(after_invalidate=lambda g: setattr(g, "failed", True)),
+                model=NS(ordered=NS(experiments=None)),
+            ),
+            "did not invalidate cleanly",
+        ),
+        (
+            NS(
+                decode_graph=FakeInvalidateGraph(after_invalidate=lambda g: setattr(g, "replay_count", 0)),
+                model=NS(ordered=NS(experiments=None)),
+            ),
+            "did not invalidate cleanly",
+        ),
+        (
+            NS(
+                decode_graph=FakeInvalidateGraph(replay_count=True),
+                model=NS(ordered=NS(experiments=None)),
+            ),
+            "Invalid graph replay counter",
+        ),
+        (
+            NS(
+                decode_graph=FakeInvalidateGraph(replay_count=-1),
+                model=NS(ordered=NS(experiments=None)),
+            ),
+            "Invalid graph replay counter",
+        ),
+        (
+            NS(
+                decode_graph=FakeInvalidateGraph(),
+                model=NS(ordered=NS(experiments=object(), fusion=None)),
+            ),
+            "Experiment dispatch present",
+        ),
+    ]
+    for bad, match in cases:
+        with pytest.raises(ValueError, match=match):
+            np.invalidate_decode_graph(bad)
+
+    changed = {"receipt": dict(receipt)}
+
+    class ChangingFusion:
+        def receipt(self):
+            return dict(changed["receipt"])
+
+    changed_graph = FakeInvalidateGraph(
+        after_invalidate=lambda _g: changed["receipt"].__setitem__("replays", 99)
+    )
+    bad = NS(
+        decode_graph=changed_graph,
+        model=NS(ordered=NS(prefill_count=0, experiments=None, fusion=ChangingFusion())),
+    )
+    with pytest.raises(ValueError, match="Fusion dispatch changed during graph invalidation"):
+        np.invalidate_decode_graph(bad)
