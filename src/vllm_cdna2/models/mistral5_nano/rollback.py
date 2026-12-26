@@ -42,7 +42,7 @@ def observer(records, prefill):
             prefill(prefix, kind, streams, routes, cache, meta)
             return
         n = len(streams)
-        require(1 <= n <= 4 and len(records) < 44 * 8, "Invalid verification window")
+        require(1 <= n <= 4 and len(records) < 44 * 9, "Invalid verification window")
         row = dict(
             layer=int(prefix.split(".")[1]),
             residual=[fp(t) for t in streams],
@@ -81,7 +81,7 @@ def verify(serial, actual, prompt, decisions, depth):
     )
     require(
         len(serial) == 44 * decisions
-        and 44 < len(actual) <= len(serial)
+        and 44 < len(actual) <= len(serial) + 44
         and len(actual) % 44 == 0
         and actual[:44] == serial[:44],
         "Different target prefill or incomplete trace",
@@ -98,12 +98,13 @@ def verify(serial, actual, prompt, decisions, depth):
         ends = [row["ends"] for row in rows if "ends" in row]
         require(len(ends) == 8 and all(x == ends[0] for x in ends), "Inconsistent verification history")
         width = len(ends[0])
+        require(width, "Empty verification window")
         start = ends[0][0] - prompt
         require(
             1 <= width <= depth + 1
             and ends[0] == list(range(prompt + start, prompt + start + width))
             and (frames or start == 1)
-            and start < decisions,
+            and start <= decisions,
             "Wrong absolute positions",
         )
         incoming = [r["incoming"] for r in rows if "incoming" in r]
@@ -111,6 +112,19 @@ def verify(serial, actual, prompt, decisions, depth):
             used = start - frames[-1][0] if frames else 1
             require(incoming == [used] * 32, "Wrong recurrent rollback offset")
         require(width == 1 or incoming, "Unverified speculative offsets")
+        # A pipelined worker can consume the last output after the request
+        # reaches its limit. This frame contributes no scored decision.
+        if start == decisions:
+            require(
+                frames
+                and pos + 44 == len(actual)
+                and 0 < start - frames[-1][0] <= frames[-1][1]
+                and incoming
+                and [row["layer"] for row in rows] == pattern
+                and all(len(row["residual"]) == width for row in rows),
+                "Invalid terminal lookahead",
+            )
+            break
         frames.append((start, width, rows))
     windows = []
     for i, (start, width, rows) in enumerate(frames):
