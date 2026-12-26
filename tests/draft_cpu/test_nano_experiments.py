@@ -553,8 +553,9 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
     ]
 
     class FakeProfile:
-        def __init__(self, *, fail=False):
+        def __init__(self, *, fail=False, payload=None):
             self.fail = fail
+            self.payload = payload if payload is not None else events
             self.path = None
 
         def __enter__(self):
@@ -567,17 +568,31 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
             self.path = Path(path)
             if self.fail:
                 raise RuntimeError("export failed")
-            Path(path).write_text(json.dumps({"traceEvents": events}))
+            Path(path).write_text(json.dumps({"traceEvents": self.payload}))
 
     class FakeEngine:
-        def __init__(self, *, finish_on_profiled=False, abortable=True):
+        def __init__(
+            self,
+            *,
+            finish_on_profiled=False,
+            abortable=True,
+            empty_prefix=0,
+            token_mutant=None,
+            request_mutant=None,
+            abort_tracker=None,
+        ):
             self.finish_on_profiled = finish_on_profiled
+            self.empty_prefix = empty_prefix
+            self.token_mutant = token_mutant
+            self.request_mutant = request_mutant
+            self.abort_tracker = abort_tracker
             self.token_count = 0
             self.active = False
             self.budget = None
             self.steps = 0
             self.added = []
             self.profiled = False
+            self.abort_calls = []
             if not abortable:
                 self.abort_request = None
 
@@ -596,15 +611,20 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
             self.steps += 1
             if not self.active:
                 raise AssertionError("step without active request")
+            if self.steps <= self.empty_prefix:
+                return []
             self.token_count += 1
-            if self.finish_on_profiled and self.steps == 4:
+            if self.finish_on_profiled and self.steps == 4 + self.empty_prefix:
                 self.active = False
             elif self.token_count >= self.budget:
                 self.active = False
             tokens = [100 + index for index in range(self.token_count)]
+            request_id = self.tag if self.request_mutant is None else self.request_mutant
+            if self.token_mutant is not None:
+                tokens = self.token_mutant(list(tokens))
             return [
                 NS(
-                    request_id=self.tag,
+                    request_id=request_id,
                     prompt_token_ids=self.prompt,
                     finished=not self.active,
                     outputs=[NS(token_ids=tokens)],
@@ -612,6 +632,9 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
             ]
 
         def abort_request(self, ids):
+            self.abort_calls.append(list(ids))
+            if self.abort_tracker is not None:
+                self.abort_tracker.append(list(ids))
             if getattr(self, "tag", None) in ids:
                 self.active = False
 
@@ -628,12 +651,14 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
         CPU = "cpu"
         CUDA = "cuda"
 
+    trace_payload = {"value": events}
+
     class FakeProfiler:
         record_function = staticmethod(lambda _name: __import__("contextlib").nullcontext())
 
         @staticmethod
         def profile(**_kwargs):
-            prof = FakeProfile(fail=fail_profile["value"])
+            prof = FakeProfile(fail=fail_profile["value"], payload=trace_payload["value"])
             profile_calls.append(prof)
             return prof
 
@@ -656,10 +681,20 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
     )
     assert resets == [True]
     assert budgets == [16] and engine.added == [("profile-tag", prompt, 16)]
-    assert engine.steps == 4 and not engine.has_unfinished_requests()
+    assert engine.steps == 5 and not engine.has_unfinished_requests()
     assert profile_calls and profile_calls[0].path is not None and not profile_calls[0].path.exists()
     assert summary["available"] is True and summary["kernel_count"] == 1
+    assert summary["decode_step_verified"] is True
+    assert summary["profiled_token_progress"] == 1 and summary["followup"]["verified"] is True
+    assert summary["warmup"] == {"output_steps": 3, "empty_steps": 0, "steps": 3}
     dp.validate_profile(summary)
+
+    # Async scheduling fills its batch queue with empty steps before token outputs.
+    engine = FakeEngine(empty_prefix=2)
+    summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is True and summary["decode_step_verified"] is True
+    assert summary["warmup"] == {"output_steps": 3, "empty_steps": 2, "steps": 5}
+    assert engine.steps == 7 and not engine.has_unfinished_requests()
 
     # A profiled step that finishes the request is valid; finished is not required false.
     engine = FakeEngine(finish_on_profiled=True)
@@ -700,3 +735,38 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
     summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
     assert summary["available"] is False and "before decode step" in summary["reason"]
     assert not engine.has_unfinished_requests()
+
+    # Wrong request, wrong prefix, empty profiled output and no-token progress fail closed.
+    aborts = []
+    engine = FakeEngine(request_mutant="other", abort_tracker=aborts)
+    summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is False and "Unexpected profiled request output" in summary["reason"]
+    assert aborts and not engine.has_unfinished_requests()
+
+    engine = FakeEngine(token_mutant=lambda tokens: [999, *tokens[1:]] if len(tokens) >= 3 else tokens)
+    summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is False and "Unexpected profiled output prefix" in summary["reason"]
+    assert not engine.has_unfinished_requests()
+
+    engine = FakeEngine(token_mutant=lambda tokens: tokens[:-1] if len(tokens) >= 4 else tokens)
+    summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is False and "no token" in summary["reason"]
+    assert not engine.has_unfinished_requests()
+
+    # Missing kernels, missing labelling and oversize traces never count as profiles.
+    trace_payload["value"] = [
+        {"ph": "X", "cat": "user_annotation", "name": dp.STEP_LABEL, "ts": 0, "dur": 100}
+    ]
+    summary = dp.capture_step(FakeEngine(), lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is False and "labelled" in summary["reason"]
+    trace_payload["value"] = [{"ph": "X", "cat": "kernel", "name": "gemm_f16", "ts": 10, "dur": 20}]
+    summary = dp.capture_step(FakeEngine(), lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    assert summary["available"] is False and "labelled" in summary["reason"]
+    trace_payload["value"] = events
+    old_limit = dp.MAX_TRACE_BYTES
+    dp.MAX_TRACE_BYTES = 10
+    try:
+        summary = dp.capture_step(FakeEngine(), lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
+    finally:
+        dp.MAX_TRACE_BYTES = old_limit
+    assert summary["available"] is False and "size" in summary["reason"]

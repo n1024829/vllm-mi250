@@ -13,6 +13,8 @@ MAX_KERNELS = 200_000
 TOP_KERNELS = 20
 TOP_GAPS = 10
 STEP_LABEL = "nano/decode_step"
+WARMUP_OUTPUTS = 3
+MAX_EMPTY_STEPS = 32
 
 
 def family(name):
@@ -77,8 +79,14 @@ def analyse_events(events, *, host_label=STEP_LABEL):
         if not isinstance(name, str) or not name:
             raise ValueError("Missing Kineto event name")
         category = event.get("cat")
+        if not isinstance(category, str) or not category:
+            raise ValueError("Missing Kineto event category")
         args = event.get("args", {})
-        correlation = args.get("correlation") if isinstance(args, dict) else None
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            raise ValueError("Malformed Kineto event args")
+        correlation = args.get("correlation")
         if category in ("kernel", "gpu_memcpy", "gpu_memset"):
             kernels.append((start, start + duration, name, correlation, category))
             if len(kernels) > MAX_KERNELS:
@@ -91,7 +99,7 @@ def analyse_events(events, *, host_label=STEP_LABEL):
         elif category == "user_annotation" and name == host_label:
             annotations.append((start, start + duration))
     if not kernels or len(annotations) != 1:
-        raise ValueError("Expected one labelled decode step with device activity")
+        raise ValueError("Expected exactly one labelled decode step with device activity")
 
     correlated = bool(launches) and any(correlation in launches for *_, correlation, _ in kernels)
     launch_mode = "correlated" if correlated else "graph-fallback"
@@ -171,8 +179,12 @@ def summary_from_path(path, *, host_label=STEP_LABEL):
     size = path.stat().st_size
     if not 0 < size <= MAX_TRACE_BYTES:
         raise ValueError("Kineto trace size outside bound")
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    data = json.loads(path.read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Malformed Kineto trace JSON") from exc
     events = data.get("traceEvents") if isinstance(data, dict) else None
     summary = analyse_events(events, host_label=host_label)
     summary["trace_sha256"] = digest
@@ -189,19 +201,89 @@ def unavailable(reason):
 def _consume_profile_rows(rows, tag, prompt, seen):
     if not isinstance(rows, list) or not rows:
         raise ValueError("Missing profiled output")
+    if len(rows) != 1:
+        raise ValueError("Unexpected profiled request output")
     seen = list(seen)
-    for row in rows:
-        if row.request_id != tag or list(row.prompt_token_ids) != list(prompt):
-            raise ValueError("Unexpected profiled request output")
+    row = rows[0]
+    try:
+        request_id = row.request_id
+        prompt_ids = list(row.prompt_token_ids)
         outputs = row.outputs
-        if not outputs:
+    except (AttributeError, TypeError) as exc:
+        raise ValueError("Malformed profiled output") from exc
+    if request_id != tag or prompt_ids != list(prompt):
+        raise ValueError("Unexpected profiled request output")
+    if not outputs or len(outputs) != 1:
+        raise ValueError("Missing profiled output")
+    try:
+        ids = list(outputs[0].token_ids)
+    except (AttributeError, TypeError) as exc:
+        raise ValueError("Malformed profiled output") from exc
+    if not ids or any(type(token) is not int for token in ids):
+        raise ValueError("Invalid profiled token ids")
+    if ids[: len(seen)] != seen:
+        raise ValueError("Unexpected profiled output prefix")
+    return ids
+
+
+def collect_warmup(step, active, consume, *, target=WARMUP_OUTPUTS, max_steps=None, max_empty=None):
+    """Step an engine through asynchronous empty queue-fill steps safely.
+
+    vLLM 0.35 async scheduling returns an empty output list while the batch
+    queue fills. Empty steps are not accepted as progress: count bounded empty
+    steps, require completed request outputs and stop only after ``target``
+    verified token-progress outputs.
+    """
+    if max_empty is None:
+        max_empty = MAX_EMPTY_STEPS
+    if max_steps is None:
+        max_steps = max_empty + target + 8
+    seen = []
+    empty_steps = 0
+    output_steps = 0
+    steps = 0
+    while output_steps < target:
+        if not active():
+            raise ValueError("Profile request finished before decode step")
+        if steps >= max_steps:
+            raise ValueError("Profile step budget exhausted before decode step")
+        rows = step()
+        steps += 1
+        if not isinstance(rows, list):
             raise ValueError("Missing profiled output")
-        (out,) = outputs
-        ids = list(out.token_ids)
-        if not ids or ids[: len(seen)] != seen:
-            raise ValueError("Unexpected profiled output prefix")
-        seen = ids
-    return seen
+        if not rows:
+            empty_steps += 1
+            if empty_steps > max_empty:
+                raise ValueError("Too many empty engine steps")
+            continue
+        new_seen = consume(rows, seen)
+        if len(new_seen) <= len(seen):
+            raise ValueError("Warm-up step emitted no token")
+        seen = new_seen
+        output_steps += 1
+    return seen, {"output_steps": output_steps, "empty_steps": empty_steps, "steps": steps}
+
+
+def _consume_followup(step, active, consume, seen, *, max_empty=4, max_steps=8):
+    """Verify the token produced by the batch executed during the profile step."""
+    seen = list(seen)
+    empty_steps = 0
+    for _ in range(max_steps):
+        if not active():
+            return seen, {"verified": False, "finished": True, "empty_steps": empty_steps}
+        rows = step()
+        if not isinstance(rows, list):
+            raise ValueError("Missing profiled output")
+        if not rows:
+            empty_steps += 1
+            if empty_steps > max_empty:
+                raise ValueError("Too many empty engine steps after profile")
+            continue
+        updated = consume(rows, seen)
+        if len(updated) <= len(seen):
+            raise ValueError("Profiled decode step emitted no token")
+        return updated, {"verified": True, "finished": False, "empty_steps": empty_steps}
+    raise ValueError("Profiled decode step did not yield a verified token")
 
 
 def capture_step(engine, reset, tag, *, prompt, max_tokens=16):
@@ -219,14 +301,16 @@ def capture_step(engine, reset, tag, *, prompt, max_tokens=16):
         reset()
         engine.add_request(tag, {"prompt_token_ids": list(prompt)}, sampling(budget, scored=False))
         added = True
-        seen = []
+        max_empty = max(MAX_EMPTY_STEPS, (len(prompt) + 511) // 512 + 8)
         # Prefill, then let the decode graph warm up and capture without tracing.
         # A graph already captured during timing simply replays these steps.
-        for _ in range(3):
-            if not engine.has_unfinished_requests():
-                raise ValueError("Profile request finished before decode step")
-            rows = engine.step()
-            seen = _consume_profile_rows(rows, tag, prompt, seen)
+        seen, warmup = collect_warmup(
+            engine.step,
+            engine.has_unfinished_requests,
+            lambda rows, current: _consume_profile_rows(rows, tag, prompt, current),
+            max_steps=max_empty + budget + 8,
+            max_empty=max_empty,
+        )
         if not engine.has_unfinished_requests():
             raise ValueError("Profile request finished before decode step")
         with tempfile.TemporaryDirectory(prefix="nano-profile-") as folder:
@@ -239,19 +323,36 @@ def capture_step(engine, reset, tag, *, prompt, max_tokens=16):
                 with profiler.record_function(STEP_LABEL):
                     rows = engine.step()
                 torch.cuda.synchronize()
+            if not isinstance(rows, list) or not rows:
+                raise ValueError("Profiled decode step returned no output")
+            profiled = _consume_profile_rows(rows, tag, prompt, seen)
+            if len(profiled) <= len(seen):
+                raise ValueError("Profiled decode step emitted no token")
+            followup = {"verified": False, "finished": not engine.has_unfinished_requests(), "empty_steps": 0}
+            if engine.has_unfinished_requests():
+                post, followup = _consume_followup(
+                    engine.step,
+                    engine.has_unfinished_requests,
+                    lambda rows, current: _consume_profile_rows(rows, tag, prompt, current),
+                    profiled,
+                )
+                if not followup["verified"]:
+                    raise ValueError("Profiled decode step did not yield a verified token")
+                followup["token_progress"] = len(post) - len(profiled)
             prof.export_chrome_trace(str(path))
             size = path.stat().st_size
             if not 0 < size <= MAX_TRACE_BYTES:
                 raise ValueError("Kineto trace size outside bound")
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             events = json.loads(path.read_text(encoding="utf-8")).get("traceEvents")
-        profiled = _consume_profile_rows(rows, tag, prompt, seen)
-        if len(profiled) <= len(seen):
-            raise ValueError("Profiled decode step emitted no token")
         summary = analyse_events(events)
         summary["trace_sha256"] = digest
         summary["trace_bytes"] = size
         summary["diagnostic_only"] = True
+        summary["decode_step_verified"] = True
+        summary["profiled_token_progress"] = len(profiled) - len(seen)
+        summary["warmup"] = warmup
+        summary["followup"] = followup
         return summary
     except BaseException as exc:
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
@@ -285,6 +386,8 @@ def validate_profile(profile):
         return
     if available is not True:
         raise ValueError("Invalid profile availability")
+    if profile.get("diagnostic_only") is not True:
+        raise ValueError("Profile summary must be diagnostic only")
     required = (
         "trace_sha256",
         "trace_bytes",
@@ -337,3 +440,13 @@ def validate_profile(profile):
         raise ValueError("Invalid profile gap rows")
     if type(profile["gap_count"]) is not int or profile["gap_count"] < len(profile["gaps"]):
         raise ValueError("Invalid profile gap count")
+    if "decode_step_verified" in profile and profile["decode_step_verified"] is not True:
+        raise ValueError("Profile decode step was not verified")
+    if "warmup" in profile and (
+        not isinstance(profile["warmup"], dict)
+        or type(profile["warmup"].get("output_steps")) is not int
+        or profile["warmup"]["output_steps"] <= 0
+        or type(profile["warmup"].get("empty_steps")) is not int
+        or profile["warmup"]["empty_steps"] < 0
+    ):
+        raise ValueError("Invalid profile warmup evidence")

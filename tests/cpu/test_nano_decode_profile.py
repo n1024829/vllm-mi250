@@ -110,3 +110,133 @@ def test_validate_profile_available_unavailable_and_tampering(tmp_path):
         "available": False,
         "reason": "ValueError: broken",
     }
+
+
+def test_collect_warmup_handles_asynchronous_empty_steps_and_rejects_stalls():
+    # vLLM 0.35 async scheduling returns [] while the batch queue fills.
+    queue = [[], [{"id": "r"}], [], [{"id": "r"}], [{"id": "r"}]]
+    steps = []
+
+    def step():
+        row = queue.pop(0)
+        steps.append(row)
+        return row
+
+    def consume(rows, current):
+        assert rows == [{"id": "r"}]
+        return [*current, 100 + len(current)]
+
+    result, info = dp.collect_warmup(step, lambda: True, consume, target=3)
+    assert result == [100, 101, 102]
+    assert info == {"output_steps": 3, "empty_steps": 2, "steps": 5}
+    assert len(steps) == 5
+
+    with pytest.raises(ValueError, match="finished before decode"):
+        dp.collect_warmup(lambda: [], lambda: False, consume, target=1)
+    with pytest.raises(ValueError, match="Too many empty"):
+        dp.collect_warmup(lambda: [], lambda: True, consume, target=1, max_empty=2)
+    with pytest.raises(ValueError, match="budget exhausted"):
+        dp.collect_warmup(lambda: [], lambda: True, consume, target=1, max_steps=2)
+    with pytest.raises(ValueError, match="Missing profiled output"):
+        dp.collect_warmup(lambda: None, lambda: True, consume, target=1)
+    with pytest.raises(ValueError, match="no token"):
+        dp.collect_warmup(lambda: [{"id": "r"}], lambda: True, lambda rows, current: list(current), target=1)
+
+
+def test_consume_rows_rejects_request_prefix_and_malformed_outputs():
+    from types import SimpleNamespace as NS
+
+    row = NS(
+        request_id="tag",
+        prompt_token_ids=[1, 2],
+        outputs=[NS(token_ids=[10, 11])],
+    )
+    assert dp._consume_profile_rows([row], "tag", [1, 2], [10]) == [10, 11]
+    with pytest.raises(ValueError, match="Missing profiled output"):
+        dp._consume_profile_rows([], "tag", [1, 2], [])
+    with pytest.raises(ValueError, match="Unexpected profiled request output"):
+        dp._consume_profile_rows([row, row], "tag", [1, 2], [])
+    with pytest.raises(ValueError, match="Unexpected profiled request output"):
+        dp._consume_profile_rows(
+            [NS(request_id="other", prompt_token_ids=[1, 2], outputs=row.outputs)], "tag", [1, 2], []
+        )
+    with pytest.raises(ValueError, match="Unexpected profiled request output"):
+        dp._consume_profile_rows(
+            [NS(request_id="tag", prompt_token_ids=[1, 3], outputs=row.outputs)], "tag", [1, 2], []
+        )
+    with pytest.raises(ValueError, match="Missing profiled output"):
+        dp._consume_profile_rows(
+            [NS(request_id="tag", prompt_token_ids=[1, 2], outputs=[])], "tag", [1, 2], []
+        )
+    with pytest.raises(ValueError, match="Invalid profiled token ids"):
+        dp._consume_profile_rows(
+            [NS(request_id="tag", prompt_token_ids=[1, 2], outputs=[NS(token_ids=["x"])])], "tag", [1, 2], []
+        )
+    with pytest.raises(ValueError, match="Unexpected profiled output prefix"):
+        dp._consume_profile_rows([row], "tag", [1, 2], [10, 99])
+    with pytest.raises(ValueError, match="Invalid profiled token ids"):
+        dp._consume_profile_rows(
+            [NS(request_id="tag", prompt_token_ids=[1, 2], outputs=[NS(token_ids=[True])])], "tag", [1, 2], []
+        )
+    with pytest.raises(ValueError, match="Malformed profiled output"):
+        dp._consume_profile_rows([object()], "tag", [1, 2], [])
+
+
+def test_analyse_rejects_additional_malformed_traces():
+    rows = events(correlated=False)
+    with pytest.raises(ValueError, match="Malformed Kineto event"):
+        dp.analyse_events(["bad"])
+    with pytest.raises(ValueError, match="Missing Kineto event category"):
+        dp.analyse_events([{"ph": "X", "name": "k", "ts": 0, "dur": 1}])
+    with pytest.raises(ValueError, match="Malformed Kineto event args"):
+        dp.analyse_events([{**rows[0], "args": []}])
+    with pytest.raises(ValueError, match="Missing Kineto event name"):
+        dp.analyse_events([{**rows[0], "name": ""}])
+    with pytest.raises(ValueError, match="labelled"):
+        dp.analyse_events([row for row in rows if row.get("cat") != "user_annotation"])
+    labels = [dict(row) for row in rows]
+    labels[0] = {**labels[0], "name": dp.STEP_LABEL}
+    labels.append({**labels[0], "ts": 200})
+    with pytest.raises(ValueError, match="labelled"):
+        dp.analyse_events(labels)
+    no_kernel = [row for row in rows if row.get("cat") != "kernel"]
+    with pytest.raises(ValueError, match="labelled"):
+        dp.analyse_events(no_kernel)
+
+
+def test_summary_from_path_rejects_bad_json_and_missing_events(tmp_path):
+    path = tmp_path / "bad.json"
+    path.write_text("{")
+    with pytest.raises(ValueError, match="JSON"):
+        dp.summary_from_path(path)
+    path.write_text(json.dumps({"other": []}))
+    with pytest.raises(ValueError, match="traceEvents"):
+        dp.summary_from_path(path)
+    path.write_text(json.dumps({"traceEvents": []}))
+    with pytest.raises(ValueError, match="event count"):
+        dp.summary_from_path(path)
+
+
+def test_validate_profile_requires_explicit_diagnostic_marker():
+    summary = {
+        "available": True,
+        "launch_mode": "graph-fallback",
+        "kernel_count": 1,
+        "busy_us": 1.0,
+        "kernel_span_us": 1.0,
+        "uncovered_us": 0.0,
+        "gaps_us": 0.0,
+        "gap_count": 0,
+        "max_gap_us": 0.0,
+        "gaps": [],
+        "host_step_us": 2.0,
+        "families": {"other": {"launches": 1, "summed_us": 1.0, "busy_us": 1.0}},
+        "groups": {"graph-fallback": {"launches": 1, "busy_us": 1.0}},
+        "top_kernels": [{"kernel": "k", "launches": 1, "summed_us": 1.0}],
+        "trace_sha256": "a" * 64,
+        "trace_bytes": 10,
+    }
+    with pytest.raises(ValueError, match="diagnostic only"):
+        dp.validate_profile(summary)
+    with pytest.raises(ValueError, match="decode step"):
+        dp.validate_profile({**summary, "diagnostic_only": True, "decode_step_verified": False})

@@ -146,3 +146,24 @@ def test_label_validation():
     for chunk, phase in ((-1, "target"), (True, "target"), (0, "other")):
         with pytest.raises(ValueError):
             pp.label(chunk, phase)
+
+
+def test_analyse_rejects_malformed_events_and_args():
+    with pytest.raises(ValueError, match="Malformed Kineto event"):
+        pp.analyse(["bad"], 511)
+    with pytest.raises(ValueError, match="Malformed Kineto event args"):
+        events = synthetic_events(511)
+        events[0]["args"] = []
+        pp.analyse(events, 511)
+    with pytest.raises(ValueError, match="Invalid timestamp"):
+        events = synthetic_events(511)
+        events[0]["dur"] = -1
+        pp.analyse(events, 511)
+    with pytest.raises(ValueError, match="Malformed Kineto interval"):
+        events = synthetic_events(511)
+        events[0].pop("dur")
+        pp.analyse(events, 511)
+    with pytest.raises(ValueError, match="Malformed Kineto event"):
+        events = synthetic_events(511)
+        events[0]["name"] = ""
+        pp.analyse(events, 511)
