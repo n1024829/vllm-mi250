@@ -1,16 +1,22 @@
 # M2.26 · Nano finalist kernels in the ordered full model · 26 December 2026
 
-**Status: implementation and offline protocol only. No GPU, MI210, Slurm or
-full-model qualification result is claimed here.** This draft implements the
-C1 initial scope for
-[#80](https://github.com/n1024829/vllm-mi250/issues/80) on current main
-`632a74c` (#64/#65/#68/#86/#88–#90 merged). Two C1 device attempts, jobs
-`12364` and `12372`, loaded the model and failed in the first parity-off arm
-during evidence capture and extended-reference comparison respectively. A
-third submission, job `12377`, was canceled while pending before model load
-for the proactive timed async-batch fix and produced no result. All three are
-preserved below as non-results. The final C1 qualification run and the C4
-comparison remain for main after review.
+**Status: qualified on one MI210 for the opt-in C1 ordered full-model scope
+below (decision `accept`; default remains off).** Slurm job `12378` on
+`electra025` (MI210, 4 CPUs/1 GPU) completed `2026-12-26T15:22:23` with exit
+`0:0` and state `COMPLETED` on tested head
+`a661b9d37f02d985a178bae6b40d38fc5a3a6dfe`; the offline review action is
+`accept` with no warnings. This change implements the C1 initial scope for
+[#80](https://github.com/n1024829/vllm-mi250/issues/80) on top of main
+`632a74c` (#64/#65/#68/#86/#88–#90 merged). C1 remains opt-in; no default or
+serving configuration changed. C4 remains blocked/gated on
+[#69](https://github.com/n1024829/vllm-mi250/pull/69) and is not qualified.
+Two earlier C1 device attempts, jobs `12364` and `12372`, loaded the model and
+failed in the first parity-off arm during evidence capture and
+extended-reference comparison respectively; a third submission, job `12377`,
+was canceled while pending before model load. All three failed/canceled
+non-results are preserved below and under `runs/pr83/attempts/`. Subsequent
+cleanup and documentation-only commits after the tested head do not change code
+or results and claim no new GPU result.
 
 ## Scope and fixed geometry
 
@@ -49,7 +55,11 @@ drafts, unsupported metadata and any active `target.model.observer`.
 
 Prefill, sparse, prefill-attention and decode-graph modules are unchanged. The
 only model integration is the opt-in plan check, the ordered subclass choice and
-the eager forward guard.
+the eager forward guard. Tested head `a661b9d37f02d985a178bae6b40d38fc5a3a6dfe`
+also carries the evidence prefill exclusion, strict single-case comparison and
+async empty-batch repairs recorded in the non-result sections below. Cleanup and
+documentation-only commits after this head do not change this implementation or
+its results and claim no new GPU result.
 
 ## Opt-in contract and conflict guards
 
@@ -140,8 +150,10 @@ remains the #68 version (`04521c93...`) and did not change between `cd84468` and
 screened source hash before admission. The previous
 [22 December](https://github.com/n1024829/vllm-mi250/blob/0b5f4ee884bb2c2ff0f1b7005e290265cb1804b3/docs/research/2026-12-22-nano-finalist-model.md)
 and [23 December](https://github.com/n1024829/vllm-mi250/blob/0b5f4ee884bb2c2ff0f1b7005e290265cb1804b3/docs/research/2026-12-23-nano-finalist-screen.md)
-notes stay on the parked branch/history. The new screen does not establish live
-compilation, memory fit, token parity or throughput on a device.
+notes stay on the parked branch/history. The offline screen alone does not
+establish live compilation, memory fit, token parity or throughput on a device;
+the MI210 qualification below records those device results for tested head
+`a661b9d`.
 
 The pinned screen environment was Python 3.14.10 with torch `2.13.0+rocm10.1.0`
 and Triton distribution `3.8.0+git669b31ac.rocm10.1.0`, run on the login host
@@ -179,8 +191,8 @@ and fixed off by the qualification runner).
 
 ## Local offline check record · 26 December 2026
 
-No GPU, Slurm job, Apptainer/SIF build, network build or device wheel was used.
-The offline screen was generated with the pinned CPU interpreter/compiler
+This offline check used no GPU, Slurm job, Apptainer/SIF build, network build or
+device wheel. The offline screen was generated with the pinned CPU interpreter/compiler
 environment and `--verify --radeon --limit 12` as recorded above, after
 rebasing onto main `632a74c`. On the login host, with at most four logical CPUs
 at nice 15: repo Ruff check and format passed, `.github/hygiene.py`,
@@ -234,8 +246,9 @@ captures. The failed logs and summary remain outside Git at
 `runs/pr83/attempts/12364/` (`slurm-d0372e0-12364.out`,
 `slurm-d0372e0-12364.err`, `scratch/out/summary.json`, `README.txt`). The
 screen digest/source pin is unchanged (the runner is not a screened source),
-and earlier reports/digests are preserved. No GPU qualification is claimed; the
-final C1 rerun is pending.
+and earlier reports/digests are preserved. This failed attempt produced no
+qualification result; the successful qualification is job `12378` recorded
+below.
 
 ## Failed MI210 attempt · job 12372 (26 December 2026)
 
@@ -282,8 +295,9 @@ remains. The failed logs and summary remain outside Git at
 `runs/pr83/attempts/12372/` (`slurm-e9935b0-12372.out`,
 `slurm-e9935b0-12372.err`, `scratch/out/summary.json`, `README.txt`). The
 screen digest/source pin is unchanged (the runner is not a screened source),
-and earlier reports/digests are preserved. No GPU qualification is claimed;
-the final C1 rerun is pending.
+and earlier reports/digests are preserved. This failed attempt produced no
+qualification result; the successful qualification is job `12378` recorded
+below.
 
 ## Canceled pending C1 submission · job 12377 (26 December 2026)
 
@@ -306,8 +320,9 @@ The private screen digest/source pin is unchanged
 (`runs/pr80/screen-pr83-632a74c.json` file SHA-256
 `35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277`, canonical
 `a7c4ff723f03e2c86200e1482a849336931be2e8ee544bd67b0b8898bd1625c0`), and
-earlier reports/digests are preserved. No GPU qualification is claimed; the
-final C1 rerun remains pending.
+earlier reports/digests are preserved. This canceled submission produced no
+qualification result; the successful qualification is job `12378` recorded
+below.
 
 After canceled job `12377`, the timed async-batch repair passed repository
 Ruff check/format, hygiene, whitespace (with the existing `original.json`
@@ -316,7 +331,7 @@ runner/model files (102 tests). The private screen report file digest remained
 `35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277` with
 canonical digest unchanged, and the offline `check` command accepted it.
 Temporary caches stayed outside the worktree and were removed. This repair
-check is not a device result; the final C1 rerun remains pending.
+check is not a device result; job `12378` below qualified this repaired head.
 
 ## Qualification inputs and procedure
 
@@ -387,8 +402,8 @@ missing trials. It reports medians/ranges for decode tokens/s, TTFT, p95 token
 interval, elapsed and batch tokens/s in both orders, per-arm peak memory,
 regression warnings and the paired `accept`/`retain-default` decision. On MI210
 reserve roughly 180 minutes and one allocation for the six fresh processes.
-Do not call this qualified until two clean device arms, both launch orders,
-reviewed evidence and rollback are recorded by main.
+Job `12378` below ran this procedure with two clean device arms, both launch
+orders, reviewed evidence and rollback.
 
 After failed job `12364`, the evidence-wrapper repair passed repository Ruff
 check/format, hygiene, whitespace (with the existing `original.json` exclusion),
@@ -397,8 +412,8 @@ import checks and `git diff --check`, plus the focused CPU runner/model files
 four pure focused runtime cases ran; the remaining focused runtime cases need
 the pinned vLLM/Transformers runtime that is not installed on the host
 (`ModuleNotFoundError: transformers`). Temporary caches stayed outside the
-worktree and were removed. This repair check is not a device result; the final
-C1 rerun remains pending.
+worktree and were removed. This repair check is not a device result; job
+`12378` below qualified this repaired head.
 
 After failed job `12372`, the single-case comparison repair passed repository
 Ruff check/format, `.github/hygiene.py`, `.github/whitespace.py` (pre-commit
@@ -413,15 +428,152 @@ The private screen report file digest remained
 `35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277` with
 canonical digest unchanged, and the offline `check` command accepted it.
 Temporary caches stayed outside the worktree and were removed. This repair
-check is not a device result; the final C1 rerun remains pending.
+check is not a device result; job `12378` below qualified this repaired head.
+
+## MI210 qualification · 26 December 2026
+
+**Decision: `accept` C1 as opt-in (`VLLM_CDNA2_NANO_FINALIST=c1`), default
+off.** Slurm job `12378` ran on `electra025` (partition MI210, 4 CPUs/1 GPU),
+submitted `2026-12-26T13:47:08`, started `14:36:46`, ended `15:22:23`,
+`COMPLETED`, exit `0:0`, elapsed `45m37s`. Tested head:
+`a661b9d37f02d985a178bae6b40d38fc5a3a6dfe`; cleanup and documentation-only
+edits after this head do not change code or results and claim no new GPU result.
+
+Hardware/compiler: one MI210 `gfx90a:sramecc+:xnack-`, torch
+`2.13.0+rocm10.1.0`, vLLM `0.35.0+rocm101`, HIP `7.16.26385`, Triton `3.8.0`
+(distribution `3.8.0+git669b31ac.rocm10.1.0`).
+
+Identity and inputs:
+
+- Checkpoint revision `734979ee6f2e51b194a223139ce58b00f7a6dde2`; files
+  `c51846cb549fbfe78103434dd5c9849c953f19e37b31d64aa87a10043961a5d1`;
+  reference `da55a41563f9adb768714798f1aee46f91d88668985743f827cc311f51055317`;
+  plan `3f48f9eb3b696672da50b737485b655044a55705ba6571dc268469e5df7d0d0d`;
+  prompts `076bef3d5b2b8e8dc4bdea0069ae5fcda92d8182fcd36ae2df133698b5b64b63`;
+  tokenizer `68ed8d416ebe4318bfa92e258ece5e0167053153f34599ee684d97250a7e5f88`;
+  inputs `85ae65aebc68b22179c875924791f67eeeafb767f49925ef91fe975ee9b2ae50`;
+  identity `9b870f722a7716b46a7fc4bb697b90d5ab3c346c057f071f24adcb929ee6e7a2`.
+- Kit manifest `18dcce8c79b0ff9730c85e3761be7f9a589a3d1119660a7ef84e560e46aa2321`;
+  kit wheel `0b5e7275f2bea8887e1519bc603d21172de0070b78e843da8c75eb9194f269bb`;
+  SIF build-log wheel `4f8757291d108c7c0a9e83d85111c35d2a73a983932eb46ddbe2a22321549ff0`
+  (inside the SIF); SIF SHA-256
+  `f39ec14aa19ddc58863bdcaddd85a7b669bae3521ca399c5f0bb93cfa74e2035`
+  (removed after recording).
+- Screen report `runs/pr80/screen-pr83-632a74c.json`: file SHA-256
+  `35dac61d06998c0ec8b03327e1652294efda2072f4a067f9e1e4a85675c56277`,
+  canonical digest
+  `a7c4ff723f03e2c86200e1482a849336931be2e8ee544bd67b0b8898bd1625c0`.
+- Clean review `runs/pr83/review-a661b9d.json` SHA-256
+  `7a25acefbc8315a5090de5331f7f4da9a96cdc8c1ef1f8f19aaf36e87a9082af`
+  (raw CLI console saved separately).
+- Raw arm evidence under
+  `runs/pr83/scratch-a661b9d/out/{summary,parity-off,parity-c1,off-1,c1-1,c1-2,off-2}.json`
+  with SHA-256: summary
+  `ea976303c4aa381c6201edc6bacedc11fc315cc14a923ea7b081a82b09a541be`,
+  parity-off `0b6858b5fcf17702997b075411e63ffc2fe325c9325de6c4302ccd592563e579`,
+  parity-c1 `c573247f05f728e3c46e409461b36bfd2645a4aa8857c37e8b39dcae3c001745`,
+  off-1 `2e5dfd58ed27e75cfa5977c89e5c902898a94f9360120d558223f46ed5903553`,
+  c1-1 `cdc16f87da5c03a4f19cedc78cca4497e9448d39e28e95a796e7e9f71390ba21`,
+  c1-2 `fcb72d962bc73ea9f6c7fce3b353f320bd40c93ab463185242ecb6e84ed443d0`,
+  off-2 `859a8ae5578098c8fc53e608494aa92853125bff03f3312659fc38d356965146`.
+
+Six fresh arms ran in fixed order `parity-off`, `parity-c1`, `off-1`, `c1-1`,
+`c1-2`, `off-2`; each parity arm cleared all caches 16 times and each timing arm
+8 times. The offline review returned `action=accept` and `warnings=[]`. Parity
+covered 640 decisions with maximum error `0.05749177932739258` (below the 0.10
+nat bound), long signature
+`064e92b8145ba66c8a0cd7803919182e30bb2a119a5dc2263dcb94ec3532d62e` on both
+passes, short signature
+`717dc0d11bb7e00c1b9fc8a7638780bc9b9c23c4f27cae80decd84fc1baec969` and 4K
+boundary digest `670fab971ea71237baf9b2cc39b03eab472cf9f2ee9b42b2e17ced60ce31c853`
+with finish `length`, length 8. Evidence routes digest
+`3360a493f425e77f21dbc270f55d99db8b40db6ab2d72fb3c6c9ca5a0bc745a6`,
+attention digest
+`b1eacc0536fc65a9801c9ea61c953b02cd024c48e7fee41c54b4c7adda882f0e`,
+672 steps, and all 16 recurrent digests equal between `parity-off` and
+`parity-c1` (listed in the raw JSON). Warm parity errors were english
+`0.0002472400665283203` and code `0.00021848082542419434`; warm and timed output
+digests were english
+`d3d193d60b96e500329227d08d6e460eca63b517ca68d9038c6088164b2425f9` and code
+`7b7262117374a373b7718374fc84827fe49c88aa171bd9dcd44e29c745cf0f27`, all with
+finish `length`, over three timing trials per prompt per arm. C1 dispatch receipt
+calls `{gdp: 32, mix: 8, score: 8, w1: 28, w2: 28}` equaled expected, with 672
+steps in parity arms and 504 in timing arms, `active=false` and `failed=false`;
+off arms recorded no dispatch. Peak allocated bytes were `58,154,992,128` in all
+six arms (`delta=0`, `ratio=1.0`).
+
+Timing medians with `[min–max]` over three trials per prompt per arm; ratio is
+`c1/off`. For decode and batch tokens/s a ratio above 1 is faster; for TTFT,
+p95 token interval and elapsed a ratio below 1 is faster.
+
+**Off-first (`off-1` vs `c1-1`), english:**
+
+| Metric | off median [min–max] | c1 median [min–max] | c1/off |
+| --- | --- | --- | ---: |
+| Decode tokens/s | 5.769910 [5.765073–5.786283] | 6.094638 [6.062053–6.115849] | 1.056280 |
+| TTFT (s) | 0.938369 [0.936566–0.939446] | 0.893098 [0.886642–0.894508] | 0.951756 |
+| p95 token interval (s) | 0.177192 [0.177031–0.177707] | 0.167643 [0.167553–0.168228] | 0.946110 |
+| Elapsed (s) | 11.857153 [11.824447–11.867389] | 11.231503 [11.187787–11.285661] | 0.947234 |
+| Batch tokens/s | 5.397586 [5.392930–5.412515] | 5.698258 [5.670913–5.720523] | 1.055705 |
+
+**Off-first (`off-1` vs `c1-1`), code:**
+
+| Metric | off median [min–max] | c1 median [min–max] | c1/off |
+| --- | --- | --- | ---: |
+| Decode tokens/s | 5.184807 [5.182628–5.267656] | 6.101752 [6.097853–6.142465] | 1.176852 |
+| TTFT (s) | 1.185325 [1.052632–1.191609] | 1.000032 [0.981818–1.000433] | 0.843678 |
+| p95 token interval (s) | 0.198287 [0.198067–0.198977] | 0.167837 [0.167645–0.167979] | 0.846432 |
+| Elapsed (s) | 13.341385 [13.012488–13.342569] | 11.324977 [11.238328–11.331979] | 0.848861 |
+| Batch tokens/s | 4.797103 [4.796678–4.918352] | 5.651225 [5.647734–5.694797] | 1.178050 |
+
+**C1-first (`off-2` vs `c1-2`), english:**
+
+| Metric | off median [min–max] | c1 median [min–max] | c1/off |
+| --- | --- | --- | ---: |
+| Decode tokens/s | 5.430853 [5.425791–5.431157] | 6.261310 [6.234369–6.313761] | 1.152915 |
+| TTFT (s) | 1.002330 [1.001808–1.003164] | 0.854843 [0.853302–0.882968] | 0.852856 |
+| p95 token interval (s) | 0.189208 [0.188950–0.189249] | 0.165667 [0.161470–0.166156] | 0.875585 |
+| Elapsed (s) | 12.602977 [12.602267–12.613608] | 10.915136 [10.833091–10.988281] | 0.866076 |
+| Batch tokens/s | 5.078165 [5.073885–5.078451] | 5.863418 [5.824387–5.907825] | 1.154633 |
+
+**C1-first (`off-2` vs `c1-2`), code:**
+
+| Metric | off median [min–max] | c1 median [min–max] | c1/off |
+| --- | --- | --- | ---: |
+| Decode tokens/s | 5.422865 [5.421986–5.426576] | 6.219869 [6.140165–6.241745] | 1.146971 |
+| TTFT (s) | 1.132942 [1.131539–1.133626] | 0.979728 [0.960687–0.992333] | 0.864765 |
+| p95 token interval (s) | 0.189408 [0.189209–0.189803] | 0.166290 [0.165743–0.166368] | 0.877944 |
+| Elapsed (s) | 12.749083 [12.743227–12.752369] | 11.121202 [11.054057–11.240081] | 0.872314 |
+| Batch tokens/s | 5.019969 [5.018676–5.022276] | 5.754773 [5.693909–5.789730] | 1.146376 |
+
+The closing `off-2` arm reloaded the off control after both candidate orders;
+its parity/warm/timed outputs matched the sealed references and it recorded no
+dispatch receipt, confirming rollback. The SIF was removed after recording its
+digest, and temporary Apptainer sandboxes and run/build caches were removed
+outside the worktree; logs, build records, raw evidence and digests remain under
+`runs/pr83/`. Failed non-result attempts `12364`, `12372` and `12377` remain
+preserved under `runs/pr83/attempts/`.
+
+**Scope and limits.** This qualifies only opt-in C1 on one MI210 with one live
+serial ordered target decode row, eager execution (graph off), prefill off, TP1,
+speculation off, maximum length 4096 (including the 4,088-input/eight-output
+boundary probe), and the recorded english/code warm-up and timing prompts. It
+does not change any default or serving configuration; C1 remains mutually
+exclusive with decode fusion, the retained router/decode experiment, the MXFP4
+stream path and C4 switches. C4 remains blocked/gated on
+[#69](https://github.com/n1024829/vllm-mi250/pull/69); the short four-request
+control handoff is job `12350` on one MI210 and is handoff evidence only, not a
+C4 result. C4 is not qualified. No MTP, TP2, MI250, long-context or
+serving-capacity claim is made. This documentation update is docs-only and
+claims no new GPU result.
 
 ## Rollback
 
 The default is already off. To roll back an isolated experiment, unset
 `VLLM_CDNA2_NANO_FINALIST` or set it to `off`, restart the engine with empty
 caches and confirm the ordered control outputs and that no finalist dispatch
-object/receipt/counter exists. The campaign's closing `off-2` arm reloads the
-off control after both candidate orders; reviewer requires its parity/long
-outputs and no dispatch before reporting rollback. No serving configuration,
-model registration, weight, precision or proposal logic is changed by this
-draft.
+object/receipt/counter exists. In job `12378` the campaign's closing `off-2` arm
+reloaded the off control after both candidate orders; its parity, long and timed
+outputs matched the sealed references and it recorded no dispatch receipt,
+confirming rollback. No serving configuration, model registration, weight,
+precision or proposal logic is changed by this opt-in change.
