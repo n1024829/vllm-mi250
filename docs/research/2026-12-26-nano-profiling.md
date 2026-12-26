@@ -89,7 +89,9 @@ prefix caching off, no `speculative_config`, one MI210 gfx90a device). The
 runner sets `VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1`,
 `VLLM_CDNA2_NANO_PREFILL_4K=1`, `VLLM_CDNA2_NANO_INDEX=scalar`, router off,
 MXFP4 stream off and the arm's convolution/SiLU and gated-RMS values. It
-rejects removed prefill-tile flags and uncontrolled `VLLM_CDNA2_*` variables.
+rejects removed prefill-tile flags and clears other inherited `VLLM_CDNA2_*`
+variables, leaving the merged cached vocabulary head and finalist selectors
+default-off (`VLLM_CDNA2_NANO_VOCAB_HEAD=off`, `VLLM_CDNA2_NANO_FINALIST=off`).
 
 Before timing, each arm checks the existing short/long sealed parity (five
 prompts at 8 decisions and two repeatable 64-decision passes, exact greedy IDs
@@ -216,7 +218,7 @@ from a completed MI210 job and offline review:
 | Field | Status |
 |---|---|
 | Tested commit / code SHA | PENDING |
-| Branch | `dev/nano-profiling` (base `632a74c`; code commit PENDING) |
+| Branch | `dev/nano-profiling` (rebased onto `d119de3` with #82/#83 merged; code commit PENDING) |
 | Pinned SIF SHA-256 | PENDING |
 | Built/kit wheel SHA-256 and name | PENDING |
 | Kit manifest SHA-256 | PENDING |
