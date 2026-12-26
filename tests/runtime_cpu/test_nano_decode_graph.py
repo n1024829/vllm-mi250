@@ -210,3 +210,10 @@ def test_zero_graph_requires_depth_one(monkeypatch):
     target = check_binding(monkeypatch, "0", "1", 1, True, "0", verify=True)
     assert target.zero_graph.zero and target.zero_graph.rows == 1
     assert target.decode_graph.rows == 2
+
+
+@pytest.mark.parametrize("tp,depth", [(1, 1), (2, 0), (2, 1)])
+def test_cached_head_requires_target_only_tp1(monkeypatch, tp, depth):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "cached_fp32")
+    with pytest.raises(ValueError, match="TP1 without speculation"):
+        check_binding(monkeypatch, "0", "0", depth, True, "0", tp=tp)
