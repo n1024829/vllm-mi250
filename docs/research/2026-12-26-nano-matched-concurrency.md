@@ -85,3 +85,31 @@ passed, including six two-slot rollback bursts. Keep four slots opt-in.
 See [full-context capacity](2026-12-26-nano-full-capacity.md) for the
 separate long-prefill workload. Job 12350 repeats state, cancellation,
 refill and mixed-length checks on this revision.
+
+## Four-slot state and refill repeat
+
+Job 12350 completed 0:0 in 16m28s on one MI210 at
+`10a8f76134aec349a26d37d2e4d93a0673c15ee9`.
+Image `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`,
+wheel `b26cb736b62e587767206bd6f99315525eb1ab6858e7f03f0e97cdf8fe0209de`.
+
+Use TP1 with speculation off, scalar index, ordered target and
+`VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1`,
+`VLLM_CDNA2_NANO_C4_EAGER=1`, `VLLM_CDNA2_NANO_C4_GRAPH=1`
+and `VLLM_CDNA2_NANO_PREFILL_4K=0`. Both prompt orders matched solo
+state and greedy controls. Each cancelled three requests and completed
+all four after refill. Mixed lengths included a 4,088 + 8 boundary.
+Each order recorded 62 warmup replays and 63 per measured burst.
+
+Median (range) across three bursts of four 64-token outputs per order.
+Per-user columns pool 12 requests per order.
+
+| Order | Aggregate tokens/s | Per-user decode tokens/s | TTFT s |
+| --- | ---: | ---: | ---: |
+| Forward | 13.9438 (13.9381–13.9454) | 3.8597 (3.8585–3.8600) | 2.0367 (2.0359–2.0392) |
+| Reverse | 13.9210 (13.9078–13.9223) | 3.8490 (3.8470–3.8496) | 2.0224 (2.0217–2.0306) |
+
+Peak allocation was 54.321 GiB with 664 committed blocks in both orders.
+For two-slot eager rollback clear both C4 flags and disable the 4K graph,
+as tested in job 12338. The integration at `eddb451` added prefill
+measurement tools and startup checks outside this execution path.
