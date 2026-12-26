@@ -189,14 +189,31 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        four = os.getenv("VLLM_CDNA2_NANO_C4_EAGER", "0")
+        replay_four = os.getenv("VLLM_CDNA2_NANO_C4_GRAPH", "0")
+        if replay_four not in ("0", "1") or (replay_four == "1" and four != "1"):
+            raise ValueError("Nano C4 graph requires four-slot admission")
+        if four not in ("0", "1") or (
+            four == "1"
+            and (
+                not self.candidate
+                or cfg.num_speculative_tokens
+                or cfg.scheduler_config.max_num_seqs != 4
+                or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0") != replay_four
+                or os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") != "0"
+            )
+        ):
+            raise ValueError("Nano C4 isolation requires four eager ordered target slots")
         if self.candidate and (
             self.tp != 1
             or cfg.model_config.max_model_len > 4096
             or cfg.num_speculative_tokens > 1
             or cfg.scheduler_config.max_num_batched_tokens > 512
-            or cfg.scheduler_config.max_num_seqs > 2
+            or cfg.scheduler_config.max_num_seqs > (4 if four == "1" else 2)
         ):
-            raise ValueError("Nano 4K requires TP1, <=512 rows, <=2 requests and at most one draft token")
+            raise ValueError(
+                "Nano 4K requires TP1, <=512 rows, allowed request count and at most one draft token"
+            )
         self.decode_graph = None
         from vllm_cdna2.models.mistral5_nano.candidate import prefill_enabled
 
@@ -211,7 +228,7 @@ class Nano(nn.Module):
                 raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph()
+            self.decode_graph = DecodeGraph(four=replay_four == "1")
         from vllm_cdna2.models.mistral5_nano.candidate import (
             experiment_layout,
             experiment_options,

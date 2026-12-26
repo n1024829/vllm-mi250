@@ -24,6 +24,10 @@ import torch
     ],
 )
 def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
+    check_binding(monkeypatch, flag, base, depth, valid, prefill)
+
+
+def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, slots=2):
     from vllm_cdna2.models.mistral5_nano import integration as api
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", base)
@@ -47,7 +51,7 @@ def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
             enable_expert_parallel=False,
         ),
         num_speculative_tokens=depth,
-        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=2),
+        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=slots),
         device_config=NS(device="cuda"),
         compilation_config=NS(static_forward_context={}),
     )
@@ -58,6 +62,7 @@ def test_decode_graph_contract(monkeypatch, flag, base, depth, valid, prefill):
     target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
     if flag == "1":
         assert target.decode_graph.replay_count == 0
+        assert target.decode_graph.four is (slots == 4)
     else:
         assert target.decode_graph is None
 
@@ -105,3 +110,21 @@ def test_compile_graph_sparse_index():
         options=index_options(False),
     )
     assert compiled.asm["hsaco"]
+
+
+def test_four_slot_eager_only(monkeypatch):
+    with pytest.raises(ValueError, match="Nano 4K"):
+        check_binding(monkeypatch, "0", "1", 0, True, "0", slots=4)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+    check_binding(monkeypatch, "0", "1", 0, True, "0", slots=4)
+    for graph, depth, prefill in (("1", 0, "0"), ("0", 1, "0"), ("0", 0, "1")):
+        with pytest.raises(ValueError, match="C4 isolation"):
+            check_binding(monkeypatch, graph, "1", depth, True, prefill, slots=4)
+
+
+def test_four_slot_replay_requires_both_flags(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
+    with pytest.raises(ValueError, match="four-slot admission"):
+        check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+    check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
