@@ -118,3 +118,32 @@ Job 12357 at `eddb4515c632ded73143d15ca6a3ae6a9ebb1c14` completed
 0:0 in 11m33s with the pinned image above. Ruff, formatting, wheel build,
 1,121 CPU, 548 draft CPU and 366 runtime CPU tests passed.
 Wheel SHA-256 `7402bfdb7d0213bf437ad03ffae855af316834579415263523301b28b086a57e`.
+
+## Four-slot repeat after vocabulary integration
+
+Job 12390 completed in 16m26s with exit 0:0 on one MI210 at
+`fd54d12e0b7c3c109028366ac733b22fbbbbc620`. The pinned image was
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`
+and the GPU wheel was
+`68bc8b29f4562cd4f4d0bb8f774507ddc07b4e3832a947529df56a415a284ca5`.
+Job 12387 passed Ruff, wheel build and 1,140 CPU, 566 draft CPU and
+370 runtime CPU tests after job 12382 was killed.
+
+The repeat used the TP1 flags and workload of 12350 with the vocabulary
+cache off. Each order matched solo outputs and post-step cache state,
+cancelled three requests and completed all four after refill. The state
+check sampled the final hidden row and layer caches after the graph call
+without route fingerprints. Both workers recorded 62 warmup replays
+and 63 per measured burst, with 664 committed blocks and 54.321 GiB peak.
+
+Medians (range) cover three measured bursts per order and 12 individual
+requests per order for decode and TTFT.
+
+| Order | Aggregate tokens/s | Per-user decode tokens/s | TTFT s |
+| --- | ---: | ---: | ---: |
+| Forward | 14.1516 (14.1501–14.1532) | 3.8581 (3.8575–3.8582) | 1.7600 (1.7587–1.7607) |
+| Reverse | 14.0862 (14.0820–14.0891) | 3.8968 (3.8954–3.8983) | 2.0065 (2.0063–2.0090) |
+
+Clear both C4 flags and the 4K graph flag and restart with two sequences
+for eager rollback. This repeat predates #83 and covers neither finalist
+kernels nor forced eviction or graph bucket boundary stress.
