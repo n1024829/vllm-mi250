@@ -8,10 +8,11 @@ below are explicitly pending qualification.
 
 The deliverable is a reproducible, bounded breakdown of where Nano spends time
 on one MI210 die, with separate prompt-prefill and steady-state decode
-rankings. The runner keeps serving defaults unchanged: control is the ordered
-graph with convolution/SiLU, gated RMS and router off; candidate enables the
-qualified `VLLM_CDNA2_NANO_CONV_SILU=1` + `VLLM_CDNA2_NANO_GATED_RMS=1`
-pair. The router experiment stays off and the MXFP4 stream stays off.
+rankings. The runner does not modify serving defaults or configuration:
+control is the ordered graph with convolution/SiLU, gated RMS and router off;
+candidate enables the qualified `VLLM_CDNA2_NANO_CONV_SILU=1` +
+`VLLM_CDNA2_NANO_GATED_RMS=1` pair. The router experiment stays off and the
+MXFP4 stream stays off.
 
 ## Failure diagnosis and fix in `decode_profile.py`
 
@@ -88,18 +89,24 @@ eager, max model length 4,096, 512 scheduled tokens, chunked prefill,
 prefix caching off, no `speculative_config`, one MI210 gfx90a device). The
 runner sets `VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1`,
 `VLLM_CDNA2_NANO_PREFILL_4K=1`, `VLLM_CDNA2_NANO_INDEX=scalar`, router off,
-MXFP4 stream off and the arm's convolution/SiLU and gated-RMS values. It
-rejects removed prefill-tile flags and clears other inherited `VLLM_CDNA2_*`
-variables, leaving the merged cached vocabulary head and finalist selectors
-default-off (`VLLM_CDNA2_NANO_VOCAB_HEAD=off`, `VLLM_CDNA2_NANO_FINALIST=off`).
+MXFP4 stream off, the arm's convolution/SiLU and gated-RMS values, and the
+merged selectors explicitly off (`VLLM_CDNA2_NANO_VOCAB_HEAD=off`,
+`VLLM_CDNA2_NANO_FINALIST=off`). It rejects removed prefill-tile flags and
+clears other inherited `VLLM_CDNA2_*` variables; the target check also
+requires `vocab_head_mode == "off"` with no finalist plan or dispatch active.
 
 Before timing, each arm checks the existing short/long sealed parity (five
 prompts at 8 decisions and two repeatable 64-decision passes, exact greedy IDs
 and stops, chosen-token error at most `0.10` nat) and all four fixture parity
 records. `short-english`/`short-code` must match the sealed long outputs;
 `boundary-4088` must match the sealed input/output digests and length 8;
-`natural-3968` must complete 128 tokens; fixture scores and first-decode
-digests must match across arms within `0.10` nat. Every request checks exact
+`natural-3968` must complete 128 tokens; fixture output digests, finishes and
+lengths must match exactly across arms, first-two token IDs must match
+exactly, and full fixture score vectors plus first-two score vectors must
+match across arms within `0.10` nat. Each arm's first-decode digest is still
+recorded and must match its own prefix/scores as evidence; an exact digest
+match across arms is not required because score rounding within `0.10` nat
+can change the digest. Every request checks exact
 prefill dispatch deltas (0 for the short prompts, 320 for each long prompt),
 graph replay deltas inferred from observed captures (first/new-limit request
 minus warmup, later requests `length - 1` plus any one-row tail), and fusion
@@ -111,9 +118,12 @@ mismatched arm, hardware/arch/count, compiler, wheel, manifest, identity,
 checkpoint, flags, settings, dispatch, parity, timing, memory or profile
 evidence, and on tampered outputs.
 
-Rollback is the fresh `control-2` process with both fusion flags `0`, no
-fusion dispatch/receipt/counter, and the same parity/timed outputs as the
-candidate; serving defaults are unchanged by the runner (`report-only`).
+Rollback evidence is the fresh `control-2` process with both fusion flags `0`,
+no fusion dispatch/receipt/counter, and the same parity/timed outputs as the
+candidate. The runner does not modify serving defaults or configuration
+(`report-only`), but `control-2` is only a fresh fusion-flags-off rollback; the
+runner does not perform a full all-flags-cleared serving-default reload and
+must not be described as proving one.
 
 ### Uninstrumented timing
 
@@ -139,21 +149,37 @@ private prompts/tokens.
   scheduled chunks. Host annotations carry the existing
   `nano/prefill/chunk-N/<phase>` spans (`target`, `gdp`, `attention`,
   `conv_rms`, `routed_ffn`) plus nested `nano/component/<bucket>` spans.
-  Required chunks and target spans must match the expected 512-token chunk
-  geometry (511, 512, 513, 2048, 2049, 3968, 4088 are covered by existing
-  helper tests; the runner uses 6/7-token short prompts and the 4,088 and
-  3,968 fixtures).
+  Required chunks, chunk row counts and target spans must match
+  `prefill_profile.expected(length)` / budget geometry (511, 512, 513, 2048,
+  2049, 3968, 4088 are covered by existing helper tests; the runner uses
+  6/7-token short prompts and the 4,088 and 3,968 fixtures).
 - **Decode:** a fresh request after cache clear and graph invalidation
   isolates three things in separate evidence: (1) graph capture host time
-  from `torch.cuda.graph` contexts (`graph_capture.host_seconds`, count and
-  total ms), (2) the first-decode warmup trace with component annotations and
-  kernel-name mapping, and (3) a steady-state graph-replay trace attributed
-  through the capture kernel-name mapping (falling back to deterministic
-  kernel-name classification and reporting `unattributed`/`other` rather than
-  hiding unknown kernels). Every profiled engine step is bounded and empty
-  steps are never accepted as verified progress; exchange of first-decode,
-  capture and steady-state traces is recorded with replay deltas and token
-  progress, and a follow-up token must be verified.
+  from `torch.cuda.graph` contexts (`graph_capture.host_seconds`, count,
+  total ms and per-step replay/body-call/token evidence validated for types,
+  ranges and sum consistency), (2) the first-decode warmup trace with
+  component annotations and kernel-name mapping, and (3) a steady-state
+  graph-replay trace attributed through the capture kernel-name mapping
+  (falling back to deterministic kernel-name classification and reporting
+  `unattributed`/`other` rather than hiding unknown kernels). Kernel names
+  observed under multiple explicit capture components are not silently
+  dropped: they are listed in `mapping_conflicts` and mapped explicitly to
+  `unattributed` for replay attribution. A possible graph-capture step runs
+  only under `performance.capture_times`, with no active Kineto profiler or
+  export, to avoid profiling HIP graph capture; capture host seconds, step,
+  replay delta, body calls and token progress are still recorded. Every
+  profiled engine step is bounded and empty steps are never accepted as
+  verified progress; exchange of first-decode, capture and steady-state
+  traces is recorded with replay deltas and token progress, and a post-steady
+  follow-up token must be verified by actual token progress (a request that
+  ends at steady state fails closed as unavailable).
+- **Decode profile sampling:** diagnostic decode requests use
+  `ignore_eos=True`, record the actual `max_tokens`/`budget`, `ignore_eos`,
+  prompt length, 4,096 context limit/remaining and stop mode, and clamp the
+  budget to remaining context (`boundary-4088` gets 8 tokens,
+  `natural-3968` gets 16; insufficient context or budget fails closed).
+  Summaries record finish, abort/cleanup and prefill/decode/token progress
+  evidence, and a valid profile requires at least three decode tokens.
 - **Attribution:** components are `projections`, `gdp`, `sparse_attention`,
   `routing`, `mxfp4_experts`, `vocabulary_head`, `conv_rms`, `other` and
   `unattributed`. Summaries report host step/prefill time in milliseconds
@@ -176,7 +202,9 @@ private prompts/tokens.
   (3,342,336 B per expert slot across W1/W2 and scales), the BF16 vocabulary
   head per emitted token, and residual/wide-stream traffic. They exclude
   cache reuse, alignment, allocator scratch and memory-system transactions;
-  they are upper-bound logical byte estimates, never measured counters.
+  they are upper-bound logical byte estimates, never measured counters. Both
+  trace summaries and runner profile blocks carry these limits explicitly and
+  review fails closed if their method, counter marker or limits drift.
 
 ### Ranking methodology
 
@@ -230,7 +258,7 @@ from a completed MI210 job and offline review:
 | Dispatch receipts and capture/replay counts | PENDING |
 | Prefill/decode profile trace SHA-256s and rankings | PENDING |
 | Uninstrumented timing medians/ranges both orders | PENDING |
-| Rollback (`control-2`) and serving-default check | PENDING |
+| Rollback (fresh `control-2`, fusion flags off) | PENDING (does not claim an all-flags-cleared serving-default reload) |
 | Raw-trace deletion / private evidence paths | PENDING |
 
 ## Reproduction commands
@@ -261,12 +289,13 @@ umask 077
 test "$(git rev-parse HEAD)" = "${HEAD_SHA:?}"
 test -z "$(git status --porcelain)"
 sha256sum "$SIF"
-export TRITON_CACHE_DIR="$SCRATCH/triton" TORCHINDUCTOR_CACHE_DIR="$SCRATCH/inductor"
-export VLLM_CACHE_ROOT="$SCRATCH/vllm" HF_HOME="$SCRATCH/hf" HF_HUB_OFFLINE=1
-export PYTHONDONTWRITEBYTECODE=1 VLLM_NO_USAGE_STATS=1
-apptainer exec --rocm --cleanenv --pwd /study \
+apptainer exec --rocm --cleanenv --env MANIFEST_SHA256="$MANIFEST_SHA256" --pwd /study \
   --bind "$MODEL:/models:ro,$MODEL/tekken.json:/nano-tokenizer/tekken.json:ro,$MODEL/config.json:/nano-tokenizer/config.json:ro,$KIT:/kit:ro,$SCRATCH:/scratch,$PWD:/study:ro" \
   "$SIF" bash -seu <<'RUN'
+export TRITON_CACHE_DIR=/scratch/triton TORCHINDUCTOR_CACHE_DIR=/scratch/inductor
+export VLLM_CACHE_ROOT=/scratch/vllm HF_HOME=/scratch/hf HF_HUB_OFFLINE=1
+export PYTHONDONTWRITEBYTECODE=1 VLLM_NO_USAGE_STATS=1
+mkdir -p "$TRITON_CACHE_DIR" "$TORCHINDUCTOR_CACHE_DIR" "$VLLM_CACHE_ROOT" "$HF_HOME"
 python -m scripts.nano_profiling run /models /kit "$MANIFEST_SHA256" /scratch/study \
   --timeout 3600
 python -m scripts.nano_profiling review /scratch/study > /scratch/review.json
@@ -274,11 +303,17 @@ RUN
 JOB
 ```
 
-The reviewer is offline and uses no GPU. It fails closed on missing,
+`--cleanenv` resets the container environment, so `MANIFEST_SHA256` is passed
+with `--env` and cache/offline variables are exported inside the container
+against the bound `/scratch`; the host does not rely on exported variables
+surviving into Apptainer. The reviewer is offline and uses no GPU. It fails
+closed on missing,
 duplicate, unknown, mismatched or tampered evidence, unavailable profiles,
 wrong dispatch or parity drift, bad timing/memory values and missing
 explicit byte-estimate limits. Preserve logs, hashes and review JSON
 privately outside Git; raw traces are hashed and discarded by the runner.
 After qualification, remove temporary sandboxes/images per the repository
-cleanup rules; rollback is the verified `control-2` default/flags-off path and
-reloading with all Nano optimization flags cleared.
+cleanup rules. Rollback evidence is the verified fresh `control-2`
+fusion-flags-off process with unchanged parity and timed outputs; the runner
+does not change serving defaults/configuration and does not run a full
+all-flags-cleared serving-default reload check.

@@ -22,6 +22,8 @@ MAX_EVENTS = 500_000
 MAX_KERNELS = 200_000
 TOP_KERNELS = 20
 TOP_GAPS = 10
+MAX_CONTEXT = 4096
+MIN_DECODE_BUDGET = 8
 STEP_LABEL = "nano/decode_step"
 PREFILL_STEP_LABEL = "nano/prefill_step"
 COMPONENT_PREFIX = "nano/component/"
@@ -234,6 +236,16 @@ def _innermost(spans, tid, ts):
     return min(matches)[1] if matches else None
 
 
+def validate_traffic_estimates(traffic, label):
+    require(isinstance(traffic, dict), f"Missing traffic estimate limits: {label}")
+    require(
+        traffic.get("method") == "shape-dtype-estimate"
+        and traffic.get("measured_hardware_counters") is False
+        and traffic.get("limits") == TRAFFIC_LIMITS,
+        f"Invalid traffic estimate limits: {label}",
+    )
+
+
 def analyse_events(
     events,
     *,
@@ -341,7 +353,8 @@ def analyse_events(
         kernel_mapping = dict(sorted(mapping.items()))
     else:
         kernel_mapping = {
-            name: value for name, value in sorted(mapped_capture.items()) if name not in mapping_conflicts
+            name: ("unattributed" if name in mapping_conflicts else value)
+            for name, value in sorted(mapped_capture.items())
         }
 
     components_summary = {}
@@ -505,6 +518,70 @@ def summary_from_path(path, **kwargs):
 def unavailable(reason):
     text = str(reason).replace("\n", " ")[:240]
     return {"available": False, "reason": f"{type(reason).__name__}: {text}"}
+
+
+GRAPH_CAPTURE_FIELDS = {"captures", "host_seconds", "total_ms", "steps"}
+CAPTURE_STEP_FIELDS = {"step", "seconds", "replay_delta", "body_calls", "token_progress"}
+
+
+def validate_graph_capture(capture):
+    """Validate capture host-time and per-step replay/token evidence."""
+    require(
+        isinstance(capture, dict) and set(capture) == GRAPH_CAPTURE_FIELDS, "Invalid graph capture evidence"
+    )
+    captures = capture["captures"]
+    require(type(captures) is int and captures > 0, "Invalid graph capture count")
+    host_seconds = capture["host_seconds"]
+    require(
+        isinstance(host_seconds, list)
+        and len(host_seconds) == captures
+        and all(_number(value) and value > 0 for value in host_seconds),
+        "Invalid graph capture host seconds",
+    )
+    total_ms = capture["total_ms"]
+    require(
+        _number(total_ms) and total_ms > 0 and _close(total_ms, 1000.0 * math.fsum(host_seconds)),
+        "Inconsistent graph capture total",
+    )
+    steps = capture["steps"]
+    require(isinstance(steps, list) and 1 <= len(steps) <= captures, "Invalid graph capture steps")
+    flat_seconds = []
+    last_step = -1
+    for row in steps:
+        require(
+            isinstance(row, dict) and set(row) == CAPTURE_STEP_FIELDS,
+            "Invalid graph capture step fields",
+        )
+        step = row["step"]
+        require(type(step) is int and step >= 0 and step > last_step, "Invalid graph capture step index")
+        last_step = step
+        seconds = row["seconds"]
+        require(
+            isinstance(seconds, list) and seconds and all(_number(value) and value > 0 for value in seconds),
+            "Invalid graph capture step seconds",
+        )
+        replay_delta = row["replay_delta"]
+        require(type(replay_delta) is int and replay_delta >= 1, "Invalid graph capture replay delta")
+        body_calls = row["body_calls"]
+        require(type(body_calls) is int and body_calls >= 0, "Invalid graph capture body calls")
+        token_progress = row["token_progress"]
+        require(type(token_progress) is int and token_progress >= 0, "Invalid graph capture token progress")
+        flat_seconds.extend(seconds)
+    require(flat_seconds == host_seconds, "Inconsistent graph capture step seconds")
+    require(
+        len(flat_seconds) == captures and _close(1000.0 * math.fsum(flat_seconds), total_ms),
+        "Inconsistent graph capture step sum",
+    )
+
+
+def decode_profile_budget(prompt_length, max_tokens=16):
+    """Clamp the diagnostic decode budget to the frozen 4,096-token context."""
+    require(type(prompt_length) is int and 0 < prompt_length <= MAX_CONTEXT, "Invalid profile prompt length")
+    require(type(max_tokens) is int and max_tokens > 0, "Invalid profile max_tokens")
+    remaining = MAX_CONTEXT - prompt_length
+    require(remaining >= MIN_DECODE_BUDGET, f"Insufficient decode profile context: {remaining} tokens")
+    require(max_tokens >= MIN_DECODE_BUDGET, f"Insufficient decode profile budget: {max_tokens} tokens")
+    return min(max_tokens, remaining), remaining
 
 
 # ---------------------------------------------------------------------------
@@ -903,23 +980,37 @@ def validate_summary(summary, *, mode, require_mapping=False):
     require(top_launches <= summary["kernel_count"], "Inconsistent top kernel launches")
     require(_at_most(math.fsum(top_summed), summary["summed_us"]), "Inconsistent top kernel time")
     require(summary.get("hardware_counters") == HARDWARE_COUNTERS, "Invalid counter declaration")
-    require(isinstance(summary.get("traffic_estimates"), dict), "Missing traffic estimate limits")
-    require(
-        summary["traffic_estimates"].get("measured_hardware_counters") is False,
-        "traffic estimate must be explicit",
-    )
+    validate_traffic_estimates(summary.get("traffic_estimates"), "profile summary")
     mapping = summary.get("kernel_mapping")
     require(isinstance(mapping, dict), "Missing kernel mapping")
+    for name, component in mapping.items():
+        require(isinstance(name, str) and name and component in COMPONENTS, "Invalid kernel mapping entry")
     if require_mapping:
         require(bool(mapping), "Missing capture kernel mapping for replay attribution")
-        for name, component in mapping.items():
-            require(
-                isinstance(name, str) and name and component in COMPONENTS, "Invalid kernel mapping entry"
-            )
+    conflicts = summary.get("mapping_conflicts")
+    require(isinstance(conflicts, list), "Missing mapping conflicts")
+    require(
+        all(isinstance(name, str) and name for name in conflicts) and conflicts == sorted(set(conflicts)),
+        "Invalid mapping conflicts",
+    )
+    for name in conflicts:
+        require(
+            mapping.get(name) == "unattributed", f"Conflicting kernel mapping is not unattributed: {name}"
+        )
     if mode == "prefill":
         require("phases" in summary and "chunks" in summary, "Missing prefill phase breakdown")
         chunks = summary["chunks"]
         phases = summary["phases"]
+        length = summary.get("prompt_length")
+        budget = summary.get("budget")
+        require(type(length) is int and length > 0, "Invalid prefill prompt length")
+        require(type(budget) is int and budget > 0, "Invalid prefill budget")
+        expected_geometry = prefill_profile.expected(length, budget)
+        require(summary.get("expected") == expected_geometry, "Inconsistent prefill expected geometry")
+        require(
+            summary.get("chunk_count") == expected_geometry["chunk_count"],
+            "Inconsistent prefill expected chunk count",
+        )
         require(
             summary.get("chunk_count") == len(chunks) and summary["chunk_count"] > 0,
             "Missing prefill chunks",
@@ -966,6 +1057,10 @@ def validate_summary(summary, *, mode, require_mapping=False):
             require(
                 type(chunk.get("rows")) is int and chunk["rows"] > 0,
                 f"Invalid prefill chunk rows: {index}",
+            )
+            require(
+                chunk["rows"] == expected_geometry["chunks"][index],
+                f"Inconsistent prefill chunk rows: {index}",
             )
             chunk_phases = chunk.get("phases")
             require(
@@ -1037,7 +1132,7 @@ def validate_summary(summary, *, mode, require_mapping=False):
 
 def _annotation_contexts(state):
     """Patch model entry points with phase and component spans."""
-    from vllm_cdna2.models.mistral5_nano import model, ordered_panel, weights
+    from vllm_cdna2.models.mistral5_nano import candidate, model, ordered_panel, weights
     from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 
     profiler = state["profiler"]
@@ -1092,6 +1187,9 @@ def _annotation_contexts(state):
 
         plain = [
             (Tables, "read", [component_label("conv_rms")]),
+            (Tables, "write", [component_label("conv_rms")]),
+            (candidate.Ordered, "wide_read", [component_label("conv_rms")]),
+            (candidate.Ordered, "wide_write", [component_label("conv_rms")]),
             (Tables, "window", [component_label("gdp")]),
             (weights.Bank, "linear", [component_label("projections")]),
             (weights.Bank, "partial", [component_label("mxfp4_experts")]),
@@ -1143,6 +1241,17 @@ def _annotation_contexts(state):
                 (Tables, "_mix", wrap(Tables._mix, [component_label("conv_rms")])),
                 (Tables, "_readout", wrap(Tables._readout, [component_label("conv_rms")])),
                 (Tables, "read", wrap(Tables.read, [component_label("conv_rms")])),
+                (Tables, "write", wrap(Tables.write, [component_label("conv_rms")])),
+                (
+                    candidate.Ordered,
+                    "wide_read",
+                    wrap(candidate.Ordered.wide_read, [component_label("conv_rms")]),
+                ),
+                (
+                    candidate.Ordered,
+                    "wide_write",
+                    wrap(candidate.Ordered.wide_write, [component_label("conv_rms")]),
+                ),
                 (Tables, "window", wrap(Tables.window, [component_label("gdp")])),
                 (weights.Bank, "linear", wrap(weights.Bank.linear, [component_label("projections")])),
                 (weights.Bank, "partial", wrap(weights.Bank.partial, [component_label("mxfp4_experts")])),
@@ -1296,13 +1405,29 @@ def _consume_rows(rows, tag, prompt, seen):
     return ids
 
 
-def _capture_profile_step(profiler, torch, engine, state, *, host_label, mapping=None):
-    """Profile one engine step and return rows plus collected dispatch state."""
+def _capture_pending(graph):
+    """True when the capture-capable graph has a warmed stream without a graph."""
+    for name in ("body", "head"):
+        replay = getattr(graph, name, None)
+        if replay is None:
+            continue
+        if getattr(replay, "stream", None) is not None and getattr(replay, "graph", None) is None:
+            return True
+    return False
+
+
+def _capture_profile_step(profiler, torch, engine, state, *, host_label, trace=True):
+    """Run one engine step; never keep Kineto active across graph capture."""
+    from vllm_cdna2.models.mistral5_nano import performance
+
+    captures = []
+    if not trace:
+        with performance.capture_times(torch, captures):
+            rows = engine.step()
+        torch.cuda.synchronize()
+        return rows, captures, None
     with tempfile.TemporaryDirectory(prefix="nano-timeline-") as folder:
         path = Path(folder) / "step.trace.json"
-        captures = []
-        from vllm_cdna2.models.mistral5_nano import performance
-
         with performance.capture_times(torch, captures):
             with profiler.profile(
                 activities=[profiler.ProfilerActivity.CPU, profiler.ProfilerActivity.CUDA],
@@ -1316,20 +1441,23 @@ def _capture_profile_step(profiler, torch, engine, state, *, host_label, mapping
         return rows, captures, path.read_bytes()
 
 
-def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
+def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16, ignore_eos=True):
     """Isolate first decode, graph capture and steady-state replay for one request."""
     import torch
 
     from vllm_cdna2.models.mistral5_nano import model as nano_model
     from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
 
-    budget = max(8, int(max_tokens))
     added = False
+    added_budget = None
+    result = None
     try:
+        require(isinstance(ignore_eos, bool), "Profile ignore_eos must be boolean")
         profiler = torch.profiler
         if profiler.ProfilerActivity.CUDA not in profiler.supported_activities():
             raise RuntimeError("HIP activity tracing unavailable")
         length = len(prompt)
+        budget, context_remaining = decode_profile_budget(length, max_tokens)
         info = prefill_profile.expected(length)
         graph = getattr(target, "decode_graph", None)
         require(graph is not None and not graph.failed, "Missing or failed decode graph")
@@ -1347,8 +1475,10 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
 
         original_target = nano_model.target
         with patch.object(nano_model, "target", observed_target):
-            engine.add_request(tag, {"prompt_token_ids": list(prompt)}, sampling(budget, scored=False))
+            params = sampling(budget, scored=False, ignore_eos=ignore_eos)
+            engine.add_request(tag, {"prompt_token_ids": list(prompt)}, params)
             added = True
+            added_budget = budget
             empty = 0
             seen = []
             max_empty = max(32, info["chunk_count"] + 16)
@@ -1371,6 +1501,7 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
         torch.cuda.synchronize()
         require(engine.has_unfinished_requests(), "Profile request finished before decode step")
 
+        prefill_tokens = len(seen)
         state = {"profiler": profiler, "prefill": False, "body_calls": []}
         capture_seconds = []
         capture_steps = []
@@ -1378,7 +1509,11 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
         steady_state = None
         mapping = {}
         verified_followup = False
+        finish_reason = None
         step_index = 0
+        first_decode_step = None
+        steady_state_step = None
+        followup_step = None
         pending_replay = None
         with _annotated(state):
             for _ in range(24):
@@ -1387,23 +1522,45 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
                 before_replays = graph.replay_count
                 before_tokens = len(seen)
                 state["body_calls"].clear()
+                capture_guard = _capture_pending(graph)
                 rows, captures, raw = _capture_profile_step(
-                    profiler, torch, engine, state, host_label=STEP_LABEL
+                    profiler,
+                    torch,
+                    engine,
+                    state,
+                    host_label=STEP_LABEL,
+                    trace=not capture_guard,
                 )
-                size = len(raw)
-                require(0 < size <= MAX_TRACE_BYTES, "Kineto trace size outside bound")
+                size = None if raw is None else len(raw)
+                if size is not None:
+                    require(0 < size <= MAX_TRACE_BYTES, "Kineto trace size outside bound")
                 require(isinstance(rows, list), "Missing profiled output")
-                empty = not rows
+                if captures:
+                    capture_seconds.extend(captures)
                 if not rows:
+                    if captures:
+                        capture_steps.append(
+                            {
+                                "step": step_index,
+                                "seconds": list(captures),
+                                "replay_delta": graph.replay_count - before_replays,
+                                "body_calls": len(state["body_calls"]),
+                                "token_progress": 0,
+                            }
+                        )
                     step_index += 1
                     continue
+                row = rows[0]
+                if getattr(row, "finished", False):
+                    outputs = getattr(row, "outputs", None)
+                    if outputs and len(outputs) == 1:
+                        finish_reason = getattr(outputs[0], "finish_reason", None)
                 updated = _consume_rows(rows, tag, prompt, seen)
                 require(len(updated) >= len(seen), "Changed profiled output prefix")
                 progressed = len(updated) > len(seen)
                 seen = updated
                 replay_delta = graph.replay_count - before_replays
                 body_calls = len(state["body_calls"])
-                capture_seconds.extend(captures)
                 if captures:
                     capture_steps.append(
                         {
@@ -1414,72 +1571,103 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
                             "token_progress": len(seen) - before_tokens,
                         }
                     )
-                events = json.loads(raw.decode("utf-8")).get("traceEvents")
-                digest = hashlib.sha256(raw).hexdigest()
-                if (
-                    first_decode is None
-                    and progressed
-                    and not captures
-                    and replay_delta == 0
-                    and body_calls > 0
-                ):
-                    summary = analyse_events(events, mode="capture", host_label=STEP_LABEL)
-                    summary["trace_sha256"] = digest
-                    summary["trace_bytes"] = size
-                    summary["step_progress_tokens"] = len(seen) - before_tokens
-                    summary["replay_delta"] = replay_delta
-                    summary["body_calls"] = body_calls
-                    mapping = dict(summary["kernel_mapping"])
-                    summary["emitted_kernel_mapping"] = mapping
-                    validate_summary(summary, mode="capture")
-                    first_decode = summary
-                elif (
-                    steady_state is None
-                    and first_decode is not None
-                    and progressed
-                    and not captures
-                    and replay_delta > 0
-                    and body_calls == 0
-                ):
-                    try:
-                        summary = analyse_events(
-                            events, mode="decode", host_label=STEP_LABEL, mapping=mapping
-                        )
+                if raw is not None:
+                    events = json.loads(raw.decode("utf-8")).get("traceEvents")
+                    digest = hashlib.sha256(raw).hexdigest()
+                    steady_set = False
+                    if (
+                        first_decode is None
+                        and progressed
+                        and not captures
+                        and replay_delta == 0
+                        and body_calls > 0
+                    ):
+                        summary = analyse_events(events, mode="capture", host_label=STEP_LABEL)
                         summary["trace_sha256"] = digest
                         summary["trace_bytes"] = size
                         summary["step_progress_tokens"] = len(seen) - before_tokens
                         summary["replay_delta"] = replay_delta
-                        summary["mapping_source"] = "capture"
-                        validate_summary(summary, mode="decode", require_mapping=True)
-                    except ValueError:
-                        summary = None
-                    if summary is not None:
-                        steady_state = summary
-                        pending_replay = True
-                        continue
-                if pending_replay and steady_state is not None:
-                    if progressed or not engine.has_unfinished_requests():
-                        verified_followup = True
-                        pending_replay = False
-                        if steady_state is not None and engine.has_unfinished_requests():
-                            # Keep one more step available to cleanly finish verification.
-                            pass
+                        summary["body_calls"] = body_calls
+                        mapping = dict(summary["kernel_mapping"])
+                        summary["emitted_kernel_mapping"] = mapping
+                        validate_summary(summary, mode="capture")
+                        first_decode = summary
+                        first_decode_step = step_index
+                    elif (
+                        steady_state is None
+                        and first_decode is not None
+                        and progressed
+                        and not captures
+                        and replay_delta > 0
+                        and body_calls == 0
+                    ):
+                        try:
+                            summary = analyse_events(
+                                events, mode="decode", host_label=STEP_LABEL, mapping=mapping
+                            )
+                            summary["trace_sha256"] = digest
+                            summary["trace_bytes"] = size
+                            summary["step_progress_tokens"] = len(seen) - before_tokens
+                            summary["replay_delta"] = replay_delta
+                            summary["mapping_source"] = "capture"
+                            validate_summary(summary, mode="decode", require_mapping=True)
+                        except ValueError:
+                            summary = None
+                        if summary is not None:
+                            steady_state = summary
+                            steady_state_step = step_index
+                            pending_replay = True
+                            steady_set = True
+                    if pending_replay and steady_state is not None and not steady_set:
+                        if progressed:
+                            verified_followup = True
+                            followup_step = step_index
+                            pending_replay = False
                 step_index += 1
                 if steady_state is not None and verified_followup:
                     break
-        require(
-            not engine.has_unfinished_requests() or steady_state is not None,
-            "Profile decode did not complete",
-        )
-        if not engine.has_unfinished_requests():
-            verified_followup = verified_followup or steady_state is not None
         require(first_decode is not None, "Missing first decode trace")
         require(steady_state is not None, "Missing steady-state decode trace")
-        return {
+        require(verified_followup is True, "Missing verified post-steady decode follow-up")
+        require(len(seen) <= budget, "Profile request exceeded token budget")
+        finished = not engine.has_unfinished_requests()
+        if finished:
+            require(finish_reason in ("length", "stop"), "Profiled request finished without reason")
+        else:
+            require(finish_reason is None, "Unexpected finish reason while request active")
+        result = {
             "available": True,
             "diagnostic_only": True,
             "excluded_from_timing": True,
             "verified_decode_step": True,
+            "profile_settings": {
+                "prompt_length": length,
+                "context_limit": MAX_CONTEXT,
+                "context_remaining": context_remaining,
+                "requested_max_tokens": max_tokens,
+                "max_tokens": budget,
+                "budget": budget,
+                "ignore_eos": ignore_eos,
+                "scored": False,
+                "stop_token_ids": [] if ignore_eos else [2],
+            },
+            "progress": {
+                "prefill_chunks": len(observed_rows),
+                "prefill_tokens": prefill_tokens,
+                "tokens_generated": len(seen),
+                "decode_tokens": len(seen) - prefill_tokens,
+                "steps": step_index,
+                "first_decode_step": first_decode_step,
+                "steady_state_step": steady_state_step,
+                "followup_step": followup_step,
+            },
+            "outcome": {
+                "finished": finished,
+                "finish_reason": finish_reason,
+                "aborted": False,
+                "abort_steps": 0,
+                "active_after_cleanup": engine.has_unfinished_requests(),
+            },
             "graph_capture": {
                 "captures": len(capture_seconds),
                 "host_seconds": list(capture_seconds),
@@ -1496,6 +1684,9 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
                 "limits": TRAFFIC_LIMITS,
             },
         }
+        validate_graph_capture(result["graph_capture"])
+        validate_traffic_estimates(result["traffic_estimates"], "decode profile")
+        return result
     except BaseException as exc:
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
@@ -1505,11 +1696,21 @@ def profile_decode(engine, target, reset, tag, prompt, *, max_tokens=16):
         if added and engine.has_unfinished_requests():
             if callable(abort):
                 abort([tag])
-            for _ in range(budget + 8):
+            abort_steps = 0
+            for _ in range((added_budget or MIN_DECODE_BUDGET) + 8):
                 if not engine.has_unfinished_requests():
                     break
                 engine.step()
+                abort_steps += 1
             if engine.has_unfinished_requests() and callable(abort):
                 abort([tag])
             if engine.has_unfinished_requests():
                 raise RuntimeError("Profile request was left active")
+            if result is not None:
+                result["outcome"].update(
+                    finished=False,
+                    finish_reason=None,
+                    aborted=True,
+                    abort_steps=abort_steps,
+                    active_after_cleanup=False,
+                )

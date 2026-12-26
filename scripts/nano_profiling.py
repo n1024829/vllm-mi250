@@ -42,6 +42,8 @@ BASE_FLAGS = {
     "VLLM_CDNA2_NANO_INDEX": "scalar",
     "VLLM_CDNA2_NANO_FUSED_ROUTER": "0",
     "VLLM_CDNA2_NANO_MXFP4_STREAM": "0",
+    "VLLM_CDNA2_NANO_VOCAB_HEAD": "off",
+    "VLLM_CDNA2_NANO_FINALIST": "off",
 }
 REMOVED_FLAGS = ("VLLM_CDNA2_NANO_PREFILL_TILE",)
 ATOL = 0.10
@@ -160,7 +162,10 @@ def snapshot(target):
     require(graph is not None and not graph.failed, "Missing or failed decode graph")
     replays = graph.replay_count
     require(type(replays) is int and replays >= 0, "Invalid graph replay counter")
+    require(target.vocab_head_mode == "off", "Vocabulary head selector must be off")
+    require(getattr(target, "finalist_plan", None) is None, "Finalist plan must be off")
     ordered = target.model.ordered
+    require(getattr(ordered, "finalist", None) is None, "Finalist dispatch must be off")
     fusion = getattr(ordered, "fusion", None)
     prefill_count = getattr(ordered, "prefill_count", None)
     require(type(prefill_count) is int and prefill_count >= 0, "Invalid prefill counter")
@@ -551,9 +556,16 @@ def validate_profile_summary(summary, *, mode, label, length=None):
         raise ValueError(f"Invalid profile {label}: {exc}") from exc
     if mode == "prefill":
         require(summary.get("prompt_length") == length, f"Wrong prefill profile length: {label}")
+        expected = prefill_profile.expected(length)
+        require(summary.get("budget") == prefill_profile.BUDGET, f"Wrong prefill profile budget: {label}")
+        require(summary.get("expected") == expected, f"Wrong prefill profile geometry: {label}")
         require(
-            summary.get("chunk_count") == prefill_profile.expected(length)["chunk_count"],
+            summary.get("chunk_count") == expected["chunk_count"],
             f"Wrong prefill profile chunks: {label}",
+        )
+        require(
+            [chunk.get("rows") for chunk in summary.get("chunks", [])] == expected["chunks"],
+            f"Wrong prefill profile chunk rows: {label}",
         )
 
 
@@ -595,26 +607,118 @@ def validate_profiles(row, arm, fixtures):
             decode["first_decode"]["trace_sha256"] != decode["steady_state"]["trace_sha256"],
             f"Reused decode trace hash: {label}",
         )
+        settings = decode.get("profile_settings")
+        require(
+            isinstance(settings, dict)
+            and set(settings)
+            == {
+                "prompt_length",
+                "context_limit",
+                "context_remaining",
+                "requested_max_tokens",
+                "max_tokens",
+                "budget",
+                "ignore_eos",
+                "scored",
+                "stop_token_ids",
+            },
+            f"Missing decode profile sampling settings: {label}",
+        )
+        remaining = timeline_profile.MAX_CONTEXT - length
+        expected_budget = min(16, remaining)
+        require(
+            settings["prompt_length"] == length
+            and settings["context_limit"] == timeline_profile.MAX_CONTEXT
+            and settings["context_remaining"] == remaining
+            and settings["requested_max_tokens"] == 16
+            and settings["max_tokens"] == expected_budget
+            and settings["budget"] == expected_budget
+            and expected_budget >= timeline_profile.MIN_DECODE_BUDGET
+            and settings["ignore_eos"] is True
+            and settings["scored"] is False
+            and settings["stop_token_ids"] == [],
+            f"Invalid decode profile sampling settings: {label}",
+        )
+        progress = decode.get("progress")
+        require(
+            isinstance(progress, dict)
+            and set(progress)
+            == {
+                "prefill_chunks",
+                "prefill_tokens",
+                "tokens_generated",
+                "decode_tokens",
+                "steps",
+                "first_decode_step",
+                "steady_state_step",
+                "followup_step",
+            },
+            f"Missing decode profile progress: {label}",
+        )
+        require(
+            progress["prefill_chunks"] == len(prefill_profile.chunks(length))
+            and type(progress["prefill_tokens"]) is int
+            and progress["prefill_tokens"] >= 0
+            and type(progress["tokens_generated"]) is int
+            and type(progress["decode_tokens"]) is int
+            and progress["decode_tokens"] >= 3
+            and progress["tokens_generated"] == progress["prefill_tokens"] + progress["decode_tokens"]
+            and progress["tokens_generated"] <= expected_budget
+            and type(progress["steps"]) is int
+            and type(progress["first_decode_step"]) is int
+            and type(progress["steady_state_step"]) is int
+            and type(progress["followup_step"]) is int
+            and 0
+            <= progress["first_decode_step"]
+            < progress["steady_state_step"]
+            < progress["followup_step"]
+            < progress["steps"],
+            f"Invalid decode profile progress: {label}",
+        )
+        outcome = decode.get("outcome")
+        require(
+            isinstance(outcome, dict)
+            and set(outcome)
+            == {"finished", "finish_reason", "aborted", "abort_steps", "active_after_cleanup"},
+            f"Missing decode profile outcome: {label}",
+        )
+        require(
+            isinstance(outcome["finished"], bool)
+            and isinstance(outcome["aborted"], bool)
+            and type(outcome["abort_steps"]) is int
+            and outcome["abort_steps"] >= 0
+            and outcome["active_after_cleanup"] is False
+            and outcome["finished"] != outcome["aborted"],
+            f"Invalid decode profile outcome: {label}",
+        )
+        if outcome["finished"]:
+            require(
+                outcome["finish_reason"] in ("length", "stop") and outcome["abort_steps"] == 0,
+                f"Invalid finished decode profile outcome: {label}",
+            )
+        else:
+            require(
+                outcome["finish_reason"] is None and outcome["aborted"] is True,
+                f"Invalid aborted decode profile outcome: {label}",
+            )
         capture = decode.get("graph_capture")
         require(isinstance(capture, dict), f"Missing graph capture evidence: {label}")
-        host_seconds = capture.get("host_seconds")
-        require(
-            isinstance(host_seconds, list)
-            and host_seconds
-            and all(number(value) and value > 0 for value in host_seconds)
-            and capture.get("captures") == len(host_seconds)
-            and number(capture.get("total_ms"))
-            and math.isclose(capture["total_ms"], 1000 * sum(host_seconds), rel_tol=1e-6),
-            f"Invalid graph capture evidence: {label}",
-        )
-        require(
-            isinstance(capture.get("steps"), list) and capture["steps"], f"Missing capture steps: {label}"
-        )
+        try:
+            timeline_profile.validate_graph_capture(capture)
+        except ValueError as exc:
+            raise ValueError(f"Invalid graph capture evidence: {label}: {exc}") from exc
         require(decode.get("verified_followup") is True, f"Missing verified decode follow-up: {label}")
         require(
             decode.get("hardware_counters") == timeline_profile.HARDWARE_COUNTERS,
             f"Wrong decode counters: {label}",
         )
+        traffic = decode.get("traffic_estimates")
+        if isinstance(traffic, dict) and traffic.get("available") is False:
+            raise ValueError(f"Profile unavailable: {label}/traffic: {traffic.get('reason')}")
+        try:
+            timeline_profile.validate_traffic_estimates(traffic, f"{label}/decode")
+        except ValueError as exc:
+            raise ValueError(f"Invalid decode traffic estimates: {label}: {exc}") from exc
         traffic = block["traffic_estimates"]
         require(
             isinstance(traffic, dict) and set(traffic) == {"prefix", "decode"},
@@ -638,6 +742,10 @@ def validate_profiles(row, arm, fixtures):
             require(
                 all(positive_int(value) or value == 0 for value in components.values()),
                 f"Invalid traffic bytes: {label}/{key}",
+            )
+            require(
+                item.get("limits") == timeline_profile.TRAFFIC_LIMITS,
+                f"Invalid traffic estimate limits: {label}/{key}",
             )
 
 
@@ -836,8 +944,18 @@ def review(outdir):
                 max((abs(a - b) for a, b in zip(record["scores"], scores, strict=True)), default=0.0) <= ATOL,
                 f"Fixture score drift: {case}",
             )
-        checks = {record["first_decode"] for record in refs}
-        require(len(checks) == 1, f"Mismatched first decode: {case}")
+        prefixes = {tuple(record["prefix_tokens"]) for record in refs}
+        require(len(prefixes) == 1, f"Mismatched fixture first tokens: {case}")
+        reference_prefix_scores = refs[0]["scores"][:2]
+        for record in refs[1:]:
+            require(
+                max(
+                    (abs(a - b) for a, b in zip(record["scores"][:2], reference_prefix_scores, strict=True)),
+                    default=0.0,
+                )
+                <= ATOL,
+                f"Fixture first-decode score drift: {case}",
+            )
         for row in rows:
             parity_record = row["parity"]["fixtures"][case]
             for trial in row["timing"]["cases"][case]:
@@ -1624,6 +1742,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
                 f"{arm}-profile-decode-{case}",
                 prompt,
                 max_tokens=16,
+                ignore_eos=True,
             )
             profiles[case] = {
                 "prefill": prefill,

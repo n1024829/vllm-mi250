@@ -207,17 +207,52 @@ def profile_block(arm, case, fixture):
         tp.analyse_events(decode_events(annotated=False), mode="decode", mapping=mapping),
         f"{arm}-{case}-steady",
     )
+    budget = min(16, tp.MAX_CONTEXT - length)
     decode = {
         "available": True,
         "diagnostic_only": True,
         "excluded_from_timing": True,
         "verified_decode_step": True,
+        "profile_settings": {
+            "prompt_length": length,
+            "context_limit": tp.MAX_CONTEXT,
+            "context_remaining": tp.MAX_CONTEXT - length,
+            "requested_max_tokens": 16,
+            "max_tokens": budget,
+            "budget": budget,
+            "ignore_eos": True,
+            "scored": False,
+            "stop_token_ids": [],
+        },
+        "progress": {
+            "prefill_chunks": len(prefill_profile.chunks(length)),
+            "prefill_tokens": 0,
+            "tokens_generated": 4,
+            "decode_tokens": 4,
+            "steps": 4,
+            "first_decode_step": 0,
+            "steady_state_step": 2,
+            "followup_step": 3,
+        },
+        "outcome": {
+            "finished": False,
+            "finish_reason": None,
+            "aborted": True,
+            "abort_steps": 0,
+            "active_after_cleanup": False,
+        },
         "graph_capture": {
             "captures": 2,
             "host_seconds": [0.01, 0.02],
             "total_ms": 30.0,
             "steps": [
-                {"step": 0, "seconds": [0.01], "replay_delta": 0, "body_calls": 1, "token_progress": 1}
+                {
+                    "step": 0,
+                    "seconds": [0.01, 0.02],
+                    "replay_delta": 1,
+                    "body_calls": 1,
+                    "token_progress": 1,
+                }
             ],
         },
         "first_decode": first,
@@ -820,9 +855,19 @@ def test_workload_fixtures_and_environment():
     assert env["VLLM_CDNA2_NANO_CONV_SILU"] == "0"
     assert env["VLLM_CDNA2_NANO_GATED_RMS"] == "0"
     assert env["VLLM_CDNA2_NANO_FUSED_ROUTER"] == "0"
-    candidate = np.arm_environment({}, "candidate-1")
+    assert env["VLLM_CDNA2_NANO_VOCAB_HEAD"] == "off"
+    assert env["VLLM_CDNA2_NANO_FINALIST"] == "off"
+    candidate = np.arm_environment(
+        {"VLLM_CDNA2_NANO_VOCAB_HEAD": "cached_fp32", "VLLM_CDNA2_NANO_FINALIST": "c1"}, "candidate-1"
+    )
     assert candidate["VLLM_CDNA2_NANO_CONV_SILU"] == "1"
     assert candidate["VLLM_CDNA2_NANO_GATED_RMS"] == "1"
+    assert candidate["VLLM_CDNA2_NANO_VOCAB_HEAD"] == "off"
+    assert candidate["VLLM_CDNA2_NANO_FINALIST"] == "off"
+    for arm in np.ARMS:
+        flags = np.expected_flags(arm)
+        assert flags["VLLM_CDNA2_NANO_VOCAB_HEAD"] == "off"
+        assert flags["VLLM_CDNA2_NANO_FINALIST"] == "off"
     with pytest.raises(ValueError, match="Removed Nano flag"):
         np.arm_environment({"VLLM_CDNA2_NANO_PREFILL_TILE": "32"}, "control-1")
 
@@ -868,3 +913,139 @@ def test_controller_run_and_failure(tmp_path, monkeypatch):
         np.run("/model", kit, "1" * 64, failed, launch=stop)
     state = json.loads((failed / "summary.json").read_text())
     assert state["status"] == "failed" and state["attempted_order"] == ["control-1"] and state["order"] == []
+
+
+def test_review_first_decode_tolerance_prefix_and_drift(tmp_path):
+    campaign(tmp_path)
+    path = tmp_path / "candidate-1.json"
+    row = json.loads(path.read_text())
+    record = row["parity"]["fixtures"]["natural-3968"]
+    record["scores"] = [value + 0.05 for value in record["scores"]]
+    record["first_decode"] = digest([record["prefix_tokens"], record["scores"][:2]])
+    save(path, row)
+    control = json.loads((tmp_path / "control-1.json").read_text())
+    assert control["parity"]["fixtures"]["natural-3968"]["first_decode"] != record["first_decode"]
+    report = np.review(tmp_path)
+    assert report["action"] == "report-only"
+
+    root = tmp_path / "drift"
+    root.mkdir()
+    campaign(root)
+    path = root / "candidate-1.json"
+    row = json.loads(path.read_text())
+    record = row["parity"]["fixtures"]["natural-3968"]
+    record["scores"][0] += 0.5
+    record["first_decode"] = digest([record["prefix_tokens"], record["scores"][:2]])
+    save(path, row)
+    with pytest.raises(ValueError, match="score drift"):
+        np.review(root)
+
+    root = tmp_path / "prefix"
+    root.mkdir()
+    campaign(root)
+    path = root / "candidate-1.json"
+    row = json.loads(path.read_text())
+    record = row["parity"]["fixtures"]["natural-3968"]
+    record["prefix_tokens"] = [999, 101]
+    record["first_decode"] = digest([record["prefix_tokens"], record["scores"][:2]])
+    save(path, row)
+    with pytest.raises(ValueError, match="first tokens|prefix"):
+        np.review(root)
+
+
+@pytest.mark.parametrize(
+    "mutate,match",
+    [
+        (
+            lambda row: row["profiles"]["short-english"]["prefill"]["traffic_estimates"].__setitem__(
+                "limits", "other"
+            ),
+            "traffic estimate limits",
+        ),
+        (
+            lambda row: row["profiles"]["short-english"]["traffic_estimates"]["decode"].__setitem__(
+                "limits", "other"
+            ),
+            "traffic estimate limits",
+        ),
+        (
+            lambda row: row["profiles"]["short-english"]["decode"]["traffic_estimates"].__setitem__(
+                "limits", "other"
+            ),
+            "traffic estimate limits",
+        ),
+        (
+            lambda row: row["profiles"]["short-english"]["decode"]["traffic_estimates"].__setitem__(
+                "measured_hardware_counters", True
+            ),
+            "traffic estimate",
+        ),
+        (
+            lambda row: row["profiles"]["short-english"]["prefill"]["chunks"][0].__setitem__("rows", 1),
+            "chunk rows",
+        ),
+        (
+            lambda row: row["profiles"]["short-english"]["prefill"]["expected"]["chunks"].__setitem__(0, 1),
+            "expected geometry",
+        ),
+    ],
+)
+def test_review_validates_traffic_limits_and_prefill_geometry(tmp_path, mutate, match):
+    campaign(tmp_path)
+    path = tmp_path / "control-1.json"
+    row = json.loads(path.read_text())
+    mutate(row)
+    save(path, row)
+    with pytest.raises(ValueError, match=match):
+        np.review(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "mutate,match",
+    [
+        (
+            lambda decode: decode["profile_settings"].__setitem__("ignore_eos", False),
+            "sampling settings",
+        ),
+        (
+            lambda decode: decode["profile_settings"].__setitem__("max_tokens", 16),
+            "sampling settings",
+        ),
+        (
+            lambda decode: decode["progress"].__setitem__("decode_tokens", 2),
+            "profile progress",
+        ),
+        (
+            lambda decode: decode["progress"].__setitem__("followup_step", 2),
+            "profile progress",
+        ),
+        (
+            lambda decode: decode["outcome"].__setitem__("active_after_cleanup", True),
+            "profile outcome",
+        ),
+        (
+            lambda decode: decode["outcome"].update(finished=True, aborted=False),
+            "finished decode profile outcome",
+        ),
+        (
+            lambda decode: decode["graph_capture"]["steps"][0].__setitem__("replay_delta", 0),
+            "graph capture evidence",
+        ),
+        (
+            lambda decode: decode["graph_capture"]["steps"][0]["seconds"].pop(),
+            "graph capture evidence",
+        ),
+        (
+            lambda decode: decode["graph_capture"].__setitem__("total_ms", 31.0),
+            "graph capture evidence",
+        ),
+    ],
+)
+def test_review_validates_decode_sampling_progress_outcome_and_capture(tmp_path, mutate, match):
+    campaign(tmp_path)
+    path = tmp_path / "control-1.json"
+    row = json.loads(path.read_text())
+    mutate(row["profiles"]["boundary-4088"]["decode"])
+    save(path, row)
+    with pytest.raises(ValueError, match=match):
+        np.review(tmp_path)

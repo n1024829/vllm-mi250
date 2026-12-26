@@ -240,3 +240,29 @@ def test_validate_profile_requires_explicit_diagnostic_marker():
         dp.validate_profile(summary)
     with pytest.raises(ValueError, match="decode step"):
         dp.validate_profile({**summary, "diagnostic_only": True, "decode_step_verified": False})
+
+
+def test_validate_profile_requires_three_warmup_output_steps(tmp_path):
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps({"traceEvents": events(correlated=False)}))
+    valid = dp.summary_from_path(trace)
+    dp.validate_profile(valid)
+    dp.validate_profile({**valid, "warmup": {"output_steps": 3, "empty_steps": 2, "steps": 5}})
+    for warmup, match in [
+        ({"output_steps": 2, "empty_steps": 0, "steps": 2}, "warmup"),
+        ({"output_steps": 0, "empty_steps": 0, "steps": 0}, "warmup"),
+        ({"output_steps": 3, "empty_steps": 2, "steps": 4}, "warmup"),
+        ({"output_steps": 3, "empty_steps": -1, "steps": 2}, "warmup"),
+        ({"output_steps": 3, "empty_steps": 0}, "warmup"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            dp.validate_profile({**valid, "warmup": warmup})
+
+
+def test_validate_profile_tolerates_tiny_negative_uncovered_fp(tmp_path):
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps({"traceEvents": events(correlated=False)}))
+    valid = dp.summary_from_path(trace)
+    dp.validate_profile({**valid, "uncovered_us": -1e-9})
+    with pytest.raises(ValueError, match="uncovered_us"):
+        dp.validate_profile({**valid, "uncovered_us": -1e-3})

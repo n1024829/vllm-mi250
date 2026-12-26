@@ -444,3 +444,246 @@ def test_rank_components_reports_reduction_potential():
     assert ranking[0]["saving_25pct_host_pct"] == pytest.approx(5.0)
     with pytest.raises(ValueError, match="available"):
         tp.rank_components({"available": False})
+
+
+def conflict_events():
+    return [
+        {"ph": "X", "cat": "user_annotation", "name": tp.STEP_LABEL, "tid": 1, "ts": 0, "dur": 100},
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "launch",
+            "tid": 1,
+            "ts": 9,
+            "dur": 1,
+            "args": {"correlation": 1},
+        },
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "launch",
+            "tid": 1,
+            "ts": 39,
+            "dur": 1,
+            "args": {"correlation": 2},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "ordered_mv",
+            "tid": 9,
+            "ts": 10,
+            "dur": 20,
+            "args": {"correlation": 1},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "ordered_mv",
+            "tid": 9,
+            "ts": 40,
+            "dur": 10,
+            "args": {"correlation": 2},
+        },
+        {
+            "ph": "X",
+            "cat": "user_annotation",
+            "name": tp.component_label("projections"),
+            "tid": 1,
+            "ts": 5,
+            "dur": 30,
+        },
+        {
+            "ph": "X",
+            "cat": "user_annotation",
+            "name": tp.component_label("mxfp4_experts"),
+            "tid": 1,
+            "ts": 35,
+            "dur": 20,
+        },
+    ]
+
+
+def trace_summary(summary):
+    return {**summary, "trace_sha256": "f" * 64, "trace_bytes": 100}
+
+
+def test_mapping_conflicts_are_explicit_unattributed_not_dropped():
+    capture = trace_summary(tp.analyse_events(conflict_events(), mode="capture"))
+    assert capture["mapping_conflicts"] == ["ordered_mv"]
+    assert capture["kernel_mapping"] == {"ordered_mv": "unattributed"}
+    assert capture["components"]["projections"]["launches"] == 1
+    assert capture["components"]["mxfp4_experts"]["launches"] == 1
+    tp.validate_summary(capture, mode="capture", require_mapping=True)
+
+    replay = [
+        {"ph": "X", "cat": "user_annotation", "name": tp.STEP_LABEL, "tid": 1, "ts": 0, "dur": 100},
+        {
+            "ph": "X",
+            "cat": "hip_runtime",
+            "name": "hipGraphLaunch",
+            "tid": 1,
+            "ts": 8,
+            "dur": 1,
+            "args": {"correlation": 8},
+        },
+        {
+            "ph": "X",
+            "cat": "kernel",
+            "name": "ordered_mv",
+            "tid": 9,
+            "ts": 10,
+            "dur": 20,
+            "args": {"correlation": 8},
+        },
+    ]
+    steady = trace_summary(tp.analyse_events(replay, mode="decode", mapping=capture["kernel_mapping"]))
+    assert steady["kernel_mapping"] == capture["kernel_mapping"]
+    assert steady["components"]["unattributed"]["launches"] == 1
+    assert steady["components"]["unattributed"]["summed_us"] == 20
+    assert steady["components"]["projections"]["launches"] == 0
+    tp.validate_summary(steady, mode="decode", require_mapping=True)
+
+    bad = copy.deepcopy(capture)
+    bad["kernel_mapping"] = {"ordered_mv": "projections"}
+    with pytest.raises(ValueError, match="not unattributed"):
+        tp.validate_summary(bad, mode="capture", require_mapping=True)
+    bad = copy.deepcopy(capture)
+    del bad["mapping_conflicts"]
+    with pytest.raises(ValueError, match="Missing mapping conflicts"):
+        tp.validate_summary(bad, mode="capture", require_mapping=True)
+    bad = copy.deepcopy(capture)
+    bad["mapping_conflicts"] = ["ordered_mv", "ordered_mv"]
+    with pytest.raises(ValueError, match="Invalid mapping conflicts"):
+        tp.validate_summary(bad, mode="capture", require_mapping=True)
+
+
+def test_validate_summary_checks_prefill_geometry_and_budget():
+    summary = trace_summary(tp.analyse_events(prefill_events(513), mode="prefill", length=513))
+    tp.validate_summary(summary, mode="prefill")
+    for mutate, match in [
+        (lambda s: s["chunks"][0].__setitem__("rows", 511), "chunk rows"),
+        (lambda s: s["expected"]["chunks"].__setitem__(0, 511), "expected geometry"),
+        (lambda s: s["chunks"][0]["phases"]["target"].__setitem__("launches", 0), "launch"),
+    ]:
+        bad = copy.deepcopy(summary)
+        mutate(bad)
+        with pytest.raises(ValueError, match=match):
+            tp.validate_summary(bad, mode="prefill")
+    bad = copy.deepcopy(summary)
+    bad["budget"] = 256
+    with pytest.raises(ValueError, match="expected geometry"):
+        tp.validate_summary(bad, mode="prefill")
+    bad = copy.deepcopy(summary)
+    del bad["expected"]
+    with pytest.raises(ValueError, match="expected geometry"):
+        tp.validate_summary(bad, mode="prefill")
+
+
+def test_validate_summary_requires_matching_traffic_limits():
+    summary = capture_summary()
+    tp.validate_summary(summary, mode="capture")
+    for traffic in (
+        {"method": "shape-dtype-estimate", "measured_hardware_counters": False},
+        {
+            "method": "shape-dtype-estimate",
+            "measured_hardware_counters": False,
+            "limits": "other",
+        },
+        {"method": "other", "measured_hardware_counters": False, "limits": tp.TRAFFIC_LIMITS},
+        {"method": "shape-dtype-estimate", "measured_hardware_counters": True, "limits": tp.TRAFFIC_LIMITS},
+    ):
+        bad = copy.deepcopy(summary)
+        bad["traffic_estimates"] = traffic
+        with pytest.raises(ValueError, match="traffic estimate"):
+            tp.validate_summary(bad, mode="capture")
+
+
+def test_decode_profile_budget_clamps_and_requires_context():
+    assert tp.decode_profile_budget(4088, 16) == (8, 8)
+    assert tp.decode_profile_budget(3968, 16) == (16, 128)
+    assert tp.decode_profile_budget(6, 16) == (16, 4090)
+    with pytest.raises(ValueError, match="Insufficient decode profile context"):
+        tp.decode_profile_budget(4089, 16)
+    with pytest.raises(ValueError, match="Insufficient decode profile budget"):
+        tp.decode_profile_budget(4088, 4)
+    with pytest.raises(ValueError, match="Invalid profile prompt length"):
+        tp.decode_profile_budget(0, 16)
+    with pytest.raises(ValueError, match="Invalid profile max_tokens"):
+        tp.decode_profile_budget(6, True)
+
+
+def test_validate_graph_capture_checks_steps_and_sums():
+    valid = {
+        "captures": 2,
+        "host_seconds": [0.1, 0.2],
+        "total_ms": 300.0,
+        "steps": [
+            {
+                "step": 0,
+                "seconds": [0.1, 0.2],
+                "replay_delta": 1,
+                "body_calls": 1,
+                "token_progress": 1,
+            }
+        ],
+    }
+    tp.validate_graph_capture(valid)
+    cases = [
+        ({**valid, "captures": 0}, "count"),
+        ({**valid, "captures": 1}, "host seconds"),
+        ({**valid, "total_ms": 301.0}, "total"),
+        ({**valid, "steps": []}, "steps"),
+        (
+            {
+                **valid,
+                "steps": [{**valid["steps"][0], "step": True}],
+            },
+            "step index",
+        ),
+        (
+            {
+                **valid,
+                "steps": [{**valid["steps"][0], "seconds": []}],
+            },
+            "step seconds",
+        ),
+        (
+            {
+                **valid,
+                "steps": [{**valid["steps"][0], "replay_delta": 0}],
+            },
+            "replay delta",
+        ),
+        (
+            {
+                **valid,
+                "steps": [{**valid["steps"][0], "body_calls": -1}],
+            },
+            "body calls",
+        ),
+        (
+            {
+                **valid,
+                "steps": [{**valid["steps"][0], "token_progress": -1}],
+            },
+            "token progress",
+        ),
+        (
+            {
+                **valid,
+                "steps": [{**valid["steps"][0], "seconds": [0.1]}],
+            },
+            "step seconds|step sum",
+        ),
+        (
+            {
+                **valid,
+                "steps": [{**valid["steps"][0], "extra": 1}],
+            },
+            "fields",
+        ),
+    ]
+    for capture, match in cases:
+        with pytest.raises(ValueError, match=match):
+            tp.validate_graph_capture(capture)

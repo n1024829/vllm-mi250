@@ -418,7 +418,8 @@ def validate_profile(profile):
         raise ValueError("Invalid profile kernel count")
     for key in ("busy_us", "kernel_span_us", "uncovered_us", "gaps_us", "host_step_us"):
         value = profile[key]
-        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        minimum = -1e-6 if key == "uncovered_us" else 0
+        if type(value) not in (int, float) or not math.isfinite(value) or value < minimum:
             raise ValueError(f"Invalid profile {key}")
     if (
         profile["busy_us"] > profile["kernel_span_us"]
@@ -442,11 +443,15 @@ def validate_profile(profile):
         raise ValueError("Invalid profile gap count")
     if "decode_step_verified" in profile and profile["decode_step_verified"] is not True:
         raise ValueError("Profile decode step was not verified")
-    if "warmup" in profile and (
-        not isinstance(profile["warmup"], dict)
-        or type(profile["warmup"].get("output_steps")) is not int
-        or profile["warmup"]["output_steps"] <= 0
-        or type(profile["warmup"].get("empty_steps")) is not int
-        or profile["warmup"]["empty_steps"] < 0
-    ):
-        raise ValueError("Invalid profile warmup evidence")
+    if "warmup" in profile:
+        warmup = profile["warmup"]
+        if (
+            not isinstance(warmup, dict)
+            or type(warmup.get("output_steps")) is not int
+            or warmup["output_steps"] < WARMUP_OUTPUTS
+            or type(warmup.get("empty_steps")) is not int
+            or warmup["empty_steps"] < 0
+            or type(warmup.get("steps")) is not int
+            or warmup["steps"] != warmup["output_steps"] + warmup["empty_steps"]
+        ):
+            raise ValueError("Invalid profile warmup evidence")

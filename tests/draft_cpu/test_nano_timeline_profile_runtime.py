@@ -166,7 +166,13 @@ def install_fake_profiler(monkeypatch, payload):
     monkeypatch.setitem(
         sys.modules,
         PACKAGE + "qualification_worker",
-        NS(sampling=lambda cap, **kwargs: NS(max_tokens=cap)),
+        NS(
+            sampling=lambda cap, **kwargs: NS(
+                max_tokens=cap,
+                stop_token_ids=[] if kwargs.get("ignore_eos") else [2],
+                **kwargs,
+            )
+        ),
     )
     return paths
 
@@ -267,10 +273,12 @@ def test_profile_decode_isolates_first_capture_and_steady_state(monkeypatch):
             self.active = False
             self.chunk_calls = 0
             self.aborts = []
+            self.params = None
 
         def add_request(self, tag, inputs, params):
             self.tag = tag
             self.prompt = list(inputs["prompt_token_ids"])
+            self.params = params
             self.active = True
 
         def has_unfinished_requests(self):
@@ -296,7 +304,8 @@ def test_profile_decode_isolates_first_capture_and_steady_state(monkeypatch):
     ]
     calls = []
 
-    def fake_capture(profiler, torch, engine_obj, state, *, host_label, mapping=None):
+    def fake_capture(profiler, torch, engine_obj, state, *, host_label, trace=True):
+        assert trace is True
         calls.append(host_label)
         tokens, body_calls, replay_delta, captures, annotated = script[len(calls) - 1]
         if body_calls:
@@ -327,5 +336,462 @@ def test_profile_decode_isolates_first_capture_and_steady_state(monkeypatch):
         "_expert_four": "mxfp4_experts",
     }
     assert summary["steady_state"]["components"]["projections"]["launches"] == 1
+    assert engine.params.max_tokens == 16
+    assert engine.params.ignore_eos is True
+    assert summary["profile_settings"] == {
+        "prompt_length": 6,
+        "context_limit": 4096,
+        "context_remaining": 4090,
+        "requested_max_tokens": 16,
+        "max_tokens": 16,
+        "budget": 16,
+        "ignore_eos": True,
+        "scored": False,
+        "stop_token_ids": [],
+    }
+    assert summary["progress"] == {
+        "prefill_chunks": 1,
+        "prefill_tokens": 0,
+        "tokens_generated": 4,
+        "decode_tokens": 4,
+        "steps": 4,
+        "first_decode_step": 0,
+        "steady_state_step": 2,
+        "followup_step": 3,
+    }
+    assert summary["outcome"] == {
+        "finished": False,
+        "finish_reason": None,
+        "aborted": True,
+        "abort_steps": 0,
+        "active_after_cleanup": False,
+    }
+    assert summary["graph_capture"]["steps"][0]["replay_delta"] == 1
     assert engine.aborts and not engine.active
     payload["events"] = decode_events(annotated=True)
+
+
+def test_profile_decode_clamps_context_budget_and_records_sampling(monkeypatch):
+    payload = {"events": decode_events(annotated=True)}
+    install_fake_profiler(monkeypatch, payload)
+
+    @contextlib.contextmanager
+    def fake_annotated(state):
+        yield
+
+    monkeypatch.setattr(tp, "_annotated", fake_annotated)
+    monkeypatch.setattr(nano_model, "target", lambda w, emb, lookup, reduce: None)
+
+    class Graph:
+        def __init__(self):
+            self.failed = False
+            self.owner = object()
+            self.replay_count = 0
+
+        def invalidate(self):
+            self.owner = None
+            self.replay_count = 0
+
+    for length, expected_budget in ((4088, 8), (3968, 16)):
+        prompt = [1] + [2] * (length - 1)
+        graph = Graph()
+        target = NS(decode_graph=graph)
+        chunks = list(pp.chunks(length))
+
+        class Engine:
+            def __init__(self):
+                self.active = False
+                self.chunk = 0
+                self.params = None
+                self.aborts = []
+
+            def add_request(self, tag, inputs, params):
+                self.tag = tag
+                self.prompt = list(inputs["prompt_token_ids"])
+                self.params = params
+                self.active = True
+
+            def has_unfinished_requests(self):
+                return self.active
+
+            def abort_request(self, ids):
+                self.aborts.append(list(ids))
+                self.active = False
+
+            def step(self):
+                if self.chunk < len(chunks):
+                    size = chunks[self.chunk]
+                    self.chunk += 1
+                    nano_model.target(None, [0] * size, None, None)
+                    return []
+                raise AssertionError("unexpected prefill step")
+
+        engine = Engine()
+        script = [
+            ([100], 1, 0, [], True),
+            ([100, 101], 1, 1, [0.01], False),
+            ([100, 101, 102], 0, 1, [], False),
+            ([100, 101, 102, 103], 0, 1, [], False),
+        ]
+        calls = []
+
+        def fake_capture(profiler, torch, engine_obj, state, *, host_label, trace=True):
+            assert trace is True
+            calls.append(host_label)
+            tokens, body_calls, replay_delta, captures, annotated = script[len(calls) - 1]
+            if body_calls:
+                state["body_calls"].append(1)
+            graph.replay_count += replay_delta
+            events = decode_events(annotated=annotated)
+            payload["events"] = events
+            rows = [
+                NS(
+                    request_id=engine_obj.tag,
+                    prompt_token_ids=engine_obj.prompt,
+                    finished=False,
+                    outputs=[NS(token_ids=tokens)],
+                )
+            ]
+            return rows, captures, json.dumps({"traceEvents": events}).encode()
+
+        monkeypatch.setattr(tp, "_capture_profile_step", fake_capture)
+        summary = tp.profile_decode(engine, target, lambda: None, "decode-tag", prompt, max_tokens=16)
+        assert summary["available"] is True
+        assert engine.params.max_tokens == expected_budget
+        assert engine.params.ignore_eos is True
+        assert engine.params.stop_token_ids == []
+        settings = summary["profile_settings"]
+        assert settings["prompt_length"] == length
+        assert settings["context_limit"] == 4096
+        assert settings["context_remaining"] == 4096 - length
+        assert settings["requested_max_tokens"] == 16
+        assert settings["max_tokens"] == settings["budget"] == expected_budget
+        assert settings["ignore_eos"] is True and settings["stop_token_ids"] == []
+        assert summary["progress"]["prefill_chunks"] == len(chunks)
+        assert summary["progress"]["tokens_generated"] == 4
+        assert summary["progress"]["decode_tokens"] == 4
+        assert summary["outcome"]["aborted"] is True
+        assert summary["outcome"]["active_after_cleanup"] is False
+        assert engine.aborts and not engine.active
+        tp.validate_graph_capture(summary["graph_capture"])
+
+
+def test_capture_profile_step_trace_false_never_uses_profiler(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import performance
+
+    entered = []
+
+    @contextlib.contextmanager
+    def fake_capture_times(torch_obj, samples):
+        entered.append(True)
+        try:
+            yield
+        finally:
+            samples.append(0.25)
+
+    monkeypatch.setattr(performance, "capture_times", fake_capture_times)
+    rows = [NS(token_ids=[1])]
+    engine = NS(step=lambda: rows)
+    fake_torch = NS(cuda=NS(synchronize=lambda: None))
+
+    class ForbiddenProfiler:
+        def __getattr__(self, name):
+            raise AssertionError(f"profiler used during capture: {name}")
+
+    result, captures, raw = tp._capture_profile_step(
+        ForbiddenProfiler(), fake_torch, engine, {}, host_label=tp.STEP_LABEL, trace=False
+    )
+    assert result is rows and captures == [0.25] and raw is None
+    assert entered == [True]
+
+
+def test_profile_decode_does_not_trace_capture_pending_step(monkeypatch):
+    payload = {"events": decode_events(annotated=True)}
+    install_fake_profiler(monkeypatch, payload)
+
+    @contextlib.contextmanager
+    def fake_annotated(state):
+        yield
+
+    monkeypatch.setattr(tp, "_annotated", fake_annotated)
+    monkeypatch.setattr(nano_model, "target", lambda w, emb, lookup, reduce: None)
+
+    class Replay:
+        def __init__(self):
+            self.stream = None
+            self.graph = None
+
+    class Graph:
+        def __init__(self):
+            self.failed = False
+            self.owner = object()
+            self.replay_count = 0
+            self.body = Replay()
+            self.head = Replay()
+
+        def invalidate(self):
+            self.owner = None
+            self.replay_count = 0
+            self.body = Replay()
+            self.head = Replay()
+
+    graph = Graph()
+    target = NS(decode_graph=graph)
+    prompt = [1, 2, 3, 4, 5, 6]
+
+    class Engine:
+        def __init__(self):
+            self.active = False
+            self.aborts = []
+
+        def add_request(self, tag, inputs, params):
+            self.tag = tag
+            self.prompt = list(inputs["prompt_token_ids"])
+            self.active = True
+
+        def has_unfinished_requests(self):
+            return self.active
+
+        def abort_request(self, ids):
+            self.aborts.append(list(ids))
+            self.active = False
+
+        def step(self):
+            nano_model.target(None, [0] * 6, None, None)
+            return []
+
+    engine = Engine()
+    script = [
+        ([100], 1, 0, [], True),
+        ([100, 101], 1, 1, [0.02], False),
+        ([100, 101, 102], 0, 1, [], False),
+        ([100, 101, 102, 103], 0, 1, [], False),
+    ]
+    traces = []
+
+    def fake_capture(profiler, torch, engine_obj, state, *, host_label, trace=True):
+        index = len(traces)
+        traces.append(trace)
+        tokens, body_calls, replay_delta, captures, annotated = script[index]
+        if body_calls:
+            state["body_calls"].append(1)
+        graph.replay_count += replay_delta
+        if index == 0:
+            graph.body.stream = object()
+            graph.head.stream = object()
+        elif index == 1:
+            assert trace is False
+            graph.body.graph = object()
+            graph.head.graph = object()
+        events = decode_events(annotated=annotated)
+        payload["events"] = events
+        rows = [
+            NS(
+                request_id=engine_obj.tag,
+                prompt_token_ids=engine_obj.prompt,
+                finished=False,
+                outputs=[NS(token_ids=tokens)],
+            )
+        ]
+        raw = None if not trace else json.dumps({"traceEvents": events}).encode()
+        return rows, captures, raw
+
+    monkeypatch.setattr(tp, "_capture_profile_step", fake_capture)
+    summary = tp.profile_decode(engine, target, lambda: None, "decode-tag", prompt, max_tokens=16)
+    assert summary["available"] is True
+    assert traces == [True, False, True, True]
+    assert summary["graph_capture"]["captures"] == 1
+    assert summary["graph_capture"]["host_seconds"] == [0.02]
+    assert summary["graph_capture"]["steps"] == [
+        {
+            "step": 1,
+            "seconds": [0.02],
+            "replay_delta": 1,
+            "body_calls": 1,
+            "token_progress": 1,
+        }
+    ]
+    assert summary["first_decode"]["trace_sha256"] != summary["steady_state"]["trace_sha256"]
+    assert summary["first_decode"]["kernel_mapping"] == {
+        "ordered_mv": "projections",
+        "_expert_four": "mxfp4_experts",
+    }
+    assert summary["steady_state"]["components"]["projections"]["launches"] == 1
+    assert summary["progress"]["steps"] == 4
+    assert summary["progress"]["first_decode_step"] == 0
+    assert summary["progress"]["steady_state_step"] == 2
+    assert summary["progress"]["followup_step"] == 3
+    tp.validate_graph_capture(summary["graph_capture"])
+    assert engine.aborts and not engine.active
+
+
+def test_profile_decode_fails_closed_if_request_ends_at_steady(monkeypatch):
+    payload = {"events": decode_events(annotated=True)}
+    install_fake_profiler(monkeypatch, payload)
+
+    @contextlib.contextmanager
+    def fake_annotated(state):
+        yield
+
+    monkeypatch.setattr(tp, "_annotated", fake_annotated)
+    monkeypatch.setattr(nano_model, "target", lambda w, emb, lookup, reduce: None)
+
+    class Graph:
+        def __init__(self):
+            self.failed = False
+            self.owner = object()
+            self.replay_count = 0
+
+        def invalidate(self):
+            self.owner = None
+            self.replay_count = 0
+
+    graph = Graph()
+    target = NS(decode_graph=graph)
+    prompt = [1, 2, 3, 4, 5, 6]
+
+    class Engine:
+        def __init__(self):
+            self.active = False
+            self.aborts = []
+
+        def add_request(self, tag, inputs, params):
+            self.tag = tag
+            self.prompt = list(inputs["prompt_token_ids"])
+            self.active = True
+
+        def has_unfinished_requests(self):
+            return self.active
+
+        def abort_request(self, ids):
+            self.aborts.append(list(ids))
+            self.active = False
+
+        def step(self):
+            nano_model.target(None, [0] * 6, None, None)
+            return []
+
+    engine = Engine()
+    script = [
+        ([100], 1, 0, [], True),
+        ([100, 101], 1, 1, [0.01], False),
+        ([100, 101, 102], 0, 1, [], False),
+    ]
+    calls = []
+
+    def fake_capture(profiler, torch, engine_obj, state, *, host_label, trace=True):
+        index = len(calls)
+        calls.append(host_label)
+        tokens, body_calls, replay_delta, captures, annotated = script[index]
+        if body_calls:
+            state["body_calls"].append(1)
+        graph.replay_count += replay_delta
+        events = decode_events(annotated=annotated)
+        payload["events"] = events
+        finished = index == 2
+        if finished:
+            engine_obj.active = False
+        rows = [
+            NS(
+                request_id=engine_obj.tag,
+                prompt_token_ids=engine_obj.prompt,
+                finished=finished,
+                outputs=[NS(token_ids=tokens, finish_reason="length" if finished else None)],
+            )
+        ]
+        return rows, captures, json.dumps({"traceEvents": events}).encode()
+
+    monkeypatch.setattr(tp, "_capture_profile_step", fake_capture)
+    summary = tp.profile_decode(engine, target, lambda: None, "decode-tag", prompt, max_tokens=16)
+    assert summary["available"] is False
+    assert set(summary) == {"available", "reason"}
+    assert "post-steady" in summary["reason"] or "follow-up" in summary["reason"]
+    assert not engine.active
+
+
+def test_annotation_contexts_wrap_wide_residual_aliases():
+    from vllm_cdna2.models.mistral5_nano import candidate
+    from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
+
+    assert candidate.Ordered.wide_read is Tables.read
+    assert candidate.Ordered.wide_write is Tables.write
+
+    class RecordingProfiler:
+        def __init__(self):
+            self.labels = []
+
+        def record_function(self, name):
+            self.labels.append(name)
+            return contextlib.nullcontext()
+
+    for prefill in (False, True):
+        profiler = RecordingProfiler()
+        state = {"profiler": profiler, "prefill": prefill}
+        if prefill:
+            state.update(info=pp.expected(6), rows=[], chunk=None)
+        else:
+            state["body_calls"] = []
+        with tp._annotated(state):
+            for owner, name in (
+                (Tables, "read"),
+                (Tables, "write"),
+                (candidate.Ordered, "wide_read"),
+                (candidate.Ordered, "wide_write"),
+            ):
+                profiler.labels.clear()
+                try:
+                    getattr(owner, name)(object(), None, None, None, None, None)
+                except Exception:
+                    pass
+                assert "nano/component/conv_rms" in profiler.labels, (prefill, name, profiler.labels)
+
+
+def test_check_target_requires_explicit_off_selectors(monkeypatch):
+    from scripts import nano_profiling as np
+    from vllm_cdna2.models.mistral5_nano import candidate, layout
+    from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
+
+    monkeypatch.setattr(candidate, "prefill_enabled", lambda: True)
+    monkeypatch.setattr(layout, "petit_tiles", lambda *, candidate, draft: (0, 0))
+    monkeypatch.setattr(layout, "single_widths", lambda tiles: None)
+    monkeypatch.setattr(candidate, "expert_options", lambda: (16, False))
+    monkeypatch.setattr(candidate, "fusion_options", lambda: (False, False))
+    monkeypatch.setattr(candidate, "experiment_options", lambda: (False,))
+    monkeypatch.setattr(candidate, "mxfp4_options", lambda: False)
+    ordered = object.__new__(candidate.Ordered)
+    ordered.prefill = True
+    ordered.experiments = None
+    target = NS(
+        candidate=True,
+        tp=1,
+        draft=False,
+        prefill=True,
+        vocab_head_mode="off",
+        decode_graph=DecodeGraph(),
+        model=NS(ordered=ordered, serial_projections=True, observer=None),
+    )
+    config = np.arm_config("control-1")
+    np._check_target(target, "control-1", config)
+    target.vocab_head_mode = "cached_fp32"
+    try:
+        np._check_target(target, "control-1", config)
+    except ValueError as exc:
+        assert "Vocabulary head" in str(exc)
+    else:
+        raise AssertionError("active vocabulary head accepted")
+    target.vocab_head_mode = "off"
+    target.finalist_plan = object()
+    try:
+        np._check_target(target, "control-1", config)
+    except ValueError as exc:
+        assert "Finalist plan" in str(exc)
+    else:
+        raise AssertionError("active finalist plan accepted")
+    del target.finalist_plan
+    ordered.finalist = object()
+    try:
+        np._check_target(target, "control-1", config)
+    except ValueError as exc:
+        assert "Finalist dispatch" in str(exc)
+    else:
+        raise AssertionError("active finalist dispatch accepted")
