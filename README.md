@@ -14,7 +14,7 @@ For Nano near 4K, processing the prompt dominates response time. [Nano profiling
 
 ## Start on CPU
 
-Use Python 3.11+ and install CPU PyTorch as described in the [testing guide](docs/guides/testing.md).
+Use Python 3.11+. The CPU checks below need only the test extra. See the [testing guide](docs/guides/testing.md) for numerical tests with PyTorch.
 
 ~~~sh
 python -m pip install -e '.[test]'
