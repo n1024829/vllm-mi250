@@ -1132,8 +1132,13 @@ def validate_summary(summary, *, mode, require_mapping=False):
 
 def _annotation_contexts(state):
     """Patch model entry points with phase and component spans."""
-    from vllm_cdna2.models.mistral5_nano import candidate, model, ordered_panel, weights
+    from vllm_cdna2.models.mistral5_nano import candidate, model, weights
     from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
+
+    try:
+        from vllm_cdna2.models.mistral5_nano import ordered_panel
+    except ImportError:
+        ordered_panel = None
 
     profiler = state["profiler"]
 
@@ -1193,8 +1198,9 @@ def _annotation_contexts(state):
             (Tables, "window", [component_label("gdp")]),
             (weights.Bank, "linear", [component_label("projections")]),
             (weights.Bank, "partial", [component_label("mxfp4_experts")]),
-            (ordered_panel, "router_logits", [component_label("routing")]),
         ]
+        if ordered_panel is not None:
+            plain.append((ordered_panel, "router_logits", [component_label("routing")]))
         owned.append((model, "target", target))
         owned.extend(
             [
@@ -1255,13 +1261,16 @@ def _annotation_contexts(state):
                 (Tables, "window", wrap(Tables.window, [component_label("gdp")])),
                 (weights.Bank, "linear", wrap(weights.Bank.linear, [component_label("projections")])),
                 (weights.Bank, "partial", wrap(weights.Bank.partial, [component_label("mxfp4_experts")])),
+            ]
+        )
+        if ordered_panel is not None:
+            owned.append(
                 (
                     ordered_panel,
                     "router_logits",
                     wrap(ordered_panel.router_logits, [component_label("routing")]),
-                ),
-            ]
-        )
+                )
+            )
         try:
             from vllm_cdna2.models.mistral5_nano import integration
 
