@@ -60,7 +60,7 @@ def validate_spec(spec, capture, *, sampler="greedy"):
         target.hf_config.model_type != "inkling2_loop"
         or target.quantization != METHOD
         or target.hf_config.text_config.num_loop_passes != 3
-        or tp not in (1, 4, 8)
+        or tp not in (1, 2, 4, 8)
         or (tp > 1 and not mini_profiles.allows_tp(getattr(target, "max_model_len", 4096), tp))
         or getattr(parallel, "data_parallel_size", 1) != 1
         or parallel.pipeline_parallel_size != 1

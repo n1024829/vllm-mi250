@@ -17,7 +17,7 @@ from vllm_cdna2.plugin import METHOD
 @pytest.mark.parametrize(
     "name,length,inputs,suffix,reply,inflight,batch,prefix,retention,replay,slots",
     [
-        ("4k", 4096, 4096, 0, 0, 0, 512, False, None, None, {1: 4, 4: 4, 8: 4}),
+        ("4k", 4096, 4096, 0, 0, 0, 512, False, None, None, {1: 4, 2: 4, 4: 4, 8: 4}),
         (
             "256k-chat",
             262928,
@@ -29,7 +29,7 @@ from vllm_cdna2.plugin import METHOD
             True,
             0,
             None,
-            {1: 2, 4: 4, 8: 4},
+            {1: 2, 2: 2, 4: 4, 8: 4},
         ),
         (
             "256k-shared",
@@ -42,7 +42,7 @@ from vllm_cdna2.plugin import METHOD
             True,
             16384,
             262144,
-            {1: 4, 4: 4, 8: 4},
+            {1: 4, 2: 2, 4: 4, 8: 4},
         ),
         (
             "512k-chat",
@@ -55,7 +55,7 @@ from vllm_cdna2.plugin import METHOD
             True,
             0,
             None,
-            {1: 4, 4: 4, 8: 4},
+            {1: 4, 2: 1, 4: 4, 8: 4},
         ),
         (
             "512k-shared",
@@ -68,7 +68,7 @@ from vllm_cdna2.plugin import METHOD
             True,
             16384,
             524288,
-            {1: 4, 4: 4, 8: 4},
+            {1: 4, 2: 1, 4: 4, 8: 4},
         ),
         (
             "1m-chat",
@@ -81,7 +81,7 @@ from vllm_cdna2.plugin import METHOD
             True,
             0,
             None,
-            {1: 2, 4: 2, 8: 2},
+            {1: 2, 2: 1, 4: 2, 8: 2},
         ),
         (
             "1m-shared",
@@ -94,7 +94,7 @@ from vllm_cdna2.plugin import METHOD
             True,
             16384,
             1047776,
-            {1: 2, 4: 2, 8: 2},
+            {1: 2, 2: 1, 4: 2, 8: 2},
         ),
     ],
 )
@@ -113,7 +113,7 @@ def test_profile_geometry(
     assert profile.prefix_caching is prefix
     assert profile.retention_interval == retention
     assert profile.replay_boundary == replay
-    assert profile.allowed_tp == (1, 4, 8)
+    assert profile.allowed_tp == (1, 2, 4, 8)
     for tp, expected in slots.items():
         assert profile.slots_for(tp) == expected
     if name == "4k":
@@ -125,7 +125,7 @@ def test_profile_geometry(
         assert profile.implicit_tp == (1,)
         assert not profile.candidate
     elif name == "4k":
-        assert profile.implicit_tp == (1, 4, 8)
+        assert profile.implicit_tp == (1, 2, 4, 8)
         assert not profile.candidate
     else:
         assert profile.implicit_tp == ()
@@ -164,7 +164,7 @@ def test_profile_lookup_and_selection(monkeypatch):
         {"slots": 0},
         {"batch_tokens": 0},
         {"batch_tokens": 525073},
-        {"allowed_tp": (2,)},
+        {"allowed_tp": (3,)},
         {"implicit_tp": (4,)},
         {"retention_interval": 16383},
         {"retention_interval": 0},
@@ -197,26 +197,43 @@ def test_invalid_4k_and_1m_profiles_reject():
         dataclasses.replace(one_m, caveat=None)
     with pytest.raises(ValueError, match="position limit"):
         dataclasses.replace(one_m, max_model_len=1048577)
+    assert mini_profiles.profile("1m-shared").slots_for(2) == 1
     with pytest.raises(ValueError, match="TP"):
-        mini_profiles.profile("1m-shared").slots_for(2)
+        mini_profiles.profile("1m-shared").slots_for(3)
 
 
 def test_profile_admission_gating(monkeypatch):
     monkeypatch.delenv(mini_profiles.PROFILE_ENV, raising=False)
     assert mini_profiles.allows_tp(4096, 1)
+    assert mini_profiles.allows_tp(4096, 2)
     assert mini_profiles.allows_tp(4096, 4)
     assert mini_profiles.allows_tp(4096, 8)
     assert mini_profiles.allows_tp(262928, 1)
-    for length, tp in ((262928, 4), (262928, 8), (525072, 1), (525072, 4), (1048576, 1), (1048576, 8)):
+    for length, tp in (
+        (262928, 2),
+        (262928, 4),
+        (262928, 8),
+        (525072, 1),
+        (525072, 2),
+        (525072, 4),
+        (525072, 8),
+        (1048576, 1),
+        (1048576, 2),
+        (1048576, 4),
+        (1048576, 8),
+    ):
         assert not mini_profiles.allows_tp(length, tp)
     assert not mini_profiles.allows_tp(500000, 1)
-    assert not mini_profiles.allows_tp(4096, 2)
+    assert not mini_profiles.allows_tp(4096, 3)
     monkeypatch.setenv(mini_profiles.PROFILE_ENV, "512k-shared")
+    assert mini_profiles.allows_tp(525072, 2)
     assert mini_profiles.allows_tp(525072, 4)
     assert not mini_profiles.allows_tp(262928, 1)
     monkeypatch.setenv(mini_profiles.PROFILE_ENV, "1m-shared")
+    assert mini_profiles.allows_tp(1048576, 2)
     assert mini_profiles.allows_tp(1048576, 8)
     monkeypatch.setenv(mini_profiles.PROFILE_ENV, "256k-chat")
+    assert mini_profiles.allows_tp(262928, 2)
     assert mini_profiles.allows_tp(262928, 4)
     assert not mini_profiles.allows_tp(525072, 4)
 
@@ -334,14 +351,20 @@ def _patch_target(monkeypatch):
 @pytest.mark.parametrize(
     "name,tp,sampler",
     [
+        ("256k-chat", 2, "probabilistic"),
         ("256k-chat", 4, "probabilistic"),
         ("256k-chat", 8, "probabilistic"),
+        ("256k-shared", 2, "greedy"),
         ("256k-shared", 4, "greedy"),
         ("256k-shared", 8, "probabilistic"),
+        ("512k-chat", 2, "probabilistic"),
         ("512k-chat", 4, "probabilistic"),
+        ("512k-shared", 2, "greedy"),
         ("512k-shared", 4, "greedy"),
         ("512k-shared", 8, "probabilistic"),
+        ("1m-chat", 2, "probabilistic"),
         ("1m-chat", 4, "probabilistic"),
+        ("1m-shared", 2, "greedy"),
         ("1m-shared", 4, "greedy"),
         ("1m-shared", 8, "probabilistic"),
     ],

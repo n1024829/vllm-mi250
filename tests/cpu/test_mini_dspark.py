@@ -297,7 +297,7 @@ def direct_tp(tmp_path, monkeypatch, tp, *, sampler="probabilistic", arm=None):
     return spec
 
 
-@pytest.mark.parametrize("tp", [1, 4, 8])
+@pytest.mark.parametrize("tp", [1, 2, 4, 8])
 @pytest.mark.parametrize("kv", ["auto", "bfloat16"])
 def test_tp_admission(monkeypatch, tmp_path, tp, kv):
     spec = direct_tp(tmp_path, monkeypatch, tp)
@@ -311,7 +311,7 @@ def test_tp_admission(monkeypatch, tmp_path, tp, kv):
     assert spec.target_model_config.logits_processors == [joint.POLICY]
 
 
-@pytest.mark.parametrize("tp", [1, 4])
+@pytest.mark.parametrize("tp", [1, 2, 4])
 def test_direct_greedy_tp_admission(monkeypatch, tmp_path, tp):
     spec = direct_tp(tmp_path, monkeypatch, tp, sampler="greedy")
     capture = (5, 23, 41, 48)
@@ -331,7 +331,6 @@ def test_direct_greedy_tp_admission(monkeypatch, tmp_path, tp):
 @pytest.mark.parametrize(
     "change",
     [
-        ("tp", 2),
         ("tp", 3),
         ("tp", 16),
         ("pp", 2),
@@ -485,7 +484,8 @@ def test_mini_kv_ordinary_tp1_guard():
     with pytest.raises(ValueError, match="ordinary Mini TP1"):
         mini_kv.validate(config(4), "1")
     mini_kv.validate(config(4), "1", dspark=True)
-    for tp in (2, 3, 16):
+    mini_kv.validate(config(2), "1", dspark=True)
+    for tp in (3, 16):
         with pytest.raises(ValueError):
             mini_kv.validate(config(tp), "1", dspark=True)
     for key, value in (
@@ -511,6 +511,7 @@ def test_mini_kv_ordinary_tp1_guard():
 def test_layout_tp():
     expected = {
         1: (("bfloat16", (8, 32, 256)), ("bfloat16", (8, 8, 1024))),
+        2: (("bfloat16", (4, 32, 256)), ("bfloat16", (4, 4, 2048))),
         4: (("bfloat16", (2, 64, 256)), ("bfloat16", (2, 4, 4096))),
         8: (("bfloat16", (1, 128, 256)), ("bfloat16", (1, 4, 8192))),
     }
@@ -527,7 +528,7 @@ def test_layout_tp():
         conv=("bfloat16", (8, 8, 1024)),
     )
     assert joint.layout("int8") == joint.layout("int8", 1) == int8
-    for tp in (0, 2, 3, 16):
+    for tp in (0, 3, 16):
         with pytest.raises(ValueError):
             joint.layout("bf16", tp)
     with pytest.raises(ValueError, match="TP1 only"):
@@ -563,7 +564,7 @@ def cache_layers(arm, tp):
     return layers, NS(model=NS(layers=drafts))
 
 
-@pytest.mark.parametrize("arm,tp", [("bf16", 1), ("bf16", 4), ("bf16", 8), ("int8", 1)])
+@pytest.mark.parametrize("arm,tp", [("bf16", 1), ("bf16", 2), ("bf16", 4), ("bf16", 8), ("int8", 1)])
 def test_check_caches_tp(arm, tp):
     layers, draft = cache_layers(arm, tp)
     assert sum(joint.check_caches(layers, draft, arm, tp).values()) == 99
@@ -578,7 +579,7 @@ def test_check_caches_tp(arm, tp):
 def test_record_caches_tp(monkeypatch, tmp_path):
     monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path))
     sampler = dict(target="bf16", sampler="probabilistic", rejection="standard", logits_shape=[4, 7, 200058])
-    for tp in (1, 4):
+    for tp in (1, 2, 4):
         layers, draft = cache_layers("bf16", tp)
         worker = NS(
             model=draft,
@@ -634,7 +635,7 @@ class DraftWorker(DraftExecution, StockDraft):
     pass
 
 
-@pytest.mark.parametrize("tp", [1, 4, 8])
+@pytest.mark.parametrize("tp", [1, 2, 4, 8])
 def test_worker_evidence_paths_tp(monkeypatch, tmp_path, tp):
     root = tmp_path / "evidence"
     root.mkdir()
@@ -686,7 +687,7 @@ def test_worker_evidence_paths_tp(monkeypatch, tmp_path, tp):
 
 
 @pytest.mark.parametrize("sampler", ["greedy", "probabilistic"])
-@pytest.mark.parametrize("tp", [1, 4, 8])
+@pytest.mark.parametrize("tp", [1, 2, 4, 8])
 def test_direct_worker_evidence_receipt(monkeypatch, tmp_path, sampler, tp):
     import importlib.util
     import logging
@@ -806,8 +807,8 @@ def test_worker_evidence_rank_fails_closed(monkeypatch, tmp_path, stub):
 
 def test_worker_evidence_invalid_tp_fails_closed(tmp_path):
     spec = direct_spec(tmp_path)
-    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = 2
-    with pytest.raises(ValueError, match="TP1, TP4 or TP8"):
+    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = 3
+    with pytest.raises(ValueError, match="TP1, TP2, TP4 or TP8"):
         worker_evidence(NS(speculative_config=spec), tmp_path)
 
 
@@ -933,7 +934,7 @@ def test_fail_closed(monkeypatch):
 
 
 @pytest.mark.parametrize("sampler", ["greedy", "probabilistic"])
-@pytest.mark.parametrize("tp", [1, 4, 8])
+@pytest.mark.parametrize("tp", [1, 2, 4, 8])
 def test_mini_dspark_command_tp(sampler, tp):
     argv = serve.mini_dspark_command(sampler, 4096, tp=tp)
     assert argv[argv.index("--tensor-parallel-size") + 1] == str(tp)
@@ -962,13 +963,13 @@ def test_mini_dspark_command_tp1_default(bundled):
     assert argv[argv.index("--tensor-parallel-size") + 1] == "1"
 
 
-@pytest.mark.parametrize("tp", [0, 2, 3, 16, True, "4", None])
+@pytest.mark.parametrize("tp", [0, 3, 16, True, "4", None])
 def test_mini_dspark_command_rejects_tp(tp):
-    with pytest.raises(ValueError, match="TP1, TP4 or TP8"):
+    with pytest.raises(ValueError, match="TP1, TP2, TP4 or TP8"):
         serve.mini_dspark_command("greedy", 4096, tp=tp)
 
 
-@pytest.mark.parametrize("tp", [4, 8])
+@pytest.mark.parametrize("tp", [2, 4, 8])
 def test_mini_dspark_command_rejects_long_tp(tp):
     with pytest.raises(ValueError, match="4096-token profile"):
         serve.mini_dspark_command("greedy", serve.MINI_256K, tp=tp)

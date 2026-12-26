@@ -1,4 +1,4 @@
-"""Fail-closed MI250 Phase 1 inventory and TP4/TP8 gates with offline review.
+"""Fail-closed MI250 Phase 1 inventory and TP2/TP4/TP8 gates with offline review.
 
 No torch, vLLM or transformers module is imported until a device worker or
 engine path actually needs it. ``--help`` and ``review`` stay pure CPU.
@@ -28,7 +28,9 @@ from vllm_cdna2.io import append, digest, read, rows, save, save_rows, sha
 
 SCHEMA_VERSION = 1
 GATE = "inventory"
-TP_GATES = ("tp4", "tp8")
+TP_GATES = ("tp2", "tp4", "tp8")
+TP_SIZES = (2, 4, 8)
+TP_COUNT_WORDS = {2: "two", 4: "four", 8: "eight"}
 PINNED_REVISION = "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9"
 PINNED_TARGET_SHA256 = "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
 PINNED_MTP_SHA256 = "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"
@@ -41,7 +43,7 @@ EXPECTED_PACKAGES = 4
 EXPECTED_DIES_PER_PACKAGE = 2
 GPU_IDS = tuple(range(EXPECTED_GPU_COUNT))
 GPU_MASK = ",".join(str(index) for index in GPU_IDS)
-GATE_GPU_COUNTS = {"inventory": 8, "tp4": 4, "tp8": 8}
+GATE_GPU_COUNTS = {"inventory": 8, "tp2": 2, "tp4": 4, "tp8": 8}
 ALL_PAIRS = tuple((a, b) for a in GPU_IDS for b in GPU_IDS if a < b)
 XGMI_LINK_TYPE = 11
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -125,7 +127,7 @@ TOOL_COMMANDS = (
 OPTIONAL_SOURCES = ("rocminfo", "amd-smi", "rocm-smi", "lspci")
 NON_RESULTS = [
     "No model weights were loaded on GPU; no serving, correctness, capacity or performance result is implied.",
-    "Inventory evidence covers one allocated eight-die MI250 node only; TP4/TP8 placement, context profiles and sampler behavior remain unqualified.",
+    "Inventory evidence covers one allocated eight-die MI250 node only; TP2/TP4/TP8 placement, context profiles and sampler behavior remain unqualified.",
 ]
 PACKAGE_SOURCE_PRIORITY = {
     "amd-smi:oam_id": 0,
@@ -197,8 +199,8 @@ def allocation_error(environment, hostname=None, gate=GATE, *, gpus=None):
     if gpus is None:
         count = gate_gpu_count(gate)
     else:
-        if type(gpus) is not int or gpus not in (4, 8):
-            raise ValueError("Expected four or eight GPUs")
+        if type(gpus) is not int or gpus not in TP_SIZES:
+            raise ValueError("Expected two, four or eight GPUs")
         count = gpus
     host = socket.gethostname().split(".")[0] if hostname is None else hostname
     if not re.fullmatch(r"[1-9][0-9]*", str(environment.get("SLURM_JOB_ID", ""))):
@@ -223,26 +225,27 @@ def allocation_error(environment, hostname=None, gate=GATE, *, gpus=None):
             if key in environment and environment[key] != GPU_MASK:
                 return f"Ambiguous or narrowed {key} mask: got {environment[key]!r}, expected {GPU_MASK!r}"
         return None
-    if on_node != "4":
-        return f"Expected four allocated GPUs: got {on_node!r}, expected '4'"
+    word = TP_COUNT_WORDS[count]
+    if on_node != str(count):
+        return f"Expected {word} allocated GPUs: got {on_node!r}, expected '{count}'"
     job_mask = environment.get("SLURM_JOB_GPUS")
     try:
-        job_ids = parse_gpu_mask(job_mask, 4)
+        job_ids = parse_gpu_mask(job_mask, count)
     except ValueError:
         return (
-            "Expected four-GPU Slurm job mask and unchanged visibility: "
-            f"got SLURM_JOB_GPUS={job_mask!r}, expected four unique GPU IDs in 0..7"
+            f"Expected {word}-GPU Slurm job mask and unchanged visibility: "
+            f"got SLURM_JOB_GPUS={job_mask!r}, expected {word} unique GPU IDs in 0..7"
         )
     for key in OPTIONAL_MASK_KEYS:
         if key not in environment:
             continue
         value = environment[key]
         try:
-            optional = parse_gpu_mask(value, 4)
+            optional = parse_gpu_mask(value, count)
         except ValueError:
             return (
                 f"Ambiguous or narrowed {key} mask: got {value!r}, "
-                f"expected {job_mask!r} (four unique GPU IDs)"
+                f"expected {job_mask!r} ({word} unique GPU IDs)"
             )
         if optional != job_ids:
             return f"Ambiguous or narrowed {key} mask: got {value!r}, expected {job_mask!r}"
@@ -262,8 +265,10 @@ def validate_allocation(environment, hostname=None, gate=GATE, *, gpus=None):
         "env": env,
     }
     if gpus is not None:
+        if type(gpus) is not int or gpus not in TP_SIZES:
+            raise ValueError("Expected two, four or eight GPUs")
         count = gpus
-        effective_gate = "tp4" if count == 4 else "tp8"
+        effective_gate = f"tp{count}"
     else:
         count = gate_gpu_count(gate)
         effective_gate = gate
@@ -283,8 +288,8 @@ def validate_allocation(environment, hostname=None, gate=GATE, *, gpus=None):
 
 def validate_worker_environment(environment, hostname=None, tp=4):
     """Validate one single-node torchrun rank environment within a TP allocation."""
-    if type(tp) is not int or tp not in (4, 8):
-        raise ValueError("Expected TP4 or TP8")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8")
     gate = f"tp{tp}"
     allocation = validate_allocation(environment, hostname, gate=gate)
     values = {}
@@ -419,8 +424,10 @@ FORBIDDEN_SERVER_ENV = (
     "VLLM_CDNA2_TEACHER_TILE_DIAGNOSTIC",
 )
 TP_NON_RESULTS = [
-    "Phase 1 TP4/TP8 evidence covers only the direct 4096-token greedy profile on one MI250 node; "
+    "Phase 1 TP2/TP4/TP8 evidence covers only the direct 4096-token greedy profile on one MI250 node; "
     "256K/512K/1M profiles, probabilistic sampling, topology choice and performance are not qualified.",
+    "TP2 placement on a same-package die pair is not inferred from the Slurm GPU mask; confirm rank BDFs "
+    "against the inventory package map before claiming intra-package placement.",
 ]
 PROMPT_TOKENS = 1024
 CAP_LENGTH = 32
@@ -500,8 +507,8 @@ def canonical_collective_dtype(name):
 
 
 def collective_values(tp, rank, stage="initial"):
-    if type(tp) is not int or tp not in (4, 8):
-        raise ValueError("Expected TP4 or TP8")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8")
     if type(rank) is not int or not 0 <= rank < tp:
         raise ValueError("Invalid tensor-parallel rank")
     if stage not in COLLECTIVE_STAGES:
@@ -524,8 +531,8 @@ def collective_expected(tp, stage="initial"):
 
 
 def collective_case_specs(tp):
-    if type(tp) is not int or tp not in (4, 8):
-        raise ValueError("Expected TP4 or TP8")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8")
     return [(dtype, stage) for dtype in COLLECTIVE_DTYPES for stage in COLLECTIVE_STAGES]
 
 
@@ -1996,8 +2003,8 @@ def _exercise_attention(torch, rank):
 
 def worker_identity_record(environment, tp):
     """Build the top-level worker identity from the validated rank environment."""
-    if type(tp) is not int or tp not in (4, 8):
-        raise ValueError("Expected TP4 or TP8 worker")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8 worker")
     gate = f"tp{tp}"
     return {
         "schema_version": SCHEMA_VERSION,
@@ -2016,8 +2023,8 @@ def worker_identity_record(environment, tp):
 
 
 def worker(tp, output):
-    if tp not in (4, 8):
-        raise ValueError("Expected TP4 or TP8 worker")
+    if tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8 worker")
     gate = f"tp{tp}"
     out = Path(output)
     rank = None
@@ -2280,8 +2287,8 @@ class _MemorySampler:
 
 
 def _prepare_tp_output(out, tp):
-    if tp not in (4, 8):
-        raise ValueError("Expected TP4 or TP8")
+    if tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8")
     if out.exists():
         if not out.is_dir():
             raise FileExistsError(f"Use a fresh TP evidence directory: {out}")
@@ -2331,8 +2338,8 @@ def stop_process_group(
 
 
 def tp_gate(tp, model, output, reference=None):
-    if tp not in (4, 8):
-        raise ValueError("Expected TP4 or TP8 gate")
+    if tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8 gate")
     gate = f"tp{tp}"
     out = Path(output)
     _prepare_tp_output(out, tp)
@@ -3099,8 +3106,8 @@ def analyze_draft_evidence(evidence_dir, tp):
     from vllm_cdna2.models.inkling2_mini import draft_evidence
 
     evidence_dir = Path(evidence_dir)
-    if tp not in (4, 8):
-        raise ValueError("Expected TP4 or TP8")
+    if tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8")
     marker_path = evidence_dir / "draft-observe.json"
     phase_path = evidence_dir / "draft-phase.json"
     schedule_path = evidence_dir / "draft-schedule.jsonl"
@@ -4705,19 +4712,19 @@ def main(argv=None):
     worker_parser = subparsers.add_parser(
         "worker", help="Run one torchrun device/collective/attention TP worker rank"
     )
-    worker_parser.add_argument("--tp", type=int, choices=(4, 8), required=True)
+    worker_parser.add_argument("--tp", type=int, choices=TP_SIZES, required=True)
     worker_parser.add_argument("--output", type=Path, required=True)
     tp_parser = subparsers.add_parser(
         "tp", help="Run the direct 4K greedy TP engine gate on one MI250 allocation"
     )
-    tp_parser.add_argument("--tp", type=int, choices=(4, 8), required=True)
+    tp_parser.add_argument("--tp", type=int, choices=TP_SIZES, required=True)
     tp_parser.add_argument("--model", type=Path, required=True)
     tp_parser.add_argument("--output", type=Path, required=True)
     tp_parser.add_argument("--reference", type=Path, help="Optional TP1 greedy reference artifact")
     review_parser = subparsers.add_parser(
         "review", help="Review an inventory or TP attempt offline without torch or vLLM"
     )
-    review_parser.add_argument("--gate", choices=("inventory", "tp4", "tp8"), default="inventory")
+    review_parser.add_argument("--gate", choices=("inventory", "tp2", "tp4", "tp8"), default="inventory")
     review_parser.add_argument("--attempt", type=Path, required=True)
     review_parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)

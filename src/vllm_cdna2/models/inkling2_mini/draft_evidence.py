@@ -15,14 +15,14 @@ def mark(directory, start_id, phase):
 def worker_evidence(worker, directory):
     """Return this worker's single-writer evidence directory, rank and TP size.
 
-    TP1 keeps the historical root paths. TP4/TP8 write only under rank-{rank}/
+    TP1 keeps the historical root paths. TP2/TP4/TP8 write only under rank-{rank}/
     and fail closed if the process rank cannot be established.
     """
     spec = getattr(worker, "speculative_config", None)
     tp = getattr(getattr(spec, "target_parallel_config", None), "tensor_parallel_size", 1)
     directory = Path(directory)
-    if type(tp) is not int or tp not in (1, 4, 8):
-        raise ValueError("Mini DSpark evidence supports TP1, TP4 or TP8")
+    if type(tp) is not int or tp not in (1, 2, 4, 8):
+        raise ValueError("Mini DSpark evidence supports TP1, TP2, TP4 or TP8")
     if tp == 1:
         return directory, None, tp
     try:

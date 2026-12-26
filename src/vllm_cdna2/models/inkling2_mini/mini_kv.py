@@ -21,7 +21,7 @@ def validate(config, enabled, *, dspark=False):
         "rel_extent",
         "d_rel",
     )
-    allowed_tp = (1, 4, 8) if dspark else (1,)
+    allowed_tp = (1, 2, 4, 8) if dspark else (1,)
     if (
         enabled != "1"
         or config.speculative_config is not None
@@ -45,6 +45,6 @@ def validate(config, enabled, *, dspark=False):
     ):
         if dspark:
             raise ValueError(
-                "Expected opt-in Mini DSpark TP1/TP4/TP8, BF16 model, 32-token base and hybrid KV"
+                "Expected opt-in Mini DSpark TP1/TP2/TP4/TP8, BF16 model, 32-token base and hybrid KV"
             )
         raise ValueError("Expected opt-in ordinary Mini TP1, BF16 model, 32-token base and hybrid KV")

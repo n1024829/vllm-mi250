@@ -1,7 +1,7 @@
 """Explicit Mini DSpark context, scheduler, cache and replay profile geometry.
 
 The profiles here are offline contracts only. They describe the existing 4K and
-256K TP1 profiles plus candidate 256K/512K/1M long-context geometry for TP4/TP8
+256K TP1 profiles plus candidate 256K/512K/1M long-context geometry for TP2/TP4/TP8
 qualification. Selecting a candidate profile is explicit and does not change any
 serving default or ``configs/`` file.
 """
@@ -13,7 +13,7 @@ PROFILE_ENV = "VLLM_CDNA2_MINI_PROFILE"
 BLOCK_SIZE = 32
 POSITION_LIMIT = 1048576
 SHARED_SCHEDULER = "vllm_cdna2.models.inkling2_mini.mini_shared.SharedPrefixScheduler"
-ALLOWED_TP = (1, 4, 8)
+ALLOWED_TP = (1, 2, 4, 8)
 _1M_CAVEAT = (
     "The publisher position limit is 1,048,576 tokens. This profile reserves "
     "512 suffix, 256 reply and 32 in-flight positions inside that limit, so a "
@@ -211,8 +211,8 @@ _PROFILES = (
         slots=4,
         batch_tokens=512,
         prefix_caching=False,
-        allowed_tp=(1, 4, 8),
-        implicit_tp=(1, 4, 8),
+        allowed_tp=(1, 2, 4, 8),
+        implicit_tp=(1, 2, 4, 8),
     ),
     MiniDSparkProfile(
         name="256k-chat",
@@ -222,10 +222,10 @@ _PROFILES = (
         reply_tokens=256,
         in_flight_tokens=16,
         slots=2,
-        tp_slots=((4, 4), (8, 4)),
+        tp_slots=((2, 2), (4, 4), (8, 4)),
         batch_tokens=4096,
         prefix_caching=True,
-        allowed_tp=(1, 4, 8),
+        allowed_tp=(1, 2, 4, 8),
         implicit_tp=(1,),
         retention_interval=0,
         gpu_memory_utilization=0.92,
@@ -242,9 +242,10 @@ _PROFILES = (
         reply_tokens=256,
         in_flight_tokens=16,
         slots=4,
+        tp_slots=((2, 2),),
         batch_tokens=4096,
         prefix_caching=True,
-        allowed_tp=(1, 4, 8),
+        allowed_tp=(1, 2, 4, 8),
         implicit_tp=(1,),
         retention_interval=16384,
         scheduler_cls=SHARED_SCHEDULER,
@@ -260,9 +261,10 @@ _PROFILES = (
         reply_tokens=256,
         in_flight_tokens=16,
         slots=4,
+        tp_slots=((2, 1),),
         batch_tokens=4096,
         prefix_caching=True,
-        allowed_tp=(1, 4, 8),
+        allowed_tp=(1, 2, 4, 8),
         implicit_tp=(),
         retention_interval=0,
         gpu_memory_utilization=0.92,
@@ -280,9 +282,10 @@ _PROFILES = (
         reply_tokens=256,
         in_flight_tokens=16,
         slots=4,
+        tp_slots=((2, 1),),
         batch_tokens=4096,
         prefix_caching=True,
-        allowed_tp=(1, 4, 8),
+        allowed_tp=(1, 2, 4, 8),
         implicit_tp=(),
         retention_interval=16384,
         scheduler_cls=SHARED_SCHEDULER,
@@ -299,9 +302,10 @@ _PROFILES = (
         reply_tokens=256,
         in_flight_tokens=32,
         slots=2,
+        tp_slots=((2, 1),),
         batch_tokens=4096,
         prefix_caching=True,
-        allowed_tp=(1, 4, 8),
+        allowed_tp=(1, 2, 4, 8),
         implicit_tp=(),
         retention_interval=0,
         gpu_memory_utilization=0.92,
@@ -320,9 +324,10 @@ _PROFILES = (
         reply_tokens=256,
         in_flight_tokens=32,
         slots=2,
+        tp_slots=((2, 1),),
         batch_tokens=4096,
         prefix_caching=True,
-        allowed_tp=(1, 4, 8),
+        allowed_tp=(1, 2, 4, 8),
         implicit_tp=(),
         retention_interval=16384,
         scheduler_cls=SHARED_SCHEDULER,

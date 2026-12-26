@@ -67,7 +67,10 @@ KV_CACHE_COUNTS = {"full": 8, "local": 40, "draft": 3, "conv": 48}
 DTYPE_BYTES = {"bfloat16": 2}
 CONV_WINDOW_TOKENS = 4
 CAPACITY_CAUTION_CONFIGS = {
+    (262928, 2, 2): "TP2 256K×2",
+    (525072, 2, 1): "TP2 512K×1",
     (525072, 4, 4): "TP4 512K×4",
+    (1048576, 2, 1): "TP2 1M×1",
     (1048576, 4, 2): "TP4 1M×2",
     (1048576, 8, 2): "TP8 1M×2",
 }

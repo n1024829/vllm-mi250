@@ -34,7 +34,7 @@ def spread(values):
 
 
 def preflight(out, *, tp=1):
-    require(tp in (1, 4, 8), "Expected TP1, TP4 or TP8")
+    require(tp in (1, 2, 4, 8), "Expected TP1, TP2, TP4 or TP8")
     partition = os.getenv("SLURM_JOB_PARTITION")
     require(
         os.getenv("SLURM_JOB_ID")
@@ -42,7 +42,7 @@ def preflight(out, *, tp=1):
         and (tp == 1 or os.getenv("SLURM_GPUS_ON_NODE") == str(tp)),
         "Run on one MI210 or MI250 Slurm allocation"
         if tp == 1
-        else "Run on one four- or eight-GPU MI250 allocation",
+        else "Run on a two-, four- or eight-GPU MI250 allocation",
     )
     require(
         runtime.profile() == (True, None) and not os.getenv("VLLM_CDNA2_DSPARK_FUSION"),
@@ -96,7 +96,7 @@ def preflight(out, *, tp=1):
 
 
 def command(sampler, config=None, *, tp=1):
-    require(tp in (1, 4, 8), "Expected TP1, TP4 or TP8")
+    require(tp in (1, 2, 4, 8), "Expected TP1, TP2, TP4 or TP8")
     if config is None:
         return serve.mini_dspark_command(sampler, 4096, bundled=True, tp=tp) + ["--generation-config", "vllm"]
     require(
@@ -176,7 +176,7 @@ def strip_overrides(env, tp=1):
 
 @contextmanager
 def server(directory, identity, *, sampler="greedy", fusion=None, config=None, profile=False, tp=1):
-    require(tp in (1, 4, 8), "Expected TP1, TP4 or TP8")
+    require(tp in (1, 2, 4, 8), "Expected TP1, TP2, TP4 or TP8")
     directory.mkdir()
     start = uuid.uuid4().hex
     obs.arm_native(directory, start)

@@ -42,12 +42,18 @@ def _no_prompt_arrays(value):
     "name,tp,sampler",
     [
         ("256k-chat", 1, "probabilistic"),
+        ("256k-chat", 2, "probabilistic"),
         ("256k-chat", 4, "probabilistic"),
+        ("256k-shared", 2, "greedy"),
         ("256k-shared", 4, "greedy"),
         ("256k-shared", 8, "probabilistic"),
+        ("512k-chat", 2, "probabilistic"),
         ("512k-chat", 4, "probabilistic"),
+        ("512k-shared", 2, "greedy"),
         ("512k-shared", 8, "greedy"),
+        ("1m-chat", 2, "probabilistic"),
         ("1m-chat", 4, "probabilistic"),
+        ("1m-shared", 2, "greedy"),
         ("1m-shared", 8, "greedy"),
     ],
 )
@@ -134,11 +140,17 @@ def test_valid_serve_contract(name, tp, sampler):
     "name,tp,slots,retention,shared,capture,threshold",
     [
         ("256k-chat", 1, 2, 0, False, [1, 2], 64),
+        ("256k-chat", 2, 2, 0, False, [1, 2], 64),
         ("256k-chat", 4, 4, 0, False, [1, 2, 3, 4], 64),
+        ("256k-shared", 2, 2, 16384, True, [1, 2], 0),
         ("256k-shared", 4, 4, 16384, True, [1, 2, 3, 4], 0),
+        ("512k-chat", 2, 1, 0, False, [1], 64),
         ("512k-chat", 4, 4, 0, False, [1, 2, 3, 4], 64),
+        ("512k-shared", 2, 1, 16384, True, [1], 0),
         ("512k-shared", 4, 4, 16384, True, [1, 2, 3, 4], 0),
+        ("1m-chat", 2, 1, 0, False, [1], 64),
         ("1m-chat", 4, 2, 0, False, [1, 2], 64),
+        ("1m-shared", 2, 1, 16384, True, [1], 0),
         ("1m-shared", 8, 2, 16384, True, [1, 2], 0),
     ],
 )
@@ -157,14 +169,14 @@ def test_tp_dependent_contract_flags(name, tp, slots, retention, shared, capture
 
 
 @pytest.mark.parametrize("name", ["256k-chat", "512k-chat", "1m-chat"])
-@pytest.mark.parametrize("tp", [1, 4, 8])
+@pytest.mark.parametrize("tp", [1, 2, 4, 8])
 def test_chat_profiles_reject_greedy(name, tp):
     with pytest.raises(ValueError, match="probabilistic"):
         long.serve_command(name, tp, "greedy", 24000)
 
 
 @pytest.mark.parametrize("name", ["256k-shared", "512k-shared", "1m-shared"])
-@pytest.mark.parametrize("tp", [1, 4, 8])
+@pytest.mark.parametrize("tp", [1, 2, 4, 8])
 def test_shared_profiles_accept_greedy_and_probabilistic(name, tp):
     greedy = long.serve_command(name, tp, "greedy", 24000)
     probabilistic = long.serve_command(name, tp, "probabilistic", 24000)
@@ -180,7 +192,7 @@ def test_invalid_profile_inputs_reject(profile_name):
         long.serve_env(profile_name)
 
 
-@pytest.mark.parametrize("tp", [0, 2, 3, -4, True, "4", None])
+@pytest.mark.parametrize("tp", [0, 3, -4, True, "4", None])
 def test_invalid_tp_rejects(tp):
     with pytest.raises(ValueError):
         long.serve_command("512k-shared", tp, "greedy", 24000)
@@ -207,6 +219,8 @@ def test_invalid_model_path_rejects(model):
 
 
 def test_invalid_slots_and_environment_inputs_reject():
+    with pytest.raises(ValueError):
+        long.kv_capacity("512k-shared", 2, slots=2)
     with pytest.raises(ValueError):
         long.kv_capacity("1m-shared", 4, slots=3)
     with pytest.raises(ValueError):
@@ -549,6 +563,7 @@ def test_request_geometry_input_validation():
     "tp,attn_page,attn_block,attn_token,conv_page,conv_block",
     [
         (1, 131072, 32, 4096, 131072, 8),
+        (2, 65536, 32, 2048, 65536, 4),
         (4, 65536, 64, 1024, 65536, 4),
         (8, 65536, 128, 512, 65536, 4),
     ],
@@ -604,6 +619,28 @@ def test_kv_capacity_values_and_cautions():
     assert tp8_512["fits_budget"] is True
     assert not any("arithmetic caution (" in item for item in tp8_512["cautions"])
     assert long.capacity_cautions("1m-chat", 8) == long.kv_capacity("1m-chat", 8)["cautions"]
+
+    tp2_256 = long.kv_capacity("256k-chat", 2)
+    assert tp2_256["slots"] == 2
+    assert tp2_256["attention_bytes_per_token"] == 51 * 2048
+    assert tp2_256["slot_bytes"] == 51 * 2048 * 262928 + 48 * 65536
+    assert tp2_256["total_bytes"] == tp2_256["slot_bytes"] * 2
+    assert tp2_256["fits_budget"] is True
+    assert 85 < tp2_256["budget_percent"] < 90
+    assert any("TP2 256K×2" in item for item in tp2_256["cautions"])
+
+    tp2_512 = long.kv_capacity("512k-chat", 2)
+    assert tp2_512["slots"] == 1
+    assert tp2_512["attention_bytes_per_token"] == 51 * 2048
+    assert tp2_512["fits_budget"] is True
+    assert 85 < tp2_512["budget_percent"] < 90
+    assert any("TP2 512K×1" in item for item in tp2_512["cautions"])
+
+    tp2_1m = long.kv_capacity("1m-chat", 2)
+    assert tp2_1m["slots"] == 1
+    assert tp2_1m["attention_bytes_per_token"] == 51 * 2048
+    assert tp2_1m["fits_budget"] is False and tp2_1m["headroom_bytes"] < 0
+    assert any("TP2 1M×1" in item for item in tp2_1m["cautions"])
 
 
 def test_capacity_custom_budget_and_wrappers():

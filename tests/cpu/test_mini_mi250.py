@@ -344,6 +344,9 @@ def test_mask_rejections_report_actual_and_expected():
     environment = tp_allocation_env(4, "0,1,2")
     error = inv.allocation_error(environment, "electra018", gate="tp4")
     assert error and "'0,1,2'" in error and "four unique" in error
+    environment = tp_allocation_env(2, "0,1,2")
+    error = inv.allocation_error(environment, "electra018", gate="tp2")
+    assert error and "'0,1,2'" in error and "two unique" in error
 
 
 def test_provenance_validation():
@@ -825,7 +828,7 @@ def proposal_provenance():
 
 def tp_allocation_env(tp=4, mask=None):
     if mask is None:
-        mask = inv.GPU_MASK if tp == 8 else "0,1,2,3"
+        mask = inv.GPU_MASK if tp == 8 else ("0,1" if tp == 2 else "0,1,2,3")
     return {
         "SLURM_JOB_ID": "12345",
         "SLURM_JOB_PARTITION": "MI250",
@@ -1282,7 +1285,7 @@ def test_cli_review_output_override(tmp_path):
 
 @pytest.mark.parametrize(
     "tp,mask",
-    [(4, "0,1,2,3"), (4, "4,5,6,7"), (8, inv.GPU_MASK)],
+    [(2, "0,1"), (2, "4,5"), (4, "0,1,2,3"), (4, "4,5,6,7"), (8, inv.GPU_MASK)],
 )
 def test_tp_allocation_accepts_subset_or_full_mi250(tp, mask):
     env = tp_allocation_env(tp, mask)
@@ -1298,7 +1301,7 @@ def test_tp_allocation_accepts_subset_or_full_mi250(tp, mask):
 
 @pytest.mark.parametrize(
     "tp,mask",
-    [(4, "0,1,2,3"), (4, "4,5,6,7"), (8, inv.GPU_MASK)],
+    [(2, "0,1"), (2, "4,5"), (4, "0,1,2,3"), (4, "4,5,6,7"), (8, inv.GPU_MASK)],
 )
 def test_tp_allocation_derives_missing_rocr_mask(tp, mask):
     env = tp_allocation_env(tp, mask)
@@ -1312,6 +1315,11 @@ def test_tp_allocation_derives_missing_rocr_mask(tp, mask):
 @pytest.mark.parametrize(
     "tp,change",
     [
+        (2, {"SLURM_GPUS_ON_NODE": "4"}),
+        (2, {"SLURM_GPUS_ON_NODE": "2", "SLURM_JOB_GPUS": "0"}),
+        (2, {"SLURM_GPUS_ON_NODE": "2", "SLURM_JOB_GPUS": "0,1,2"}),
+        (2, {"SLURM_GPUS_ON_NODE": "2", "SLURM_JOB_GPUS": "0,0"}),
+        (2, {"SLURM_GPUS_ON_NODE": "2", "SLURM_JOB_GPUS": "0,8"}),
         (4, {"SLURM_GPUS_ON_NODE": "8"}),
         (4, {"SLURM_GPUS_ON_NODE": "4", "SLURM_JOB_GPUS": "0,1,2"}),
         (4, {"SLURM_GPUS_ON_NODE": "4", "SLURM_JOB_GPUS": "0,0,1,2"}),
@@ -1389,7 +1397,7 @@ def test_stop_process_group_escalates_to_kill(tmp_path):
     assert process.returncode == -signal.SIGKILL
 
 
-@pytest.mark.parametrize("tp", [4, 8])
+@pytest.mark.parametrize("tp", [2, 4, 8])
 def test_worker_environment_validation(tp):
     record = inv.validate_worker_environment(worker_env(tp, rank=tp - 1), "electra018", tp=tp)
     assert record["rank"] == tp - 1 and record["world_size"] == tp
@@ -1407,7 +1415,7 @@ def test_worker_environment_validation(tp):
 
 
 def test_collective_vectors_are_exact_and_exercise_all_states():
-    for tp in (4, 8):
+    for tp in (2, 4, 8):
         assert inv.collective_values(tp, 0, "restored") == inv.collective_values(tp, 0, "initial")
         assert inv.collective_values(tp, 0, "changed") != inv.collective_values(tp, 0, "initial")
         assert len({tuple(inv.collective_values(tp, rank, "initial")) for rank in range(tp)}) == tp
@@ -1516,7 +1524,7 @@ def test_rank_memory_mapping_rejects_missing_or_mismatched_rank():
     assert missing["missing"] == [1]
 
 
-@pytest.mark.parametrize("tp", [4, 8])
+@pytest.mark.parametrize("tp", [2, 4, 8])
 def test_review_accepts_valid_tp_attempt(tmp_path, tp):
     attempt = make_tp_attempt(tmp_path, tp=tp)
     result = inv.review_attempt(attempt, f"tp{tp}")
@@ -1982,8 +1990,14 @@ def test_mini_live_command_tp_awareness():
     assert "--disable-custom-all-reduce" in argv
     with pytest.raises(ValueError):
         mini_live.command("probabilistic", "mini-256k", tp=4)
+    assert (
+        mini_live.command("greedy", tp=2)[
+            mini_live.command("greedy", tp=2).index("--tensor-parallel-size") + 1
+        ]
+        == "2"
+    )
     with pytest.raises(ValueError):
-        mini_live.command("greedy", tp=2)
+        mini_live.command("greedy", tp=3)
 
 
 def test_serve_worker_evidence_rejects_extra_rank_files(tmp_path):
@@ -2045,7 +2059,7 @@ def test_dspark_observe_wait_for_returns_rank_dirs(tmp_path):
         obs.wait_for_returns(root, "measured-0", timeout=0.05, native_size=1)
 
 
-@pytest.mark.parametrize("tp,rank", [(4, 0), (4, 3), (8, 7)])
+@pytest.mark.parametrize("tp,rank", [(2, 0), (2, 1), (4, 0), (4, 3), (8, 7)])
 def test_worker_identity_builder_matches_validator_contract(tmp_path, tp, rank):
     environment = inv.validate_worker_environment(worker_env(tp, rank=rank), "electra018", tp=tp)
     identity = inv.worker_identity_record(environment, tp)

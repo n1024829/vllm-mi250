@@ -3,6 +3,7 @@
 #
 # Usage:
 #   bash scripts/mini-mi250.sh inventory
+#   bash scripts/mini-mi250.sh tp2
 #   bash scripts/mini-mi250.sh tp4
 #   bash scripts/mini-mi250.sh tp8
 #
@@ -16,7 +17,7 @@
 #   WHEEL_SHA256   SHA-256 of WHEEL
 #   WEIGHTS        verified Mini/MTP snapshot directory (mounted read-only)
 #   ATTEMPT_ROOT   existing writable private root for fresh attempt directories
-# Optional for tp4/tp8:
+# Optional for tp2/tp4/tp8:
 #   TP1_REFERENCE  supplied TP1 greedy reference artifact mounted read-only
 #
 # The payload verifies the allocation, archived commit, artifact digests and
@@ -30,7 +31,9 @@
 # Review a wrapper attempt from the exact attempt commit (or matching wheel/SIF
 # package), because validate_runtime recomputes the producer site_hash:
 #   python -m scripts.mini_mi250 review --gate inventory --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
+#   python -m scripts.mini_mi250 review --gate tp2 --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
 #   python -m scripts.mini_mi250 review --gate tp4 --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
+#   python -m scripts.mini_mi250 review --gate tp8 --attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"
 # Optional Slurm accounting JSON (slurm-accounting.json, sacct.json or
 # accounting.json) is discovered beside run.log or inside evidence/.
 set -euo pipefail
@@ -41,11 +44,11 @@ die() {
     exit 2
 }
 
-[[ $# == 1 ]] || die 'Usage: mini-mi250.sh inventory|tp4|tp8'
+[[ $# == 1 ]] || die 'Usage: mini-mi250.sh inventory|tp2|tp4|tp8'
 gate=$1
 case "$gate" in
-inventory | tp4 | tp8) ;;
-*) die 'Unsupported MI250 gate; expected inventory, tp4 or tp8' ;;
+inventory | tp2 | tp4 | tp8) ;;
+*) die 'Unsupported MI250 gate; expected inventory, tp2, tp4 or tp8' ;;
 esac
 
 has_unique_gpu_ids() {
@@ -93,6 +96,18 @@ case "$gate" in
             fi
         done
         ;;
+    tp2)
+        [[ ${SLURM_GPUS_ON_NODE:-} == 2 ]] ||
+            die "Expected two allocated GPUs: got '${SLURM_GPUS_ON_NODE:-}', expected '2'"
+        job_mask=${SLURM_JOB_GPUS:-}
+        has_unique_gpu_ids "$job_mask" 2 ||
+            die "Expected two-GPU Slurm job mask: got '$job_mask', expected two unique GPU IDs in 0..7"
+        for key in SLURM_STEP_GPUS ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
+            if [[ -v $key && ${!key} != "$job_mask" ]]; then
+                die "Ambiguous or narrowed $key mask: got '${!key}', expected '$job_mask'"
+            fi
+        done
+        ;;
     tp4)
         [[ ${SLURM_GPUS_ON_NODE:-} == 4 ]] ||
             die "Expected four allocated GPUs: got '${SLURM_GPUS_ON_NODE:-}', expected '4'"
@@ -131,7 +146,7 @@ attempt_root=$(realpath -e "$ATTEMPT_ROOT") || die 'Missing attempt root'
     die 'Need readable source/SIF/wheel/weights and writable attempt root'
 reference=''
 if [[ -n ${TP1_REFERENCE:-} ]]; then
-    [[ $gate == tp4 || $gate == tp8 ]] || die 'TP1_REFERENCE is only valid for TP gates'
+    [[ $gate == tp2 || $gate == tp4 || $gate == tp8 ]] || die 'TP1_REFERENCE is only valid for TP gates'
     reference=$(realpath -e "$TP1_REFERENCE") || die 'Missing TP1 reference artifact'
     [[ -f $reference ]] || die 'Missing TP1 reference artifact'
 fi
@@ -210,7 +225,7 @@ export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
 unset VLLM_CDNA2_FUSION VLLM_CDNA2_DSPARK_FUSION VLLM_CDNA2_DSPARK_VARIANT || true
 
 case "$gate" in
-    inventory | tp4 | tp8) ;;
+    inventory | tp2 | tp4 | tp8) ;;
     *) echo "Unsupported gate $gate" >&2; exit 2 ;;
 esac
 [[ $(sha256sum <"/wheel/$wheel_name") == "$wheel_sha  -" ]] || { echo 'Wheel changed' >&2; exit 2; }

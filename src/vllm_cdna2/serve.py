@@ -514,10 +514,10 @@ def mini_dspark_command(sampler, length, *, bundled=False, tp=1):
     if sampler not in SAMPLERS or type(length) is not int or length not in (4096, MINI_256K):
         raise ValueError("Expected a Mini DSpark sampler and supported context")
     long = length == MINI_256K
-    if type(tp) is not int or tp not in (1, 4, 8):
-        raise ValueError("Expected Mini DSpark TP1, TP4 or TP8")
+    if type(tp) is not int or tp not in (1, 2, 4, 8):
+        raise ValueError("Expected Mini DSpark TP1, TP2, TP4 or TP8")
     if tp > 1 and long:
-        raise ValueError("Mini DSpark TP4/TP8 supports only the direct 4096-token profile, not 256K")
+        raise ValueError("Mini DSpark TP2/TP4/TP8 supports only the direct 4096-token profile, not 256K")
     if type(bundled) is not bool or (bundled and long):
         raise ValueError("Bundled Mini serving requires the 4096-token profile")
     trial = dict(
