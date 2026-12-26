@@ -267,13 +267,29 @@ class Nano(nn.Module):
                 batch_reads=reads == "1",
             )
 
-        from vllm_cdna2.models.mistral5_nano.candidate import expert_layout, fusion_layout, fusion_options
+        from vllm_cdna2.models.mistral5_nano.candidate import (
+            experiment_layout,
+            experiment_options,
+            expert_layout,
+            fusion_layout,
+            fusion_options,
+            mxfp4_layout,
+            mxfp4_options,
+        )
 
         fusion = fusion_options()
+        experiments = experiment_options()
         tiles = petit_tiles(candidate=self.candidate, draft=self.draft)
+        stream = mxfp4_options()
+        if stream and not self.candidate:
+            raise ValueError("Nano MXFP4 stream requires the ordered 4K target")
         if self.candidate:
             tile, reuse, single = expert_layout(tiles)
             fusion_layout(fusion, tiles, single, tile, reuse)
+            mxfp4_layout(tiles, single, tile, reuse, fusion=fusion)
+            experiment_layout(experiments, tiles, single, tile, reuse, fusion)
+        elif any(experiments):
+            raise ValueError("Nano experiments require the ordered 4K target")
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         rows = os.getenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
         if rows not in ("0", "1") or (rows == "1" and ordered != "1"):

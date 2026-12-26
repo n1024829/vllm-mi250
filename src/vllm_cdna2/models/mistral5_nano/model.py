@@ -32,11 +32,30 @@ def routed(w, p, shortcut, reduce):
     ordered = getattr(w, "ordered", None)
     if ordered:
         from vllm_cdna2.models.mistral5_nano.ordered_panel import router_logits
-        from vllm_cdna2.models.mistral5_nano.ordered_router import ordered_route
 
-        gains, ids = ordered_route(
-            router_logits(shortcut, w[p + "gate.weight"]), w[p + "router_biases"], vector_exp=True
-        )
+        bias = w[p + "router_biases"]
+        score = router_logits(shortcut, w[p + "gate.weight"])
+        experiment = getattr(ordered, "experiments", None)
+        if (
+            experiment is not None
+            and experiment.active
+            and experiment.router
+            and len(shortcut) == 1
+            and score.is_cuda
+            and score.shape == (1, 512)
+            and bias.shape == (512,)
+        ):
+            from vllm_cdna2.models.mistral5_nano.ordered_router_fused import launch as fused_route
+
+            gains, ids = fused_route(score, bias)
+            experiment.note("router")
+        else:
+            from vllm_cdna2.models.mistral5_nano.ordered_router import ordered_route
+
+            gains, ids = ordered_route(score, bias, vector_exp=True)
+        evidence = getattr(ordered, "evidence", None)
+        if evidence is not None:
+            evidence.record_route(p, ids)
     elif audit:
         gains, ids = stable.route(shortcut, w[p + "gate.weight"], w[p + "router_biases"])
     else:
