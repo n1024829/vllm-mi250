@@ -185,6 +185,15 @@ The following tasks belong to the outcomes above. Keep [the same acceptance chec
 - [ ] M2.63 **P0 · Fuse residual read, normalization and write chains.** Under [#78](https://github.com/n1024829/vllm-mi250/issues/78), account for the small cast, gain, stream-sum and ordered-RMS kernels in `Tables.read`, `Tables.write` and `ordered_device.rms`. Test fused residual read plus normalization, and write followed by the next normalization, separately from the M2.58 writer and router kernels. Preserve three-stream order, rounding boundaries, routes, recurrent state and slot isolation.
 - [ ] M2.64 **P0 · Promote and compose the qualified decode fusions.** Follow the [staged tests](#nano-fusion-testing) in [#79](https://github.com/n1024829/vllm-mi250/issues/79). Measure the incremental and total gains, then document the supported configuration and rollback for each workload.
 
+### AMD kernel experiments for Nano
+
+[Review of AMD’s 13 proposals](docs/research/2026-12-26-nano-amd-cdna2.md) · Mobocop owns these experiments. Use [#87](https://github.com/n1024829/vllm-mi250/issues/87) and [#91](https://github.com/n1024829/vllm-mi250/pull/91) to prioritise the experiment addressing the largest measured cost in each phase. Follow the [plugin and parity rules](#nano-plugin-experiments). Start with one MI210, one request and speculation off.
+
+- [ ] M2.66 **P1 · Skip W2 loads for exact zeros during decode.** Extend M2.49. Count positive BF16 zeros in the prepared expert input and estimate which packed loads can actually be avoided. If worthwhile, test a wave64 mask with no duplicate W2 bank. Preserve the four FP32 partial sums in order and fall back for unsafe scales. Compare separately with the ordered control and [#68 streaming](docs/research/2026-12-25-nano-mxfp4.md), including mask cost, peak memory and full-model tokens/s.
+- [ ] M2.67 **P1 · Reuse unscaled BF16 weights across prefill rows.** Extend M2.48 beyond single-row decode. Tile the costliest eligible `ordered_mv` projection over prompt tokens with the same eight FP32 sums per output. Check 16/17 rows, full chunks and tails against the ordered path. Measure prompt time, time to first token, scratch and subsequent decode with all other kernels fixed.
+
+Two variants fit existing tasks. Under **M2.50**, isolate fused convolution and SiLU over prefill rows while keeping the sequential GDP scan. Under **M2.63** ([#78](https://github.com/n1024829/vllm-mi250/issues/78)), test both the shortcut and attention reads from the same three residual streams in one pass. Check the two normalised outputs independently before timing prefill and decode separately.
+
 ### Nano fusion testing
 
 Keep the original unfused ordered graph as the reference and one best verified configuration per workload. Use [#87](https://github.com/n1024829/vllm-mi250/issues/87) to rank the next changes by time spent in the full model. Reuse [job 12306](docs/research/2026-12-25-nano-decode-fusion-round-1.md) for the individual effects while the relevant code and conditions still match. Avoid testing every combination.
