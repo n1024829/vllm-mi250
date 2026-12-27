@@ -55,12 +55,13 @@ class Core:
 
 def _control(streams, t, cfg, kind, moe, state, route, *, ops=cpu):
     """Eager BF16 layers with independent, chronological attention and packed experts."""
+    arithmetic = getattr(ops, "arithmetic", cpu)
     eps = cfg["norm_eps"]
     retention = cfg["residual"]["wide_residual"]["retention"]["max_forget"]
     limit = cfg["squared_relu_tanh_clamp_scale"]
 
     def reader(key, norm):
-        return cpu.wide_read(streams, t[key + ".read_logit"], t[norm + ".weight"], eps)
+        return arithmetic.wide_read(streams, t[key + ".read_logit"], t[norm + ".weight"], eps)
 
     if moe:
         x = reader("shortcut_moe_reader", "shortcut_moe_pre_norm")
@@ -74,31 +75,39 @@ def _control(streams, t, cfg, kind, moe, state, route, *, ops=cpu):
         latent = ops.linear(x, t, "routed_expert_down_proj")
         up, down = (cpu.bank(local, experts, p) for p in (1, 2))
         words = ops.expert_slots(latent, ids, experts, up, down, limit)
-        mixed = (words.float() * weights[..., None]).sum(1).to(cpu.BF)
-        normed = cpu.rms(mixed, t["routed_expert_norm.weight"], eps)
+        mixed = (
+            (words.float() * weights[..., None]).sum(1).to(cpu.BF)
+            if arithmetic is cpu
+            else arithmetic.mix(words, weights)
+        )
+        normed = arithmetic.rms(mixed, t["routed_expert_norm.weight"], eps)
         routed = ops.linear(normed, t, "routed_expert_up_proj")
     if kind != "-":
         qx = reader("attention_connection.reader", "attention_norm")
         a = sub(t, "attention.")
         if kind == "M":
-            update, snapshots = cpu.gdp(qx, a, cfg, state, project=ops.linear)
+            update, snapshots = arithmetic.gdp(qx, a, cfg, state, project=ops.linear)
             state = snapshots[-1]
         else:
             q = ops.linear(qx, a, "wq").view(cfg["n_heads"], cfg["head_dim"]).float()
             row = torch.cat((ops.linear(qx, a, "wk"), ops.linear(qx, a, "wv")), dim=1)
             state.append(cpu.fp8_rows(row))
             keys, values = cpu.unpack_rows(torch.cat(state)).chunk(2, dim=1)
-            probs = (q @ keys.T / cfg["head_dim"] ** 0.5).softmax(-1)
-            update = ops.linear((probs @ values).to(cpu.BF).reshape(1, -1), a, "wo")
-        streams = cpu.wide_write(streams, update, t, "attention_connection", retention)
+            if arithmetic is cpu:
+                probs = (q @ keys.T / cfg["head_dim"] ** 0.5).softmax(-1)
+                attended = (probs @ values).to(cpu.BF)
+            else:
+                attended = arithmetic.attention(q, keys, values)
+            update = ops.linear(attended.reshape(1, -1), a, "wo")
+        streams = arithmetic.wide_write(streams, update, t, "attention_connection", retention)
     if kind == "-" or moe:
         x = reader("ffn_connection.reader", "ffn_norm")
         key = "shared_experts" if moe else "ffn.ffn"
-        inner = cpu.activate(ops.linear(x, t, key + ".w1"), limit, routed=False)
+        inner = arithmetic.activate(ops.linear(x, t, key + ".w1"), limit, routed=False)
         y = ops.linear(inner, t, key + ".w2")
         if moe:
             y = y.float() + routed.float()
-        streams = cpu.wide_write(streams, y, t, "ffn_connection", retention)
+        streams = arithmetic.wide_write(streams, y, t, "ffn_connection", retention)
     return streams, state
 
 

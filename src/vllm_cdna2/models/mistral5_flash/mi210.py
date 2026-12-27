@@ -37,6 +37,16 @@ def _feedback(cfg, cpu_weights, candidate, depth, *, ops=None):
         step = draft.prepare(*trial, candidate, cfg, ops=backend)
         if step[-1].device != state_device or step[-1].tolist() != expected[-1].tolist():
             raise ValueError(f"Draft route mismatch at {position}")
+        if ops is not None:
+            for name, actual, ref in zip(
+                ("kv", "residual", "shared", "shortcut", "gains"), step[:-1], expected[:-1], strict=True
+            ):
+                delta = (actual.cpu().float() - ref.float()).abs()
+                if delta.any():
+                    print(
+                        f"Draft step {position} {name} changed {int(delta.count_nonzero())} peak {float(delta.max())}",
+                        flush=True,
+                    )
         scores, hidden, cache = draft.finish(expected, cpu_weights, cfg, head=vocab.logits)
         logits, h, kv = draft.finish(step, candidate, cfg, head=head, ops=backend)
         if (
@@ -56,7 +66,7 @@ def _feedback(cfg, cpu_weights, candidate, depth, *, ops=None):
                 routes=step[-1].numel(),
                 token=proposed,
                 kv=_error("kv", kv, cache),
-                hidden=_error("hidden", h, hidden),
+                hidden=_error(f"hidden step {position}", h, hidden),
                 logits=_error("logits", logits, scores),
             )
         )
@@ -138,9 +148,9 @@ def run(root, *, layers=False, mode="eager"):
         if mode == "eager":
             candidate = {key: value.to("cuda:0") for key, value in weights.items()}
         else:
-            from vllm_cdna2.models.mistral5_flash.ordered import Ordered
+            from vllm_cdna2.models.mistral5_flash.ordered import backend
 
-            ops = Ordered(assisted=mode == "assisted")
+            ops = backend(mode)
             candidate = ops.transfer(weights)
         steps = _feedback(cfg, weights, candidate, cfg["mtp"]["depth"], ops=ops)
         # Full-vocabulary control from docs/research/2026-12-19-mistral-5.md.
@@ -178,7 +188,7 @@ if __name__ == "__main__":
         action="store_true",
         help="Check isolated target layers 0 and 5 instead of the draft",
     )
-    cli.add_argument("--mode", choices=("eager", "ordered", "assisted"), default="eager")
+    cli.add_argument("--mode", choices=("eager", "ordered", "assisted", "aligned"), default="eager")
     args = cli.parse_args()
     if args.target_layers and args.mode != "eager":
         cli.error("Use stream for ordered target checks")

@@ -13,7 +13,14 @@ def signatures():
     from vllm_cdna2.models.mistral5_nano import ordered_device as state
     from vllm_cdna2.models.mistral5_nano.ordered_mv import ordered_mv
     from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_four
+    from vllm_cdna2.models.mistral5_nano.ordered_panel import _panels
 
+    yield (
+        "gate",
+        _panels,
+        dict(X="*bf16", W="*bf16", S="*bf16", Ids="*bf16", Y="*fp32"),
+        dict(K=5632, N=512, MODE="bf16", REPEAT=1, B=16, PREFIX=5120, TAIL=256),
+    )
     for k in DENSE:
         yield f"dense_{k}", ordered_mv, dict(X="*u16", W="*u16", Y="*fp32", M="i32"), dict(K=k)
     for name, (k, n, r) in EXPERTS.items():
@@ -61,6 +68,7 @@ def interpret():
     from vllm_cdna2.models.mistral5_flash.ordered import _panel
     from vllm_cdna2.models.mistral5_nano import ordered_device as state
     from vllm_cdna2.models.mistral5_nano import ordered_fp32, search_oracle
+    from vllm_cdna2.models.mistral5_nano.ordered_panel import project
 
     torch.manual_seed(512)
     records = {}
@@ -87,6 +95,14 @@ def interpret():
         m, query, torch.zeros(1, dtype=torch.bfloat16), torch.zeros(1), out, 3, True, **state.OPTS
     )
     records["read"] = torch.equal(out.float(), search_oracle.truncate(ordered_fp32.dot(m, query) / 128**0.5))
+    # One full-width tile. Use a separate CPU reference with explicit panel boundaries.
+    x = torch.randn(1, 5632).bfloat16()
+    w = torch.randn(16, 5632).bfloat16()
+    out = torch.full((1, 16), torch.nan)
+    project(x, w, w, w, out, "bf16")
+    products = x.float() * w.float()
+    reference = sum(sum(panel.unbind(1)) for panel in products.split([320] * 16 + [256, 256], dim=1))
+    records["gate"] = torch.equal(out[0], reference)
     if not all(records.values()):
         raise ValueError(f"Interpreter mismatch {records}")
     return records

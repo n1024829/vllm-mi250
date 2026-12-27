@@ -40,8 +40,8 @@ def _rms_scale(X, S, N: tl.constexpr, EPS: tl.constexpr):
 
 def rms(x, weight, eps=1.0e-5):
     n = x.size(-1)
-    if n not in (64, 768, 1536, 3072) or not x.is_cuda or eps != 1.0e-5:
-        raise ValueError("Expected the Nano TP1 RMS contract")
+    if n not in (64, 768, 1536, 3072, 5632) or not x.is_cuda or eps != 1.0e-5:
+        raise ValueError("Expected a supported TP1 RMS width")
     x = x.contiguous().float()
     scale = torch.empty((*x.shape[:-1], 1), dtype=torch.float32, device=x.device)
     _rms_scale[(scale.numel(),)](x, scale, n, eps, **OPTS)
@@ -97,15 +97,17 @@ def _step(M, Key, V, Beta, Dst, J: tl.constexpr, DIVIDE: tl.constexpr = False):
 
 
 def recurrent(state, q, k, v, beta, decay_factor, *, snapshots=None, divide=False):
+    heads = len(state)
     if (
-        state.shape != (24, 64, 128)
+        heads not in (24, 40)
+        or state.shape != (heads, 64, 128)
         or state.dtype != torch.float32
         or not state.is_cuda
-        or k.shape != (24, 3, 128)
-        or q.shape != (24, 128)
-        or v.shape != (24, 3, 64)
-        or beta.shape != (24, 3)
-        or decay_factor.shape != (24,)
+        or k.shape != (heads, 3, 128)
+        or q.shape != (heads, 128)
+        or v.shape != (heads, 3, 64)
+        or beta.shape != (heads, 3)
+        or decay_factor.shape != (heads,)
     ):
         raise ValueError("Expected a single TP1 GDP token")
     m = (state * decay_factor[:, None, None]).contiguous()
@@ -115,10 +117,10 @@ def recurrent(state, q, k, v, beta, decay_factor, *, snapshots=None, divide=Fals
         snapshots.append(m)
     for j in range(3):
         tmp = torch.empty_like(m)
-        _step[(24, 4)](m, keys, v, beta, tmp, j, **OPTS)
+        _step[(heads, 4)](m, keys, v, beta, tmp, j, **OPTS)
         m = tmp
         if snapshots is not None:
             snapshots.append(m)
-    y = torch.empty((24, 64), device=m.device, dtype=torch.bfloat16)
-    _step[(24, 4)](m, query, v, beta, y, 3, divide, **OPTS)
+    y = torch.empty((heads, 64), device=m.device, dtype=torch.bfloat16)
+    _step[(heads, 4)](m, query, v, beta, y, 3, divide, **OPTS)
     return y, m

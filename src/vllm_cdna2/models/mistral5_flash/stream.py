@@ -69,10 +69,12 @@ def check_route(label, ids, expected, errors):
 
 
 def generate(data, reference, mode):
-    from vllm_cdna2.models.mistral5_flash.ordered import Ordered
+    from vllm_cdna2.models.mistral5_flash.ordered import backend
 
     cfg, weights, bank, trace, hidden = data
-    ops = cpu if mode == "cpu" else Ordered(assisted=mode == "assisted")
+    if mode == "aligned" and len(trace["rows"]) > 8:
+        raise ValueError("Aligned Flash replay currently covers at most eight positions")
+    ops = cpu if mode == "cpu" else backend(mode)
     device = torch.device("cpu") if ops is cpu else ops.state
     transfer = (lambda t: t) if ops is cpu else ops.transfer
     if ops is not cpu:
@@ -100,7 +102,10 @@ def generate(data, reference, mode):
 
             def select(ids, layer_id=i, key=label):
                 nonlocal loaded
-                check_route(key, ids, reference[key + ".ids"].tolist(), errors)
+                expected = reference[key + ".ids"].tolist()
+                if ids != expected and mode == "aligned":
+                    print(f"Gate margins at {key} {ops.last_margins()}", flush=True)
+                check_route(key, ids, expected, errors)
                 routes[str(layer_id)] = ids
                 local = bank.selected(layer_id, ids)
                 loaded += sum(t.nbytes for t in local.values())
@@ -111,11 +116,14 @@ def generate(data, reference, mode):
             )
             if x.device != device:
                 raise ValueError("Unexpected residual device")
-            errors.append(_error(f"layer {label}", x, reference[label]))
+            err = _error(f"layer {label}", x, reference[label])
+            if err["max_abs"] and not any(prev["max_abs"] for prev in errors):
+                print(f"First residual difference at {label} {err}", flush=True)
+            errors.append(err)
             del raw, layer
         if digest(routes) != row["routes"]:
             raise ValueError(f"Changed route history at {pos}")
-        h = cpu.wide_read(
+        h = getattr(ops, "arithmetic", cpu).wide_read(
             x,
             core.get("wide_residual_readout.read_logit").to(device),
             core.get("norm.weight").to(device),
@@ -166,7 +174,7 @@ def main():
     parser.add_argument("history", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--manifest", required=True)
-    parser.add_argument("--mode", required=True, choices=["capture", "cpu", "ordered", "assisted"])
+    parser.add_argument("--mode", required=True, choices=["capture", "cpu", "ordered", "assisted", "aligned"])
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--sha256")
     args = parser.parse_args()

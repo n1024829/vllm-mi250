@@ -123,7 +123,7 @@ class Ordered:
             raise ValueError("Expected ten compact experts in router order")
         self.counts["experts"] += 1
         h = _expert(cpu.mx_input(x).to(self.device), up, 10).to(self.state)
-        y = cpu.activate(h, limit, routed=True)
+        y = getattr(self, "arithmetic", cpu).activate(h, limit, routed=True)
         return _expert(cpu.mx_input(y).to(self.device), down, 1).to(self.state).reshape(1, 10, -1)
 
     def logits(self, hidden, weight):
@@ -137,7 +137,17 @@ class Ordered:
         return dict(
             device=torch.cuda.get_device_name(0),
             hip=torch.version.hip,
-            dispatch=self.counts,
+            dispatch=self.counts.copy(),
             peak_allocated_bytes=torch.cuda.max_memory_allocated(),
             peak_reserved_bytes=torch.cuda.max_memory_reserved(),
         )
+
+
+def backend(mode):
+    if mode == "aligned":
+        from vllm_cdna2.models.mistral5_flash.aligned import Aligned
+
+        return Aligned()
+    if mode not in ("ordered", "assisted"):
+        raise ValueError("Unknown Flash projection mode")
+    return Ordered(assisted=mode == "assisted")
