@@ -141,3 +141,24 @@ Peak allocation was 58,238,894,592 bytes in every arm. Maximum selected-token er
 | boundary-4088 | 11.138 (11.136–11.162) | 11.158 (11.145–11.163) | 11.170 (11.167–11.175) | 11.170 (11.161–11.174) |
 | repeat-3968 | 11.147 (11.145–11.155) | 11.131 (11.128–11.132) | 11.155 (11.153–11.157) | 11.146 (11.142–11.146) |
 | natural-3968 | 11.157 (11.155–11.158) | 11.164 (11.162–11.165) | 11.166 (11.163–11.168) | 11.152 (11.146–11.158) |
+
+## Follow-up decision and validation plan
+
+Total median request duration fell 36.56–45.63% on every workload and in
+both orders with the combined path. At 4,088 tokens the two results were
+48.711 → 26.482 seconds and 48.251 → 26.482 seconds. At 3,968 natural
+tokens with 128 generated tokens they were 58.070 → 36.492 and
+58.150 → 36.498 seconds. These results motivated testing the combined
+path as the ordered 4K prefill default. The original reviewer verdicts
+above stand.
+
+The next run will compare an unset selector with explicit `off` on
+the same eight inputs, with three warm trials per input and both orders
+on separate MI210s. Allow 90 minutes. Verify actual launches and rollback
+in fresh processes. Require the existing identity, dispatch, parity,
+routing, exact output and 0.10 nat checks. Report every decode warning
+unchanged. Assess the user-visible trade-off separately, requiring at
+least 20% lower median first-token and total latency on each long input
+in each order, no increase in peak allocation, and no median decode loss
+above 1% in either order. These prospective limits apply only to this
+follow-up. Keep the change in draft for review of any flagged trade-off.

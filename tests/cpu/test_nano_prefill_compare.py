@@ -563,6 +563,7 @@ def test_arm_environment_preserves_slurm_visibility_and_rollback_defaults():
         "VLLM_CDNA2_OTHER": "keep-out",
     }
     env = pc.arm_environment(source, "candidate-1", "mfma", 1)
+    assert env["VLLM_CDNA2_NANO_PREFILL_KERNEL"] == "off"
     assert env["ROCR_VISIBLE_DEVICES"] == "5" and env["PATH"] == "/bin"
     for key, value in run_4k.ENV.items():
         if key in ("ROCR_VISIBLE_DEVICES", "VLLM_CDNA2_NANO_INDEX"):

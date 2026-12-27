@@ -42,9 +42,10 @@ def test_ordered_prefill_dispatch(monkeypatch, name):
     bank.prefill_kernel = "mv4" if name != "mv4" else "off"
     with pytest.raises(ValueError, match="changed during weight loading"):
         candidate.Ordered(bank, prefill=True)
-    bank.prefill_kernel = name or "off"
+    name = name or "wide16_expert128"
+    bank.prefill_kernel = name
     target = candidate.Ordered(bank, prefill=True)
-    assert target.prefill_kernel == (name or "off")
+    assert target.prefill_kernel == name
     assert target.mv_tile == (candidate.MV_TILES.get(name, 1))
     options = projector.call_args.kwargs
     assert options["prefill_stream"] is (name in ("expert128", "wide16_expert128"))
@@ -102,3 +103,40 @@ def test_isolated(monkeypatch, flag):
     monkeypatch.setenv(flag, "1")
     with pytest.raises(ValueError, match="isolated"):
         candidate.prefill_kernel(True, (0, 0), None, 16, False)
+
+
+@pytest.mark.parametrize(
+    "flag,value",
+    [
+        ("GRAPH_4K", "0"),
+        ("GRAPH_512", "1"),
+        ("BATCH_READS", "1"),
+        ("INDEX", "mfma"),
+        ("VOCAB_HEAD", "test"),
+        ("FINALIST", "test"),
+        ("CONV_SILU", "1"),
+        ("GATED_RMS", "1"),
+        ("FUSED_ROUTER", "1"),
+        ("MXFP4_STREAM", "1"),
+        ("MXFP4_FP16", "1"),
+        ("MXFP4_INT8", "1"),
+    ],
+)
+def test_implicit_choice_keeps_independent_controls(monkeypatch, flag, value):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_" + flag, value)
+    assert candidate.prefill_kernel(True, (0, 0), None, 16, False) == "off"
+
+
+def test_implicit_choice_and_rollback(monkeypatch):
+    for args in (
+        ((16, 0), None, 16, False),
+        ((0, 0), (8, 8), 16, False),
+        ((0, 0), None, 8, False),
+        ((0, 0), None, 16, True),
+    ):
+        assert candidate.prefill_kernel(True, *args) == "off"
+    standard = ((0, 0), None, 16, False)
+    assert candidate.prefill_kernel(False, *standard) == "off"
+    assert candidate.prefill_kernel(True, *standard) == "wide16_expert128"
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "off")
+    assert candidate.prefill_kernel(True, *standard) == "off"

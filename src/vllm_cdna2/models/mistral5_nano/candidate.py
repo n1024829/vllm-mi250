@@ -294,15 +294,29 @@ MV_TILES = {"mv2": 2, "mv4": 4, "mv8": 8, "mv16": 16, "wide16": 16, "wide16_expe
 
 
 def prefill_kernel(prefill, tiles, single, tile, reuse):
-    """Select one isolated experiment before loading the ordered TP1 target."""
-    name = os.getenv(PREFILL_KERNEL, "off")
+    """Use the verified ordered kernels only in the matching target profile."""
+    name = os.getenv(PREFILL_KERNEL)
     if name == "off":
         return name
-    if name not in (*MV_TILES, "panel2", "expert128"):
+    if name is None:
+        # Keep unrelated layouts and experimental comparisons on their own controls.
+        if (
+            not prefill
+            or os.getenv("VLLM_CDNA2_NANO_4K") != "1"
+            or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1"
+            or os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+            or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
+            or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
+            or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
+        ):
+            return "off"
+    elif name not in (*MV_TILES, "panel2", "expert128"):
         raise ValueError(f"Unknown {PREFILL_KERNEL}: {name!r}")
     if not prefill:
         raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill")
     if any(tiles) or single is not None or tile != 16 or reuse:
+        if name is None:
+            return "off"
         raise ValueError(f"{PREFILL_KERNEL} requires the default expert layout")
     from vllm_cdna2.models.mistral5_nano import arithmetic
 
@@ -313,8 +327,10 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
         or any(fusion_options())
         or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
     ):
+        if name is None:
+            return "off"
         raise ValueError(f"{PREFILL_KERNEL} requires an isolated ordered baseline")
-    return name
+    return name if name is not None else "wide16_expert128"
 
 
 class Ordered(Tables):

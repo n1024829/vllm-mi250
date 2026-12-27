@@ -42,3 +42,20 @@ The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results
 | [M2.6 · Performance runner](../research/2026-12-20-nano-performance-runner.md) | Check standalone fault handling and retain the integrated rollback evidence. |
 
 The [qualification report](../research/2026-12-20-nano-4k-mi210.md#target-result) records the combined experiment as incomplete because there was insufficient time for both multi-token prediction (MTP) launch orders. Before production use, validate natural stopping and long answers, agree latency and load limits, run a sustained workload and rehearse deployment rollback.
+
+## Ordered 4K prefill kernel selection
+
+With the ordered target, graph replay and chunked prefill enabled
+(`VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1` and
+`VLLM_CDNA2_NANO_PREFILL_4K=1`), the scalar index and standard expert
+layout select `wide16_expert128` automatically. This combines 16-token
+tiles for BF16 projections of at least 128 outputs with streamed packed
+expert projections. Both retain ordered accumulation. Chunks of 16 rows
+or fewer and decode keep their original implementations.
+
+Set `VLLM_CDNA2_NANO_PREFILL_KERNEL=off` before starting a fresh process
+to restore the previous kernels. Alternative expert layouts, arithmetic,
+fusion and index experiments keep their existing controls. This change
+leaves the model registration, eager profile and speculation settings alone.
+See the [full-model comparison](../research/2026-12-28-nano-prefill-comparison.md)
+for measurements, including small decode regressions.
