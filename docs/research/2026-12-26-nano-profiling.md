@@ -2,8 +2,8 @@
 
 **Original implementation by Mobocop.** This is the implementation protocol for
 [issue #87](https://github.com/n1024829/vllm-mi250/issues/87) (M2.47) and the
-dated place where the MI210 qualification record will be added. [Preliminary MI210 results](2026-12-27-nano-prefill.md)
-cover both launch orders. Full qualification is still pending.
+dated place for the MI210 qualification record. [Preliminary MI210 results](2026-12-27-nano-prefill.md)
+cover both launch orders. The [single-request study](2026-12-27-nano-mi210.md) passed on 27 December.
 
 The deliverable is a reproducible, bounded breakdown of where Nano spends time
 on one MI210 die, with separate prompt-prefill and steady-state decode
@@ -274,7 +274,7 @@ component's GPU work were reduced by 25%:
 - summed kernel potential (`saving_25pct_summed_us`), an upper-bound estimate
   before accounting for overlap.
 
-The report will use these measured shares to rank leading costs and map them
+The report uses these measured shares to rank leading costs and maps them
 to follow-up issues: [#73](https://github.com/n1024829/vllm-mi250/issues/73)
 host gaps/runtime overhead, [#77](https://github.com/n1024829/vllm-mi250/issues/77)
 vocabulary head, [#78](https://github.com/n1024829/vllm-mi250/issues/78)
@@ -293,28 +293,11 @@ comment/job `12350` at `10a8f76`/`329e6358` for short four-request controls.
 Those are controls/handoff only; this report claims no C4 result and no C4
 speedup. Single-request C1 coverage is the scope of the current runner.
 
-## Pending MI210 qualification record
+## MI210 qualification record
 
-These fields are deliberately marked **PENDING** and must be replaced only
-from a completed MI210 job and offline review:
-
-| Field | Status |
-|---|---|
-| Tested commit / code SHA | PENDING |
-| Branch | `dev/nano-profiling` (rebased onto `d119de3` with #82/#83 merged; code commit PENDING) |
-| Pinned SIF SHA-256 | PENDING |
-| Built/kit wheel SHA-256 and name | PENDING |
-| Kit manifest SHA-256 | PENDING |
-| Checkpoint revision/files/reference/plan/prompts identity | PENDING (use verified kit identity; reference expected `da55a415...`) |
-| MI210 device/arch/runtime/compiler | PENDING (one MI210 gfx90a) |
-| Slurm job ID, start/end, exit `0:0` | PENDING |
-| Runner elapsed / cleanup confirmation | PENDING |
-| Parity max chosen-token error / signatures | PENDING |
-| Dispatch receipts and capture/replay counts | PENDING |
-| Prefill/decode profile trace SHA-256s and rankings | PENDING |
-| Uninstrumented timing medians/ranges both orders | PENDING |
-| Rollback (fresh `control-2`, fusion flags off) | PENDING (does not claim an all-flags-cleared serving-default reload) |
-| Raw-trace deletion / private evidence paths | PENDING |
+[Job 12505](2026-12-27-nano-mi210.md) passed single-request profiling
+and independent offline replay of the review. The report includes both
+launch orders, ranking tables, limitations, identity and rollback.
 
 ## Reproduction commands
 
@@ -327,17 +310,17 @@ python -m scripts.nano_profiling run MODEL KIT MANIFEST_SHA256 OUTDIR \
 python -m scripts.nano_profiling review OUTDIR > review.json
 ```
 
-`run` is expected to take roughly 45–75 MI210 minutes for four fresh engine
+`run` is expected to take roughly 90 MI210 minutes for four fresh engine
 loads, parity, 12 timed trials plus four untimed first-use warmup requests per
 arm (16 timing clears; 35 total clears), and prefill/decode profiles on the
-four fixtures; allow 90 minutes with margin and a 3,600 s per-arm timeout.
+four fixtures; allow 120 minutes with margin and a 3,600 s per-arm timeout.
 Run only on `--partition=MI210`, one GPU, TP1, prefix reuse off, speculation
 off. Suggested Slurm pattern on the login host (operator supplies the signed
 paths and approved job budget; never run GPU work on the login host):
 
 ```sh
 sbatch --partition=MI210 --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=4 \
-  --time=01:30:00 --no-requeue --output="$SCRATCH/nano-profiling-%j.log" <<'JOB'
+  --time=02:00:00 --no-requeue --output="$SCRATCH/nano-profiling-%j.log" <<'JOB'
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
