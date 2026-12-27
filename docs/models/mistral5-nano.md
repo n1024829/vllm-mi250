@@ -42,3 +42,14 @@ The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results
 | [M2.6 · Performance runner](../research/2026-12-20-nano-performance-runner.md) | Check standalone fault handling and retain the integrated rollback evidence. |
 
 The [qualification report](../research/2026-12-20-nano-4k-mi210.md#target-result) records the combined experiment as incomplete because there was insufficient time for both multi-token prediction (MTP) launch orders. Before production use, validate natural stopping and long answers, agree latency and load limits, run a sustained workload and rehearse deployment rollback.
+
+## Mooncake offload contract (CPU only)
+
+Off default. [The shared Mooncake contract](../guides/mooncake-offload-contract.md)
+adds an explicit opt-in `CDNA2MooncakeStoreConnector` admission around stock
+vLLM 0.35 `MooncakeStoreConnector` with reproducible Nano KV/MTP block hashes,
+layout-bound namespaces, metrics and fail-closed checks. It preserves the
+existing prefix-cache rejection and reference path when disabled. The pinned
+Mooncake ROCm wheel/image comes from #117; single-node MI210 offload (#120) and
+the cross-node InfiniBand DRAM pool (#121) still need GPU qualification, and
+no transfer or performance claim is made here.

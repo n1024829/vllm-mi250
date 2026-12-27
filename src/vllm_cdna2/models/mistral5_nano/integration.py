@@ -30,6 +30,7 @@ from vllm.v1.kv_cache_interface import AttentionSpec
 from vllm.v1.kv_cache_layout import KVCacheLayout
 from vllm.v1.worker.gpu.spec_decode.mtp.config import MTPSpeculatorConfig
 
+from vllm_cdna2 import mooncake
 from vllm_cdna2.models.mistral5_nano import model
 from vllm_cdna2.models.mistral5_nano.layout import hf_config, layers, petit_tiles
 from vllm_cdna2.models.mistral5_nano.sparse import Batch, Paged, page_bytes
@@ -160,9 +161,11 @@ class Nano(nn.Module):
         super().__init__()
         cfg = vllm_config
         parallel = cfg.parallel_config
+        mooncake_offload = mooncake.opt_in()
         if (
             not cfg.model_config.enforce_eager
-            or cfg.cache_config.enable_prefix_caching
+            or (cfg.cache_config.enable_prefix_caching and not mooncake_offload)
+            or (getattr(cfg, "kv_transfer_config", None) is not None and not mooncake_offload)
             or cfg.cache_config.use_replayssm
             or cfg.model_config.dtype != torch.bfloat16
             or parallel.pipeline_parallel_size != 1
@@ -171,6 +174,8 @@ class Nano(nn.Module):
             or parallel.enable_expert_parallel
         ):
             raise ValueError("Nano requires eager BF16 TP1/2, no prefix cache, ReplaySSM, PP, CP or EP")
+        if mooncake_offload:
+            mooncake.validate_nano_model_config(cfg, draft=self.draft)
         self.tp = get_tensor_model_parallel_world_size()
         if self.tp not in (1, 2):
             raise ValueError("Nano requires TP1 or TP2")
