@@ -197,9 +197,11 @@ private prompts/tokens.
   first-decode trace, each replay kernel receives its capture component by
   position. Both traces use device start time. Job 12419 showed a ROCm
   buffer copy at the position of an indexing kernel on both short inputs.
-  Match only `__amd_rocclr_copyBuffer.kd` separately at the end of each
-  sequence, requiring identical counts. Keep its actual intervals in
-  `other` and report its original positions in `buffer_copy_positions`.
+  Job 12422 showed a buffer fill beside a GEMM. Match the runtime operations
+  `__amd_rocclr_copyBuffer.kd` and `__amd_rocclr_fillBufferUnAligned.kd`
+  separately at the end of each sequence, requiring identical counts per
+  name. Keep their actual intervals in `other` and report their original
+  positions in `buffer_positions`.
   All other kernels must match in order
   (`sequence_aligned: true`, `mapping_source: "capture-sequence"`);
   `kernel_mapping` from capture is retained (with conflicting names still

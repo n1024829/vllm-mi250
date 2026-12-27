@@ -728,19 +728,24 @@ def test_sequence_uses_device_time_independently_of_export_order(shuffle_capture
     assert result["components"]["mxfp4_experts"]["busy_us"] == 10
 
 
-def test_replay_buffer_copy_can_move_without_reordering_compute():
+@pytest.mark.parametrize("op", tp.ROCM_BUFFER_OPS)
+def test_replay_buffer_operation_can_move_without_reordering_compute(op):
     events = decode_events(gaps=False)
-    transfer = dict(events[3], name=tp.ROCM_BUFFER_COPY, ts=32, dur=4)
+    transfer = dict(events[3], name=op, ts=32, dur=4)
     events.append(transfer)
     capture = tp.analyse_events(events, mode="capture", emit_sequence=True)
     sequence = capture["kernel_sequence"]
-    assert capture["buffer_copy_positions"] == [1]
-    assert sequence[-1] == [tp.ROCM_BUFFER_COPY, "other"]
+    assert capture["buffer_positions"][op] == [1]
+    assert sequence[-1] == [op, "other"]
     transfer["ts"] = 60
     replay = tp.analyse_events(events, mode="decode", sequence=sequence)
-    assert replay["buffer_copy_positions"] == [2]
+    assert replay["buffer_positions"][op] == [2]
     assert replay["components"]["other"]["busy_us"] == 4
     assert replay["components"]["mxfp4_experts"]["busy_us"] == 10
+    transfer["name"] = next(name for name in tp.ROCM_BUFFER_OPS if name != op)
+    with pytest.raises(ValueError, match="Kernel sequence mismatch"):
+        tp.analyse_events(events, mode="decode", sequence=sequence)
+    transfer["name"] = op
     events[3]["ts"] = 70
     with pytest.raises(ValueError, match="Kernel sequence mismatch"):
         tp.analyse_events(events, mode="decode", sequence=sequence)

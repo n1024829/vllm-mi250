@@ -805,14 +805,15 @@ def validate_profiles(row, arm, fixtures):
             isinstance(decode["first_decode"].get("kernel_sequence"), list),
             f"Missing ordered capture kernel sequence: {label}",
         )
-        copies = sum(
-            name == timeline_profile.ROCM_BUFFER_COPY for name, _ in decode["first_decode"]["kernel_sequence"]
-        )
-        for phase in ("first_decode", "steady_state"):
-            require(
-                len(decode[phase].get("buffer_copy_positions", [])) == copies,
-                f"Buffer copy count mismatch: {label}/{phase}",
-            )
+        sequence = decode["first_decode"]["kernel_sequence"]
+        for op in timeline_profile.ROCM_BUFFER_OPS:
+            count = sum(name == op for name, _ in sequence)
+            for phase in ("first_decode", "steady_state"):
+                positions = decode[phase].get("buffer_positions", {})
+                require(
+                    len(positions.get(op, [])) == count,
+                    f"Buffer operation count mismatch: {label}/{phase}/{op}",
+                )
         require(
             decode["steady_state"].get("sequence_aligned") is True,
             f"Unaligned steady-state kernel sequence: {label}",

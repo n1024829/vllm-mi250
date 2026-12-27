@@ -21,7 +21,7 @@ MAX_TRACE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EVENTS = 8_000_000
 MAX_KERNELS = 2_000_000
 TOP_KERNELS = 20
-ROCM_BUFFER_COPY = "__amd_rocclr_copyBuffer.kd"
+ROCM_BUFFER_OPS = ("__amd_rocclr_copyBuffer.kd", "__amd_rocclr_fillBufferUnAligned.kd")
 TOP_GAPS = 10
 MAX_CONTEXT = 4096
 MIN_DECODE_BUDGET = 8
@@ -275,10 +275,13 @@ def analyse_events(
     # execution order on both sides, keeping the launch correlation attached.
     if emit_sequence or sequence is not None:
         kernels.sort(key=lambda kernel: kernel[0])
-        # Copy timing can interleave differently with graph execution. Preserve
-        # its original positions and intervals, but match copies separately.
-        copy_positions = [i for i, kernel in enumerate(kernels) if kernel[2] == ROCM_BUFFER_COPY]
-        kernels.sort(key=lambda kernel: kernel[2] == ROCM_BUFFER_COPY)
+        # Runtime transfers can interleave differently with graph execution.
+        # Keep their intervals and original positions. Compare counts per name.
+        buffer_positions = {name: [] for name in ROCM_BUFFER_OPS}
+        for index, kernel in enumerate(kernels):
+            if kernel[2] in buffer_positions:
+                buffer_positions[kernel[2]].append(index)
+        kernels.sort(key=lambda kernel: kernel[2] if kernel[2] in buffer_positions else "")
     sequence_aligned = False
     template_components = []
     if sequence is not None:
@@ -297,6 +300,12 @@ def analyse_events(
                 f"Malformed kernel sequence template at index {index}",
             )
             if item[0] != kernel[2]:
+                differences = [
+                    (actual[2][:35], expected[0][:35])
+                    for actual, expected in zip(kernels, sequence, strict=True)
+                    if actual[2] != expected[0]
+                ]
+                print("Decode mismatch count and sample", len(differences), differences[:10], flush=True)
                 raise ValueError(
                     f"Kernel sequence mismatch at index {index} of {len(kernels)}: "
                     f"trace {kernel[2][:75]!r} != template {item[0][:75]!r}"
@@ -369,7 +378,7 @@ def analyse_events(
             component = classified if classified != "unattributed" else "unattributed"
         if sequence_aligned:
             component = template_components[index]
-        if (emit_sequence or sequence_aligned) and name == ROCM_BUFFER_COPY:
+        if (emit_sequence or sequence_aligned) and name in ROCM_BUFFER_OPS:
             component = "other"
             explicit = None
         if explicit is not None:
@@ -495,7 +504,7 @@ def analyse_events(
         },
     }
     if emit_sequence or sequence_aligned:
-        summary["buffer_copy_positions"] = copy_positions
+        summary["buffer_positions"] = buffer_positions
     if emit_sequence:
         summary["kernel_sequence"] = [
             [name, component]
@@ -1059,14 +1068,22 @@ def validate_summary(summary, *, mode, require_mapping=False):
         require(
             mapping.get(name) == "unattributed", f"Conflicting kernel mapping is not unattributed: {name}"
         )
-    if "buffer_copy_positions" in summary:
-        positions = summary["buffer_copy_positions"]
+    if "buffer_positions" in summary:
+        positions = summary["buffer_positions"]
         require(
-            isinstance(positions, list)
-            and all(type(i) is int and 0 <= i < summary["kernel_count"] for i in positions)
-            and positions == sorted(set(positions)),
-            "Invalid buffer copy positions",
+            isinstance(positions, dict) and set(positions) == set(ROCM_BUFFER_OPS),
+            "Invalid buffer operation names",
         )
+        seen = set()
+        for indices in positions.values():
+            require(
+                isinstance(indices, list)
+                and all(type(i) is int and 0 <= i < summary["kernel_count"] for i in indices)
+                and indices == sorted(set(indices))
+                and seen.isdisjoint(indices),
+                "Invalid buffer operation positions",
+            )
+            seen.update(indices)
     if "kernel_sequence" in summary:
         kernel_sequence = summary["kernel_sequence"]
         require(
