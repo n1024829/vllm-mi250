@@ -1059,6 +1059,12 @@ def test_profile_decode_fails_closed_on_kernel_sequence_mismatch(monkeypatch):
     monkeypatch.setattr(tp, "_capture_profile_step", fake_capture)
     summary = tp.profile_decode(engine, target, lambda: None, "decode-tag", prompt, max_tokens=16)
     assert summary["available"] is False
-    assert set(summary) == {"available", "reason"}
+    assert summary["diagnostic_only"] and summary["excluded_from_timing"]
+    replay = summary["unaligned_replay"]
+    assert replay["kernel_count"] == 2
+    assert replay["replay_delta"] == replay["step_progress_tokens"] == 1
+    assert replay["summed_us"] == replay["busy_us"] == 30
+    assert "components" not in replay and "steady_state" not in summary
+    assert replay["top_kernels"][0] == {"kernel": "_expert_four", "summed_us": 20, "launches": 1}
     assert "Kernel sequence mismatch" in summary["reason"]
     assert engine.aborts and not engine.active

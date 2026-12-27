@@ -806,14 +806,24 @@ def validate_profiles(row, arm, fixtures):
             f"Missing ordered capture kernel sequence: {label}",
         )
         sequence = decode["first_decode"]["kernel_sequence"]
-        for op in timeline_profile.ROCM_BUFFER_OPS:
-            count = sum(name == op for name, _ in sequence)
-            for phase in ("first_decode", "steady_state"):
-                positions = decode[phase].get("buffer_positions", {})
-                require(
-                    len(positions.get(op, [])) == count,
-                    f"Buffer operation count mismatch: {label}/{phase}/{op}",
-                )
+        expected_digest = timeline_profile.compute_sequence_digest(name for name, _ in sequence)
+        for phase in ("first_decode", "steady_state"):
+            value = decode[phase]
+            require(
+                value.get("compute_sequence_sha256") == expected_digest
+                and value["kernel_count"] == len(sequence),
+                f"Compute sequence mismatch: {label}/{phase}",
+            )
+            positions = value.get("buffer_positions")
+            require(isinstance(positions, dict), f"Missing buffer positions: {label}/{phase}")
+            if phase == "first_decode":
+                for op in timeline_profile.ROCM_BUFFER_OPS:
+                    require(
+                        len(positions[op]) == sum(name == op for name, _ in sequence),
+                        f"Buffer operation count mismatch: {label}/{phase}/{op}",
+                    )
+            else:
+                timeline_profile.validate_buffer_counts(sequence, positions)
         require(
             decode["steady_state"].get("sequence_aligned") is True,
             f"Unaligned steady-state kernel sequence: {label}",

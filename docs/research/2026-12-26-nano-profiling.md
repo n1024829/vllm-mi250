@@ -1,10 +1,9 @@
 # Nano profiling protocol and M2.47 profile block · 26 December 2026
 
-**Owner: Mobocop.** This is the implementation protocol for
+**Original implementation by Mobocop.** This is the implementation protocol for
 [issue #87](https://github.com/n1024829/vllm-mi250/issues/87) (M2.47) and the
-dated place where the MI210 qualification record will be added. **No MI210
-result is claimed yet.** All result, commit, image, wheel, kit and job fields
-below are explicitly pending qualification.
+dated place where the MI210 qualification record will be added. [Preliminary MI210 results](2026-12-27-nano-prefill.md)
+cover both launch orders. Full qualification is still pending.
 
 The deliverable is a reproducible, bounded breakdown of where Nano spends time
 on one MI210 die, with separate prompt-prefill and steady-state decode
@@ -193,23 +192,26 @@ private prompts/tokens.
   component annotations, kernel-name mapping and an emitted ordered
   per-kernel `(kernel_name, component)` sequence using the same attribution
   logic, and (3) a steady-state graph-replay trace. When the steady replay has
-  exactly the same kernel count and ordered kernel-name sequence as the
+  the same event count and ordered compute sequence as the
   first-decode trace, each replay kernel receives its capture component by
   position. Both traces use device start time. Job 12419 showed a ROCm
   buffer copy at the position of an indexing kernel on both short inputs.
   Job 12422 showed a buffer fill beside a GEMM. Match the runtime operations
   `__amd_rocclr_copyBuffer.kd` and `__amd_rocclr_fillBufferUnAligned.kd`
-  separately at the end of each sequence, requiring identical counts per
-  name. Keep their actual intervals in `other` and report their original
-  positions in `buffer_positions`.
+  separately. Job 12502 found two fewer fills and two more copies on
+  replay, with the entire compute sequence unchanged. Admit only identical
+  counts or this specific difference. Both operations remain in `other`.
+  Preserve their positions and summed durations per name. Verify the SHA-256
+  of the ordered compute names independently during offline review.
   All other kernels must match in order
   (`sequence_aligned: true`, `mapping_source: "capture-sequence"`);
   `kernel_mapping` from capture is retained (with conflicting names still
   transparently listed in `mapping_conflicts` and mapped to `unattributed`)
   so first-decode and steady-state mapping equality still validates. Any
   ordered-sequence mismatch fails the profile closed as unavailable with a
-  clear reason rather than silently falling back to name mapping; reviewer
-  validation requires the capture sequence and aligned steady attribution.
+  clear reason. For count or order mismatches, `unaligned_replay` retains
+  only diagnostic totals, top kernels and trace metadata. It has no component
+  assignments or verified follow-up. The offline reviewer rejects the arm.
   Outside sequence-aligned evidence the deterministic name fallback remains
   explicit and reports `unattributed`/`other` rather than hiding unknown
   kernels. A possible graph-capture step runs

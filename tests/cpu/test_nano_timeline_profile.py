@@ -892,3 +892,24 @@ def test_sequence_alignment_fails_closed_on_mismatch_and_tamper():
     bad["kernel_sequence"][0][1] = "other"
     with pytest.raises(ValueError, match="Inconsistent kernel sequence counts"):
         tp.validate_summary(bad, mode="capture", require_mapping=True)
+
+
+def test_replay_buffer_mix_keeps_measured_durations_and_strict_compute_order():
+    copy_op, fill_op = tp.ROCM_BUFFER_OPS
+    events = decode_events(gaps=False)
+    for start in (31, 35):
+        events.append(dict(events[3], name=fill_op, ts=start, dur=3))
+    first = tp.analyse_events(events, mode="capture", emit_sequence=True)
+    sequence = first["kernel_sequence"]
+    for row in events[-2:]:
+        row.update(name=copy_op, dur=2)
+    replay = tp.analyse_events(events, mode="decode", sequence=sequence)
+    assert replay["compute_sequence_sha256"] == first["compute_sequence_sha256"]
+    assert first["buffer_summed_us"] == {copy_op: 0, fill_op: 6}
+    assert replay["buffer_summed_us"] == {copy_op: 4, fill_op: 0}
+    assert replay["components"]["other"]["summed_us"] == 4
+    assert replay["components"]["projections"]["busy_us"] == 20
+    tp.validate_summary(trace_summary(replay), mode="decode")
+    events[3]["name"] = "different_compute"
+    with pytest.raises(ValueError, match="Kernel sequence mismatch"):
+        tp.analyse_events(events, mode="decode", sequence=sequence)

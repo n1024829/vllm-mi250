@@ -1611,3 +1611,13 @@ def test_review_requires_aligned_decode_kernel_sequence(tmp_path, mutate, match)
     save(path, row)
     with pytest.raises(ValueError, match=match):
         np.review(tmp_path)
+
+
+def test_review_rejects_replay_compute_digest_drift(tmp_path):
+    campaign(tmp_path)
+    path = tmp_path / "control-1.json"
+    row = json.loads(path.read_text())
+    row["profiles"]["short-code"]["decode"]["steady_state"]["compute_sequence_sha256"] = "0" * 64
+    save(path, row)
+    with pytest.raises(ValueError, match="Compute sequence mismatch"):
+        np.review(tmp_path)
