@@ -122,7 +122,7 @@ def test_permuted_live_slots(graph, monkeypatch):
             non_spec_token_indx=None,
             has_initial_state=torch.ones(4, dtype=torch.bool),
         )
-        slots = graph.slot(meta, 6, 4)
+        slots = graph.slot(meta, 6, rows=4)
         expected = memory.clone()
         expected[slots] += x
         result = graph.recurrent_one(None, "", x, (conv, memory), slots)
@@ -130,4 +130,4 @@ def test_permuted_live_slots(graph, monkeypatch):
         assert torch.equal(result, expected[slots])
     meta.non_spec_state_indices_tensor[0] = 1
     with pytest.raises(ValueError):
-        graph.slot(meta, 6, 4)
+        graph.slot(meta, 6, rows=4)
