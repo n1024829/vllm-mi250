@@ -47,15 +47,33 @@ def route(logits, bias, moe):
     return gains, ids.int()
 
 
-def short_attention(q, k, v):
-    """The short Flash SGEMM accumulates 16 lanes and reduces adjacent pairs."""
-    if q.shape != (32, 256) or not 1 <= len(k) <= 8 or k.shape != (len(k), 256) or k.shape != v.shape:
-        raise ValueError("Expected one to eight chronological Flash rows")
+def _scores(q, k, width):
     products = q.float()[:, None, :] * k.float()[None, :, :]
-    lanes = sum(products.view(32, len(k), 16, 16).unbind(2))
+    lanes = sum(products.view(32, len(k), 256 // width, width).unbind(2))
     while lanes.size(-1) > 1:
         lanes = lanes[..., ::2] + lanes[..., 1::2]
-    score = F.pad(lanes.squeeze(-1) / 16, (0, 8 - len(k)))
+    return lanes.squeeze(-1)
+
+
+def draft_width():
+    """Identify the live host BLAS reduction without using model inputs or predictions."""
+    gen = torch.Generator(device="cpu").manual_seed(7)
+    q = torch.randn(32, 256, device="cpu", generator=gen).bfloat16().float()
+    rows = torch.randn(3, 512, device="cpu", generator=gen).bfloat16().float()
+    # The first position has unit softmax weight regardless of the dot product.
+    for width in (16, 1):
+        if all(torch.equal(_scores(q, k, width), q @ k.T) for k in (rows[:2, :256], rows[:, :256])):
+            return width
+    raise ValueError("Unrecognized Flash draft host attention reduction")
+
+
+def short_attention(q, k, v, *, width=16):
+    """The frozen target uses 16 lanes. A live draft may use a serial dot."""
+    if q.shape != (32, 256) or not 1 <= len(k) <= 8 or k.shape != (len(k), 256) or k.shape != v.shape:
+        raise ValueError("Expected one to eight chronological Flash rows")
+    if width not in (1, 16) or (width == 1 and len(k) > 3):
+        raise ValueError("Unexpected Flash attention reduction")
+    score = F.pad(_scores(q, k, width) / 16, (0, 8 - len(k)))
     live = torch.arange(8, device=q.device) < len(k)
     prob = ordered_sigmoid.vector_softmax(score[None], live[None])[0, :, : len(k)]
     out = torch.zeros_like(q, dtype=torch.float32)
@@ -80,6 +98,7 @@ def decay_table(a, bias, grid):
 class Arithmetic:
     def __init__(self, device):
         self.device = device
+        self.attention_width = 16
         self.grid = torch.arange(65536, dtype=torch.int32, device="cpu").short().view(cpu.BF).float()
         self.tables = {r: fast.activation_table(routed=r).to(device) for r in (False, True)}
         self.silu = F.silu(self.grid).to(device)
@@ -132,7 +151,7 @@ class Arithmetic:
 
     def attention(self, q, k, v):
         self.used["attention"] += 1
-        return short_attention(q, k, v)
+        return short_attention(q, k, v, width=self.attention_width)
 
     def gdp(self, x, t, cfg, initial, *, project):
         g = cfg["gdp"]
@@ -179,6 +198,10 @@ class Aligned(Ordered):
     def __init__(self):
         super().__init__(assisted=False)
         self.arithmetic = Arithmetic(self.device)
+
+    def configure_draft(self):
+        self.arithmetic.attention_width = draft_width()
+        print(f"Flash draft attention lanes {self.arithmetic.attention_width}", flush=True)
 
     def transfer(self, tensors):
         dest = super().transfer(tensors)

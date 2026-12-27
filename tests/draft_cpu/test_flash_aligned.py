@@ -159,3 +159,30 @@ def test_aligned_expert_panels_preserve_every_packed_pair_and_group(width):
     assert all(torch.equal(t, ref) for t, ref in zip((x, w, scales), saved, strict=True))
     with pytest.raises(ValueError, match="panel"):
         expert_panel.prepare(x, w, scales[..., :-1])
+
+
+def test_draft_serial_scores_and_frozen_target_are_separate():
+    q = torch.zeros(32, 256, dtype=cpu.BF)
+    q[:, [0, 1, 16]] = torch.tensor([2**25, 1, -(2**25)], dtype=cpu.BF)
+    k = torch.ones(3, 256)
+    k[1:] = 0
+    v = torch.zeros_like(k)
+    v[0] = 1
+    assert (aligned._scores(q, k, 1)[:, 0] == 0).all()
+    assert (aligned._scores(q, k, 16)[:, 0] == 1).all()
+    assert (aligned.short_attention(q, k, v, width=1) == torch.tensor(1 / 3).bfloat16()).all()
+    assert (aligned.short_attention(q, k, v) > torch.tensor(1 / 3).bfloat16()).all()
+    with pytest.raises(ValueError, match="reduction"):
+        aligned.short_attention(q, k, v, width=8)
+
+
+@pytest.mark.parametrize("width", [1, 16, 8])
+def test_probe_only_accepts_supported_draft_reductions(monkeypatch, width):
+    rng = torch.get_rng_state()
+    monkeypatch.setattr(torch.Tensor, "__matmul__", lambda q, kt: aligned._scores(q, kt.T, width))
+    if width == 8:
+        with pytest.raises(ValueError, match="Unrecognized"):
+            aligned.draft_width()
+    else:
+        assert aligned.draft_width() == width
+    assert torch.equal(rng, torch.get_rng_state())

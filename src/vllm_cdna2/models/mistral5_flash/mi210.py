@@ -151,6 +151,8 @@ def run(root, *, layers=False, mode="eager"):
             from vllm_cdna2.models.mistral5_flash.ordered import backend
 
             ops = backend(mode)
+            if mode == "aligned":
+                ops.configure_draft()
             candidate = ops.transfer(weights)
         steps = _feedback(cfg, weights, candidate, cfg["mtp"]["depth"], ops=ops)
         # Full-vocabulary control from docs/research/2026-12-19-mistral-5.md.
