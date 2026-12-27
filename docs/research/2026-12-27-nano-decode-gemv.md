@@ -47,7 +47,7 @@ A difference between trees remains a reference discrepancy under
 [ADR 0002](../decisions/0002-numerical-qualification.md). Investigate
 unexplained drift before proceeding.
 
-Use the first decode input per case for a warm-weight diagnostic. Run
+Use the first decode input per case for a Q-only warm-weight diagnostic. Run
 ordered, parallel, parallel, ordered. Collect seven samples per arm of
 32 launches including the BF16 conversion. Report median and range,
 peak allocation and additional allocated bytes above the live inputs
@@ -85,3 +85,35 @@ times, injecting only the Q, K or V candidate rows into the ordered
 control. For each changed element, also recompute the dot in FP64 with
 the existing `precise_bf16` diagnostic and round through FP32 to BF16.
 Keep the original reference result regardless of the FP64 comparison.
+
+## Projection isolation
+
+Job 12532 repeated the comparison at
+`da7b693019ef69f5c4d0fabb705bde54a9a3a0f4` using the same checkpoint
+and image. Wheel SHA-256 was
+`675543d9ae2d6b4967893f42c8a89068cbf51a54ce663e3423e54853079bb09b`.
+All per-step combined difference summaries reproduced exactly. The counts
+below cover disputed BF16 elements across both histories. Each FP64
+diagnostic dot uses the original BF16 operands and rounds through FP32.
+
+| Only projection changed | Matches ordered | Matches parallel | Matches neither | First downstream differences |
+| --- | ---: | ---: | ---: | --- |
+| Query | 0 | 4 | 0 | No memory, readout or residual difference in either history |
+| Key | 5 | 11 | 1 | Code memory at 3 and readout at 8. No residual difference |
+| Value | 2 | 4 | 3 | Code memory at 7. English memory at 5, readout and residual at 7 |
+
+Value alone reproduced the English residual mismatch counts of 79 and
+85 elements at steps 7 and 8. Key alone changed 10,730 code memory
+elements at step 3. Comparing only the last layer output would miss
+that earlier divergence. Four key or value results matched neither
+rounded FP64 dot. Leave both projections out of timing pending further
+investigation.
+
+**Decision for the first MI210 screen.** Check both FP32 trees and BF16
+casts on all three projections. Time only the 3,072 × 3,072 query matrix.
+Require every disputed query value to match the parallel result in the
+FP64 diagnostic, and require unchanged isolated memory, readout and
+residuals for every step in both cases. This screen was selected after
+the CPU observations. It cannot certify query quality on held-out data or
+waive any of the four query reference discrepancies. A full-model trial
+must test the query change separately from key and value.

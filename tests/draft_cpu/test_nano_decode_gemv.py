@@ -64,3 +64,30 @@ def test_isolation_replays_one_changed_projection_at_a_time(monkeypatch):
     for k, expected in zip(study.KEYS, [1, 2, 4], strict=True):
         diff = study.isolate({}, None, 1, control, candidate, k)
         assert [r["memory"]["max_abs"] for r in diff] == [expected] * study.STEPS
+
+
+def test_query_timing_requires_both_histories_and_unchanged_downstream_state():
+    def case():
+        return dict(
+            combined=[{"wq": dict(unequal=1, rounding={"parallel": 1})} for _ in range(study.STEPS)],
+            isolated={
+                "wq": [
+                    {k: dict(unequal=0) for k in ("memory", "readout", "residual")}
+                    for _ in range(study.STEPS)
+                ]
+            },
+        )
+
+    cases = {"english": case(), "code": case()}
+    study.check_query_screen(cases)
+    with pytest.raises(ValueError, match="Missing"):
+        study.check_query_screen({"english": case()})
+    for key in ("memory", "readout", "residual"):
+        cases["code"] = case()
+        cases["code"]["isolated"]["wq"][-1][key]["unequal"] = 1
+        with pytest.raises(ValueError, match=key):
+            study.check_query_screen(cases)
+    cases["code"] = case()
+    cases["english"]["combined"][-1]["wq"]["rounding"]["parallel"] = 0
+    with pytest.raises(ValueError, match="rounding"):
+        study.check_query_screen(cases)

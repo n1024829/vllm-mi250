@@ -96,8 +96,12 @@ def compare_case(raw, embeddings, prompt_size, *, device):
             require(key == KEYS[len(snapshots) % len(KEYS)], "Unexpected projection order")
             expected = reduce_cpu(x, weight, parallel=parallel)
             if device:
-                actual = project_fp32(x.cuda(), weights[key], parallel=parallel).cpu()
+                actual = project_fp32(x.cuda(), weights[key], parallel=parallel)
                 require(difference(expected, actual)["unequal"] == 0, f"GPU reduction differs for {key}")
+                require(
+                    difference(expected.bfloat16(), actual.bfloat16())["unequal"] == 0,
+                    f"GPU rounding differs for {key}",
+                )
             snapshots.append(expected)
             return expected.bfloat16()
 
@@ -121,6 +125,20 @@ def compare_case(raw, embeddings, prompt_size, *, device):
         report.append(row)
     isolated = {k: isolate(raw, embeddings, prompt_size, control, candidate, k) for k in KEYS}
     return dict(combined=report, isolated=isolated), control[prompt_size]["x"][None]
+
+
+def check_query_screen(cases):
+    """Only time Q if the CPU isolation result holds for every replayed input."""
+    require(set(cases) == set(qualification.TIMED), "Missing query control")
+    for case in cases.values():
+        combined = case["combined"]
+        isolated = case["isolated"]["wq"]
+        require(len(combined) == len(isolated) == STEPS, "Incomplete query replay")
+        for row, single in zip(combined, isolated, strict=True):
+            query = row["wq"]
+            require(query["rounding"]["parallel"] == query["unequal"], "Unexplained query rounding")
+            for key in ("memory", "readout", "residual"):
+                require(single[key]["unequal"] == 0, f"Isolated query changed {key}")
 
 
 def time_projection(x, weight):
@@ -199,8 +217,9 @@ def main():
         result["cases"][case] = rows
         timing_inputs[case] = x
     if args.mi210:
+        check_query_screen(result["cases"])
         result["timing"] = {
-            case: {key: time_projection(x, raw[layer0_probe.ATTN + key + ".weight"]) for key in KEYS}
+            case: {"wq": time_projection(x, raw[layer0_probe.ATTN + "wq.weight"])}
             for case, x in timing_inputs.items()
         }
     qualification.worker_inputs(args.kit, args.model, identity)
