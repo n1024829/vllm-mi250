@@ -184,6 +184,41 @@ def check_source(upstream, site=None, *, drift=False):
         "vllm.config.model": ("quantization_methods + overrides", "method.override_quantization_method("),
         "vllm.plugins": ("vllm.general_plugins", "def load_general_plugins("),
         "vllm.v1.worker.worker_base": ("load_general_plugins()",),
+        "vllm.distributed.kv_transfer.kv_connector.factory": (
+            "MooncakeStoreConnector",
+            "def register_connector(",
+            "def get_connector_class(",
+        ),
+        "vllm.distributed.kv_transfer.kv_connector.v1.mooncake_store.connector": (
+            "class MooncakeStoreConnector(",
+            "def build_kv_connector_stats",
+            "def build_prom_metrics",
+            "def reset_cache(",
+            "def request_finished_all_groups(",
+        ),
+        "vllm.distributed.kv_transfer.kv_connector.v1.mooncake_store.worker": (
+            "def _resolve_cache_prefix(",
+            "def get_kv_connector_stats",
+            "MooncakeStoreConnectorStats",
+        ),
+        "vllm.distributed.kv_transfer.kv_connector.v1.mooncake_store.layout": (
+            "class KeyMetadata",
+            "class RankLocalStoreLayout",
+            "class MambaStoreLayout",
+            "cache_prefix",
+        ),
+        "vllm.distributed.kv_transfer.kv_connector.v1.mooncake_store.metrics": (
+            "class MooncakeStoreConnectorStats",
+            "class MooncakeStorePromMetrics",
+        ),
+        "vllm.distributed.mooncake_store": ("class MooncakeStoreConfig", "def setup_mooncake_store"),
+        "vllm.utils.hashing": ("def sha256(", "def sha256_cbor("),
+        "vllm.v1.core.kv_cache_utils": (
+            "def hash_block_tokens(",
+            "def resolve_kv_cache_block_sizes(",
+        ),
+        "vllm.config.cache": ("prefix_caching_hash_algo", "use_replayssm"),
+        "vllm.config.kv_transfer": ("kv_cache_access", "kv_load_failure_policy"),
         "vllm.model_executor.models.registry": ("def register_model(", "def resolve_model_cls("),
         "vllm.model_executor.layers.quantization": (
             "def register_quantization_config(",
