@@ -1,6 +1,10 @@
-## Roadmap ID and scope
+## Linked issue and milestone
 
-Describe the change, any file moves or deletions and rollback.
+Closes #... · Milestone: ... · Owner: ...
+
+## Scope and rollback
+
+Describe the baseline, change, non-goals, any file moves or deletions and rollback.
 
 ## CPU evidence
 

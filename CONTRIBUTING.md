@@ -1,24 +1,28 @@
 # Contributing
 
-## One PR per outcome
+## Milestones, issues and PRs
 
-Choose a [roadmap outcome](ROADMAP.md#mini-and-mistral-5-ownership). Check live open PRs and assignees across both contributors before starting a branch or opening a PR.
+Work is organised as GitHub milestones, issues and pull requests.
 
-- **Allow up to six development PRs, at most three per contributor.** Count every draft and any PR still undergoing implementation, experiments or substantive fixes against its owner.
-- **Independent review** allows up to two additional PRs across the repository. Count only completed, non-draft PRs awaiting independent review or merge. If both review slots are full, a completed PR continues to use its owner's development slot.
-- **Eight open PRs maximum.** Count each PR once. If review uncovers more development, return the PR to draft and count it against its owner again. Pause new starts until the owner is within the limit. Keep any displaced work and evidence on its existing branch.
+- A **milestone** is a [roadmap objective](ROADMAP.md#milestones) with exit criteria and no due date. GitHub tracks progress from its issues and pull requests.
+- An **issue** is one bounded deliverable with one owner, a definition of done and at most one milestone. Record scope, non-goals, dependencies and acceptance evidence there. Do not duplicate milestone or roadmap status in the issue.
+- A **pull request** implements one issue and links it with `Fixes #N`. Assign the PR to the issue owner and set the milestone. Keep it short-lived; land increments behind opt-in flags rather than keeping a multi-week integration PR.
 
-Reuse the existing branch for the same outcome. Queue additional outcomes as GitHub issues assigned to the named owner. When there is capacity, start new work from main on `dev/<outcome>` and link the issue from the draft. Keep existing branch names.
+Pick the next issue assigned to you in your milestone. Start from main on `dev/<outcome>` unless the issue names an existing branch; keep existing branch names. Use an outcome in the title, such as “Reduce Nano time to first token”. Keep roadmap IDs and priorities in the issue body or labels, not in the title.
 
-Use an outcome in the title, such as “Reduce Nano time to first token”. Assign the PR to its owner. The description should give a reviewer what they need to decide whether the work is complete.
+- **One primary outcome per contributor.** Drafts, parked branches and issues waiting on hardware or a dependency do not consume a slot.
+- **One non-draft PR per author awaiting review.** Request review only when the PR is ready for the other contributor; that is the review queue.
+- **Close or park deliberately.** If a PR is blocked on unavailable hardware or a distant dependency, close it while retaining the branch and issue, then reopen or rework when unblocked. Never force-push.
 
-- State the baseline, intended result, scope, dependencies and relevant roadmap IDs.
+The description should give a reviewer what they need to decide whether the work is complete.
+
+- Link the issue and milestone. State the baseline, intended result, scope, dependencies and rollback.
 - Track experiments, implementation, diagnostics, repairs and validation as checklist items and commits on that PR. Keep tested revisions and evidence links when updating the summary.
 - Report correctness, timings, resource costs, regressions and rollback against the same control. Record what changed and what remains untested.
 
 An experiment round can finish with a measured negative result. Remove rejected implementations, keep reproducible evidence and explain what to retain. Apply the usual checks and review to the retained changes. A later round needs a distinct question and should refer to the earlier decision.
 
-One contributor writes each branch. The other can test an exact commit in an isolated worktree and send back a result. Agree who submits each job. Share the commit, interface, fixtures, flags and rollback. Preserve branches and receipts when parking work. Check the roadmap before reusing a closed PR, which may never have merged.
+One contributor writes each branch. The other can test an exact commit in an isolated worktree and send back a result. Agree who submits each job. Share the commit, interface, fixtures, flags and rollback. Preserve branches and receipts when parking work. Check the issue and milestone before reusing a closed PR, which may never have merged.
 
 ## Development loop
 
