@@ -76,8 +76,8 @@ def verify(serial, actual, prompt, decisions, depth):
 
     pattern = [i for i, _, _ in layers()]
     require(
-        depth == 1 and [r["layer"] for r in serial] == pattern * decisions,
-        "Expected depth-one serial control",
+        type(depth) is int and depth in (1, 2, 3) and [r["layer"] for r in serial] == pattern * decisions,
+        "Expected serial control and depth one to three",
     )
     require(
         len(serial) == 44 * decisions
@@ -146,3 +146,38 @@ def verify(serial, actual, prompt, decisions, depth):
             )
         )
     return windows
+
+
+def graph_prefixes(frames, prompt, decisions, depth, *, fallback=False):
+    """Validate every replay, optionally allowing a one-way depth-one fallback."""
+    require(depth in (1, 2) and decisions > 1 and frames, "Invalid graph history")
+    require(not fallback or depth == 1, "Only depth one supports fallback")
+    width = depth + 1
+    starts = []
+    for frame in frames:
+        ends = [r["ends"] for r in frame if "ends" in r]
+        require(len(ends) == 8 and ends[0], "Missing graph KV history")
+        previous_width = width
+        if fallback and len(ends[0]) == 1:
+            width = 1
+        require(len(ends[0]) == width, "Invalid graph KV width")
+        first = ends[0][0]
+        require(ends == [list(range(first, first + width))] * 8, "Inconsistent graph KV history")
+        start = first - prompt
+        if starts:
+            require(starts[-1] < decisions, "Repeated terminal lookahead")
+            used = start - starts[-1]
+        else:
+            require(start == 1, "Missing first verification")
+            used = 1
+        incoming = [r["incoming"] for r in frame if "incoming" in r]
+        require(1 <= used <= previous_width and incoming == [used] * 32, "Wrong graph rollback offset")
+        starts.append(start)
+    # A full window may advance beyond the last scored decision before the
+    # host sees the stop. Never count the excess as accepted or compare it
+    # against an unrelated row of the serial trace.
+    require(starts[-1] + width >= decisions, "Incomplete scored history")
+    return [
+        (start, max(0, min(stop, decisions) - start))
+        for start, stop in zip(starts, starts[1:] + [decisions], strict=True)
+    ]
