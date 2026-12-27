@@ -161,6 +161,9 @@ class Bank(nn.Module):
 
             inputs = cpu.activate(x, 16.0, routed=False) if activate else x
             if len(x) > 16 and getattr(self.ordered, "mv_tile", 1) > 1:
+                # Small output grids lost parallelism in the MI210 shape screen.
+                if self.ordered.prefill_kernel in ("wide16", "wide16_expert128") and len(w) < 128:
+                    return project(inputs, w)
                 return project(inputs, w, tile_tokens=self.ordered.mv_tile)
             return project(inputs, w)
         if self.stable_cpu:

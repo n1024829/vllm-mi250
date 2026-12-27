@@ -67,3 +67,16 @@ receipts outside Git. Build a fresh wheel from a published draft revision.
    spills. Retain a candidate only if it improves long-prompt latency in
    both orders without a repeatable decode regression. Otherwise restore
    `off` and document the negative result.
+
+## Full-model development comparison
+
+Compare `wide16` (16 tokens at output widths of at least 128) and
+`wide16_expert128` (same plus the packed stream for W1 and W2) separately
+against `off`. The [MI210 shape screen](2026-12-27-nano-tile-results.md)
+found regressions at 24 outputs and mixed results at 72. Keep panels on
+the original implementation. Use the scalar index, ordered 4K graph and
+no fusion or speculation. Require parity, actual dispatch, exact timed
+outputs and three warm trials per prompt in both orders. Compare long
+first-token latency and decode speed separately. Restore `off` on drift,
+a dispatch failure or a repeatable decode regression. Allow three hours
+for two concurrent four-arm studies on separate MI210s.

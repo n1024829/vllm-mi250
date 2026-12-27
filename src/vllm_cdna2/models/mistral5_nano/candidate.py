@@ -290,7 +290,7 @@ def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
 
 
 PREFILL_KERNEL = "VLLM_CDNA2_NANO_PREFILL_KERNEL"
-MV_TILES = {"mv2": 2, "mv4": 4, "mv8": 8, "mv16": 16}
+MV_TILES = {"mv2": 2, "mv4": 4, "mv8": 8, "mv16": 16, "wide16": 16, "wide16_expert128": 16}
 
 
 def prefill_kernel(prefill, tiles, single, tile, reuse):
@@ -374,7 +374,7 @@ class Ordered(Tables):
             expert_dispatch=self.expert_dispatch,
             stream=stream,
             prefill_panel=self.prefill_kernel == "panel2",
-            prefill_stream=self.prefill_kernel == "expert128",
+            prefill_stream=self.prefill_kernel in ("expert128", "wide16_expert128"),
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 

@@ -22,7 +22,9 @@ def reset(monkeypatch):
     monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "1")
 
 
-@pytest.mark.parametrize("name", [None, "off", "mv2", "mv4", "mv8", "mv16", "panel2", "expert128"])
+@pytest.mark.parametrize(
+    "name", [None, "off", "mv2", "mv4", "mv8", "mv16", "wide16", "wide16_expert128", "panel2", "expert128"]
+)
 def test_ordered_prefill_dispatch(monkeypatch, name):
     if name:
         monkeypatch.setenv(candidate.PREFILL_KERNEL, name)
@@ -43,9 +45,9 @@ def test_ordered_prefill_dispatch(monkeypatch, name):
     bank.prefill_kernel = name or "off"
     target = candidate.Ordered(bank, prefill=True)
     assert target.prefill_kernel == (name or "off")
-    assert target.mv_tile == (int(name[2:]) if name and name.startswith("mv") else 1)
+    assert target.mv_tile == (candidate.MV_TILES.get(name, 1))
     options = projector.call_args.kwargs
-    assert options["prefill_stream"] is (name == "expert128")
+    assert options["prefill_stream"] is (name in ("expert128", "wide16_expert128"))
     assert options["prefill_panel"] is (name == "panel2")
     assert options["stream"] is False
     monkeypatch.delenv(candidate.PREFILL_KERNEL, raising=False)
@@ -56,12 +58,17 @@ def test_ordered_prefill_dispatch(monkeypatch, name):
     torch.nn.Module.__init__(holder)
     holder.serial_projections = False
     holder.ordered = target
-    holder.values = {"test.weight": torch.empty(8, 768, device="meta")}
-    for count in (1, 16, 17, 512):
-        x = torch.empty(count, 768, device="meta")
-        holder.linear(x, "test")
-        expected = {"tile_tokens": target.mv_tile} if count > 16 and target.mv_tile > 1 else {}
-        project.assert_called_with(x, holder.values["test.weight"], **expected)
+    for width in (24, 72, 128, 9216):
+        holder.values = {"test.weight": torch.empty(width, 768, device="meta")}
+        for count in (1, 16, 17, 512):
+            x = torch.empty(count, 768, device="meta")
+            holder.linear(x, "test")
+            enabled = count > 16 and target.mv_tile > 1
+            if name in ("wide16", "wide16_expert128"):
+                assert target.mv_tile == 16
+                enabled = enabled and width >= 128
+            expected = {"tile_tokens": target.mv_tile} if enabled else {}
+            project.assert_called_with(x, holder.values["test.weight"], **expected)
 
 
 @pytest.mark.parametrize("name", ["", "mv1", "mv32", "mv2,panel2", "true", " expert128"])
