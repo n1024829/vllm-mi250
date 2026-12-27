@@ -159,7 +159,10 @@ class Bank(nn.Module):
         if self.ordered is not None and isinstance(w, torch.Tensor):
             from vllm_cdna2.models.mistral5_nano.ordered_mv import project
 
-            return project(cpu.activate(x, 16.0, routed=False) if activate else x, w)
+            inputs = cpu.activate(x, 16.0, routed=False) if activate else x
+            if len(x) > 16 and getattr(self.ordered, "mv_tile", 1) > 1:
+                return project(inputs, w, tile_tokens=self.ordered.mv_tile)
+            return project(inputs, w)
         if self.stable_cpu:
             if x.is_cuda or len(x) != 1 or self.tp != 1 or not self.precise_bf16:
                 raise ValueError("Expected precise serial TP1 CPU mode")

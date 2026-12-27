@@ -1,0 +1,97 @@
+"""One prefill selector per ordered TP1 target, with no decode changes."""
+
+import sys
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import pytest
+import torch
+
+from vllm_cdna2.models.mistral5_nano import candidate, weights
+
+PACKAGE = "vllm_cdna2.models.mistral5_nano."
+
+
+@pytest.fixture(autouse=True)
+def reset(monkeypatch):
+    for key in list(candidate.os.environ):
+        if key.startswith("VLLM_CDNA2_NANO_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_GRAPH_4K", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "1")
+
+
+@pytest.mark.parametrize("name", [None, "off", "mv2", "mv4", "mv8", "mv16", "panel2", "expert128"])
+def test_ordered_prefill_dispatch(monkeypatch, name):
+    if name:
+        monkeypatch.setenv(candidate.PREFILL_KERNEL, name)
+
+    def fake_tables(instance, values, **kwargs):
+        instance.writer = list(range(72))
+        instance.decay = list(range(32))
+
+    projector = Mock()
+    monkeypatch.setattr(candidate.Tables, "__init__", fake_tables)
+    monkeypatch.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "AVX2")
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_mx", NS(projector=projector))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_device", NS(rms=Mock()))
+    bank = NS(draft=False, tp=1, tiles=(0, 0), values={}, device="cpu")
+    bank.prefill_kernel = "mv4" if name != "mv4" else "off"
+    with pytest.raises(ValueError, match="changed during weight loading"):
+        candidate.Ordered(bank, prefill=True)
+    bank.prefill_kernel = name or "off"
+    target = candidate.Ordered(bank, prefill=True)
+    assert target.prefill_kernel == (name or "off")
+    assert target.mv_tile == (int(name[2:]) if name and name.startswith("mv") else 1)
+    options = projector.call_args.kwargs
+    assert options["prefill_stream"] is (name == "expert128")
+    assert options["prefill_panel"] is (name == "panel2")
+    assert options["stream"] is False
+    monkeypatch.delenv(candidate.PREFILL_KERNEL, raising=False)
+
+    project = Mock()
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_mv", NS(project=project))
+    holder = weights.Bank.__new__(weights.Bank)
+    torch.nn.Module.__init__(holder)
+    holder.serial_projections = False
+    holder.ordered = target
+    holder.values = {"test.weight": torch.empty(8, 768, device="meta")}
+    for count in (1, 16, 17, 512):
+        x = torch.empty(count, 768, device="meta")
+        holder.linear(x, "test")
+        expected = {"tile_tokens": target.mv_tile} if count > 16 and target.mv_tile > 1 else {}
+        project.assert_called_with(x, holder.values["test.weight"], **expected)
+
+
+@pytest.mark.parametrize("name", ["", "mv1", "mv32", "mv2,panel2", "true", " expert128"])
+def test_invalid_kernel(monkeypatch, name):
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, name)
+    with pytest.raises(ValueError, match=candidate.PREFILL_KERNEL):
+        candidate.prefill_kernel(True, (0, 0), None, 16, False)
+
+
+def test_prefill_required_and_layout_conflicts(monkeypatch):
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "expert128")
+    with pytest.raises(ValueError, match="ordered 4K prefill"):
+        candidate.prefill_kernel(False, (0, 0), None, 16, False)
+    for args in (((16, 0), None, 16, False), ((0, 0), None, 8, False), ((0, 0), None, 16, True)):
+        with pytest.raises(ValueError, match="default expert layout"):
+            candidate.prefill_kernel(True, *args)
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "VLLM_CDNA2_NANO_FINALIST",
+        "VLLM_CDNA2_NANO_MXFP4_FP16",
+        candidate.MXFP4_STREAM,
+        *candidate.FUSION_FLAGS,
+        *candidate.EXPERIMENT_FLAGS,
+    ],
+)
+def test_isolated(monkeypatch, flag):
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "mv2")
+    monkeypatch.setenv(flag, "1")
+    with pytest.raises(ValueError, match="isolated"):
+        candidate.prefill_kernel(True, (0, 0), None, 16, False)
