@@ -12,8 +12,14 @@ def inputs(cfg):
     return 512, hidden, None
 
 
-def prepare(token, hidden, cache, weights, cfg, *, submit=None, ops=cpu):
+def prepare(token, hidden, cache, weights, cfg, *, submit=None, ops=cpu, cache_only=False):
     """MTP has one stream and BF16 K/V. All draft positions fit inside the sparse cutoff."""
+    if cache_only and (
+        submit is not None
+        or cfg["mtp"].get("shortcut_moe")
+        or (cache is not None and not isinstance(cache, torch.Tensor))
+    ):
+        raise ValueError("Cache-only replay requires a contiguous short history without shortcut routing")
     arithmetic = getattr(ops, "arithmetic", cpu)
     eps = cfg["norm_eps"]
     sub = {k.removeprefix("mtp_layers.0."): w for k, w in weights.items() if k.startswith("mtp_layers.0.")}
@@ -52,6 +58,8 @@ def prepare(token, hidden, cache, weights, cfg, *, submit=None, ops=cpu):
             kv = torch.cat((cache, kv))
         if len(kv) > cfg["mtp"]["dsa"]["topk"] or cfg["mtp"]["dsa"]["fp8_kv_cache"]:
             raise ValueError("Draft reference requires short BF16 history")
+        if cache_only:
+            return kv
         k, v = kv.float().chunk(2, -1)
         if arithmetic is cpu:
             y = ((q.float() @ k.T * cfg["head_dim"] ** -0.5).softmax(-1) @ v).to(cpu.BF)

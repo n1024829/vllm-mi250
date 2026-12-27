@@ -242,3 +242,95 @@ def test_proposals_after_rejection_are_ineligible():
     assert result["summary"]["attempts"] == [4, 3, 2]
     assert result["summary"]["accepted"] == 0
     assert result["eligible"] == [4, 0, 0]
+
+
+def _real_trace(tokens):
+    from vllm_cdna2.models.mistral5_flash import verification
+
+    cfg, w = tiny()
+    hidden = w["output.weight"][tokens[1:]]
+    rows = []
+    for h, token in zip(hidden, tokens[1:], strict=True):
+        score = replay.vocab.logits(h[None], w["output.weight"])[0].log_softmax(0)[token]
+        rows.append({"reference": float(score)})
+    trace = dict(tokens=tokens, prompt_ids=tokens[:2], rows=rows)
+    checks = verification.Checks()
+    result = verification.verify(trace, hidden, w, cfg, checks)
+    return (trace, hidden, w, cfg, {"revision": "test"}), checks, result
+
+
+def test_frozen_draft_verifies_rejection_rebuild_and_target_only_tail(tmp_path):
+    from vllm_cdna2.models.mistral5_flash import real_draft
+
+    tokens = [1, 5, 9, 11, 12, 12, 12, 13, 14]
+    data, _, result = _real_trace(tokens)
+    path = tmp_path / "controls.safetensors"
+    real_draft.capture(data, path, "bound")
+    checks, expected = real_draft.controls(path, sha(path), "bound")
+    verified = real_draft.run(data, checks, expected, "cpu")
+    assert verified["frozen_target"] and not verified["serving"] and not verified["target_execution"]
+    assert verified["depths"] == result["depths"] and verified["decisions"] == 7
+    assert max(verified["peaks"].values()) == 0
+    for d, row in verified["depths"].items():
+        assert row["rounds"][0] == (int(d), 0)
+        assert row["fallbacks"] == sum(n < width for width, n in row["rounds"])
+        assert row["committed"] == len(tokens) - 1
+        assert sum(n + 1 for _, n in row["rounds"]) + 1 + row["target_only_tail"] == 7
+    assert verified["depths"]["3"]["rounds"][2] == (3, 2)
+    with pytest.raises(ValueError, match="another history"):
+        real_draft.controls(path, sha(path), "different")
+    with pytest.raises(ValueError, match="verified CPU"):
+        real_draft.controls(path, "different", "bound")
+
+
+@pytest.mark.parametrize("damage", ["route", "logit", "missing", "extra", "summary"])
+def test_real_draft_rejects_changed_controls(damage):
+    from vllm_cdna2.models.mistral5_flash import real_draft, verification
+
+    data, checks, result = _real_trace([1, 5, 9, 9, 9, 9, 9])
+    values = checks.values
+    expected = digest(result["depths"])
+    if damage == "route":
+        values["draft.1.2.0.ids"].add_(1)
+    if damage == "logit":
+        values["draft.1.2.0.logits"].add_(0.25)
+    if damage == "missing":
+        del values["teacher.kv"]
+    if damage == "extra":
+        values["unexpected"] = torch.zeros(1)
+    if damage == "summary":
+        expected = "wrong"
+    with pytest.raises(ValueError, match="route|logits|Missing|Unused|verification rounds"):
+        real_draft.run(data, verification.Checks(values), expected, "cpu")
+
+
+def test_final_teacher_row_is_checked_on_fallback(monkeypatch):
+    from vllm_cdna2.models.mistral5_flash import verification
+
+    data, _, _ = _real_trace([1, 5, 9, 11, 12, 13, 14])
+    original = verification._extend
+
+    def corrupt(cache, end, tokens, hidden, weights, cfg, ops):
+        result = original(cache, end, tokens, hidden, weights, cfg, ops)
+        if cache is not None and end == len(hidden):
+            result[-1, 0] += 1
+        return result
+
+    monkeypatch.setattr(verification, "_extend", corrupt)
+    with pytest.raises(ValueError, match="Stale draft cache"):
+        verification.verify(*data[:4], verification.Checks())
+
+
+def test_cache_only_matches_full_draft_and_rejects_mutable_history():
+    cfg, w = tiny()
+    h = w["output.weight"][4:5]
+    cache = None
+    for token in [2, 3]:
+        args = (token, h, cache, w, cfg)
+        full = replay.draft.prepare(*args)
+        cache = replay.draft.prepare(*args, cache_only=True)
+        assert torch.equal(full[0], cache)
+    history = replay.SparseHistory(3, cfg["mtp"]["dsa"])
+    with pytest.raises(ValueError, match="Cache-only"):
+        replay.draft.prepare(1, h, history, w, cfg, cache_only=True)
+    assert len(history) == 0
