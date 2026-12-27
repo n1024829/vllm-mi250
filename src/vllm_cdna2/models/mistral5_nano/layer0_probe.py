@@ -2,7 +2,7 @@
 
 No plugin changes. The optional projection callback runs only on decode
 Q, K and V. The gate and output norm keep their usual implementation.
-norm keep their usual implementation. All captured tensors are private.
+All captured tensors are private.
 """
 
 from contextlib import ExitStack

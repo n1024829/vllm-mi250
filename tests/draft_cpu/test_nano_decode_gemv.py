@@ -34,3 +34,33 @@ def test_decode_gemv_cancellation_distinguishes_the_trees():
     assert ordered.tolist() == [[0, 1, 1 + 2**-8]]
     assert parallel.tolist() == [[1, 0, 1 + 2**-8]]
     assert ordered.bfloat16()[0, 2] == parallel.bfloat16()[0, 2] == 1
+
+
+def test_rounding_checks_only_disputed_rows():
+    x = torch.ones(3072, dtype=torch.bfloat16)
+    w = torch.zeros(4, 3072, dtype=x.dtype)
+    w[:, 0] = 1
+    control = torch.tensor([1, 0, 0, 1], dtype=x.dtype)
+    candidate = torch.tensor([0, 1, 2, 1], dtype=x.dtype)
+    assert study.rounding(x, w, control, candidate) == {"ordered": 1, "parallel": 1, "neither": 1}
+    assert study.rounding(x, w, control, control) == {"ordered": 0, "parallel": 0, "neither": 0}
+
+
+def test_isolation_replays_one_changed_projection_at_a_time(monkeypatch):
+    x = torch.ones(1, dtype=torch.bfloat16)
+    fields = ("wq", "wk", "wv", "memory", "readout", "residual")
+    row = dict(x=x, **{k: x * 0 for k in fields})
+    control = [row] * (study.STEPS + 1)
+    candidate = [row] + [dict(row, wq=x, wk=x * 2, wv=x * 4)] * study.STEPS
+
+    def capture(*args, decode_project):
+        rows = [row]
+        for _ in range(study.STEPS):
+            y = sum(decode_project(x[None], None, key) for key in study.KEYS)[0]
+            rows.append(dict(row, memory=y))
+        return rows, []
+
+    monkeypatch.setattr(study.layer0_probe, "capture", capture)
+    for k, expected in zip(study.KEYS, [1, 2, 4], strict=True):
+        diff = study.isolate({}, None, 1, control, candidate, k)
+        assert [r["memory"]["max_abs"] for r in diff] == [expected] * study.STEPS

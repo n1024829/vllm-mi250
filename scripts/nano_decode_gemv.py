@@ -11,6 +11,7 @@ from vllm_cdna2.io import read, save, sha
 from vllm_cdna2.models.mistral5_nano import layer0_probe, layer0_study, qualification
 from vllm_cdna2.models.mistral5_nano.gdp_probe import difference
 from vllm_cdna2.models.mistral5_nano.nano_full import CASES, require
+from vllm_cdna2.models.mistral5_nano.weights import precise_bf16
 
 KEYS = ("wq", "wk", "wv")
 STEPS = 8
@@ -42,6 +43,42 @@ def reduce_cpu(x, weight, *, parallel):
     return lanes.T.contiguous()
 
 
+def rounding(x, weight, control, candidate):
+    """Check disputed BF16 outputs against the FP64 dot rounded through FP32."""
+    changed = control.view(torch.int16) != candidate.view(torch.int16)
+    if not changed.any():
+        return dict(ordered=0, parallel=0, neither=0)
+    ref = precise_bf16(x[None], weight[changed])[0].view(torch.int16)
+    ordered = control[changed].view(torch.int16) == ref
+    parallel = candidate[changed].view(torch.int16) == ref
+    return dict(
+        ordered=int(ordered.sum()), parallel=int(parallel.sum()), neither=int((~(ordered | parallel)).sum())
+    )
+
+
+def isolate(raw, embeddings, prompt_size, control, candidate, selected):
+    """Replay the same prefill and substitute just one captured BF16 projection."""
+    index = 0
+
+    def project(x, weight, key):
+        nonlocal index
+        step, part = divmod(index, len(KEYS))
+        require(key == KEYS[part] and step < STEPS, "Unexpected isolation dispatch")
+        pos = prompt_size + step
+        require(difference(x[0], control[pos]["x"])["unequal"] == 0, "Changed isolation input")
+        index += 1
+        source = candidate if key == selected else control
+        return source[pos][key][None]
+
+    rows, _ = layer0_probe.capture(raw, embeddings, prompt_size, "ordered", decode_project=project)
+    require(index == STEPS * len(KEYS), "Missing isolation projection")
+    require(not any(layer0_probe.compare_rows(control[:prompt_size], rows[:prompt_size])), "Prefill drift")
+    return [
+        {k: difference(a[k], b[k]) for k in ("memory", "readout", "residual")}
+        for a, b in zip(control[prompt_size:], rows[prompt_size:], strict=True)
+    ]
+
+
 def compare_case(raw, embeddings, prompt_size, *, device):
     require(len(embeddings) == prompt_size + STEPS and prompt_size > 0, "Incomplete history")
     captures = []
@@ -56,7 +93,7 @@ def compare_case(raw, embeddings, prompt_size, *, device):
         snapshots = []
 
         def project(x, weight, key):
-            require(key == KEYS[len(snapshots) % 3], "Unexpected projection order")
+            require(key == KEYS[len(snapshots) % len(KEYS)], "Unexpected projection order")
             expected = reduce_cpu(x, weight, parallel=parallel)
             if device:
                 actual = project_fp32(x.cuda(), weights[key], parallel=parallel).cpu()
@@ -80,8 +117,10 @@ def compare_case(raw, embeddings, prompt_size, *, device):
         for j, key in enumerate(KEYS):
             index = i * len(KEYS) + j
             row[key + "_fp32"] = difference(accumulators[0][index], accumulators[1][index])
+            row[key]["rounding"] = rounding(a["x"], raw[layer0_probe.ATTN + key + ".weight"], a[key], b[key])
         report.append(row)
-    return report, control[prompt_size]["x"][None]
+    isolated = {k: isolate(raw, embeddings, prompt_size, control, candidate, k) for k in KEYS}
+    return dict(combined=report, isolated=isolated), control[prompt_size]["x"][None]
 
 
 def time_projection(x, weight):
