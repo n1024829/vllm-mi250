@@ -23,6 +23,32 @@ def check(ok, reason):
 
 def recurrent_one(bank, prefix, x, pool, indices):
     conv, memory = pool
+    if len(x) == 1 and len(indices) == 3:
+        # K=0 can immediately follow a fully accepted depth-one proposal.
+        # Read both the convolution offset and FP32 state before publishing.
+        first = indices[:1]
+        offset = indices[2:]
+        rows = offset + torch.arange(3, device=indices.device)
+        history = conv.index_select(0, first)[0].index_select(0, rows)
+        state = memory.index_select(0, indices[:2].index_select(0, offset))[0]
+        y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, state)
+        conv[:, :3].index_copy_(0, first, past[None])
+        memory.index_copy_(0, first, states)
+        return y
+    if len(x) in (2, 3):
+        # Keep slot selection on device. The incoming offset can change on
+        # every replay, including when a draft was rejected in the last step.
+        slots = indices[: len(x)]
+        start = slots[:1]
+        offset = indices[len(x) :]
+        rows = offset + torch.arange(3, device=indices.device)
+        initial_slot = slots.index_select(0, offset)
+        history = conv.index_select(0, start)[0].index_select(0, rows)
+        initial = memory.index_select(0, initial_slot)[0]
+        y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
+        conv.index_copy_(0, start, past[None])
+        memory.index_copy_(0, slots, states)
+        return y
     history = conv.index_select(0, indices)[0]
     initial = memory.index_select(0, indices)[0]
     y, past, states = model.gdp_window(bank, prefix + "attention.", x, history, initial)
@@ -42,7 +68,50 @@ def recurrent_one(bank, prefix, x, pool, indices):
     return y
 
 
-def slot(meta, count):
+def live(t):
+    return t
+
+
+def validation_reader(current, rows):
+    """Batch small validation reads before replay. Writes still use live device tensors."""
+    names = (
+        (
+            "non_spec_state_indices_tensor",
+            "non_spec_query_start_loc",
+            "non_spec_token_indx",
+            "has_initial_state",
+        )
+        if rows == 1
+        else ("spec_state_indices_tensor", "spec_query_start_loc", "spec_token_indx", "num_accepted_tokens")
+    )
+    fields = {}
+    seen = set()
+    for i, kind, _ in layers():
+        if kind == "-":
+            continue
+        _, meta = current[i]
+        if meta is None or id(meta) in seen:
+            continue
+        seen.add(id(meta))
+        sparse = ("is_prefilling", "ends", "requests") if rows > 1 else ("is_prefilling", "ends")
+        for key in names if kind == "M" else sparse:
+            t = getattr(meta, key, None)
+            if t is None:
+                continue
+            if t.numel() > 3 or t.dtype not in (torch.int32, torch.int64, torch.bool):
+                return live
+            fields[id(t)] = t
+    if any(t.is_cuda for t in fields.values()):
+        fields = {k: t for k, t in fields.items() if t.is_cuda}
+    if not fields or len({t.device for t in fields.values()}) != 1:
+        return live
+    packed = torch.cat([t.reshape(-1) for t in fields.values()]).cpu()
+    parts = packed.split([t.numel() for t in fields.values()])
+    values = {key: v.view(t.shape) for (key, t), v in zip(fields.items(), parts, strict=True)}
+    return lambda t: values.get(id(t), t)
+
+
+def slot(meta, count, read=live):
     indices = meta.non_spec_state_indices_tensor
     offsets = meta.non_spec_query_start_loc
     perm = meta.non_spec_token_indx
@@ -50,13 +119,34 @@ def slot(meta, count):
     check(
         meta.spec_state_indices_tensor is None
         and indices.shape == (1,)
-        and offsets.tolist() == [0, 1]
-        and (perm is None or perm.tolist() == [0])
-        and (initial is None or initial.tolist() == [True]),
+        and read(offsets).tolist() == [0, 1]
+        and (perm is None or read(perm).tolist() == [0])
+        and (initial is None or read(initial).tolist() == [True]),
         "Expected one live decode slot",
     )
-    check(0 < indices.item() < count, "Out-of-range recurrent slot")
+    check(0 < read(indices).item() < count, "Out-of-range recurrent slot")
     return indices.long()
+
+
+def verification_slots(meta, count, rows=2, read=live, *, zero=False):
+    width = 1 if zero else rows
+    indices = meta.spec_state_indices_tensor
+    perm = meta.spec_token_indx
+    check(
+        meta.non_spec_state_indices_tensor is None
+        and indices is not None
+        and rows in (2, 3)
+        and indices.shape == (1, rows)
+        and read(meta.spec_query_start_loc).tolist() == [0, width]
+        and (perm is None or read(perm).tolist() == list(range(width)))
+        and meta.num_accepted_tokens.shape == (1,),
+        "Expected one complete verification request",
+    )
+    slots = read(indices)[0].tolist()
+    accepted = read(meta.num_accepted_tokens).item()
+    check(len(set(slots)) == rows and all(0 < slot < count for slot in slots), "Invalid verification slots")
+    check(1 <= accepted <= rows, "Invalid incoming acceptance")
+    return torch.cat((indices[0], meta.num_accepted_tokens - 1)).long()
 
 
 def address(t):
@@ -64,14 +154,16 @@ def address(t):
 
 
 class Buffers:
-    def __init__(self, limit=128):
+    def __init__(self, limit=128, *, rows=1, zero=False):
+        self.zero = zero
+        self.rows = rows
         self.limit = limit
         self.cache = {}
         self.pools = {}
         self.inputs = {}
         self.groups = {}
 
-    def update(self, lookup):
+    def update(self, lookup, read=live):
         groups = {}
         prepared = {}
         for i, kind, _ in layers():
@@ -92,13 +184,20 @@ class Buffers:
             if group == i:
                 if kind == "M":
                     check(len(pool[0]) == len(pool[1]), "Invalid recurrent pool")
-                    row = slot(meta, len(pool[0]))
+                    if self.zero:
+                        check(self.rows == 1 and pool[0].shape[1] == 4, "Wrong K=0 cache layout")
+                        row = verification_slots(meta, len(pool[0]), 2, read, zero=True)
+                    elif self.rows > 1:
+                        check(pool[0].shape[1] == self.rows + 2, "Wrong verification convolution width")
+                        row = verification_slots(meta, len(pool[0]), self.rows, read)
+                    else:
+                        row = slot(meta, len(pool[0]), read)
                     if i not in self.inputs:
                         self.inputs[i] = torch.empty_like(row)
                     self.inputs[i].copy_(row)
                 else:
                     check(
-                        len(meta.slots) == 1
+                        len(meta.slots) == self.rows
                         and len(meta.table) == 1
                         and 0 < meta.maximum <= min(self.limit, pool.p * meta.table.shape[1]),
                         "Expected a short single-user paged batch",
@@ -128,14 +227,18 @@ class Buffers:
 
 
 class Replay:
-    def __init__(self, *, warmup=False):
+    def __init__(self, *, warmup=False, rows=1):
+        self.rows = rows
         self.warmup = warmup
         self.stream = None
         self.graph = None
         self.calls = 0
 
     def run(self, fn, x):
-        check(x.shape == (1, 3072) and x.dtype == torch.bfloat16 and x.is_cuda, "Expected a single Nano row")
+        check(
+            x.shape == (self.rows, 3072) and x.dtype == torch.bfloat16 and x.is_cuda,
+            "Unexpected Nano replay rows",
+        )
         if self.stream is None:
             self.buffer = x.clone()
             self.stream = torch.cuda.Stream()

@@ -1,4 +1,4 @@
-"""Forced depth-one outcomes with synthetic projections. No acceptance measurements."""
+"""Forced depth-one and depth-two outcomes with synthetic projections. No acceptance measurements."""
 
 from types import SimpleNamespace
 
@@ -66,14 +66,15 @@ class Projections:
 
 
 class Requests:
-    def __init__(self):
+    def __init__(self, depth=1):
+        self.depth = depth
         self.bank = Projections()
         self.recurrent = {}
         self.pages = {}
         for i, kind, _ in layout.layers():
             if kind == "M":
                 self.recurrent[i] = (
-                    torch.zeros(4, 4, 16896, dtype=torch.bfloat16),
+                    torch.zeros(4, 3 + self.depth, 16896, dtype=torch.bfloat16),
                     torch.zeros(4, 24, 64, 128),
                 )
             if kind == "*":
@@ -84,7 +85,7 @@ class Requests:
         if incoming:
             meta = SimpleNamespace(
                 non_spec_state_indices_tensor=None,
-                spec_state_indices_tensor=torch.tensor([[slot, 2]]),
+                spec_state_indices_tensor=torch.tensor([[slot, *range(2, 2 + self.depth)]]),
                 spec_query_start_loc=torch.tensor([0, n]),
                 spec_token_indx=None,
                 num_accepted_tokens=torch.tensor([incoming]),
@@ -192,3 +193,29 @@ def test_native_pairs_follow_committed_target_after_rejection(monkeypatch):
     assert mtp_replay.audit_native(tokens, states, events, False, ready, {}) == 5
     with pytest.raises(ValueError, match="state mismatch"):
         mtp_replay.audit_native(tokens, states, events, True, ready, {})
+
+
+@pytest.mark.parametrize("committed", [1, 2, 3])
+def test_depth_two_rejection_positions_and_truncated_tail(committed):
+    # A rejected draft poisons both its GDP row and the corresponding KV
+    # suffix. The next verification must start from the last committed state.
+    x = torch.randn(8, 32, generator=torch.Generator().manual_seed(134)).bfloat16()
+    active = Requests(depth=2)
+    records = []
+    active.step(records, x[:1], 0)
+    window = x[1:4].clone()
+    window[committed:] = x[5:8][: 3 - committed]
+    active.step(records, window, 1, incoming=1)
+    start = 1 + committed
+    for conv, memory in active.recurrent.values():
+        conv[1, committed + 2 :].fill_(float("nan"))
+        memory[committed + 1 :].fill_(float("nan"))
+    for pages in active.pages.values():
+        pages.keys[1, start:].fill_(255)
+        pages.kv[1, start:].fill_(255)
+        pages.scales[1, start:].fill_(float("nan"))
+    active.step(records, x[start : start + 2], start, incoming=committed)
+    expected = serial(x[: start + 2])
+    windows = rollback.verify(expected, records, 1, start + 2, 2)
+    assert [w["committed"] for w in windows] == [committed, 2]
+    assert windows[0]["resumed_after_rejection"] == (committed < 3)

@@ -137,6 +137,7 @@ def test_long_context_is_independent_and_fail_closed(monkeypatch):
         (False, 1, 0, "0"),
         (True, 2, 0, "0"),
         (True, 1, 1, "0"),
+        (True, 1, 2, "0"),
         (True, 1, 0, "1"),
     ]:
         cfg.scheduler_config.max_num_seqs = slots

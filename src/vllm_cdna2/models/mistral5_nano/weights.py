@@ -84,7 +84,7 @@ def stream(weights, specs, device, rank=0, tp=1, *, count=512, draft=False, tile
             scales = key.endswith(".weight_scale")
             if scales and (piece == 255).any():
                 raise ValueError("Reserved E8M0 code")
-            # The schema shards W1 on axis 0 and W2 on axis 1. Copy one expert
+            # W2 normally splits columns, or rows for ordered TP2. Copy one expert
             # at a time into its final contiguous storage, including on CPU.
             if width := tiles[axis]:
                 piece = tile_expert(piece, width, scales=scales)
@@ -122,6 +122,7 @@ class Bank(nn.Module):
         self.tiles = tiles
         # Explicit parity runs only. The normal prefill path stays batched.
         self.serial_projections = False
+        self.row_w2 = False
         self.ordered = None
         self.precise_bf16 = False
         self.precise_gdp = False
@@ -134,9 +135,10 @@ class Bank(nn.Module):
     def load(self, weights):
         if self.values:
             raise RuntimeError("Recreate the experimental model before reloading weights")
-        data = stream(
-            weights, schema(self.draft), self.device, self.rank, self.tp, draft=self.draft, tiles=self.tiles
-        )
+        specs = schema(self.draft)
+        if self.row_w2:
+            specs = ((k, (dtype, shape, 0 if axis == 1 else axis)) for k, (dtype, shape, axis) in specs)
+        data = stream(weights, specs, self.device, self.rank, self.tp, draft=self.draft, tiles=self.tiles)
         for i, item in enumerate(data.values()):
             if isinstance(item, (fast.MXLinear, MX)):
                 self.register_buffer(f"w{i}", item.raw)
@@ -193,6 +195,17 @@ class Bank(nn.Module):
         )
         return out
 
+    def expert_routing(self, ids):
+        # Ordered TP2 still uses the standard sharded W1/W2 projections.
+        # Their prefill requires aligned blocks, not the TP1 permutation.
+        if self.tp == 1 and self.ordered is not None:
+            return self.ordered.expert_routes(ids)
+        if len(ids) <= 4:
+            return None
+        from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+
+        return moe_align_block_size(ids, 32 if len(ids) >= 256 else 16, 512, pad_sorted_ids=True)
+
     def partial(self, x, ids, gains, prefix):
         def pair(key):
             return (
@@ -232,13 +245,7 @@ class Bank(nn.Module):
         n = len(x)
         y1 = x.new_zeros((n * 10, launch.expert_width(up[0])))
         hidden = torch.empty_like(y1)
-        routing = None
-        if self.ordered is not None:
-            routing = self.ordered.expert_routes(ids)
-        elif n > 4:
-            from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
-
-            routing = moe_align_block_size(ids, 32 if n >= 256 else 16, 512, pad_sorted_ids=True)
+        routing = None if self.row_w2 else self.expert_routing(ids)
         a = torch.empty_like(x)
         if self.tp == 1:
             y2 = x.new_zeros((n * 10, x.size(1)))
@@ -260,9 +267,23 @@ class Bank(nn.Module):
         from vllm_cdna2.models.mistral5_nano.ops import partial_w2
 
         launch.prepare(x, self.clamp, a)
-        launch.project(a, *up, ids, y1, "packed", repeat=10, routing=routing)
+        # Splitting W1 output channels leaves each dot product intact.
+        # Use the same ordered projector as TP1 for ungrouped verification.
+        run = self.ordered.project if self.ordered is not None and routing is None else launch.project
+        run(a, *up, ids, y1, "packed", repeat=10, routing=routing)
         launch.prepare(y1, self.clamp, hidden, activate=True)
         y2 = x.new_zeros((n, 10, x.size(1)), dtype=torch.float32)
+        if self.row_w2:
+            # Gather activations only. Each rank computes disjoint output
+            # rows with the entire K dimension in the TP1 summation order.
+            from vllm.distributed import tensor_model_parallel_all_gather
+
+            full = tensor_model_parallel_all_gather(hidden, dim=-1).contiguous()
+            width = down[0].shape[1]
+            local = x.new_empty((n * 10, width))
+            self.ordered.project(full, *down, ids, local, "packed")
+            y2.narrow(2, self.rank * width, width).copy_(local.view(n, 10, width))
+            return y2
         slots, owners, end = routing or (ids, ids, ids)
         bm = (32 if n >= 256 else 16) if routing else 1
         partial_w2[(len(owners) if routing else n * 10, 768 // (32 if routing else 8))](
