@@ -4,6 +4,8 @@ Closes #... · Milestone: ...
 
 Refs #... (optional parent/tracking issue or related context). This PR implements one issue. If it is one increment of a larger outcome, keep the parent/tracking issue open.
 
+- [ ] I confirmed that both this PR and the issue it closes are assigned to me.
+
 ## Scope and rollback
 
 Describe the baseline, change, non-goals, any file moves or deletions and rollback.
