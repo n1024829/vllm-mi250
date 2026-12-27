@@ -6,9 +6,17 @@ Start with the [assigned outcomes](ROADMAP.md#mini-and-mistral-5-ownership) and 
 
 - **Up to six development PRs (three per contributor) and two more awaiting independent review. Eight open PRs maximum.** Drafts count as development. Check the [counting rules](CONTRIBUTING.md#one-pr-per-outcome), live GitHub PRs and assigned roadmap before opening a PR. Keep queued outcomes in assigned issues when the relevant slots are full. Reuse the owner's branch for related experiments, diagnostics, tests, repairs, documentation and retries. Never create a PR per task, run or hypothesis.
 - One PR delivers one [reviewable outcome](CONTRIBUTING.md#one-pr-per-outcome). Assign it to its owner. Group the relevant roadmap IDs, experiments and commits in its description. Start isolated experiments from a clean commit before opening a PR. Coordinate one writer per branch and one operator per GPU experiment. Preserve other work and never force-push. Use a separate worktree for integration tests if needed.
-- Each contributor owns integration and optimisation work. You can try a bounded optimisation before profiling. Follow the [inference policy](ROADMAP.md#roadmap) for official decoders. State a hypothesis and baseline, isolate the change behind an opt-in flag, test correctness, then measure it. For an experiment round, record negative results, remove rejected paths and explain the decision. Do not promote an unverified change to a default.
+- Each contributor owns integration and optimisation work. You can try a bounded optimisation before profiling. Follow the [inference policy](ROADMAP.md#roadmap) for official decoders. State a hypothesis and baseline, isolate the change behind an opt-in flag and declare the comparison before testing. For an experiment round, record negative results, remove rejected paths and explain the decision. Do not promote an unverified change to a default.
 - Run the smallest relevant checks during iteration. Commit and record the revision, run the experiment, inspect failures, repair and repeat on the same branch. Push useful checkpoints and the exact candidate before qualification. Keep a short sanitised log in the existing PR. Avoid standalone tooling and planning unless they unblock a concrete experiment.
 - Read relevant [architecture decisions](docs/decisions/README.md). Preserve [publisher precision](docs/decisions/0001-preserve-publisher-precision.md), notices, checkpoint identifiers, lock hashes and the root allowlist. Prefer shared kernels, lazy GPU imports, CPU contracts and numerical tests. If evidence challenges a decision, link it and explain why.
+
+## Numerical qualification
+
+Follow [ADR 0002](docs/decisions/0002-numerical-qualification.md) for Nano, Flash and Inkling 2 Mini. Use the [existing model tasks](ROADMAP.md#numerical-qualification). Mobocop owns kernel changes. n1024829 owns shared quality criteria and the Flash draft comparison.
+
+- **Reference is the default.** Preserve existing model limits, exact checks and failure records. Keep the reference runnable for rollback.
+- **Opt-in performance experiments** may change reduction order with FP32 accumulation. Preserve publisher precision, routing semantics, cache isolation and target verification. Check dispatch and invariants first. Stop on unexplained drift or a broken invariant.
+- Label early timings **diagnostic** and record differences alongside them. Before claiming a gain, pass the declared quality checks on held-out workloads, including long histories where relevant. Never turn an exact failure into a pass by changing the threshold afterwards.
 
 ## GPU access
 
@@ -20,7 +28,7 @@ Automatic scoped repairs are allowed. Limit login-host work to four logical CPUs
 
 - Keep incomplete work in draft. Before requesting merge, run the [full checks](CONTRIBUTING.md#before-review) and require one independent reviewer and squash merge. Do not merge without authorisation.
 - Qualify GPU correctness, performance, memory and serving changes on representative hardware for the claimed workload, including opt-in paths, dependencies and profiles. Verify the changed path executed. CPU tests, compilation and short screens alone cannot qualify a full workload. Explain any GPU exemption for docs, tooling or CPU-only changes and cite original evidence for device claims.
-- Link dated results with the tested commit, image, wheel, hardware, settings, coverage, limits and rollback. Recheck affected tests after relevant code, configuration or integration changes. Documentation-only updates do not invalidate results. Check parity before timing and report both launch orders, median and spread. Require two clean passes and rollback before enabling a new model. Keep incomplete claims in draft.
+- Link dated results with the tested commit, image, wheel, hardware, settings, coverage, limits and rollback. Recheck affected tests after relevant code, configuration or integration changes. Documentation-only updates do not invalidate results. Pass the applicable numerical checks before qualification timings. Report both launch orders, median and spread. Require two clean passes and rollback before enabling a new model. Keep incomplete claims in draft.
 
 After GPU qualification work for a PR is complete, remove unnecessary Apptainer sandboxes, temporary rootfs directories and `.sif` images from the run directory. Keep evidence, logs, image hashes and build records; images remain rebuildable from the recorded commit.
 
