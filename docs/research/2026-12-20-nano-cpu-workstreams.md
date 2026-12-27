@@ -1,6 +1,6 @@
 # Nano CPU experiments · 20 December 2026
 
-Keep the M2.8 combined 4K qualification build frozen. Each [roadmap item](../../ROADMAP.md#nano-cpu-workstreams) can proceed independently on CPU. The proposed experiments have no device results. Leave production on Mini.
+Keep the M2.8 combined 4K qualification build frozen. Each [historical roadmap item](2026-12-27-roadmap-archive.md#nano-cpu-workstreams) can proceed independently on CPU. The proposed experiments have no device results. Leave production on Mini.
 
 ## Depth-one speculative decoding
 
