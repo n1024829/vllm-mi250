@@ -54,7 +54,7 @@ Automatic repairs are permitted within the assigned outcome. On the login host u
 
 ## Review and merge
 
-Require the CPU, draft, lint, import, build, hygiene and pinned API checks plus one reviewer before squash merge. Follow [GPU qualification before merge](AGENTS.md#gpu-qualification-before-merge). For performance claims verify the baseline and candidate on matched inputs, check parity first and report both launch orders, medians, spread, regressions and rollback. Keep main wheel-buildable. Separate mechanical moves, numerical changes and formatting.
+Require the CPU, draft, lint, import, build, hygiene and pinned API checks plus one reviewer before squash merge. Follow [GPU qualification before merge](AGENTS.md#gpu-qualification-before-merge). For performance claims compare matched inputs, pass the applicable [numerical checks](docs/decisions/0002-numerical-qualification.md) first and report both launch orders, medians, spread, regressions and rollback. Label any earlier timing diagnostic. Keep main wheel-buildable. Separate mechanical moves, numerical changes and formatting.
 
 For a formatting-only or move-only PR, add the full SHA of the resulting squash commit on main to `.git-blame-ignore-revs` in the next relevant outcome PR. Include a comment describing the change. Leave mixed commits visible so blame retains functional changes. Verify the file with `git blame --ignore-revs-file .git-blame-ignore-revs -- CONTRIBUTING.md`.
 
