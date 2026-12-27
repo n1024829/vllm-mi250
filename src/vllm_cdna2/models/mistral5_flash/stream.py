@@ -55,6 +55,19 @@ def capture(inputs, output, manifest):
     print("Layer reference SHA256", sha(output), flush=True)
 
 
+def check_route(label, ids, expected, errors):
+    """Report where the route changed before loading any experts for the layer."""
+    if ids == expected:
+        return
+    change = "order" if sorted(ids) == sorted(expected) else "membership"
+    first = next((i for i, err in enumerate(errors) if err["max_abs"] != 0), None)
+    peak = max((err["relative_l2"] for err in errors), default=0.0)
+    raise ValueError(
+        f"Streamed route mismatch at {label} ({change}), "
+        f"first changed residual index {first}, preceding peak relative L2 {peak}"
+    )
+
+
 def generate(data, reference, mode):
     from vllm_cdna2.models.mistral5_flash.ordered import Ordered
 
@@ -87,8 +100,7 @@ def generate(data, reference, mode):
 
             def select(ids, layer_id=i, key=label):
                 nonlocal loaded
-                if ids != reference[key + ".ids"].tolist():
-                    raise ValueError(f"Streamed route mismatch at {key}")
+                check_route(key, ids, reference[key + ".ids"].tolist(), errors)
                 routes[str(layer_id)] = ids
                 local = bank.selected(layer_id, ids)
                 loaded += sum(t.nbytes for t in local.values())

@@ -90,3 +90,24 @@ def test_stream_stops_on_drift(tmp_path, change):
             trace["rows"][-1]["reference"] += 1
     with pytest.raises(ValueError):
         stream.generate(data, reference, "cpu")
+
+
+def test_route_failure_reports_order_or_membership_and_previous_drift():
+    errors = [dict(relative_l2=0.0, max_abs=0.0), dict(relative_l2=0.002, max_abs=0.5)]
+    stream.check_route("0.23", [2, 3], [2, 3], errors)
+    with pytest.raises(ValueError, match=r"0\.23 .*order.*index 1.*0\.002"):
+        stream.check_route("0.23", [3, 2], [2, 3], errors)
+    with pytest.raises(ValueError, match=r"membership.*index None"):
+        stream.check_route("0.23", [2, 4], [2, 3], [])
+
+
+def test_target_study_checks_every_captured_residual(tmp_path):
+    from vllm_cdna2.models.mistral5_flash import study
+
+    data, reference = example(tmp_path)
+    result = study.run_target(data, reference)
+    assert result["layers"] == 4
+    assert result["metrics"]["ffn_tree"]["max_l2"] < 1e-5
+    reference["1.0"].zero_()
+    with pytest.raises(ValueError, match="Changed residual"):
+        study.run_target(data, reference)
