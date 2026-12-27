@@ -2,6 +2,8 @@
 
 [Job 12458](2026-12-27-flash-stream.md#ordered-retry-result) stopped at position zero, checkpoint layer 23 in ordered mode and layer 56 in assisted mode. The ordered draft exceeded the 0.01 hidden relative L2 limit at step 2. That log cannot identify which operation first diverged. Keep the original failures and limits.
 
+The [MI210 parity results](#mi210-parity-results) below cover the repaired mode. Serving remains disabled.
+
 ## Candidate
 
 Commit `85afde954dfb20e89aeba433481a7b3098400859` adds the final packed reduction to the [aligned mode](../../src/vllm_cdna2/models/mistral5_flash/aligned.py) introduced in `5b5b181`. The candidate wheel SHA256 is `6fe58518dd95a36ab0a9ff66317214eff64348c748686ad86c2844ca175fe52b`. The pinned image SHA256 is `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`. The original Flash revision is `418b84aa0a1f4c912fe220f544f515a44b259389`. Checkpoint bytes and locks are unchanged.
@@ -54,3 +56,30 @@ python -m "$module.stream" "$FLASH" "$HISTORY" "$PRIVATE/target-aligned.json" --
 Check the draft and target independently. Require three draft steps with growing KV, four target positions, 224 residuals, 144 target gates, 48 attention calls and 160 recurrent updates. Require exact ordered experts and greedy IDs, finite tensors, relative L2 ≤ 0.01, peak absolute logit error ≤ 0.1 and selected log-probability error ≤ 0.1 nat. Record the first changed residual and distinguish expert order changes from membership changes.
 
 Rollback consists of omitting the device commands and returning to the offline CPU procedure. Serving remains disabled. There is no timing comparison. The short screen cannot establish representative acceptance, throughput or MI250 readiness.
+
+## Device diagnosis
+
+Job 12510 used the candidate wheel above on an MI210. The aligned draft matched every ordered ID and the KV cache. At step 2 the hidden relative L2 was again 0.01282112 against 0.01. The first logged difference was 90 residual values before expert mixing. The target process received signal 9 after the draft failure. Slurm recorded 4m18s for the job and supplied no further cause. There was no target result.
+
+Job 12515 isolated the three draft steps on an MI210 with the same commit, wheel and settings. It took 1m32s. On identical inputs the initial, query and attention output projections were exact against the compute host. At step 2 four of 8,192 BF16 attention values differed, by at most 0.001953125. The resulting hidden row differed in 4,574 places and peak logit error reached 0.134766. The diagnostic collected operands independently and continued after measuring the error. It cannot count as a pass.
+
+The captured GPU queries, keys and values were identical to the login CPU's. The GPU attention calculation matched the 16-lane specification. The control in the same job used the EPYC 7F52 host's Zen BLAS dispatch. With the same pinned runtime, identical operands and `OPENBLAS_CORETYPE=Zen` on the login CPU, short query-key products accumulated serially and reproduced those four changed values. The login host's SkylakeX dispatch used 16 lanes. Setting the ATen capability alone did not choose the BLAS reduction.
+
+## Live draft repair
+
+Commit `288863cbd3691b54952d3b16b768cfbf4234591d` uses a fixed synthetic CPU query and strided key views to identify the live draft control's reduction before executing the model. The probe checks two and three rows, accepts only the two measured orders and fails on an unknown result. The first step has one key with unit softmax weight. The candidate computes all live dots on the device. It receives no reference operands or outputs. Target replay retains the 16-lane reduction of the original frozen Linux history.
+
+Both measured reductions reproduced every captured attention value against their own host controls. A full CPU simulation of the new wheel under Zen dispatch reproduced the three compute-host draft steps. KV, residual, shared and shortcut inputs, every normalized gain, ordered route, hidden row and greedy ID matched exactly. The wheel SHA256 is `a9903b1c1388754e63384420c5c60fa4d3a3c1da1fe2fd97a5b0fc1291d2a905`. Job 12517 repeats both device commands sequentially with the same image, reference hashes, limits and 40-minute budget.
+
+## MI210 parity results
+
+Job 12517 ran the draft followed by the target on one AMD Instinct MI210 with HIP 7.16.26385 and PyTorch 2.13.0+rocm10.1.0. It completed successfully in 7m12s. The installed wheel from `288863c` passed Ruff, 90 focused Flash tests, 428 pinned runtime CPU tests and all ten GitHub checks. The expanded run including shared ordered tests passed 118 tests.
+
+| Device check | Exact comparisons | Maximum absolute logit difference | Peak allocated bytes |
+| --- | --- | ---: | ---: |
+| Synthetic draft | 3 hidden rows, growing KV, 30 ordered experts and 3 predicted IDs | 0.000008584 | 12,747,964,928 |
+| Streamed target | 224 residuals, 4 final hidden rows, 144 ordered routes and 3 generated IDs | 0.000004054 | 4,046,120,960 |
+
+The draft selected the serial reduction. Step 2 hidden relative L2 fell from 0.01282112 to zero. The target passed layers 23 and 56 at every position with no changed residual. The largest selected log-probability error was below 0.000000805 nat. Target dispatch included 1,920 dense calls, 48 attention calls, 160 recurrent updates, 144 gates, 144 expert banks and three vocabulary calls. Peak allocations cover PyTorch tensors in separate processes. The streamed target staged only the selected experts after computing each full gate.
+
+The result clears these failures for this opt-in workload. The original modes and the separate sampled-vocabulary discrepancy remain unresolved. Longer histories and draft acceptance on live target states require their own checks. Keep the offline CPU fallback and leave serving disabled.
