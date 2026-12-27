@@ -130,3 +130,32 @@ def test_aligned_stream_option_and_length_bound(monkeypatch, tmp_path):
         stream.main()
     with pytest.raises(ValueError, match="eight positions"):
         stream.generate((None, None, None, {"rows": [{}] * 9}, None), {}, "aligned")
+
+
+@pytest.mark.parametrize("width", [1536, 7168])
+def test_aligned_expert_panels_preserve_every_packed_pair_and_group(width):
+    from vllm_cdna2.models.mistral5_flash import expert_panel, offline
+
+    moe = config()["moe"]
+    latent, intermediate = moe["expert_latent_dim"], moe["expert_hidden_dim"]
+    assert offline.FULL["aligned_up"] == (latent, intermediate, moe["num_experts_per_tok"])
+    assert offline.FULL["aligned_down"] == (intermediate, latent, 1)
+    assert aligned.Aligned.expert_project is expert_panel.project
+    assert ordered.Ordered.expert_project is not expert_panel.project
+    x = torch.arange(width).remainder(251).bfloat16()[None]
+    w = torch.arange(width // 2).byte()[None, None]
+    scales = torch.arange(width // 32).byte()[None, None]
+    saved = [t.clone() for t in (x, w, scales)]
+    a, b, s = expert_panel.prepare(x, w, scales)
+    padded = 2048 if width == 1536 else width
+    assert a.shape == (1, padded) and b.shape == (1, 1, padded // 2) and s.shape == (1, 1, padded // 32)
+    assert torch.equal(a[:, :width:2], x[:, 1::2])
+    assert torch.equal(a[:, 1:width:2], x[:, ::2])
+    assert torch.equal(b[..., : width // 2] & 15, w >> 4)
+    assert torch.equal(b[..., : width // 2] >> 4, w & 15)
+    assert torch.equal(s[..., : width // 32], scales)
+    assert not a[:, width:].any() and not b[..., width // 2 :].any()
+    assert (s[..., width // 32 :] == 127).all()
+    assert all(torch.equal(t, ref) for t, ref in zip((x, w, scales), saved, strict=True))
+    with pytest.raises(ValueError, match="panel"):
+        expert_panel.prepare(x, w, scales[..., :-1])

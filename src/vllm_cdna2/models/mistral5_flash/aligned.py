@@ -9,6 +9,7 @@ from torch.nn import functional as F
 
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5_flash import expert_panel
 from vllm_cdna2.models.mistral5_flash.ordered import Ordered
 from vllm_cdna2.models.mistral5_nano import ordered_fp32, ordered_sigmoid
 
@@ -173,6 +174,8 @@ class Arithmetic:
 
 
 class Aligned(Ordered):
+    expert_project = staticmethod(expert_panel.project)
+
     def __init__(self):
         super().__init__(assisted=False)
         self.arithmetic = Arithmetic(self.device)

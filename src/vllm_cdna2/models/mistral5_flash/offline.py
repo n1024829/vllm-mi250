@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 DENSE = (896, 2816)
 EXPERTS = {"flash_up": (1536, 896, 10), "flash_down": (896, 1536, 1)}
+FULL = {"aligned_up": (1536, 7168, 10), "aligned_down": (7168, 1536, 1)}
 RMS = (64, 1536, 5632)
 
 
@@ -21,6 +22,13 @@ def signatures():
         dict(X="*bf16", W="*bf16", S="*bf16", Ids="*bf16", Y="*fp32"),
         dict(K=5632, N=512, MODE="bf16", REPEAT=1, B=16, PREFIX=5120, TAIL=256),
     )
+    for name, (k, n, r) in FULL.items():
+        yield (
+            name,
+            _panels,
+            dict(X="*bf16", W="*u8", S="*u8", Ids="*i32", Y="*fp32"),
+            dict(K=2048 if k == 1536 else k, N=n, MODE="packed", REPEAT=r, B=16, PREFIX=0, TAIL=1024),
+        )
     for k in DENSE:
         yield f"dense_{k}", ordered_mv, dict(X="*u16", W="*u16", Y="*fp32", M="i32"), dict(K=k)
     for name, (k, n, r) in EXPERTS.items():
@@ -60,6 +68,32 @@ def compile_all():
     return records
 
 
+def _expert_panel(k, repeat):
+    import torch
+
+    from vllm_cdna2.models.mistral5.mistral5_fast import _decode_pairs
+    from vllm_cdna2.models.mistral5_flash import expert_panel
+
+    # Compare one tile per expert before rounding, with distinct scales and reversed IDs.
+    x = torch.randn(2, k).bfloat16()
+    w = torch.randint(0, 256, (2, 16, k // 2), dtype=torch.uint8)
+    scales = torch.randint(118, 134, (2, 16, k // 32), dtype=torch.uint8)
+    ids = torch.tensor([1, 0], dtype=torch.int32)
+    result = expert_panel.project(x, w, scales, ids, repeat)
+    for slot, expert in enumerate(ids.tolist()):
+        products = _decode_pairs(w[expert], scales[expert]).float() * x[slot // repeat].float()
+        total = torch.zeros(16)
+        for panel in products.split(1024, dim=1):
+            partial = torch.zeros_like(total)
+            for pair in panel.split(2, dim=1):
+                even, odd = pair.unbind(1)
+                partial = partial + odd + even
+            total += partial
+        if not torch.equal(result[slot], total):
+            return False
+    return True
+
+
 def interpret():
     if os.environ.get("TRITON_INTERPRET") != "1":
         raise RuntimeError("Enable the CPU interpreter before importing Triton")
@@ -76,6 +110,8 @@ def interpret():
         x = torch.randn(1, k).bfloat16()
         w = torch.randn(8, k).bfloat16()
         records[f"dense_{k}"] = torch.equal(_panel(x, w)[0], w.float() @ x[0].float())
+    for op, (k, _, repeat) in FULL.items():
+        records[op] = _expert_panel(k, repeat)
     with patch.dict(search_oracle.EXPERTS, EXPERTS):
         for op in EXPERTS:
             records[op] = search_oracle.experts(op, 16, state.OPTS)

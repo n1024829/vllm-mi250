@@ -44,9 +44,7 @@ def panels(x, w, project):
     return out
 
 
-def _expert(x, pair, repeat):
-    from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_four
-
+def _expert(x, pair, repeat, project):
     w, s = pair
     count, n, half = w.shape
     if (
@@ -65,6 +63,13 @@ def _expert(x, pair, repeat):
     ):
         raise ValueError("Invalid compact Flash expert bank")
     ids = torch.arange(count, device=x.device, dtype=torch.int32)
+    return project(x, w, s, ids, repeat).to(cpu.BF)
+
+
+def _four(x, w, s, ids, repeat):
+    from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_four
+
+    count, n, half = w.shape
     out = x.new_empty((count, n))
     _expert_four[(count, n // 16)](
         x, w, s, ids, out, half * 2, n, repeat, 16, num_warps=1, num_stages=1, enable_fp_fusion=False
@@ -74,6 +79,8 @@ def _expert(x, pair, repeat):
 
 class Ordered:
     """In assisted mode only small state operations stay on the host. Never read oracle activations."""
+
+    expert_project = staticmethod(_four)
 
     def __init__(self, assisted):
         if not torch.version.hip or torch.cuda.device_count() != 1:
@@ -122,9 +129,13 @@ class Ordered:
         if ids.shape != (1, 10) or ids[0].tolist() != experts or len(set(experts)) != 10:
             raise ValueError("Expected ten compact experts in router order")
         self.counts["experts"] += 1
-        h = _expert(cpu.mx_input(x).to(self.device), up, 10).to(self.state)
+        h = _expert(cpu.mx_input(x).to(self.device), up, 10, self.expert_project).to(self.state)
         y = getattr(self, "arithmetic", cpu).activate(h, limit, routed=True)
-        return _expert(cpu.mx_input(y).to(self.device), down, 1).to(self.state).reshape(1, 10, -1)
+        return (
+            _expert(cpu.mx_input(y).to(self.device), down, 1, self.expert_project)
+            .to(self.state)
+            .reshape(1, 10, -1)
+        )
 
     def logits(self, hidden, weight):
         self.counts["vocabulary"] += 1
