@@ -39,7 +39,8 @@ def validate(trace, hidden, cfg, weights, manifest, lock):
     size, dim = cfg["vocab_size"], cfg["dim"]
     mtp = cfg["mtp"]
     if (
-        trace["schema"] != 1
+        type(trace["schema"]) is not int
+        or trace["schema"] not in (1, 2)
         or trace["acceptance_measured"] is not False
         or trace["draft"] != digest(manifest)
         or trace["target_lock"] != digest(lock)
@@ -74,7 +75,7 @@ def validate(trace, hidden, cfg, weights, manifest, lock):
             continue
         logits = vocab.logits(h, weights["output.weight"])[0]
         token = int(logits.argmax())
-        score = float(logits.log_softmax(0)[token])
+        score = float((logits.double() if trace["schema"] == 2 else logits).log_softmax(0)[token])
         if (
             row["next_position"] != i + 1
             or row["token"] != token
@@ -140,19 +141,28 @@ def audit(tokens, hidden, start, cfg, weights, depth):
     ):
         raise ValueError("Incomplete Flash reconstruction")
     commit(len(hidden))
-    return dict(rounds=rounds, target_only_tail=len(hidden) - position, committed=len(cache))
+    return dict(
+        rounds=rounds,
+        summary=result["summary"],
+        # Later speculative slots stop being eligible after the first rejection.
+        eligible=[sum(i < width and i <= accepted for width, accepted in rounds) for i in range(depth)],
+        target_only_tail=len(hidden) - position,
+        committed=len(cache),
+    )
 
 
 @torch.inference_mode()
-def run(root, folder, *, verify=None):
+def run(root, folder, *, verify=None, prompt="1", count=3):
     if verify is None:
+        if prompt != "1" or count != 3:
+            raise ValueError("Non-default replay requires an offline manifest check")
         trace, hidden = load_history(folder)
     else:
         # A newly staged Linux trace must reproduce all target layers offline.
         # Its runtime and manifest need not match the original Windows run.
         from vllm_cdna2.models.mistral5_flash import history
 
-        trace, hidden = history.run(root, folder, expected=verify)
+        trace, hidden = history.run(root, folder, prompt=prompt, count=count, expected=verify)
     cfg, weights, manifest = store.load(root, "flash")
     _, lock = fixtures.fixture("flash", draft=True)
     validate(trace, hidden, cfg, weights, manifest, lock)
@@ -175,10 +185,10 @@ if __name__ == "__main__":
     cli.add_argument("root", type=Path)
     cli.add_argument("history", type=Path)
     cli.add_argument("output", type=Path)
-    cli.add_argument(
-        "--verify", help="Recompute a local default history offline against this manifest SHA256"
-    )
+    cli.add_argument("--verify", help="Recompute a local history offline against this manifest SHA256")
+    cli.add_argument("--prompt", default="1")
+    cli.add_argument("--count", type=int, default=3)
     args = cli.parse_args()
     if args.output.exists():
         cli.error("Use a fresh private report")
-    save(args.output, run(args.root, args.history, verify=args.verify))
+    save(args.output, run(args.root, args.history, verify=args.verify, prompt=args.prompt, count=args.count))

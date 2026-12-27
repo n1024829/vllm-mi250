@@ -151,14 +151,15 @@ class Flash:
         return cpu.wide_read(x, weights, norm, self.cfg["norm_eps"]), digest(routes)
 
 
-def decision(hidden, weight):
+def decision(hidden, weight, *, schema=2):
     """Compare the tiled vocabulary head with an independent matrix-vector scan."""
     logits = vocab.logits(hidden, weight)[0]
     ref = torch.cat([torch.mv(rows.float(), hidden[0].float()) for rows in weight.split(512)])
     if not torch.isfinite(ref).all():
         raise ValueError("Nonfinite reference score")
     token = int(logits.argmax())
-    scores = logits.log_softmax(0)
+    # Schema 1 used FP32 normalization. Preserve its exact fixture digests.
+    scores = (logits.double() if schema == 2 else logits).log_softmax(0)
     reference = ref.double().log_softmax(0)
     error = float((reference - scores).abs().max())
     if token != int(ref.argmax()) or not error <= SCORE_TOLERANCE:
@@ -166,7 +167,7 @@ def decision(hidden, weight):
     return dict(token=token, logprob=float(scores[token]), reference=float(reference[token]), max_error=error)
 
 
-def generate(model, seed, count, weight, journal=None):
+def generate(model, seed, count, weight, journal=None, *, schema=2):
     if not seed or not 3 <= count or len(seed) + count - 1 > MAX_POSITIONS:
         raise ValueError("Need a nonempty prompt and at least three decisions within the position limit")
     tokens, hidden, rows = journal.restore(model, seed) if journal else (list(seed), [], [])
@@ -179,7 +180,7 @@ def generate(model, seed, count, weight, journal=None):
         hidden.append(h)
         row = dict(position=pos, input_id=tokens[pos], routes=routes, hidden=fingerprint(h))
         if pos >= len(seed) - 1:
-            choice = decision(h, weight)
+            choice = decision(h, weight, schema=schema)
             row.update(next_position=pos + 1, **choice)
             tokens.append(choice["token"])
         rows.append(row)
@@ -206,9 +207,13 @@ def run(root, out, *, prompt="1", count=3, budget=0, expected=None, wait=0, resu
         raise ValueError("Invalid Flash history settings")
     report = out / "manifest.json"
     tensor = out / "history.safetensors"
+    schema = 2
     if expected is not None:
         if budget or wait or resume is not None or sha(report) != expected:
             raise ValueError("Verification requires the original digest and offline mode")
+        schema = read(report)["schema"]
+        if type(schema) is not int or schema not in (1, 2):
+            raise ValueError("Unsupported Flash history schema")
     elif out.exists():
         raise FileExistsError("Use a fresh fixture directory")
     cfg, w, manifest = store.load(root, "flash")
@@ -259,12 +264,12 @@ def run(root, out, *, prompt="1", count=3, budget=0, expected=None, wait=0, resu
                 ],
             ],
         )
-    tokens, hidden, rows = generate(model, seed, count, head, journal)
+    tokens, hidden, rows = generate(model, seed, count, head, journal, schema=schema)
     if expected is None:
         out.mkdir(parents=True)
         save_file({"hidden": hidden.contiguous()}, str(tensor))
     result = dict(
-        schema=1,
+        schema=schema,
         threads=torch.get_num_threads(),
         torch_version=str(torch.__version__),
         model=manifest["model"],

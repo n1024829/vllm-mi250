@@ -218,3 +218,27 @@ def test_reduced_target_cannot_substitute_a_missing_expert():
     local = {k.removeprefix("mtp_layers.0."): v for k, v in w.items() if ".experts.0." in k}
     with pytest.raises(ValueError, match="Changed expert order"):
         history._control(torch.ones(1, 3, 32).bfloat16(), layer, cfg, "*", True, [], ([0], local))
+
+
+def test_custom_prompt_requires_offline_reproduction(monkeypatch, tmp_path):
+    from vllm_cdna2.models.mistral5_flash import history
+
+    with pytest.raises(ValueError, match="offline manifest"):
+        replay.run(tmp_path, tmp_path, prompt="def ", count=6)
+
+    def verify(root, folder, *, prompt, count, expected):
+        assert (root, folder, prompt, count, expected) == (tmp_path, tmp_path, "def ", 6, "pinned")
+        raise ValueError("checked request")
+
+    monkeypatch.setattr(history, "run", verify)
+    with pytest.raises(ValueError, match="checked request"):
+        replay.run(tmp_path, tmp_path, prompt="def ", count=6, verify="pinned")
+
+
+def test_proposals_after_rejection_are_ineligible():
+    cfg, w = tiny()
+    tokens = [1, 5, 9, 11, 12, 13, 14, 15]
+    result = replay.audit(tokens, w["output.weight"][tokens[1:]], 2, cfg, w, 3)
+    assert result["summary"]["attempts"] == [4, 3, 2]
+    assert result["summary"]["accepted"] == 0
+    assert result["eligible"] == [4, 0, 0]
