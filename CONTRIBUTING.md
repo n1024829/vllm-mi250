@@ -1,24 +1,34 @@
 # Contributing
 
-## One PR per outcome
+## Milestones, issues and PRs
 
-Choose a [roadmap outcome](ROADMAP.md#mini-and-mistral-5-ownership). Check live open PRs and assignees across both contributors before starting a branch or opening a PR.
+Work is organised as GitHub milestones, issues and pull requests.
 
-- **Allow up to six development PRs, at most three per contributor.** Count every draft and any PR still undergoing implementation, experiments or substantive fixes against its owner.
-- **Independent review** allows up to two additional PRs across the repository. Count only completed, non-draft PRs awaiting independent review or merge. If both review slots are full, a completed PR continues to use its owner's development slot.
-- **Eight open PRs maximum.** Count each PR once. If review uncovers more development, return the PR to draft and count it against its owner again. Pause new starts until the owner is within the limit. Keep any displaced work and evidence on its existing branch.
+- A **milestone** is a [roadmap objective](ROADMAP.md#milestones) whose description holds its exit criteria. Milestones have no due dates. GitHub tracks progress from its issues and pull requests.
+- An **issue** is the smallest independently reviewable deliverable, with a definition of done, acceptance criteria and at most one milestone. Record scope, non-goals, dependencies and acceptance evidence there. Do not duplicate milestone or roadmap status in the issue. If an outcome needs several increments, split it into separately claimable sub-issues under a parent or tracking issue. A tracking issue is closed only when all its acceptance criteria pass, not by a partial PR.
+- A **pull request** implements exactly one issue and closes it with `Closes #N`. Use `Refs #N` only for a parent or tracking issue or other related context, never instead of the closing link. Assign the PR to yourself and set the milestone. Keep it short-lived; land increments behind opt-in flags rather than keeping a multi-week integration PR.
 
-Reuse the existing branch for the same outcome. Queue additional outcomes as GitHub issues assigned to the named owner. When there is capacity, start new work from main on `dev/<outcome>` and link the issue from the draft. Keep existing branch names.
+Before claiming an unassigned issue, check current assignments, branches and open PRs. Recheck the claim before coding and resolve any overlap before pushing. Record dependencies and shared-interface changes on the issue. Claim an issue by assigning yourself and work on it until complete. If an issue is blocked on hardware or a dependency, mark it `blocked`, record what is outstanding and continue with another issue or PR. Start from main on `dev/<outcome>` unless the issue names an existing branch; keep existing branch names. Use an outcome in the title, such as “Reduce Nano time to first token”. Keep roadmap IDs and priorities in the issue body or labels, not in the title.
 
-Use an outcome in the title, such as “Reduce Nano time to first token”. Assign the PR to its owner. The description should give a reviewer what they need to decide whether the work is complete.
+If you park work indefinitely, leave the commit, evidence and next step on the issue and branch, then release the assignee or explicitly hand over the claim. Recheck against current main before final qualification.
 
-- State the baseline, intended result, scope, dependencies and relevant roadmap IDs.
+- **Open PRs when they are ready.** Any number of PRs may be open per contributor, including drafts and PRs awaiting hardware. Progress at pace; there is no PR count limit and waiting PRs do not block new work.
+- **Keep blocked work moving.** A PR missing required hardware qualification stays in draft with the `blocked` label and the outstanding check stated on the PR. An issue waiting on a dependency records the blocker and `blocked` label on the issue. A fully qualified PR awaiting review can stay ready. All three cases allow independent work to continue.
+- **Review does not gate starting new work.** Request review when a PR is ready for the other contributor and continue with other work while waiting. Never force-push.
+
+### Shared kernel handoff
+
+Agree on shapes, layouts, routing order, scale layout, flags, scratch and fixed comparison controls before changing a shared interface. Preserve [publisher weights](docs/decisions/0001-preserve-publisher-precision.md). Hand over the tested revision, wheel and image identities, fixture IDs, parity, rollback and job ID. Hold the kernel fixed when comparing speculative strategies and disable speculation when comparing kernels. Check correctness before any speed claim. Recheck evidence after integration.
+
+The description should give a reviewer what they need to decide whether the work is complete.
+
+- Link the issue and milestone. State the baseline, intended result, scope, dependencies and rollback.
 - Track experiments, implementation, diagnostics, repairs and validation as checklist items and commits on that PR. Keep tested revisions and evidence links when updating the summary.
 - Report correctness, timings, resource costs, regressions and rollback against the same control. Record what changed and what remains untested.
 
-An experiment round can finish with a measured negative result. Remove rejected implementations, keep reproducible evidence and explain what to retain. Apply the usual checks and review to the retained changes. A later round needs a distinct question and should refer to the earlier decision.
+An experiment round can finish with a measured negative result. Preserve reproducible evidence, remove rejected implementations and explain what to retain. Close the investigation only if that answers its stated question. Apply the usual checks and review to the retained changes. A later round needs a distinct question and should refer to the earlier decision.
 
-One contributor writes each branch. The other can test an exact commit in an isolated worktree and send back a result. Agree who submits each job. Share the commit, interface, fixtures, flags and rollback. Preserve branches and receipts when parking work. Check the roadmap before reusing a closed PR, which may never have merged.
+One contributor writes each branch. The other can test an exact commit in an isolated worktree and send back a result. Agree who submits each job. Share the commit, interface, fixtures, flags and rollback. Preserve branches and receipts when parking work. Check the issue and milestone before reusing a closed PR, which may never have merged.
 
 ## Development loop
 
