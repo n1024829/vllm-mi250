@@ -239,8 +239,11 @@ def recipe_errors(dockerfile, apptainer, build_script, image, version):
             ("/tmp/wheels/vllm_cdna2-${VERSION}-py3-none-any.whl",),
             "/tmp/wheels/",
         ),
+        ((), ("src/vllm_cdna2/data/mooncake.lock.json",), "/opt/cdna2/mooncake.lock.json"),
+        ((), ("scripts/install_mooncake.py",), "/opt/cdna2/install_mooncake.py"),
         ((), ("configs/",), "/opt/cdna2/configs/"),
         ((), ("scripts/smoke.py",), "/opt/cdna2/smoke.py"),
+        ((), ("scripts/mooncake_smoke.py",), "/opt/cdna2/mooncake_smoke.py"),
     ]
     if docker_copies_actual != expected_copies:
         errors.append("Docker COPY instructions differ from the expected source and runtime inputs")
@@ -292,6 +295,14 @@ def recipe_errors(dockerfile, apptainer, build_script, image, version):
             "--no-cache-dir",
             "/tmp/wheels/vllm_cdna2-${VERSION}-py3-none-any.whl",
             "&&",
+            "python",
+            "/opt/cdna2/install_mooncake.py",
+            "/opt/cdna2/mooncake.lock.json",
+            "&&",
+            "rm",
+            "-f",
+            "/opt/cdna2/install_mooncake.py",
+            "&&",
             "rm",
             "-rf",
             "/tmp/wheels",
@@ -301,7 +312,18 @@ def recipe_errors(dockerfile, apptainer, build_script, image, version):
             "/models",
             "/scratch",
         ],
-        ["chmod", "644", "/opt/cdna2/smoke.py", "/opt/cdna2/configs/*.yaml"],
+        [
+            "chmod",
+            "644",
+            "/opt/cdna2/smoke.py",
+            "/opt/cdna2/mooncake_smoke.py",
+            "/opt/cdna2/mooncake.lock.json",
+            "/opt/cdna2/configs/*.yaml",
+            "&&",
+            "python",
+            "/opt/cdna2/mooncake_smoke.py",
+            "/opt/cdna2/mooncake.lock.json",
+        ],
     ]
     if runs_actual != expected_runs:
         errors.append("Docker RUN commands differ from the expected wheel, install or permission steps")
@@ -331,6 +353,8 @@ def recipe_errors(dockerfile, apptainer, build_script, image, version):
         ["THIRD_PARTY.md", "/opt/build/THIRD_PARTY.md"],
         ["src", "/opt/build/src"],
         ["configs", "/opt/build/configs"],
+        ["scripts/install_mooncake.py", "/opt/build/install_mooncake.py"],
+        ["scripts/mooncake_smoke.py", "/opt/build/mooncake_smoke.py"],
         ["scripts/smoke.py", "/opt/build/smoke.py"],
     ]
     if apptainer_files_actual != expected_files:
@@ -355,10 +379,29 @@ def recipe_errors(dockerfile, apptainer, build_script, image, version):
         ["set", "--", "/opt/wheels/vllm_cdna2-$VERSION-*.whl"],
         ["test", "-f", "$1", "&&", "test", "$#", "-eq", "1"],
         ["python", "-m", "pip", "install", "--no-deps", "--no-cache-dir", "$1"],
+        [
+            "python",
+            "/opt/build/install_mooncake.py",
+            "/opt/build/src/vllm_cdna2/data/mooncake.lock.json",
+        ],
         ["mkdir", "-p", "/opt/cdna2/configs", "/models", "/scratch"],
         ["cp", "/opt/build/configs/*.yaml", "/opt/cdna2/configs/"],
         ["cp", "/opt/build/smoke.py", "/opt/cdna2/smoke.py"],
-        ["chmod", "644", "/opt/cdna2/smoke.py", "/opt/cdna2/configs/*.yaml"],
+        ["cp", "/opt/build/mooncake_smoke.py", "/opt/cdna2/mooncake_smoke.py"],
+        [
+            "cp",
+            "/opt/build/src/vllm_cdna2/data/mooncake.lock.json",
+            "/opt/cdna2/mooncake.lock.json",
+        ],
+        [
+            "chmod",
+            "644",
+            "/opt/cdna2/smoke.py",
+            "/opt/cdna2/mooncake_smoke.py",
+            "/opt/cdna2/mooncake.lock.json",
+            "/opt/cdna2/configs/*.yaml",
+        ],
+        ["python", "/opt/cdna2/mooncake_smoke.py", "/opt/cdna2/mooncake.lock.json"],
         ["rm", "-rf", "/opt/wheels", "/opt/build"],
     ]
     if apptainer_post_actual != expected_post:
@@ -382,9 +425,90 @@ def recipe_errors(dockerfile, apptainer, build_script, image, version):
     return errors
 
 
+def mooncake_lock_errors(lock, runtime_lock):
+    errors = []
+    package = "mooncake-transfer-engine-rocm"
+    if not isinstance(lock, dict) or lock.get("schema_version") != 1:
+        return ["Invalid Mooncake lock schema"]
+    if lock.get("package") != package:
+        errors.append("Mooncake lock package differs from the pinned wheel")
+    version = lock.get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        errors.append("Invalid Mooncake version")
+    tags = [lock.get(key) for key in ("python_tag", "abi_tag", "platform_tag")]
+    if not all(isinstance(tag, str) and re.fullmatch(r"[a-z0-9_]+", tag) for tag in tags):
+        errors.append("Invalid Mooncake wheel tags")
+    else:
+        python_tag, abi_tag, platform_tag = tags
+        if not re.fullmatch(r"cp\d{3}", python_tag) or abi_tag != python_tag:
+            errors.append("Mooncake lock must select a CPython wheel")
+        if not platform_tag.startswith("manylinux_") or not platform_tag.endswith("_x86_64"):
+            errors.append("Mooncake lock must select a manylinux x86_64 wheel")
+        if isinstance(version, str):
+            filename = f"mooncake_transfer_engine_rocm-{version}-{python_tag}-{abi_tag}-{platform_tag}.whl"
+            if lock.get("filename") != filename:
+                errors.append("Mooncake lock filename does not match version and tags")
+    digest = lock.get("sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        errors.append("Invalid Mooncake wheel SHA-256")
+    url = lock.get("url")
+    if not isinstance(url, str):
+        errors.append("Missing Mooncake wheel URL")
+    else:
+        parsed = urlsplit(url)
+        filename = lock.get("filename")
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != "files.pythonhosted.org"
+            or parsed.query
+            or parsed.fragment
+            or not isinstance(filename, str)
+            or parsed.path.rsplit("/", 1)[-1] != filename
+        ):
+            errors.append("Mooncake wheel URL is not a pinned HTTPS files.pythonhosted.org URL")
+    if lock.get("requires_python") != ">=3.10" or lock.get("license") != "Apache-2.0":
+        errors.append("Unexpected Mooncake wheel requires-python or licence")
+    if lock.get("source") != "https://github.com/kvcache-ai/Mooncake":
+        errors.append("Unexpected Mooncake source")
+    runtime = lock.get("runtime")
+    if not isinstance(runtime, dict):
+        errors.append("Missing Mooncake tested runtime combination")
+    else:
+        for key in ("vllm", "vllm_commit", "rocm", "stock_image"):
+            if runtime.get(key) != runtime_lock.get(key):
+                errors.append(f"Mooncake tested {key} differs from runtime.lock.json")
+        expected_build = f"{runtime_lock['vllm']}+rocm{runtime_lock['rocm'].replace('.', '')}"
+        if runtime.get("vllm_build") != expected_build:
+            errors.append("Mooncake tested vllm_build differs from runtime.lock.json")
+        for key in ("python", "glibc", "torch", "hip"):
+            value = runtime.get(key)
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9][0-9A-Za-z.+_-]*", value):
+                errors.append(f"Missing Mooncake tested {key}")
+    dependencies = lock.get("dependencies")
+    if not isinstance(dependencies, dict) or set(dependencies) != {"aiohttp", "requests", "msgpack"}:
+        errors.append("Mooncake dependency set differs from the locked wheel metadata")
+    else:
+        for name, dependency_version in dependencies.items():
+            if not isinstance(dependency_version, str) or not re.fullmatch(
+                r"\d+\.\d+\.\d+", dependency_version
+            ):
+                errors.append(f"Invalid Mooncake dependency version for {name}")
+    tested = lock.get("tested")
+    if not isinstance(tested, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", tested):
+        errors.append("Missing Mooncake test date")
+    return errors
+
+
 def main():
     errors = repository_errors()
-    image = json.loads(Path("src/vllm_cdna2/data/runtime.lock.json").read_text())["stock_image"]
+    runtime_lock = json.loads(Path("src/vllm_cdna2/data/runtime.lock.json").read_text())
+    image = runtime_lock["stock_image"]
+    try:
+        mooncake_lock = json.loads(Path("src/vllm_cdna2/data/mooncake.lock.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        errors.append("Missing or malformed Mooncake lock")
+    else:
+        errors.extend(mooncake_lock_errors(mooncake_lock, runtime_lock))
     version_match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', Path("pyproject.toml").read_text())
     version = version_match.group(1) if version_match else ""
     errors.extend(

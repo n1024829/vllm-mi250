@@ -45,4 +45,6 @@ docker run --rm --network none --entrypoint bash \
   -c 'python -m pip install --no-index --find-links /wheels pytest jsonschema && python -m pytest -p no:cacheprovider --tier runtime_cpu'
 ~~~
 
+For the CPU-side Mooncake packaging check, run `python /opt/cdna2/mooncake_smoke.py /opt/cdna2/mooncake.lock.json` in the built image; it verifies the pinned Store, Transfer Engine, `mooncake_master` and HIP linkage without needing a GPU.
+
 On allocated GPUs, run `python /opt/cdna2/smoke.py --gpu` in a fresh container for each profile before timing. Verify the plugin and model identities, then run the matching gpu and model tests. Keep the previous image available for rollback.
