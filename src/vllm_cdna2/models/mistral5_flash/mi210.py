@@ -20,26 +20,36 @@ def _error(name, actual, reference):
     return dict(relative_l2=relative, max_abs=peak)
 
 
-def _feedback(cfg, cpu_weights, candidate, depth):
+def _feedback(cfg, cpu_weights, candidate, depth, *, ops=None):
+    from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
     from vllm_cdna2.models.mistral5 import mistral5_draft as draft
     from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
 
     device = candidate["output.weight"].device
+    state_device = device if ops is None else ops.state
+    head = vocab.logits if ops is None else ops.logits
+    backend = cpu if ops is None else ops
     control = draft.inputs(cfg)
-    trial = control[0], control[1].to(device), None
+    trial = control[0], control[1].to(state_device), None
     results = []
     for position in range(depth):
         expected = draft.prepare(*control, cpu_weights, cfg)
-        step = draft.prepare(*trial, candidate, cfg)
-        if step[-1].device != device or step[-1].tolist() != expected[-1].tolist():
+        step = draft.prepare(*trial, candidate, cfg, ops=backend)
+        if step[-1].device != state_device or step[-1].tolist() != expected[-1].tolist():
             raise ValueError(f"Draft route mismatch at {position}")
         scores, hidden, cache = draft.finish(expected, cpu_weights, cfg, head=vocab.logits)
-        logits, h, kv = draft.finish(step, candidate, cfg, head=vocab.logits)
-        if any(t.device != device for t in (logits, h, kv)) or len(kv) != position + 1:
+        logits, h, kv = draft.finish(step, candidate, cfg, head=head, ops=backend)
+        if (
+            logits.device != device
+            or h.device != state_device
+            or kv.device != state_device
+            or len(kv) != position + 1
+        ):
             raise ValueError("Unexpected draft device or cache length")
         token, proposed = int(scores.argmax()), int(logits.argmax())
         if proposed != token:
             raise ValueError(f"Draft token mismatch at {position}")
+        print(f"Draft step {position}: ordered route and token matched", flush=True)
         results.append(
             dict(
                 cache_rows=len(kv),
@@ -97,7 +107,7 @@ def _layers(root, device):
     return result
 
 
-def run(root, *, layers=False):
+def run(root, *, layers=False, mode="eager"):
     import torch
 
     if not torch.version.hip or torch.cuda.device_count() != 1:
@@ -124,13 +134,22 @@ def run(root, *, layers=False):
         if free < manifest["size"] + (8 << 30):
             raise ValueError("Insufficient draft and temporary workspace")
         torch.cuda.reset_peak_memory_stats()
-        candidate = {key: value.to("cuda:0") for key, value in weights.items()}
-        steps = _feedback(cfg, weights, candidate, cfg["mtp"]["depth"])
+        ops = None
+        if mode == "eager":
+            candidate = {key: value.to("cuda:0") for key, value in weights.items()}
+        else:
+            from vllm_cdna2.models.mistral5_flash.ordered import Ordered
+
+            ops = Ordered(assisted=mode == "assisted")
+            candidate = ops.transfer(weights)
+        steps = _feedback(cfg, weights, candidate, cfg["mtp"]["depth"], ops=ops)
         # Full-vocabulary control from docs/research/2026-12-19-mistral-5.md.
         # The 1,024-row prefix fixture follows a different trajectory.
         if [step["token"] for step in steps] != [1380, 1110, 1061]:
             raise ValueError("Changed Flash full-vocabulary feedback")
         return dict(
+            mode=mode,
+            dispatch=ops.report()["dispatch"] if ops else {},
             model=manifest["model"],
             revision=manifest["revision"],
             draft=digest(manifest),
@@ -159,7 +178,10 @@ if __name__ == "__main__":
         action="store_true",
         help="Check isolated target layers 0 and 5 instead of the draft",
     )
+    cli.add_argument("--mode", choices=("eager", "ordered", "assisted"), default="eager")
     args = cli.parse_args()
+    if args.target_layers and args.mode != "eager":
+        cli.error("Use stream for ordered target checks")
     if args.output.exists():
         cli.error("Use a fresh private output")
-    save(args.output, run(args.root, layers=args.target_layers))
+    save(args.output, run(args.root, layers=args.target_layers, mode=args.mode))

@@ -53,8 +53,8 @@ class Core:
         return {k[len(prefix) :]: self.get(k) for k in self.bank.core if k.startswith(prefix)}
 
 
-def _control(streams, t, cfg, kind, moe, state, route):
-    """Eager BF16 layers with independent, chronological attention and packed CPU experts."""
+def _control(streams, t, cfg, kind, moe, state, route, *, ops=cpu):
+    """Eager BF16 layers with independent, chronological attention and packed experts."""
     eps = cfg["norm_eps"]
     retention = cfg["residual"]["wide_residual"]["retention"]["max_forget"]
     limit = cfg["squared_relu_tanh_clamp_scale"]
@@ -64,35 +64,38 @@ def _control(streams, t, cfg, kind, moe, state, route):
 
     if moe:
         x = reader("shortcut_moe_reader", "shortcut_moe_pre_norm")
-        weights, ids = cpu.route(x.float() @ t["gate.weight"].float().T, t["router_biases"], cfg["moe"])
-        experts, local = route
+        if ops is cpu:
+            weights, ids = cpu.route(x.float() @ t["gate.weight"].float().T, t["router_biases"], cfg["moe"])
+        else:
+            weights, ids = ops.gate(x, t, cfg["moe"])
+        experts, local = route(ids[0].tolist()) if callable(route) else route
         if ids[0].tolist() != experts:
             raise ValueError("Changed expert order")
-        latent = cpu.linear(x, t, "routed_expert_down_proj")
+        latent = ops.linear(x, t, "routed_expert_down_proj")
         up, down = (cpu.bank(local, experts, p) for p in (1, 2))
-        words = cpu.expert_slots(latent, ids, experts, up, down, limit)
+        words = ops.expert_slots(latent, ids, experts, up, down, limit)
         mixed = (words.float() * weights[..., None]).sum(1).to(cpu.BF)
         normed = cpu.rms(mixed, t["routed_expert_norm.weight"], eps)
-        routed = cpu.linear(normed, t, "routed_expert_up_proj")
+        routed = ops.linear(normed, t, "routed_expert_up_proj")
     if kind != "-":
         qx = reader("attention_connection.reader", "attention_norm")
         a = sub(t, "attention.")
         if kind == "M":
-            update, snapshots = cpu.gdp(qx, a, cfg, state)
+            update, snapshots = cpu.gdp(qx, a, cfg, state, project=ops.linear)
             state = snapshots[-1]
         else:
-            q = cpu.linear(qx, a, "wq").view(cfg["n_heads"], cfg["head_dim"]).float()
-            row = torch.cat((cpu.linear(qx, a, "wk"), cpu.linear(qx, a, "wv")), dim=1)
+            q = ops.linear(qx, a, "wq").view(cfg["n_heads"], cfg["head_dim"]).float()
+            row = torch.cat((ops.linear(qx, a, "wk"), ops.linear(qx, a, "wv")), dim=1)
             state.append(cpu.fp8_rows(row))
             keys, values = cpu.unpack_rows(torch.cat(state)).chunk(2, dim=1)
             probs = (q @ keys.T / cfg["head_dim"] ** 0.5).softmax(-1)
-            update = cpu.linear((probs @ values).to(cpu.BF).reshape(1, -1), a, "wo")
+            update = ops.linear((probs @ values).to(cpu.BF).reshape(1, -1), a, "wo")
         streams = cpu.wide_write(streams, update, t, "attention_connection", retention)
     if kind == "-" or moe:
         x = reader("ffn_connection.reader", "ffn_norm")
         key = "shared_experts" if moe else "ffn.ffn"
-        inner = cpu.activate(cpu.linear(x, t, key + ".w1"), limit, routed=False)
-        y = cpu.linear(inner, t, key + ".w2")
+        inner = cpu.activate(ops.linear(x, t, key + ".w1"), limit, routed=False)
+        y = ops.linear(inner, t, key + ".w2")
         if moe:
             y = y.float() + routed.float()
         streams = cpu.wide_write(streams, y, t, "ffn_connection", retention)
@@ -111,7 +114,7 @@ class Flash:
             else:
                 self.states[i] = (None, None)
 
-    def step(self, token, position):
+    def step(self, token, position, *, observe=None):
         if (
             position != self.position
             or not 0 <= position < MAX_POSITIONS
@@ -138,6 +141,8 @@ class Flash:
             y, control = _control(y, raw, self.cfg, kind, moe, control, selected[0] if moe else None)
             if not torch.equal(x, y) or not torch.isfinite(y).all():
                 raise ValueError(f"Flash history mismatch at position {position}, layer {i}")
+            if observe is not None:
+                observe(i, x, routes.get(str(i)))
             self.states[i] = (state, control)
             del raw
         norm = self.core.get("norm.weight")

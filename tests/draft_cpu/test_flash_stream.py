@@ -1,0 +1,92 @@
+"""Small CPU controls for the offline MI210 Flash candidate."""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+from safetensors.torch import load_file
+
+from vllm_cdna2.models.mistral5_flash import history, ordered, stream
+
+
+@pytest.mark.parametrize("width", [1536, 2560, 5632, 7168, 8192, 11264, 22528])
+def test_panel_boundaries(width):
+    x = torch.ones(1, width, dtype=torch.bfloat16)
+    w = torch.ones(9, width, dtype=x.dtype)
+    widths = []
+
+    def partial(a, b):
+        widths.append(a.size(1))
+        return a.float() @ b.float().T
+
+    out = ordered.panels(x, w, partial)
+    assert widths == [4096] * (width // 4096) + ([width % 4096] if width % 4096 else [])
+    assert out.dtype == torch.float32 and (out == width).all()
+
+
+def test_panel_sum_retains_fp32_until_final_cast():
+    x = torch.ones(1, 5632, dtype=torch.bfloat16)
+    w = torch.zeros_like(x)
+    w[0, 0], w[0, 1], w[0, 4096] = 256, 1, -256
+    assert ordered.panels(x, w, lambda a, b: a.float() @ b.float().T).item() == 1
+    with pytest.raises(ValueError):
+        ordered.panels(x.float(), w, None)
+
+
+def example(tmp_path):
+    cfg = dict(
+        hybrid_layer_pattern="-",
+        n_layers=1,
+        norm_eps=1e-5,
+        squared_relu_tanh_clamp_scale=16.0,
+        residual=dict(wide_residual=dict(retention=dict(max_forget=0.5))),
+    )
+    eye = torch.eye(32, dtype=torch.bfloat16)
+    values = {
+        "norm.weight": eye.new_ones(32),
+        "wide_residual_readout.read_logit": eye.new_zeros(3),
+        "layers.0.ffn_connection.reader.read_logit": eye.new_zeros(3),
+        "layers.0.ffn_connection.writer.write_logit": eye.new_zeros(3),
+        "layers.0.ffn_connection.writer.discount.retention_logit": eye.new_zeros(3),
+        "layers.0.ffn_norm.weight": eye.new_ones(32),
+        "layers.0.ffn.ffn.w1.weight": eye.repeat(9, 1),
+        "layers.0.ffn.ffn.w2.weight": eye.repeat(1, 9),
+    }
+    bank = SimpleNamespace(core=values, local=values, root=tmp_path, verified={}, fetched=0)
+    weights = {k: eye for k in stream.store.VOCAB}
+    model = history.Flash(bank, cfg, eye)
+    tokens, hidden, rows = history.generate(model, [1, 3], 3, eye)
+    trace = dict(prompt_ids=[1, 3], rows=rows, tokens=tokens, ranges={})
+    data = cfg, weights, bank, trace, hidden
+    path = tmp_path / "layers.safetensors"
+    stream.capture(data, path, "example")
+    return data, load_file(path)
+
+
+def test_generate_and_audit_each_layer(tmp_path):
+    data, reference = example(tmp_path)
+    result = stream.generate(data, reference, "cpu")
+    assert result["decisions"] == 3
+    assert len(result["positions"]) == 4
+    assert all(r["max_layer_l2"] == 0 for r in result["positions"])
+
+
+@pytest.mark.parametrize("change", ["layer", "route", "token", "range", "hidden", "score"])
+def test_stream_stops_on_drift(tmp_path, change):
+    data, reference = example(tmp_path)
+    _, _, bank, trace, hidden = data
+    match change:
+        case "layer":
+            reference["1.0"].zero_()
+        case "route":
+            trace["rows"][1]["routes"] = "stale"
+        case "token":
+            trace["rows"][1]["token"] = 4
+        case "range":
+            bank.fetched = 1
+        case "hidden":
+            hidden[-1].zero_()
+        case "score":
+            trace["rows"][-1]["reference"] += 1
+    with pytest.raises(ValueError):
+        stream.generate(data, reference, "cpu")
