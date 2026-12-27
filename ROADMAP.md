@@ -21,6 +21,9 @@ Use [ADR 0002](docs/decisions/0002-numerical-qualification.md) alongside [publis
 - [Mistral 5 Flash — production baseline](https://github.com/n1024829/vllm-mi250/milestone/4)
 - [Mistral 5 Flash — performance targets](https://github.com/n1024829/vllm-mi250/milestone/5)
 - [vLLM 0.36.0 upgrade](https://github.com/n1024829/vllm-mi250/milestone/6)
+- [Mooncake — DRAM KV offload and cross-node pool](https://github.com/n1024829/vllm-mi250/milestone/7)
+- [Mooncake — cross-node prefill/decode with KV offload](https://github.com/n1024829/vllm-mi250/milestone/8)
+- [Mooncake — GPU-direct RDMA KV transfer](https://github.com/n1024829/vllm-mi250/milestone/9)
 
 Each milestone description holds its objective and exit criteria. No milestone has a due date. Close a milestone only when every exit criterion is met and evidenced; move incomplete scope to an explicit follow-up milestone at review.
 
