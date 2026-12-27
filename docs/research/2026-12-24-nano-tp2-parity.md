@@ -10,7 +10,7 @@ Use direct and grouped dispatch with reversed slots and padding.
 ## Qualification procedure
 
 Follow [GPU access](../../CONTRIBUTING.md#gpu-access) and the current
-[roadmap ownership](../../ROADMAP.md#ownership). This
+[contributing rules](../../CONTRIBUTING.md#milestones-issues-and-prs). This
 is a routine isolated MI210 job: it needs no per-run approval or separate
 pre-run review, but it still requires pinned CPU checks, independently
 verified wheel and SIF digests, the resource budget and the stop
