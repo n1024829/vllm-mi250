@@ -39,3 +39,11 @@ python -m "$module.stream" "$FLASH" "$HISTORY" "$PRIVATE/stream.json" --mode ord
 Job 12458 requests one MI210 for up to 40 minutes. Require exact ordered routes and greedy IDs, relative L2 at most 0.01, maximum absolute logit error at most 0.1 and absolute selected log-probability error at most 0.1 nat. If an ordered check fails, repeat that check with `--mode assisted` to isolate state arithmetic. Assisted execution keeps the dense, gate, packed expert and vocabulary products on GPU and computes small state operations on CPU. An assisted result cannot clear an ordered failure.
 
 Serving stays disabled. Return to offline CPU replay by omitting the device commands. No timing comparison, throughput, general prompt coverage or serving qualification is claimed.
+
+## Ordered retry result
+
+Job 12458 ran the candidate above on one MI210 for 8 minutes 57 seconds. The ordered draft matched all three synthetic token IDs and all 30 ordered expert selections. At step 2 (zero-based), hidden relative L2 reached 0.01282112 against 0.01, with a maximum absolute error of 0.15625. This failed the screen.
+
+The assisted draft matched all three IDs, all routes and every KV word. Worst hidden relative L2 was 0.00006342, maximum logit difference was 0.00070239 and peak allocation was 9,665,481,728 bytes. Moving several operations together prevents identifying the cause from this run alone.
+
+Both target modes stopped at position zero on an ordered route mismatch. The ordered path reached checkpoint layer 23 and the assisted path reached 56. The log cannot distinguish reordered winners from a changed set. Neither path reached a target decision. The [CPU follow-up](2026-12-27-flash-cpu.md) measures the corresponding margins and adds host diagnostics for the next run. Keep both failures open and skip timing until parity.

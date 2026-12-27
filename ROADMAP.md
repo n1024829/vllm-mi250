@@ -250,7 +250,12 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 **M3.2 on one MI210 · @n1024829.** While MI250 is offline, work through these checks in order. Continue through the longest correct text generation that fits the allocation. Defer only MI250 placement, interconnect and full-scale qualification.
 
-The [streaming study](docs/research/2026-12-27-flash-stream.md) records two exact isolated layer outputs on MI210, the failed draft check and the independent CPU trace for the ordered retry.
+The [MI210 retry](docs/research/2026-12-27-flash-stream.md#ordered-retry-result) matched all three synthetic draft IDs but failed hidden-state parity. Both target modes stopped on a routing mismatch at the first position. Use the [CPU replay, TP8 layout and capacity study](docs/research/2026-12-27-flash-cpu.md) to guide the next checks.
+
+- [x] Reproduce two additional six-decision histories offline and compare the official draft at depths one through three, including rollback. Depth three reached no third slot on these prompts. Keep representative acceptance open.
+- [x] Rehearse TP8 sharding, collective reductions and cache capacity on CPU. Keep the 512 experts addressable on every rank and preserve the original scale groups.
+- [ ] On one MI210, identify the first changed residual, distinguish order from membership and compare normalized gains on identical live inputs. The [CPU panel experiment](docs/research/2026-12-27-flash-cpu.md#reproducing-the-layer-56-swap-on-cpu) reproduced the layer-56 swap and restored all 56 residuals at position zero by changing only the gain calculation. Check the draft state operations separately before retrying complete generation. Keep the original error limits.
+- [ ] When MI250 returns, start with one resident TP8 replica across eight GCDs. Verify rank-local projections and reductions, measure peak memory on each rank through prefill and decode, then increase concurrency. Keep host-backed expert streaming confined to bounded diagnostics unless measurements justify revisiting it.
 
 - [ ] Reproduce the M3.1 fixture offline and review the [parked CPU replay](https://github.com/n1024829/vllm-mi250/pull/30) before reuse. Budget device memory for weights, KV, workspace, staging and allocator headroom. Cap host memory and transfer volume separately. The [checkpoint study](docs/research/2026-12-19-mistral-5.md) estimates 200.70 GiB of remaining routed experts after sample reuse, so plan for partial residency.
 - [ ] Run the official Flash draft on the verified hidden rows. Compare logits, token IDs and cache rebuilds after rejection with the CPU oracle at depths one through three. Report fixture matches separately from acceptance on new prompts.
