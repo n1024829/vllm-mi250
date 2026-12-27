@@ -250,7 +250,7 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 **M3.2 on one MI210 · @n1024829.** While MI250 is offline, work through these checks in order. Continue through the longest correct text generation that fits the allocation. Defer only MI250 placement, interconnect and full-scale qualification.
 
-The [MI210 retry](docs/research/2026-12-27-flash-stream.md#ordered-retry-result) matched all three synthetic draft IDs but failed hidden-state parity. Both target modes stopped on a routing mismatch at the first position. Use the [CPU replay, TP8 layout and capacity study](docs/research/2026-12-27-flash-cpu.md) to guide the next checks.
+The [MI210 retry](docs/research/2026-12-27-flash-stream.md#ordered-retry-result) matched all three synthetic draft IDs but failed hidden-state parity. Both target modes stopped on a routing mismatch at the first position. The [CPU replay and TP8 study](docs/research/2026-12-27-flash-cpu.md) and [aligned arithmetic experiment](docs/research/2026-12-27-flash-aligned.md) guide the retry.
 
 - [x] Reproduce two additional six-decision histories offline and compare the official draft at depths one through three, including rollback. Depth three reached no third slot on these prompts. Keep representative acceptance open.
 - [x] Rehearse TP8 sharding, collective reductions and cache capacity on CPU. Keep the 512 experts addressable on every rank and preserve the original scale groups.
