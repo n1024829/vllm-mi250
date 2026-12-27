@@ -3,9 +3,9 @@ name: Outcome or deliverable
 about: One bounded deliverable assigned to a roadmap milestone
 ---
 
-## Milestone and owner
+## Milestone
 
-Assign one milestone and one owner. Follow the [roadmap](../../ROADMAP.md#milestones) and [contributing rules](../../CONTRIBUTING.md#milestones-issues-and-prs).
+Assign one milestone. Set yourself as assignee when claiming the issue. Follow the [roadmap](../../ROADMAP.md#milestones) and [contributing rules](../../CONTRIBUTING.md#milestones-issues-and-prs).
 
 ## Scope and non-goals
 

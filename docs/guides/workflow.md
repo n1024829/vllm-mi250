@@ -1,6 +1,6 @@
 # Workflow
 
-Pick an issue assigned to you in a [roadmap milestone](../../ROADMAP.md#milestones) and follow the [issue, branch and review rules](../../CONTRIBUTING.md#milestones-issues-and-prs). Run [tests](testing.md) before requesting device time. Record qualified results on the model page and link the dated research note. The [release matrix](../../CHANGELOG.md) tracks image compatibility.
+Claim an issue in a [roadmap milestone](../../ROADMAP.md#milestones) and follow the [issue, branch and review rules](../../CONTRIBUTING.md#milestones-issues-and-prs). Run [tests](testing.md) before requesting device time. Record qualified results on the model page and link the dated research note. The [release matrix](../../CHANGELOG.md) tracks image compatibility.
 
 ## Research index
 

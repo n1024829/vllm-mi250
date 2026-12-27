@@ -4,15 +4,15 @@
 
 Work is organised as GitHub milestones, issues and pull requests.
 
-- A **milestone** is a [roadmap objective](ROADMAP.md#milestones) with exit criteria and no due date. GitHub tracks progress from its issues and pull requests.
-- An **issue** is one bounded deliverable with one owner, a definition of done and at most one milestone. Record scope, non-goals, dependencies and acceptance evidence there. Do not duplicate milestone or roadmap status in the issue.
-- A **pull request** implements one issue and links it with `Fixes #N`. Assign the PR to the issue owner and set the milestone. Keep it short-lived; land increments behind opt-in flags rather than keeping a multi-week integration PR.
+- A **milestone** is a [roadmap objective](ROADMAP.md#milestones) whose description holds its exit criteria. Milestones have no due dates. GitHub tracks progress from its issues and pull requests.
+- An **issue** is one bounded deliverable with a definition of done and at most one milestone. Record scope, non-goals, dependencies and acceptance evidence there. Do not duplicate milestone or roadmap status in the issue.
+- A **pull request** implements one issue and links it with `Fixes #N`. Assign it to yourself and set the milestone. Keep it short-lived; land increments behind opt-in flags rather than keeping a multi-week integration PR.
 
-Pick the next issue assigned to you in your milestone. Start from main on `dev/<outcome>` unless the issue names an existing branch; keep existing branch names. Use an outcome in the title, such as “Reduce Nano time to first token”. Keep roadmap IDs and priorities in the issue body or labels, not in the title.
+Claim an issue by assigning yourself and work on it until complete. If an issue is blocked on hardware or a dependency, mark it `blocked` and continue with another issue or PR. Start from main on `dev/<outcome>` unless the issue names an existing branch; keep existing branch names. Use an outcome in the title, such as “Reduce Nano time to first token”. Keep roadmap IDs and priorities in the issue body or labels, not in the title.
 
-- **One primary outcome per contributor.** Drafts, parked branches and issues waiting on hardware or a dependency do not consume a slot.
-- **One non-draft PR per author awaiting review.** Request review only when the PR is ready for the other contributor; that is the review queue.
-- **Close or park deliberately.** If a PR is blocked on unavailable hardware or a distant dependency, close it while retaining the branch and issue, then reopen or rework when unblocked. Never force-push.
+- **Open PRs when they are ready.** Any number of PRs may be open per contributor, including drafts and PRs awaiting hardware. Progress at pace; there is no PR count limit and waiting PRs do not block new work.
+- **Open PRs waiting on hardware stay open.** Mark them `blocked` and state what is outstanding. They do not block new branches or PRs.
+- **Review does not gate starting new work.** Request review when a PR is ready for the other contributor and continue with other work while waiting. Never force-push.
 
 The description should give a reviewer what they need to decide whether the work is complete.
 

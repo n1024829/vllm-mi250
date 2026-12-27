@@ -1,6 +1,6 @@
 ## Linked issue and milestone
 
-Closes #... · Milestone: ... · Owner: ...
+Closes #... · Milestone: ...
 
 ## Scope and rollback
 

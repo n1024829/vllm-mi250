@@ -1,20 +1,19 @@
 # Working in this repository
 
-Start with the [roadmap milestones](ROADMAP.md#milestones), the issue assigned to you in the active milestone and live GitHub PRs. Report progress as model output, correctness, capacity and measured speed. A PR or a submitted job alone is not a result.
+Start with the [roadmap milestones](ROADMAP.md#milestones), claim an issue in your active milestone and check live GitHub PRs. Report progress as model output, correctness, capacity and measured speed. A PR or a submitted job alone is not a result.
 
-## Work on the assigned outcome
+## Claim and complete issues
 
-- **Work against one bounded issue and milestone at a time.** Each issue is a deliverable assigned to one owner and at most one milestone. Each PR closes one issue with `Fixes #N`. Group experiments, diagnostics, tests, repairs and retries on that issue's branch.
-- **One primary outcome per contributor.** Drafts, parked branches and issues waiting on hardware or a dependency do not consume a slot. **Keep at most one non-draft PR per author awaiting the other contributor's review**; use draft only when work is not ready for review.
-- **One PR delivers one [reviewable outcome](CONTRIBUTING.md#milestones-issues-and-prs).** Assign it to its owner and set the milestone. Link the issue and include baseline, scope, dependencies, evidence and rollback. Start isolated experiments from a clean commit before opening a PR. Coordinate one writer per branch and one operator per GPU experiment. Preserve other work and never force-push. Use a separate worktree for integration tests if needed.
-- If a PR is blocked on unavailable hardware or a distant dependency, close it while retaining the branch and issue, and reopen or rework when unblocked. Keep incomplete work in draft only while actively progressing.
-- Each contributor owns integration and optimisation work. You can try a bounded optimisation before profiling. Follow the [inference policy](ROADMAP.md#roadmap) for official decoders. State a hypothesis and baseline, isolate the change behind an opt-in flag and declare the comparison before testing. For an experiment round, record negative results, remove rejected paths and explain the decision. Do not promote an unverified change to a default.
+- **Claim an issue and work on it until complete.** An issue is one bounded deliverable in at most one milestone. Assign yourself when starting; each PR closes one issue with `Fixes #N`. Group experiments, diagnostics, tests, repairs and retries on that issue's branch.
+- **Open PRs when they are ready and progress at pace.** Multiple PRs may be open per contributor. Open PRs awaiting hardware are allowed and do not block new work; mark them `blocked` and state what is outstanding. Use draft only when work is not ready for review.
+- **One PR delivers one [reviewable outcome](CONTRIBUTING.md#milestones-issues-and-prs).** Assign it to yourself and set the milestone. Link the issue and include baseline, scope, dependencies, evidence and rollback. Start isolated experiments from a clean commit before opening a PR. Coordinate one writer per branch and one operator per GPU experiment. Preserve other work and never force-push. Use a separate worktree for integration tests if needed.
+- You can try a bounded optimisation before profiling. Follow the [inference policy](ROADMAP.md#roadmap) for official decoders. State a hypothesis and baseline, isolate the change behind an opt-in flag and declare the comparison before testing. For an experiment round, record negative results, remove rejected paths and explain the decision. Do not promote an unverified change to a default.
 - Run the smallest relevant checks during iteration. Commit and record the revision, run the experiment, inspect failures, repair and repeat on the same branch. Push useful checkpoints and the exact candidate before qualification. Keep a short sanitised log on the existing PR. Avoid standalone tooling and planning unless it unblocks a concrete experiment.
 - Read relevant [architecture decisions](docs/decisions/README.md). Preserve [publisher precision](docs/decisions/0001-preserve-publisher-precision.md), notices, checkpoint identifiers, lock hashes and the root allowlist. Prefer shared kernels, lazy GPU imports, CPU contracts and numerical tests. If evidence challenges a decision, link it and explain why.
 
 ## Numerical qualification
 
-Follow [ADR 0002](docs/decisions/0002-numerical-qualification.md) for Nano, Flash and Inkling 2 Mini. Use the acceptance criteria in the [roadmap](ROADMAP.md#numerical-qualification) and the relevant milestone. Mobocop owns kernel changes. n1024829 owns shared quality criteria and the Flash draft comparison.
+Follow [ADR 0002](docs/decisions/0002-numerical-qualification.md) for Nano, Flash and Inkling 2 Mini. Use the acceptance criteria in the [roadmap](ROADMAP.md#numerical-qualification) and the relevant milestone.
 
 - **Reference is the default.** Preserve existing model limits, exact checks and failure records. Keep the reference runnable for rollback.
 - **Opt-in performance experiments** may change reduction order with FP32 accumulation. Preserve publisher precision, routing semantics, cache isolation and target verification. Check dispatch and invariants first. Stop on unexplained drift or a broken invariant.
