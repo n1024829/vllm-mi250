@@ -250,6 +250,8 @@ The [CPU plan](docs/research/2026-12-20-nano-cpu-workstreams.md) covers M2.2 spe
 
 **M3.2 on one MI210 · @n1024829.** While MI250 is offline, work through these checks in order. Continue through the longest correct text generation that fits the allocation. Defer only MI250 placement, interconnect and full-scale qualification.
 
+The [streaming study](docs/research/2026-12-27-flash-stream.md) records two exact isolated layer outputs on MI210, the failed draft check and the independent CPU trace for the ordered retry.
+
 - [ ] Reproduce the M3.1 fixture offline and review the [parked CPU replay](https://github.com/n1024829/vllm-mi250/pull/30) before reuse. Budget device memory for weights, KV, workspace, staging and allocator headroom. Cap host memory and transfer volume separately. The [checkpoint study](docs/research/2026-12-19-mistral-5.md) estimates 200.70 GiB of remaining routed experts after sample reuse, so plan for partial residency.
 - [ ] Run the official Flash draft on the verified hidden rows. Compare logits, token IDs and cache rebuilds after rejection with the CPU oracle at depths one through three. Report fixture matches separately from acceptance on new prompts.
 - [ ] Check embeddings, attention, routing, selected experts and the output head against CPU intermediates. Preserve [publisher precision](docs/decisions/0001-preserve-publisher-precision.md). Stream locked layers and routed experts within the measured budget. Let the device compute routes independently. Aim to reproduce all 224 layer comparisons and three greedy decisions before extending target-only decode.
