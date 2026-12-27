@@ -3,7 +3,7 @@
 [Job 12422](https://github.com/n1024829/vllm-mi250/pull/91#issuecomment-8115270352)
 put three kernels at 88.56–88.79% of summed GPU kernel time across eight
 long prefill traces. Decode attribution failed review on that run. Use the
-prefill ranking to choose tests only. **No candidate speedup has been measured.**
+prefill ranking to choose tests only. The [isolated MI210 results](2026-12-27-nano-tile-results.md) cover individual kernels. Full-model speed remains unknown.
 
 ## Independent candidates
 
