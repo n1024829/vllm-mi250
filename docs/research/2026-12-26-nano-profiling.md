@@ -286,12 +286,10 @@ memory-bound decisions and never replace measured kernel/host time.
 
 ## C4 / four-request coverage
 
-Four-request C4 profiling and timing are **pending and gated** on the #69
-isolation checks and a verified four-slot control. Handoff reference:
-[PR #69](https://github.com/n1024829/vllm-mi250/pull/69) four-slot control
-comment/job `12350` at `10a8f76`/`329e6358` for short four-request controls.
-Those are controls/handoff only; this report claims no C4 result and no C4
-speedup. Single-request C1 coverage is the scope of the current runner.
+The [four-request follow-up](2026-12-28-nano-four-request-mi210.md)
+used the separate #69 runtime after job 12555 verified solo and joint
+outputs in both orders. It includes the earlier incomplete trace and
+its replacement. The current public runner covers one request.
 
 ## MI210 qualification record
 
