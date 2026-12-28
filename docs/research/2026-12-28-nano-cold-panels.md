@@ -86,3 +86,55 @@ found two integer `v_mad_u32_u24` instructions in the packer and none
 in the projection. The revised check permits only this exact opcode in
 the packer and still rejects it in the projection. No latency or
 eligibility follows from the failed run.
+
+### Single-device retry
+
+Job `12726` used the same `412d1f3` source and runtime, with wheel
+SHA-256 `fa4b7e02b1a0be60c45bbac93a3de85cb7259166aeb2a1d4236248388ded9701`.
+It completed 0:0 in 3m16s with no visible overlapping allocation on
+the same node. The interpreter and three GPU tests passed again.
+
+Generate synthetic inputs with Torch seed 169. Use 512 BF16 rows of
+normal draws and slice to the tested height. Generate one byte per
+weight with magnitude code 0–126 and an independent sign bit. Draw
+exponent codes 121–130 in groups of 32. Keep operands identical across
+tiles. Against the ordinary signed projection, both the scalar control
+and the candidate reproduced every FP32 and stored BF16 word. Recheck
+inputs and the ordered result afterwards.
+
+All three tiles passed on 4,096 × 3,072. Their worst median cost ratios
+over six comparisons were 0.4201 for 8 × 16, 0.2842 for 16 × 16 and
+0.2941 for 16 × 32. Select 16 × 16 by the registered rule. For this tile,
+HIP reported limits of 16 packing blocks and 32 projection blocks per CU.
+These are resource limits. We did not measure resident waves. Packing
+used 40 registers and 4,096 bytes of LDS. The projection used 58–59
+registers and 512–1,024 bytes of LDS. Neither spilled. Although the
+source groups four coefficients, the projection ISA had eight static
+`buffer_load_ushort` sites. The timing includes packing, rearranging
+the input rows and the projection.
+
+The table reports median device milliseconds and min–max after three
+warmups per arm. Each order alternates A and B for nine pairs. A is
+the scalar ordered panel. B is the selected tile. The output is BF16.
+All four shapes met the component gate in both orders.
+
+| Shape | Rows | A first | B second | B first | A second |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4,096 × 3,072 | 384 | 6.093 (6.090–6.095) | 1.732 (1.726–1.748) | 1.731 (1.728–1.733) | 6.094 (6.090–6.100) |
+| 4,096 × 3,072 | 504 | 7.953 (7.953–7.961) | 2.220 (2.214–2.229) | 2.218 (2.216–2.225) | 7.954 (7.952–7.956) |
+| 4,096 × 3,072 | 512 | 8.077 (8.074–8.086) | 2.222 (2.218–2.350) | 2.220 (2.215–2.229) | 8.077 (8.075–8.078) |
+| 3,072 × 4,096 | 384 | 7.638 (7.353–7.730) | 1.843 (1.838–1.846) | 1.841 (1.833–1.848) | 7.618 (7.257–7.737) |
+| 3,072 × 4,096 | 504 | 9.594 (9.355–9.696) | 2.269 (2.258–2.275) | 2.263 (2.259–2.286) | 9.655 (9.458–9.738) |
+| 3,072 × 4,096 | 512 | 9.610 (9.313–9.849) | 2.260 (2.256–2.278) | 2.267 (2.257–2.278) | 9.717 (9.467–9.848) |
+| 12,288 × 3,072 | 384 | 18.138 (18.121–18.142) | 4.805 (4.801–4.810) | 4.804 (4.794–4.818) | 18.144 (18.132–18.154) |
+| 12,288 × 3,072 | 504 | 23.762 (23.756–23.770) | 6.276 (6.265–6.286) | 6.269 (6.260–6.289) | 23.764 (23.756–23.771) |
+| 12,288 × 3,072 | 512 | 24.147 (24.143–24.159) | 6.272 (6.263–6.280) | 6.272 (6.267–6.293) | 24.149 (24.110–24.158) |
+| 3,072 × 12,288 | 384 | 18.812 (18.775–21.125) | 5.407 (5.396–5.428) | 5.424 (5.376–5.472) | 18.808 (18.793–18.887) |
+| 3,072 × 12,288 | 504 | 24.717 (24.702–24.747) | 6.644 (6.636–6.666) | 6.639 (6.622–6.656) | 24.750 (24.712–24.789) |
+| 3,072 × 12,288 | 512 | 25.157 (25.102–25.201) | 6.633 (6.621–6.656) | 6.626 (6.602–6.637) | 25.143 (25.104–25.171) |
+
+The largest extra peaks were 27, 29, 75 and 84 MiB in table order by
+shape. Weighting each size and order by its share of the `12699`
+profile gives a conditional 22.07–22.14% first-token saving if every
+role qualifies and the savings transfer in full. This is a reason to run
+the paired model test. Component checks do not establish a model gain.
