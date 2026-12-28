@@ -129,7 +129,10 @@ must test the query change separately from key and value.
 Use the [diagnostic revision](https://github.com/n1024829/vllm-mi250/tree/eabbbfa8c4afaccecab98768dd3e37c9862802aa)
 for the commands above. On MI210, job 12533 reproduced both CPU reductions
 and casts. The 30 BF16 disagreements in 270,336 outputs remain exact
-failures. Only Q advanced to a diagnostic timing. Each entry gives the
+failures. All four disputed query values matched the parallel result
+after rounding the FP64 calculation through FP32. Both isolated query
+histories retained every memory, readout and residual. Only Q advanced
+to a diagnostic timing. Each entry gives the
 median and range in microseconds across seven groups of 32 calls.
 The two rows per prompt follow actual arm order, with the original
 projection restored and checked after each set.
@@ -198,7 +201,8 @@ Peak PyTorch allocation including instrumentation was 58,152,810,496 bytes.
 
 For each sealed prompt, generate up to 64 greedy decisions with the
 ordered model, the Q change, then the restored model. Clear all 72
-caches between arms. In a private worker wrap `Bank.linear` only after
+caches between arms. The full-model worker and raw logs are kept
+outside Git. To reproduce the diagnostic, wrap `Bank.linear` only after
 the first logits call, for keys ending in `.attention.wq` with output
 shape 1 × 3,072. Feed the original input and checkpoint weight to both
 `project_fp32` modes. On every BF16 disagreement, recompute both
@@ -233,7 +237,8 @@ new winner's margin was 0.021120 nat. At the first ranking change, two
 experts swapped order without a membership change. The tenth-to-eleventh
 gaps at the first **membership** change were 0.001126 and 0.001212
 for English and 0.002020 and 0.003453 for code, in router score units.
-All four generated trajectories reached the length limit.
+Each of the two ordered and two candidate trajectories reached the
+64-token length limit. The two restored runs matched their controls.
 
 Across 2,016 query calls per candidate history, the local disputed
 BF16 counts were 769 for English and 746 for code. Given the candidate's
@@ -245,8 +250,8 @@ as measurements on a common history.
 **Reject the parallel Q, K and V paths.** Both 64-decision rollback
 runs reproduced their ordered controls including every chosen score,
 stop and ID, and passed the sealed checks. Preserve the earlier failures.
-The changed routing and chosen scores already preclude qualification,
-so no held-out comparison, end-to-end speed claim or timed #104 run
-was warranted. The submitted change retains the report only. The
+The changed routing and chosen scores preclude qualification. No #105
+held-out comparison or timed #104 run was performed. No end-to-end
+speedup is claimed. The submitted change retains the report only. The
 [experimental implementation and tests](https://github.com/n1024829/vllm-mi250/tree/eabbbfa8c4afaccecab98768dd3e37c9862802aa)
 remain available at the measured revision.
