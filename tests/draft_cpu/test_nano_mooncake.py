@@ -223,12 +223,9 @@ def test_explicit_opt_in_allows_valid_nano_and_mtp_layouts(binding, monkeypatch)
         ),
         (lambda c: setattr(c.cache_config, "prefix_caching_hash_algo", "xxhash"), "hash"),
         (lambda c: setattr(c.cache_config, "enable_prefix_caching", False), "prefix caching"),
-        (lambda c: setattr(c.cache_config, "mamba_block_size", 1024), "mamba_block_size"),
-        (lambda c: setattr(c.cache_config, "prefix_match_unit", 64), "prefix_match_unit"),
         (lambda c: setattr(c.cache_config, "use_replayssm", True), "ReplaySSM"),
         (lambda c: setattr(c.scheduler_config, "disable_hybrid_kv_cache_manager", True), "hybrid KV"),
         (lambda c: setattr(c, "num_hash_lookahead_tokens", 1), "num_hash_lookahead_tokens"),
-        (lambda c: setattr(c.cache_config, "block_size", 1000), "multiple"),
     ],
 )
 def test_invalid_opt_in_fails_before_allocation(binding, monkeypatch, mutate, error):
@@ -240,6 +237,17 @@ def test_invalid_opt_in_fails_before_allocation(binding, monkeypatch, mutate, er
     )
     with pytest.raises(ValueError, match=error):
         binding.CDNA2NanoForCausalLM(vllm_config=c)
+
+
+def test_opt_in_model_accepts_pre_alignment_hybrid_layout(binding, monkeypatch):
+    monkeypatch.setenv(contract.ENV_FLAG, "1")
+    c = cfg(0, block=16, prefix_cache=True, offload=True)
+    c.cache_config.mamba_block_size = None
+    target = binding.CDNA2NanoForCausalLM(vllm_config=c)
+    assert target.model.tiles == (0, 0)
+    # Connector admission still rejects the unresolved layout.
+    with pytest.raises(contract.MooncakeContractError, match="multiple"):
+        contract.validate_nano_model_config(c)
 
 
 def test_mtp_lookahead_and_rollback(binding, monkeypatch):
