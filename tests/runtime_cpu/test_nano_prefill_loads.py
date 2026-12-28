@@ -1,4 +1,4 @@
-"""Compile one representative per load width without initializing a device."""
+"""Compile the selected ordered load path without initializing a device."""
 
 import re
 from collections import Counter
@@ -34,37 +34,32 @@ def test_separate_packed_arithmetic():
         check_ordered_isa("v_pk_mul_f32")
 
 
-@pytest.mark.parametrize("plan", [(8, 1, 1, 2, 1), (8, 2, 2, 1, 2), (16, 4, 4, 1, 2)])
-def test_ordered_loads_gfx90a(plan):
+def test_ordered_loads_gfx90a():
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from scripts.nano_prefill_loads import PLANS, _wide_load
+    from vllm_cdna2.models.mistral5_nano.ordered_mv import ordered_mv_qkv
 
-    assert plan in PLANS
-    rows, waves, width, unroll, stages = plan
     source = ASTSource(
-        fn=_wide_load,
+        fn=ordered_mv_qkv,
         signature=dict(X="*u16", W="*u16", Y="*fp32", M="i32", T="i32"),
-        constexprs=dict(K=3072, R=rows, V=width, U=unroll),
+        constexprs=dict(K=3072, R=16),
         attrs={(i,): [["tt.divisibility", 16]] for i in range(3)},
     )
     compiled = triton.compile(
         source,
         target=GPUTarget("hip", "gfx90a", 64),
-        options=dict(num_warps=waves, num_stages=stages, enable_fp_fusion=False),
+        options=dict(num_warps=4, num_stages=2, enable_fp_fusion=False),
     )
-    isa = compiled.asm["amdgcn"]
-    print(plan, check_ordered_isa(isa))
+    check_ordered_isa(compiled.asm["amdgcn"])
 
 
 def test_reject_cpu_projection():
     import torch
 
-    from scripts.nano_prefill_loads import PLANS, launch
+    from vllm_cdna2.models.mistral5_nano.ordered_mv import project
 
-    assert len(PLANS) == len(set(PLANS))
     x = torch.empty((17, 3072), dtype=torch.bfloat16)
     with pytest.raises(ValueError):
-        launch(x, x, PLANS[0])
+        project(x, x, tile_tokens=16, qkv=True)
