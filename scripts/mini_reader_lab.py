@@ -4,7 +4,7 @@ import ast
 import hashlib
 import re
 from collections import Counter
-from types import SimpleNamespace
+from pathlib import Path
 
 import numpy as np
 
@@ -20,30 +20,28 @@ STAGES = ("dot", "bias", "valid", "score", "peak", "p", "sum", "rounded", "pv")
 
 
 def load(root):
-    sources = {}
     for name, digest in INPUTS.items():
-        raw = (root / name).read_bytes()
+        path = root / name if name == "attention.py" else Path(__file__).with_name(name)
+        raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError(f"Unverified {name}")
-        sources[name] = raw.decode()
+        if name == "attention.py":
+            archived = raw.decode()
 
-    def module(name):
-        ns = {"__name__": name}
-        exec(compile(sources[name], name, "exec"), ns)
-        return SimpleNamespace(**ns)
+    from scripts import mini_reader_build, mini_reader_replay
 
     def functions(src):
         return {f.name: f for f in ast.parse(src).body if isinstance(f, ast.FunctionDef)}
 
-    archived = sources["attention.py"]
+    original = functions(archived)
     current = functions((DATA.parent / "kernels/common/attention/parity.py").read_text())
     kernels = {}
     for key in ("_rel_attention_kernel", "_sigmoid", "_split_combine_kernel", "_gate_sink_kernel"):
-        f = functions(archived)[key]
+        f = original[key]
         if ast.dump(f) != ast.dump(current[key]):
             raise ValueError(f"Baseline changed in {key}")
         kernels[key] = "\n".join(archived.splitlines()[f.decorator_list[0].lineno - 1 : f.end_lineno]) + "\n"
-    return module("mini_reader_build.py"), module("mini_reader_replay.py"), kernels
+    return mini_reader_build, mini_reader_replay, kernels
 
 
 def replace(text, old, new):
