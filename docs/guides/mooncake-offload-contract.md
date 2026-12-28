@@ -1,17 +1,19 @@
 # Mooncake KV offload contract
 
-**CPU contract and MI210 evidence · 28 December 2026 · #118, #119, #120 and #121**
+**CPU contract and MI210 evidence · 28 December 2026 · #118, #119, #120, #121 and #122**
 
 This guide defines the opt-in project integration around vLLM 0.35.0
 `MooncakeStoreConnector` and the shared cache-layout interface used by Nano and
 Mini. It changes no serving default and makes no performance claim. Real
 host-DRAM offload on MI210 is covered for one MI210 node by the
-[single-node qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
-and the two-node InfiniBand host-DRAM pool is covered by the
-[cross-node qualification report](../research/2026-12-28-nano-mooncake-cross-node-mi210.md);
-Mini device qualification (#122) and lifecycle/failure coverage (#123) remain
-open. The pinned `mooncake-transfer-engine-rocm` wheel and image packaging
-belong to #117 and must be installed from that outcome before GPU use.
+[single-node Nano qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
+the two-node InfiniBand host-DRAM pool by the
+[cross-node Nano qualification report](../research/2026-12-28-nano-mooncake-cross-node-mi210.md),
+and both single-node and two-node Mini qualification by the
+[Mini qualification report](../research/2026-12-28-mini-mooncake-mi210.md);
+lifecycle/failure coverage (#123) remains open. The pinned
+`mooncake-transfer-engine-rocm` wheel and image packaging belong to #117 and
+must be installed from that outcome before GPU use.
 
 ## Opt-in and rollback
 
@@ -330,17 +332,29 @@ They also cover deferring the resolved hybrid block/mamba layout check from
 Nano model construction to connector admission, which runs after vLLM aligns
 the packed block size.
 
-The [single-node MI210 qualification](../research/2026-12-28-nano-mooncake-single-node-mi210.md)
+The [single-node Nano MI210 qualification](../research/2026-12-28-nano-mooncake-single-node-mi210.md)
 exercised the opt-in Nano connector with a real Mooncake Store host-DRAM owner:
 Store PUT/GET bytes, exact contract keys, cached tokens, forced fresh-worker
 load without local prefill, exact parity, bounded memory, clean shutdown and
 flag-off rollback passed on one MI210 node. The
-[cross-node MI210 qualification](../research/2026-12-28-nano-mooncake-cross-node-mi210.md)
+[cross-node Nano MI210 qualification](../research/2026-12-28-nano-mooncake-cross-node-mi210.md)
 extended the same opt-in connector and Nano contract to two MI210 nodes sharing
 one Mooncake Store pool over InfiniBand RDMA (`mlx5_0`): each node contributed
 its configured host-DRAM share, a fresh worker on either node loaded a prefix
 written by the other with no local prefill, both directions recorded
 35,844,096 PUT/GET bytes, exact parity and flag-off rollback passed, and the
-pool, memory accounting and cleanup were bounded and recorded. Mini device
-qualification (#122), lifecycle/failure coverage (#123) and performance
+pool, memory accounting and cleanup were bounded and recorded. The
+[Mini MI210 qualification](../research/2026-12-28-mini-mooncake-mi210.md)
+extended single-node host-DRAM offload and the two-node RDMA pool to Mini's
+hybrid conv/attention plus DSpark draft state with the official 4K greedy
+DSpark profile and publisher precision: on one node and in both cross-node
+directions it recorded the same exact contract keys and PUT/GET bytes
+(68 keys / 66,060,288 bytes stored, 62 keys / 59,768,832 bytes loaded), 256
+cached tokens, 256 external prefix-cache hits with zero local prefix-cache
+hits, 16- and 64-decision teacher reference checks, exact
+continuation/rollback parity, bounded memory, clean shutdown and flag-off
+rollback; the two-node run pooled 575,374,622,720 bytes (535.86 GiB) of
+host DRAM over InfiniBand RDMA (`mlx5_0`). 256K probabilistic Mini profiles
+remain outside that qualification. Mini device qualification (#122) is now
+recorded there; lifecycle/failure coverage (#123) and performance
 qualification remain outstanding.
