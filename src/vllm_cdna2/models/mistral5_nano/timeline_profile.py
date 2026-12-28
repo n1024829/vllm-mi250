@@ -11,7 +11,7 @@ import math
 import tempfile
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
-from functools import wraps
+from functools import cache, wraps
 from pathlib import Path
 from unittest.mock import patch
 
@@ -681,11 +681,15 @@ def _product(shape):
     return value
 
 
+@cache
 def _model_weight_breakdown():
     from vllm_cdna2.models.mistral5_nano import layout
 
     layers = {i: (kind, moe) for i, kind, moe in layout.layers()}
     totals = {name: 0 for name in ("projections", "routing", "gdp", "conv_rms", "vocabulary_head")}
+    # weights.stream packs each scaled matrix and its exponents into one-byte
+    # tensors. Unscaled BF16 projections keep their original representation.
+    scaled = {k.removesuffix(".qscale_weight") for k, _ in layout.schema() if k.endswith(".qscale_weight")}
     projection_io = 0
     experts = {}
     expert_seen = set()
@@ -711,7 +715,7 @@ def _model_weight_breakdown():
         if tail == "gate.weight" or tail == "router_biases":
             totals["routing"] += size
             continue
-        if ".conv1d." in tail or "decay." in tail:
+        if tail.startswith("attention.decay."):
             totals["gdp"] += size
             continue
         projection = False
@@ -734,8 +738,10 @@ def _model_weight_breakdown():
         ):
             projection = True
         if projection:
+            if key.rsplit(".", 1)[0] in scaled:
+                size = _product(shape)
             totals["projections"] += size
-            if tail.endswith(".weight") and not tail.endswith(".qscale_weight"):
+            if tail.endswith(".weight"):
                 out_dim, in_dim = shape
                 projection_io += (in_dim + out_dim) * 2
         else:
@@ -787,20 +793,18 @@ def estimate_traffic(
 
     # Dense projections: one row-grid weight read plus input/output operands per row.
     components["projections"] += rows * (data["projections_weight_per_row"] + data["projections_io_per_row"])
-    components["routing"] += rows * (data["routing_weight_per_row"] + 512 * 4 + 10 * 8)
+    # Every routed layer emits 512 FP32 logits, ten int32 IDs and ten FP32 gains.
+    components["routing"] += rows * (data["routing_weight_per_row"] + moe_layers * (512 * 4 + 10 * 8))
     components["vocabulary_head"] += emitted_tokens * (data["vocabulary_head_weight"] + 262144 * 4 + 3072 * 2)
     # MXFP4 routed experts: 10 selected experts per token per MoE layer.
     components["mxfp4_experts"] += rows * 10 * moe_layers * data["expert_bytes"]
-    # GDP recurrence: decode reads/writes FP32 state per recurrent step; prefill
-    # chunks read initial and write final state once per chunk plus normalized q/k.
-    if stage == "decode":
-        per_layer_state = 4 * 2 * state_bytes
-        per_layer_io = (3072 + 9216) * (2 + 4) + (3072 + 9216 + 4608 + 24 * 64) * 2
-        components["gdp"] += rows * gdp_layers * (per_layer_state + per_layer_io)
-    else:
-        per_layer_state = chunks * 2 * state_bytes
-        per_layer_io = rows * ((3072 + 9216) * (2 + 4) + (3072 + 9216 + 4608 + 24 * 64) * 2)
-        components["gdp"] += gdp_layers * (per_layer_state + per_layer_io)
+    # The serial ordered recurrence reads and writes for decay, then reads
+    # twice and writes once per update, then reads once for the output.
+    # A fused prefill chunk keeps the matrix live across rows. Count logical
+    # kernel operands only, excluding page gather/scatter and cache effects.
+    transfers = sum(2 if 16 < n <= 512 else 12 * n for n in per_chunk_rows)
+    per_row_io = (3072 + 9216) * (2 + 4) + (3072 + 9216 + 4608 + 24 * 64) * 2
+    components["gdp"] += gdp_layers * (transfers * state_bytes + rows * per_row_io)
     # Sparse attention cache writes, index scan above TOP, selected KV reads and FP32 scratch.
     sparse_bytes = 0
     for chunk_index, chunk_rows in enumerate(per_chunk_rows):
@@ -830,6 +834,7 @@ def estimate_traffic(
         "chunks": chunks,
         "emitted_tokens": emitted_tokens,
         "components": components,
+        "projection_layout": "packed-mxfp8",
         "expert_bytes_per_slot": data["expert_bytes"],
         "moe_layers": moe_layers,
         "gdp_layers": gdp_layers,

@@ -435,6 +435,37 @@ def test_validate_summary_checks_prefill_phase_accounting():
         tp.validate_summary(bad, mode="prefill")
 
 
+def test_runtime_weights_and_routing_per_layer():
+    # Independently sum model dimensions. All 32 w_decay projections are
+    # BF16 matrices. Only the scaled matrices use packed FP8 and E8M0.
+    bf16 = 2 * 3072 * (32 * (3072 + 9216 + 4608 + 72 + 24 + 1536 + 1536) + 8 * 132 + 28 * 2 * 768)
+    scaled = 3072 * (8 * (4096 + 256 + 256 + 512 + 4096) + 28 * 8192 + 4 * 24576)
+    packed = scaled + scaled // 32
+    weights = tp._model_weight_breakdown()
+    assert weights["projections_weight_per_row"] == bf16 + packed
+    # 28 gate matrices and bias vectors, score vectors, IDs and gains.
+    per_row = 28 * (2 * 512 * 3072 + 4 * 512 + 4 * 512 + 10 * (4 + 4))
+    for stage, rows in (("decode", 1), ("prefill", 17)):
+        item = tp.estimate_traffic(stage=stage, prompt_length=17)
+        assert item["projection_layout"] == "packed-mxfp8"
+        assert item["components"]["routing"] == per_row * rows
+        assert item["components"]["projections"] == (bf16 + packed + 4_632_640) * rows
+
+
+def test_recurrent_traffic_distinguishes_serial_tails_from_fused_chunks():
+    def state_transfers(stage, length):
+        estimate = tp.estimate_traffic(stage=stage, prompt_length=length)
+        rows = 1 if stage == "decode" else length
+        other = rows * (12288 * 6 + 18432 * 2)
+        return (estimate["components"]["gdp"] / 32 - other) / (24 * 64 * 128 * 4)
+
+    assert state_transfers("decode", 512) == 12
+    assert state_transfers("prefill", 16) == 16 * 12
+    assert state_transfers("prefill", 17) == 2
+    assert state_transfers("prefill", 513) == 2 + 12
+    assert state_transfers("prefill", 4088) == 16
+
+
 def test_traffic_estimates_are_explicit_shape_dtype_estimates():
     decode = tp.estimate_traffic(stage="decode", prompt_length=6)
     assert decode["method"] == "shape-dtype-estimate"

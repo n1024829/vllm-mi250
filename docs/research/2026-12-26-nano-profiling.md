@@ -254,7 +254,11 @@ private prompts/tokens.
   (3,342,336 B per expert slot across W1/W2 and scales), the BF16 vocabulary
   head per emitted token, and residual/wide-stream traffic. They exclude
   cache reuse, alignment, allocator scratch and memory-system transactions;
-  they are upper-bound logical byte estimates, never measured counters. Both
+  actual device traffic can differ in either direction. The
+  [corrected estimates](2026-12-27-nano-mi210.md#operand-accounting-correction--28-december-2026)
+  use the loaded layout (`projection_layout: packed-mxfp8`) and count
+  every routed layer and every serial state update. Earlier 12505 receipts
+  retain the original arithmetic and omit the layout field. Both
   trace summaries and runner profile blocks carry these limits explicitly and
   review fails closed if their method, counter marker or limits drift.
 
