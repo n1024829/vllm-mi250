@@ -11,12 +11,13 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import math
 import os
 import pickle
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import fmean
 from typing import Any, Literal
@@ -26,7 +27,22 @@ ENV_FLAG = "VLLM_CDNA2_MOONCAKE"
 CONNECTOR_NAME = "CDNA2MooncakeStoreConnector"
 CONNECTOR_MODULE = "vllm_cdna2.mooncake.connector"
 CONNECTOR_CLASS = "CDNA2MooncakeStoreConnector"
+PD_CONNECTOR_NAME = "MooncakeConnector"
+MULTI_CONNECTOR_NAME = "MultiConnector"
+PD_WRAPPER_MODULE = "vllm_cdna2.mooncake.pd"
+PD_WRAPPER_CLASS = "CDNA2MooncakeConnector"
+MULTI_WRAPPER_CLASS = "CDNA2MultiConnector"
 STORE_CONFIG_ENV = "MOONCAKE_CONFIG_PATH"
+PD_TRANSFER_TIMEOUT_ENV = "VLLM_MOONCAKE_CONNECTOR_TIMEOUT"
+PD_ABORT_TIMEOUT_ENV = "VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT"
+PD_BOOTSTRAP_PORT_ENV = "VLLM_MOONCAKE_BOOTSTRAP_PORT"
+DEFAULT_CONNECTOR_TIMEOUT = 30.0
+DEFAULT_ABORT_REQUEST_TIMEOUT = 480
+DEFAULT_BOOTSTRAP_PORT = 8998
+PD_ROLES = ("kv_producer", "kv_consumer")
+STORE_LOOKUP_TIMEOUT_DEFAULT = 1.0
+STORE_LOOKUP_BREAKER_FAILURE_THRESHOLD = 3
+STORE_LOOKUP_BREAKER_COOLDOWN_S = 30.0
 HASH_ALGOS = ("sha256_cbor", "sha256")
 DEFAULT_HASH_ALGO = "sha256_cbor"
 DEFAULT_NAMESPACE_MAX = 64
@@ -153,6 +169,7 @@ ALLOWED_EXTRA_CONFIG = frozenset(
         "enable_lookup",
         "enable_group_semantics",
         "verify_checksum",
+        "lookup_timeout_s",
     }
 )
 REJECTED_EXTRA_CONFIG = frozenset(
@@ -173,6 +190,17 @@ EXTRA_BOOL_DEFAULTS = {
     "enable_group_semantics": False,
     "verify_checksum": False,
 }
+ALLOWED_PD_EXTRA_CONFIG = frozenset(
+    {
+        "bootstrap_server_address",
+        "kv_lease_duration",
+        "num_workers",
+        "mooncake_protocol",
+        "device_name",
+    }
+)
+ALLOWED_MULTI_EXTRA_CONFIG = frozenset({"connectors"})
+ALLOWED_MULTI_CHILD_CONFIG = frozenset({"kv_connector", "kv_role", "kv_connector_extra_config"})
 NAMESPACE_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,62}[A-Za-z0-9])?$")
 MODEL_NAME_PATTERN = re.compile(r"^\S{1,128}$")
 RESERVED_NAMESPACES = frozenset({"auto"})
@@ -214,21 +242,50 @@ class ConnectorSettings:
     enable_lookup: bool = True
     enable_group_semantics: bool = False
     verify_checksum: bool = False
+    lookup_timeout_s: float = STORE_LOOKUP_TIMEOUT_DEFAULT
+    reuse_pd_transfer_engine: bool = False
 
     @property
     def extra_config(self) -> dict[str, Any]:
-        values = asdict(self)
+        # Keep the Milestone 7 default shape unchanged; only add optional
+        # fields when explicitly set to a non-default value.
+        values = {
+            "namespace": self.namespace,
+            "load_async": self.load_async,
+            "lookup_async": self.lookup_async,
+            "save_decode_cache": self.save_decode_cache,
+            "enable_lookup": self.enable_lookup,
+            "enable_group_semantics": self.enable_group_semantics,
+            "verify_checksum": self.verify_checksum,
+        }
+        if self.lookup_timeout_s != STORE_LOOKUP_TIMEOUT_DEFAULT:
+            values["lookup_timeout_s"] = self.lookup_timeout_s
+        if self.reuse_pd_transfer_engine:
+            values["reuse_pd_transfer_engine"] = True
         return values
 
+    def lookup_policy(self) -> dict[str, float | int]:
+        """Return the fixed stock lookup breaker and configurable timeout."""
+        return {
+            "lookup_timeout_s": self.lookup_timeout_s,
+            "failure_threshold": STORE_LOOKUP_BREAKER_FAILURE_THRESHOLD,
+            "cooldown_s": STORE_LOOKUP_BREAKER_COOLDOWN_S,
+            "probe_window_s": self.lookup_timeout_s,
+        }
 
-def validate_extra_config(extra: Any) -> ConnectorSettings:
-    """Validate the project'd kv_connector_extra_config block fail-closed."""
+
+def validate_extra_config(extra: Any, *, allow_reuse_pd_transfer_engine: bool = False) -> ConnectorSettings:
+    """Validate the project's kv_connector_extra_config block fail-closed."""
     if not isinstance(extra, Mapping):
         raise MooncakeContractError("kv_connector_extra_config must be a mapping")
-    unknown = sorted(set(extra) - ALLOWED_EXTRA_CONFIG - REJECTED_EXTRA_CONFIG)
+    allowed = ALLOWED_EXTRA_CONFIG | (
+        {"reuse_pd_transfer_engine"} if allow_reuse_pd_transfer_engine else set()
+    )
+    rejected_all = REJECTED_EXTRA_CONFIG - allowed
+    unknown = sorted(set(extra) - allowed - rejected_all)
     if unknown:
         raise MooncakeContractError("Unsupported Mooncake connector config: " + ", ".join(unknown))
-    rejected = sorted(set(extra) & REJECTED_EXTRA_CONFIG)
+    rejected = sorted(set(extra) & rejected_all)
     if rejected:
         raise MooncakeContractError(
             "Unsupported Mooncake connector option under this contract: " + ", ".join(rejected)
@@ -244,7 +301,21 @@ def validate_extra_config(extra: Any) -> ConnectorSettings:
         if type(value) is not bool:
             raise MooncakeContractError(f"Mooncake option {name} must be a boolean")
         bools[name] = value
-    return ConnectorSettings(namespace=namespace, **bools)
+    lookup_timeout = extra.get("lookup_timeout_s", STORE_LOOKUP_TIMEOUT_DEFAULT)
+    if isinstance(lookup_timeout, bool) or not isinstance(lookup_timeout, (int, float)):
+        raise MooncakeContractError("Mooncake option lookup_timeout_s must be a positive number")
+    lookup_timeout = float(lookup_timeout)
+    if not math.isfinite(lookup_timeout) or lookup_timeout <= 0:
+        raise MooncakeContractError("Mooncake option lookup_timeout_s must be a positive number")
+    reuse = extra.get("reuse_pd_transfer_engine", False) if allow_reuse_pd_transfer_engine else False
+    if type(reuse) is not bool:
+        raise MooncakeContractError("Mooncake option reuse_pd_transfer_engine must be a boolean")
+    return ConnectorSettings(
+        namespace=namespace,
+        lookup_timeout_s=lookup_timeout,
+        reuse_pd_transfer_engine=reuse,
+        **bools,
+    )
 
 
 def validate_store_config_path(
@@ -278,6 +349,463 @@ def validate_store_config_path(
     return data
 
 
+@dataclass(frozen=True)
+class MooncakeEnvSettings:
+    """Validated stock Mooncake connector environment settings."""
+
+    bootstrap_port: int = DEFAULT_BOOTSTRAP_PORT
+    connector_timeout: float = DEFAULT_CONNECTOR_TIMEOUT
+    abort_request_timeout: int = DEFAULT_ABORT_REQUEST_TIMEOUT
+
+
+@dataclass(frozen=True)
+class PDTransportSettings:
+    """Validated Nano P/D transport settings shared by direct and Multi modes."""
+
+    role: str
+    engine_id: str | None
+    bootstrap_server_address: str | None
+    bootstrap_port: int
+    connector_timeout: float
+    abort_request_timeout: int
+    kv_lease_duration: float | None
+    num_workers: int
+    mooncake_protocol: str
+    device_name: str
+
+
+@dataclass(frozen=True)
+class TransferSettings:
+    """Pure contract result for Store-only, direct P/D or combined mode."""
+
+    mode: Literal["store", "pd", "multi"]
+    role: str
+    engine_id: str | None
+    store: ConnectorSettings | None = None
+    pd: PDTransportSettings | None = None
+    store_role: str | None = None
+    reuse_pd_transfer_engine: bool = False
+    children: tuple[str, ...] = ()
+
+    @property
+    def namespace(self) -> str | None:
+        return self.store.namespace if self.store is not None else None
+
+    @property
+    def extra_config(self) -> dict[str, Any]:
+        return self.store.extra_config if self.store is not None else {}
+
+    @property
+    def verify_checksum(self) -> bool:
+        return self.store.verify_checksum if self.store is not None else False
+
+    @property
+    def load_async(self) -> bool:
+        return self.store.load_async if self.store is not None else True
+
+    @property
+    def lookup_async(self) -> bool:
+        return self.store.lookup_async if self.store is not None else False
+
+    @property
+    def save_decode_cache(self) -> bool:
+        return self.store.save_decode_cache if self.store is not None else False
+
+    @property
+    def enable_lookup(self) -> bool:
+        return self.store.enable_lookup if self.store is not None else True
+
+    @property
+    def lookup_timeout_s(self) -> float:
+        return self.store.lookup_timeout_s if self.store is not None else STORE_LOOKUP_TIMEOUT_DEFAULT
+
+
+def _positive_float(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise MooncakeContractError(f"{name} must be a positive finite number")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise MooncakeContractError(f"{name} must be a positive finite number") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise MooncakeContractError(f"{name} must be a positive finite number")
+    return parsed
+
+
+def _bounded_int(name: str, value: Any, *, minimum: int = 1, maximum: int | None = None) -> int:
+    if isinstance(value, bool):
+        raise MooncakeContractError(f"{name} must be an integer in range")
+    if isinstance(value, str):
+        if not re.fullmatch(r"[0-9]+", value):
+            raise MooncakeContractError(f"{name} must be an integer in range")
+        parsed = int(value)
+    elif isinstance(value, int):
+        parsed = value
+    else:
+        raise MooncakeContractError(f"{name} must be an integer in range")
+    if parsed < minimum or (maximum is not None and parsed > maximum):
+        raise MooncakeContractError(f"{name} must be an integer in range")
+    return parsed
+
+
+def validate_mooncake_env(env: Mapping[str, str] | None = None) -> MooncakeEnvSettings:
+    """Validate the pinned upstream Mooncake timeout/bootstrap env contract."""
+    source = os.environ if env is None else env
+    port = source.get(PD_BOOTSTRAP_PORT_ENV)
+    timeout = source.get(PD_TRANSFER_TIMEOUT_ENV)
+    abort = source.get(PD_ABORT_TIMEOUT_ENV)
+    return MooncakeEnvSettings(
+        bootstrap_port=(
+            DEFAULT_BOOTSTRAP_PORT
+            if port is None
+            else _bounded_int(PD_BOOTSTRAP_PORT_ENV, port, minimum=1, maximum=65535)
+        ),
+        connector_timeout=(
+            DEFAULT_CONNECTOR_TIMEOUT
+            if timeout is None
+            else _positive_float(PD_TRANSFER_TIMEOUT_ENV, timeout)
+        ),
+        abort_request_timeout=(
+            DEFAULT_ABORT_REQUEST_TIMEOUT
+            if abort is None
+            else _bounded_int(PD_ABORT_TIMEOUT_ENV, abort, minimum=1)
+        ),
+    )
+
+
+def validate_bootstrap_address(address: Any) -> tuple[str, int]:
+    """Validate an upstream bootstrap_server_address host:port string."""
+    if type(address) is not str or not address or any(ch.isspace() for ch in address):
+        raise MooncakeContractError("bootstrap_server_address must be host:port")
+    if address.startswith("["):
+        end = address.find("]")
+        if end <= 1 or end + 1 >= len(address) or address[end + 1] != ":":
+            raise MooncakeContractError("bootstrap_server_address must be host:port")
+        host = address[1:end]
+        port_text = address[end + 2 :]
+    else:
+        host, sep, port_text = address.rpartition(":")
+        if not sep or not host or ":" in host:
+            raise MooncakeContractError("bootstrap_server_address must be host:port")
+    if not re.fullmatch(r"[0-9]+", port_text):
+        raise MooncakeContractError("bootstrap_server_address must be host:port")
+    port = int(port_text)
+    if not 1 <= port <= 65535:
+        raise MooncakeContractError("bootstrap_server_address must be host:port")
+    return host, port
+
+
+def validate_engine_id(value: Any, *, allow_none: bool = True) -> str | None:
+    """Validate an explicit top-level KV transfer engine id."""
+    if value is None and allow_none:
+        return None
+    if type(value) is not str or not value or len(value) > 128 or any(ch.isspace() for ch in value):
+        raise MooncakeContractError("Mooncake engine_id must be a non-empty token of at most 128 characters")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise MooncakeContractError("Mooncake engine_id must be a non-empty token of at most 128 characters")
+    return value
+
+
+def validate_pd_extra_config(extra: Any) -> dict[str, Any]:
+    """Validate MooncakeConnector's upstream extra config fail-closed."""
+    if not isinstance(extra, Mapping):
+        raise MooncakeContractError("kv_connector_extra_config must be a mapping")
+    unknown = sorted(set(extra) - ALLOWED_PD_EXTRA_CONFIG)
+    if unknown:
+        raise MooncakeContractError("Unsupported MooncakeConnector config: " + ", ".join(unknown))
+    address = extra.get("bootstrap_server_address")
+    if address is not None:
+        if type(address) is not str:
+            raise MooncakeContractError("bootstrap_server_address must be host:port")
+        validate_bootstrap_address(address)
+    lease = extra.get("kv_lease_duration")
+    if lease is not None:
+        lease = _positive_float("kv_lease_duration", lease)
+    workers = extra.get("num_workers", 10)
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise MooncakeContractError("MooncakeConnector num_workers must be a positive integer")
+    protocol = extra.get("mooncake_protocol", "rdma")
+    if type(protocol) is not str or protocol not in ("rdma", "tcp"):
+        raise MooncakeContractError("MooncakeConnector mooncake_protocol must be 'rdma' or 'tcp'")
+    device_name = extra.get("device_name", "")
+    if type(device_name) is not str:
+        raise MooncakeContractError("MooncakeConnector device_name must be a string")
+    return {
+        "bootstrap_server_address": address,
+        "kv_lease_duration": lease,
+        "num_workers": workers,
+        "mooncake_protocol": protocol,
+        "device_name": device_name,
+    }
+
+
+def _validate_transfer_policy(transfer: Any) -> None:
+    policy = getattr(transfer, "kv_load_failure_policy", None)
+    if policy not in ("fail", "recompute"):
+        raise MooncakeContractError("Mooncake kv_load_failure_policy must be 'fail' or 'recompute'")
+
+
+def _pd_settings(
+    *,
+    role: Any,
+    engine_id: Any,
+    extra: Any,
+    env: Mapping[str, str] | None,
+) -> PDTransportSettings:
+    if role not in PD_ROLES:
+        raise MooncakeContractError("MooncakeConnector kv_role must be kv_producer or kv_consumer")
+    validated_engine = validate_engine_id(engine_id)
+    env_settings = validate_mooncake_env(env)
+    validated_extra = validate_pd_extra_config(extra)
+    address = validated_extra["bootstrap_server_address"]
+    bootstrap_port = (
+        validate_bootstrap_address(address)[1] if address is not None else env_settings.bootstrap_port
+    )
+    return PDTransportSettings(
+        role=role,
+        engine_id=validated_engine,
+        bootstrap_server_address=address,
+        bootstrap_port=bootstrap_port,
+        connector_timeout=env_settings.connector_timeout,
+        abort_request_timeout=env_settings.abort_request_timeout,
+        kv_lease_duration=validated_extra["kv_lease_duration"],
+        num_workers=validated_extra["num_workers"],
+        mooncake_protocol=validated_extra["mooncake_protocol"],
+        device_name=validated_extra["device_name"],
+    )
+
+
+def validate_pd_transfer_config(
+    transfer: Any, *, env: Mapping[str, str] | None = None
+) -> PDTransportSettings:
+    """Validate a direct upstream MooncakeConnector P/D transfer config."""
+    if getattr(transfer, "kv_connector", None) != PD_CONNECTOR_NAME:
+        raise MooncakeContractError(f"Direct P/D requires kv_connector={PD_CONNECTOR_NAME}")
+    module_path = getattr(transfer, "kv_connector_module_path", None)
+    if module_path is not None:
+        raise MooncakeContractError("MooncakeConnector must use the pinned upstream module")
+    _validate_transfer_policy(transfer)
+    extra = getattr(transfer, "kv_connector_extra_config", {})
+    if extra is None:
+        extra = {}
+    return _pd_settings(
+        role=getattr(transfer, "kv_role", None),
+        engine_id=getattr(transfer, "engine_id", None),
+        extra=extra,
+        env=env,
+    )
+
+
+def validate_multi_transfer_config(
+    transfer: Any, *, env: Mapping[str, str] | None = None
+) -> TransferSettings:
+    """Validate the ordered combined P/D plus Store MultiConnector contract."""
+    if getattr(transfer, "kv_connector", None) != MULTI_CONNECTOR_NAME:
+        raise MooncakeContractError(f"Combined mode requires kv_connector={MULTI_CONNECTOR_NAME}")
+    role = getattr(transfer, "kv_role", None)
+    if role not in PD_ROLES:
+        raise MooncakeContractError("MultiConnector kv_role must be kv_producer or kv_consumer")
+    module_path = getattr(transfer, "kv_connector_module_path", None)
+    if module_path is not None:
+        raise MooncakeContractError("MultiConnector must use the pinned upstream module")
+    _validate_transfer_policy(transfer)
+    engine_id = validate_engine_id(getattr(transfer, "engine_id", None))
+    extra = getattr(transfer, "kv_connector_extra_config", None)
+    if not isinstance(extra, Mapping):
+        raise MooncakeContractError("kv_connector_extra_config must be a mapping")
+    unknown = sorted(set(extra) - ALLOWED_MULTI_EXTRA_CONFIG)
+    if unknown:
+        raise MooncakeContractError("Unsupported MultiConnector config: " + ", ".join(unknown))
+    connectors = extra.get("connectors")
+    if not isinstance(connectors, (list, tuple)) or len(connectors) != 2:
+        raise MooncakeContractError(
+            f"MultiConnector requires exactly two ordered children: {PD_CONNECTOR_NAME} then {CONNECTOR_NAME}"
+        )
+    children = []
+    for index, child in enumerate(connectors):
+        if not isinstance(child, Mapping):
+            raise MooncakeContractError("MultiConnector children must be mappings")
+        if "engine_id" in child:
+            raise MooncakeContractError(
+                "MultiConnector child engine_id is not supported; set top-level engine_id"
+            )
+        unknown_child = sorted(set(child) - ALLOWED_MULTI_CHILD_CONFIG)
+        if unknown_child:
+            raise MooncakeContractError(
+                "Unsupported MultiConnector child config: " + ", ".join(unknown_child)
+            )
+        children.append(child)
+    first, second = children
+    if first.get("kv_connector") != PD_CONNECTOR_NAME:
+        raise MooncakeContractError(
+            f"MultiConnector child 0 must be {PD_CONNECTOR_NAME}, not {first.get('kv_connector')!r}"
+        )
+    if second.get("kv_connector") != CONNECTOR_NAME:
+        raise MooncakeContractError(
+            f"MultiConnector child 1 must be {CONNECTOR_NAME}, not {second.get('kv_connector')!r}"
+        )
+    first_role = first.get("kv_role")
+    if first_role != role:
+        raise MooncakeContractError("MultiConnector child 0 kv_role must match the top-level kv_role")
+    first_extra = first.get("kv_connector_extra_config", {})
+    if first_extra is None:
+        first_extra = {}
+    pd = _pd_settings(role=first_role, engine_id=engine_id, extra=first_extra, env=env)
+    store_role = second.get("kv_role")
+    allowed_store_roles = ("kv_producer", "kv_both") if role == "kv_producer" else ("kv_consumer",)
+    if store_role not in allowed_store_roles:
+        raise MooncakeContractError(
+            f"MultiConnector Store child kv_role must be one of {allowed_store_roles} "
+            f"for top-level kv_role={role}"
+        )
+    store_extra = second.get("kv_connector_extra_config", None)
+    store = validate_extra_config(store_extra, allow_reuse_pd_transfer_engine=True)
+    return TransferSettings(
+        mode="multi",
+        role=role,
+        engine_id=engine_id,
+        store=store,
+        pd=pd,
+        store_role=store_role,
+        reuse_pd_transfer_engine=store.reuse_pd_transfer_engine,
+        children=(PD_CONNECTOR_NAME, CONNECTOR_NAME),
+    )
+
+
+def validate_transfer_config(
+    transfer: Any,
+    *,
+    env: Mapping[str, str] | None = None,
+    allow_reuse_pd_transfer_engine: bool = False,
+) -> TransferSettings:
+    """Validate Store-only, direct P/D or combined Multi mode for Nano."""
+    name = getattr(transfer, "kv_connector", None)
+    if name == CONNECTOR_NAME:
+        role = getattr(transfer, "kv_role", None)
+        if role not in ("kv_producer", "kv_consumer", "kv_both"):
+            raise MooncakeContractError("Nano Mooncake offload requires a valid kv_role")
+        module_path = getattr(transfer, "kv_connector_module_path", None)
+        if module_path not in (None, CONNECTOR_MODULE):
+            raise MooncakeContractError("Unexpected kv_connector_module_path for project Mooncake connector")
+        _validate_transfer_policy(transfer)
+        engine_id = validate_engine_id(getattr(transfer, "engine_id", None))
+        extra = getattr(transfer, "kv_connector_extra_config", None)
+        store = validate_extra_config(extra, allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine)
+        return TransferSettings(
+            mode="store",
+            role=role,
+            engine_id=engine_id,
+            store=store,
+            store_role=role,
+            reuse_pd_transfer_engine=store.reuse_pd_transfer_engine,
+            children=(CONNECTOR_NAME,),
+        )
+    if name == PD_CONNECTOR_NAME:
+        pd = validate_pd_transfer_config(transfer, env=env)
+        return TransferSettings(
+            mode="pd",
+            role=pd.role,
+            engine_id=pd.engine_id,
+            pd=pd,
+            children=(PD_CONNECTOR_NAME,),
+        )
+    if name == MULTI_CONNECTOR_NAME:
+        return validate_multi_transfer_config(transfer, env=env)
+    raise MooncakeContractError(
+        f"Unsupported Mooncake kv_connector={name!r}; expected {CONNECTOR_NAME}, "
+        f"{PD_CONNECTOR_NAME} or {MULTI_CONNECTOR_NAME}"
+    )
+
+
+def proxy_request_kv_transfer_params(
+    stage: Literal["prefill", "decode"],
+    request_id: str,
+    *,
+    bootstrap_addr: str | None = None,
+    engine_id: str | None = None,
+) -> dict[str, Any]:
+    """Build the exact upstream disaggregation proxy kv_transfer_params."""
+    if type(request_id) is not str or not request_id or any(ch.isspace() for ch in request_id):
+        raise MooncakeContractError("Proxy request_id must be a non-empty token")
+    transfer_id = f"xfer-{request_id}"
+    if stage == "prefill":
+        return {
+            "do_remote_decode": True,
+            "do_remote_prefill": False,
+            "transfer_id": transfer_id,
+        }
+    if stage == "decode":
+        if bootstrap_addr is None or engine_id is None:
+            raise MooncakeContractError("Decode proxy params require remote bootstrap_addr and engine_id")
+        validate_bootstrap_address(bootstrap_addr)
+        remote_engine_id = validate_engine_id(engine_id, allow_none=False)
+        assert remote_engine_id is not None
+        return {
+            "do_remote_decode": False,
+            "do_remote_prefill": True,
+            "remote_bootstrap_addr": bootstrap_addr,
+            "remote_engine_id": remote_engine_id,
+            "transfer_id": transfer_id,
+        }
+    raise MooncakeContractError("Proxy stage must be 'prefill' or 'decode'")
+
+
+def validate_proxy_kv_transfer_params(
+    params: Any,
+    stage: Literal["prefill", "decode"],
+    *,
+    request_id: str | None = None,
+    bootstrap_addr: str | None = None,
+    engine_id: str | None = None,
+) -> None:
+    """Validate the upstream proxy request hook payload fail-closed."""
+    if not isinstance(params, Mapping):
+        raise MooncakeContractError("Proxy kv_transfer_params must be a mapping")
+    if stage == "prefill":
+        expected_keys = {"do_remote_decode", "do_remote_prefill", "transfer_id"}
+    elif stage == "decode":
+        expected_keys = {
+            "do_remote_decode",
+            "do_remote_prefill",
+            "remote_bootstrap_addr",
+            "remote_engine_id",
+            "transfer_id",
+        }
+    else:
+        raise MooncakeContractError("Proxy stage must be 'prefill' or 'decode'")
+    if set(params) != expected_keys:
+        raise MooncakeContractError(f"Unexpected proxy {stage} kv_transfer_params fields")
+    if type(params["do_remote_decode"]) is not bool or type(params["do_remote_prefill"]) is not bool:
+        raise MooncakeContractError("Proxy remote prefill/decode flags must be booleans")
+    if stage == "prefill":
+        if params["do_remote_decode"] is not True or params["do_remote_prefill"] is not False:
+            raise MooncakeContractError("Prefill proxy must set do_remote_decode and not prefill")
+    else:
+        if params["do_remote_decode"] is not False or params["do_remote_prefill"] is not True:
+            raise MooncakeContractError("Decode proxy must set do_remote_prefill and not decode")
+        remote_bootstrap = params["remote_bootstrap_addr"]
+        validate_bootstrap_address(remote_bootstrap)
+        if bootstrap_addr is not None and remote_bootstrap != bootstrap_addr:
+            raise MooncakeContractError("Proxy decode remote_bootstrap_addr mismatch")
+        remote_engine = validate_engine_id(params["remote_engine_id"], allow_none=False)
+        if engine_id is not None and remote_engine != engine_id:
+            raise MooncakeContractError("Proxy decode remote_engine_id mismatch")
+    transfer_id = params["transfer_id"]
+    if type(transfer_id) is not str or not transfer_id.startswith("xfer-") or len(transfer_id) <= 5:
+        raise MooncakeContractError("Proxy transfer_id must use the xfer-<request_id> format")
+    if request_id is not None and transfer_id != f"xfer-{request_id}":
+        raise MooncakeContractError("Proxy transfer_id does not match the request id")
+
+
+def store_lookup_policy(settings: ConnectorSettings | TransferSettings) -> dict[str, float | int]:
+    """Return the fixed circuit-breaker limits and configured lookup timeout."""
+    if isinstance(settings, TransferSettings):
+        if settings.store is None:
+            raise MooncakeContractError("Store lookup policy requires a Store child")
+        settings = settings.store
+    return settings.lookup_policy()
+
+
 def require_backend(loader: Callable[[str], Any] | None = None) -> Any:
     """Import the pinned Mooncake Store interface, failing closed if absent."""
     load = loader or importlib.import_module
@@ -288,6 +816,18 @@ def require_backend(loader: Callable[[str], Any] | None = None) -> Any:
     for symbol in ("MooncakeDistributedStore", "ReplicateConfig"):
         if not hasattr(module, symbol):
             raise MooncakeContractError(f"Mooncake Store backend is missing {symbol}")
+    return module
+
+
+def require_engine(loader: Callable[[str], Any] | None = None) -> Any:
+    """Import the pinned Mooncake Transfer Engine interface for P/D transfer."""
+    load = loader or importlib.import_module
+    try:
+        module = load("mooncake.engine")
+    except Exception as exc:
+        raise MooncakeContractError("Mooncake Transfer Engine backend is not importable") from exc
+    if not hasattr(module, "TransferEngine"):
+        raise MooncakeContractError("Mooncake Transfer Engine backend is missing TransferEngine")
     return module
 
 
@@ -879,8 +1419,13 @@ def nano_contract(
 
 
 def validate_nano_model_config(
-    config: Any, *, draft: bool = False, require_resolved_layout: bool = True
-) -> ConnectorSettings:
+    config: Any,
+    *,
+    draft: bool = False,
+    require_resolved_layout: bool = True,
+    allow_reuse_pd_transfer_engine: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> TransferSettings:
     """Strict model-side admission for opt-in Nano Mooncake offload.
 
     ``require_resolved_layout`` may be false only during model construction,
@@ -943,17 +1488,11 @@ def validate_nano_model_config(
     transfer = getattr(config, "kv_transfer_config", None)
     if transfer is None:
         raise MooncakeContractError("Nano Mooncake offload requires kv_transfer_config")
-    if getattr(transfer, "kv_connector", None) != CONNECTOR_NAME:
-        raise MooncakeContractError(f"Nano Mooncake offload requires kv_connector={CONNECTOR_NAME}")
-    if getattr(transfer, "kv_role", None) not in ("kv_producer", "kv_consumer", "kv_both"):
-        raise MooncakeContractError("Nano Mooncake offload requires a valid kv_role")
-    module_path = getattr(transfer, "kv_connector_module_path", None)
-    if module_path not in (None, CONNECTOR_MODULE):
-        raise MooncakeContractError("Unexpected kv_connector_module_path for project Mooncake connector")
-    policy = getattr(transfer, "kv_load_failure_policy", None)
-    if policy not in ("fail", "recompute"):
-        raise MooncakeContractError("Mooncake kv_load_failure_policy must be 'fail' or 'recompute'")
-    return validate_extra_config(getattr(transfer, "kv_connector_extra_config", None))
+    return validate_transfer_config(
+        transfer,
+        env=env,
+        allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1556,6 +2095,14 @@ class MetricClock:
         self.elapsed = time.perf_counter() - self.start
 
 
+def _lazy_loader(module_path: str, class_name: str) -> Callable[[], Any]:
+    def load() -> Any:
+        module = importlib.import_module(module_path)
+        return getattr(module, class_name)
+
+    return load
+
+
 def register_connector() -> bool:
     """Register the project connector lazily only when explicitly opted in."""
     if not opt_in():
@@ -1565,4 +2112,25 @@ def register_connector() -> bool:
     registry = getattr(KVConnectorFactory, "_registry", {})
     if CONNECTOR_NAME not in registry:
         KVConnectorFactory.register_connector(CONNECTOR_NAME, CONNECTOR_MODULE, CONNECTOR_CLASS)
+    return True
+
+
+def register_pd_connectors() -> bool:
+    """Redirect pinned upstream P/D loaders to project admission wrappers.
+
+    Runs only behind the existing Mooncake opt-in. When the opt-in is off the
+    upstream registry is left untouched, preserving the default-off posture.
+    """
+    if not opt_in():
+        return False
+    from vllm.distributed.kv_transfer.kv_connector.factory import KVConnectorFactory
+
+    registry = getattr(KVConnectorFactory, "_registry", None)
+    if not isinstance(registry, dict):
+        raise MooncakeContractError("Pinned vLLM connector registry is unavailable")
+    missing = [name for name in (PD_CONNECTOR_NAME, MULTI_CONNECTOR_NAME) if name not in registry]
+    if missing:
+        raise MooncakeContractError("Pinned vLLM connector registry is missing: " + ", ".join(missing))
+    registry[PD_CONNECTOR_NAME] = _lazy_loader(PD_WRAPPER_MODULE, PD_WRAPPER_CLASS)
+    registry[MULTI_CONNECTOR_NAME] = _lazy_loader(PD_WRAPPER_MODULE, MULTI_WRAPPER_CLASS)
     return True

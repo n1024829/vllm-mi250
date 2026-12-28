@@ -68,6 +68,20 @@ class Admission:
     effective_namespace: str
 
 
+@dataclass(frozen=True)
+class PDAdmission:
+    layout: contract.LayoutContract
+    settings: contract.PDTransportSettings
+
+
+@dataclass(frozen=True)
+class MultiAdmission:
+    layout: contract.LayoutContract
+    settings: contract.TransferSettings
+    store_settings: contract.ConnectorSettings
+    effective_namespace: str
+
+
 def _role_name(role: Any) -> str:
     name = getattr(role, "name", None)
     if isinstance(name, str) and name.upper() in ("SCHEDULER", "WORKER"):
@@ -357,44 +371,82 @@ def _resolved_scheduler_block_size(kv_cache_config: Any) -> int | None:
     return math.lcm(*sizes)
 
 
-def admit_connector(
-    vllm_config: Any,
-    role: Any,
-    kv_cache_config: Any,
-    *,
-    env: Any = None,
-    backend_loader: Any = None,
-    build_identity: Any = None,
-) -> Admission:
-    """Validate every admission condition before stock connector construction."""
+def _require_opt_in(env: Any, connector_name: str) -> None:
     if not contract.opt_in(env):
         raise contract.MooncakeContractError(
-            f"{contract.ENV_FLAG}=1 is required to construct {contract.CONNECTOR_NAME}"
+            f"{contract.ENV_FLAG}=1 is required to construct {connector_name}"
         )
-    _role_name(role)
+
+
+def _nano_model_layout(
+    vllm_config: Any,
+    kv_cache_config: Any,
+    *,
+    identity: Any,
+    env: Any = None,
+    allow_reuse_pd_transfer_engine: bool = False,
+    required_mode: str | None = None,
+) -> tuple[contract.LayoutContract, contract.TransferSettings]:
+    model_config = vllm_config.model_config
+    hf_config = getattr(model_config, "hf_config", None)
+    model_type = getattr(hf_config, "model_type", None)
+    architectures = tuple(getattr(hf_config, "architectures", None) or ())
+    if model_type != "cdna2_nano":
+        raise contract.MooncakeContractError(
+            "Project Mooncake connector requires the Nano model or contracted Mini model"
+        )
+    if contract.NANO_TARGET not in architectures:
+        raise contract.MooncakeContractError("Project Mooncake connector requires Nano target architecture")
+    transfer_settings = contract.validate_nano_model_config(
+        vllm_config,
+        allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine,
+        env=env,
+    )
+    if required_mode is not None and transfer_settings.mode != required_mode:
+        raise contract.MooncakeContractError(
+            f"Expected {required_mode} Mooncake transfer mode, got {transfer_settings.mode}"
+        )
+    cache_config = vllm_config.cache_config
+    parallel = vllm_config.parallel_config
+    layout = contract.nano_contract(
+        depth=vllm_config.num_speculative_tokens,
+        block_size=cache_config.block_size,
+        tp_size=parallel.tensor_parallel_size,
+        model_name=_model_name(model_config),
+        model_identity=_model_identity(model_config),
+        build_identity=identity,
+        hash_algo=cache_config.prefix_caching_hash_algo,
+    )
+    _validate_cache_config(vllm_config, kv_cache_config, layout)
+    return layout, transfer_settings
+
+
+def _admit_store_connector(
+    vllm_config: Any,
+    kv_cache_config: Any,
+    *,
+    env: Any,
+    backend_loader: Any,
+    identity: Any,
+) -> Admission:
     model_config = vllm_config.model_config
     hf_config = getattr(model_config, "hf_config", None)
     model_type = getattr(hf_config, "model_type", None)
     architectures = tuple(getattr(hf_config, "architectures", None) or ())
     cache_config = vllm_config.cache_config
     parallel = vllm_config.parallel_config
-    identity = _project_build_identity() if build_identity is None else build_identity
     if model_type == "cdna2_nano":
-        settings = contract.validate_nano_model_config(vllm_config)
-        if contract.NANO_TARGET not in architectures:
-            raise contract.MooncakeContractError(
-                "Project Mooncake connector requires Nano target architecture"
-            )
-        depth = vllm_config.num_speculative_tokens
-        layout = contract.nano_contract(
-            depth=depth,
-            block_size=cache_config.block_size,
-            tp_size=parallel.tensor_parallel_size,
-            model_name=_model_name(model_config),
-            model_identity=_model_identity(model_config),
-            build_identity=identity,
-            hash_algo=cache_config.prefix_caching_hash_algo,
+        layout, transfer_settings = _nano_model_layout(
+            vllm_config,
+            kv_cache_config,
+            identity=identity,
+            env=env,
+            allow_reuse_pd_transfer_engine=True,
+            required_mode="store",
         )
+        settings = transfer_settings.store
+        if settings is None:
+            raise contract.MooncakeContractError("Store connector settings are missing")
     elif model_type == "inkling2_loop":
         scheduler_block_size = _resolved_scheduler_block_size(kv_cache_config)
         settings = contract.validate_mini_model_config(vllm_config, scheduler_block_size=scheduler_block_size)
@@ -408,18 +460,20 @@ def admit_connector(
         layout = contract.mini_contract(
             depth=depth,
             max_model_len=model_config.max_model_len,
-            block_size=scheduler_block_size if scheduler_block_size is not None else cache_config.block_size,
+            block_size=(
+                scheduler_block_size if scheduler_block_size is not None else cache_config.block_size
+            ),
             tp_size=parallel.tensor_parallel_size,
             model_name=_model_name(model_config),
             model_identity=_model_identity(model_config),
             build_identity=identity,
             hash_algo=cache_config.prefix_caching_hash_algo,
         )
+        _validate_cache_config(vllm_config, kv_cache_config, layout)
     else:
         raise contract.MooncakeContractError(
             "Project Mooncake connector requires the Nano model or contracted Mini model"
         )
-    _validate_cache_config(vllm_config, kv_cache_config, layout)
     contract.validate_store_config_path(env=env)
     contract.require_backend(loader=backend_loader)
     effective = contract.effective_namespace(layout, settings.namespace)
@@ -431,6 +485,113 @@ def admit_connector(
         )
     extra["cache_prefix"] = effective
     return Admission(layout=layout, settings=settings, effective_namespace=effective)
+
+
+def admit_connector(
+    vllm_config: Any,
+    role: Any,
+    kv_cache_config: Any,
+    *,
+    env: Any = None,
+    backend_loader: Any = None,
+    build_identity: Any = None,
+) -> Admission:
+    """Validate every admission condition before stock connector construction."""
+    _require_opt_in(env, contract.CONNECTOR_NAME)
+    _role_name(role)
+    identity = _project_build_identity() if build_identity is None else build_identity
+    return _admit_store_connector(
+        vllm_config,
+        kv_cache_config,
+        env=env,
+        backend_loader=backend_loader,
+        identity=identity,
+    )
+
+
+def admit_pd_connector(
+    vllm_config: Any,
+    role: Any,
+    kv_cache_config: Any,
+    *,
+    env: Any = None,
+    engine_loader: Any = None,
+    build_identity: Any = None,
+) -> PDAdmission:
+    """Validate direct upstream MooncakeConnector P/D before construction."""
+    _require_opt_in(env, contract.PD_CONNECTOR_NAME)
+    _role_name(role)
+    identity = _project_build_identity() if build_identity is None else build_identity
+    layout, transfer_settings = _nano_model_layout(
+        vllm_config,
+        kv_cache_config,
+        identity=identity,
+        env=env,
+        required_mode="pd",
+    )
+    pd_settings = transfer_settings.pd
+    if pd_settings is None:
+        raise contract.MooncakeContractError("MooncakeConnector transport settings are missing")
+    contract.require_engine(loader=engine_loader)
+    return PDAdmission(layout=layout, settings=pd_settings)
+
+
+def admit_multi_connector(
+    vllm_config: Any,
+    role: Any,
+    kv_cache_config: Any,
+    *,
+    env: Any = None,
+    backend_loader: Any = None,
+    engine_loader: Any = None,
+    build_identity: Any = None,
+) -> MultiAdmission:
+    """Validate combined MultiConnector P/D plus Store before construction."""
+    _require_opt_in(env, contract.MULTI_CONNECTOR_NAME)
+    _role_name(role)
+    identity = _project_build_identity() if build_identity is None else build_identity
+    layout, transfer_settings = _nano_model_layout(
+        vllm_config,
+        kv_cache_config,
+        identity=identity,
+        env=env,
+        required_mode="multi",
+    )
+    store_settings = transfer_settings.store
+    if store_settings is None:
+        raise contract.MooncakeContractError("MultiConnector Store child settings are missing")
+    contract.validate_store_config_path(env=env)
+    contract.require_backend(loader=backend_loader)
+    contract.require_engine(loader=engine_loader)
+    effective = contract.effective_namespace(layout, store_settings.namespace)
+    extra = vllm_config.kv_transfer_config.kv_connector_extra_config
+    connectors = extra.get("connectors")
+    if not isinstance(connectors, (list, tuple)) or len(connectors) != 2:
+        raise contract.MooncakeContractError("MultiConnector requires two ordered children")
+    first, second = connectors
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        raise contract.MooncakeContractError("MultiConnector children must be mutable mappings")
+    if first.get("kv_connector") != contract.PD_CONNECTOR_NAME:
+        raise contract.MooncakeContractError(f"MultiConnector child 0 must be {contract.PD_CONNECTOR_NAME}")
+    if second.get("kv_connector") != contract.CONNECTOR_NAME:
+        raise contract.MooncakeContractError(f"MultiConnector child 1 must be {contract.CONNECTOR_NAME}")
+    store_extra = second.get("kv_connector_extra_config")
+    if not isinstance(store_extra, dict):
+        raise contract.MooncakeContractError(
+            "MultiConnector Store child kv_connector_extra_config must be a mapping"
+        )
+    existing_prefix = store_extra.get("cache_prefix")
+    if existing_prefix is not None and existing_prefix != effective:
+        raise contract.MooncakeContractError(
+            "cache_prefix is derived from namespace and layout and must not be overridden"
+        )
+    store_extra["cache_prefix"] = effective
+    return MultiAdmission(
+        layout=layout,
+        settings=transfer_settings,
+        store_settings=store_settings,
+        effective_namespace=effective,
+    )
 
 
 class CDNA2MooncakeStoreConnector(_StockMooncakeStoreConnector):

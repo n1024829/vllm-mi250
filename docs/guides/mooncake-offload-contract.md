@@ -1,11 +1,13 @@
 # Mooncake KV offload contract
 
-**CPU contract and MI210 evidence · 28 December 2026 · #118, #119, #120, #121, #122 and #123**
+**CPU contract and MI210 evidence · 28 December 2026 · #118–#123 and #175**
 
 This guide defines the opt-in project integration around vLLM 0.35.0
-`MooncakeStoreConnector` and the shared cache-layout interface used by Nano and
-Mini. It changes no serving default and makes no performance claim. Real
-host-DRAM offload on MI210 is covered for one MI210 node by the
+`MooncakeStoreConnector`, direct `MooncakeConnector` P/D and `MultiConnector`
+combined P/D+Store transfer, and the shared cache-layout interface used by
+Nano and Mini. It changes no serving default and makes no performance claim.
+The #175 P/D/MultiConnector gate is CPU-only; device qualification remains
+#177/#178. Real host-DRAM offload on MI210 is covered for one MI210 node by the
 [single-node Nano qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
 the two-node InfiniBand host-DRAM pool by the
 [cross-node Nano qualification report](../research/2026-12-28-nano-mooncake-cross-node-mi210.md),
@@ -99,6 +101,257 @@ fail-closed corruption handling; the Nano MI210 lifecycle qualification
 exercised the enabled option across capacity, exhaustion, concurrency,
 corruption, owner/master loss, restart repopulation and rollback.
 
+## Direct P/D and combined MultiConnector contract (#175)
+
+Issue #175 adds the CPU-only early compatibility and integration gate for
+Nano disaggregated prefill/decode and simultaneous Store offload. It changes
+no serving default, no deploy/image recipe and no model/publisher precision.
+The contract is opt-in and default-off exactly as above.
+
+### Early-gate verdict for pinned upstream
+
+Inspected source is vLLM `0.35.0` at
+`4cc0dd4cb95e7cbe783e2532778520cfda95b914` (pinned upstream tree; paths below
+are relative to that tree).
+
+**Verdict:** the pinned upstream path supports the Nano hybrid cache state and
+optional MTP draft state at the layout, registration and transfer-planning
+level, with two explicit upstream behavior limits recorded for device
+qualification. This is a CPU/source verdict only: no RDMA, GPU, proxy-network,
+numerical-parity or performance claim is made here. Unsupported or ambiguous
+configurations fail closed at model/connector admission.
+
+Evidence from the pinned source and CPU probe:
+
+- `vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py`
+  defines `MooncakeConnector(KVConnectorBase_V1, SupportsHMA)` (line 800) and
+  `get_required_kvcache_layout` (lines 854-876) returning `LBHNC` for non-MLA
+  models. The Nano attention backend supports only `BLHNC`;
+  `vllm/v1/attention/backends/utils.py::resolve_kv_cache_layout` treats the
+  connector value as a preference, logs a warning and resolves `BLHNC` when it
+  is the only supported candidate. The CPU probe confirmed
+  `connector_required_layout=LBHNC`, `nano_supported_layouts=[BLHNC]`,
+  `resolved_layout=BLHNC`.
+- The same connector preserves hybrid group identity and Mamba/GDN state:
+  `MooncakeConnectorScheduler._get_remote_prefill_token_count` (lines
+  1113-1119) returns `N-1` prompt tokens for Mamba, and
+  `_truncate_mamba_request_for_prefill` (lines 1122-1153) drops the final
+  prompt token on P before lookup/caching and calls
+  `request.truncate_block_hashes(hash_block_size, num_hash_lookahead_tokens)`.
+  `MooncakeConnectorWorker._get_request_block_runs` (lines 2224-2290) keeps
+  per-group block-id identity and skips null Mamba placeholder blocks;
+  `_logical_to_kernel_block_ids` (lines 2061-2086) expands attention groups
+  without expanding Mamba groups.
+- Nano's discovery loop is `NanoSpeculatorConfig(MTPSpeculatorConfig)` with
+  `EagleSpeculatorConfig.draft_kv_depends_on_lookahead = True`
+  (`vllm/v1/worker/gpu/spec_decode/eagle/config.py:42`). The pinned MTP
+  speculator config therefore has `num_prefill_lookahead_tokens = 1`,
+  `num_hash_lookahead_tokens = 1` and `projects_context_kv = False`
+  (`vllm/v1/worker/gpu/spec_decode/speculator_config.py:49,70,152-165`);
+  `MooncakeConnectorWorker.projects_draft_context_kv` is false (lines
+  1399-1401), so the upstream `requires_draft_context_kv` guard (lines 3250,
+  3463) does not reject Nano MTP. The optional draft attention layer
+  `model.layers.72.attention` shares the final mixed attention group with the
+  eight sparse target layers.
+- A CPU probe using the pinned source, real pinned `KVCacheConfig` planning
+  and CPU KV-cache allocation, and `MooncakeConnectorWorker.register_kv_caches`
+  confirmed the exact 5 contracted Nano groups and per-group page bytes for
+  depth 0, 1 and 2. It registered 40 layer regions at depth 0 and 41 at depth
+  1/2 (including the draft layer), coalesced to 5 transfer regions, and built
+  transfer descriptors covering every byte of one block: `35,844,096` bytes
+  at depth 0, `36,905,472` at depth 1 and `38,398,720` at depth 2. This
+  verifies the state/layer/transfer-region contract, not a device transfer.
+- `MultiConnector` (`vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py`)
+  implements the expected combined semantics: `get_num_new_matched_tokens`
+  (lines 524-556) checks children in order, returns `(None, False)` while any
+  child is asynchronously pending, and selects the first child with a positive
+  match; `update_state_after_alloc` (lines 557-569) gives the selected child
+  the external token count and gives every other child the same real blocks
+  with zero external tokens; `request_finished_all_groups` (lines 704-719)
+  calls every child, aggregates async saves and merges disjoint
+  `kv_transfer_params`; `register_kv_caches`, `start_load_kv`,
+  `wait_for_save` and `get_transfer_results` fan out/aggregate to all children.
+  Both `MooncakeConnector` and the project Store wrapper implement
+  `SupportsHMA` and support lookahead block hashes, so HMA and Nano MTP depth
+  1/2 are admitted.
+- The upstream Store worker exposes `reuse_pd_transfer_engine`
+  (`vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py`
+  lines 1521-1526, 1642-1646, 2122; connector `supports_sleep_mode` line 145):
+  the Store child attaches to the shared TransferEngine only when the first
+  child MooncakeConnector has already registered it, otherwise worker startup
+  raises. The Store lookup path (`worker.py` lines 2863-2917, 2897-3045)
+  uses configurable `lookup_timeout_s` (default `1.0`, must be positive) with a
+  fixed `CircuitBreaker` of 3 consecutive failures, 30 s cooldown and a probe
+  window equal to `lookup_timeout_s`; lookup timeout/error returns a miss.
+  `kv_load_failure_policy` (`fail` default or `recompute`) remains the vLLM
+  scheduler policy (`vllm/v1/core/sched/scheduler.py:204-205`).
+
+**Recorded upstream limits (not silent scope reductions):**
+
+1. `MooncakeConnector` does not clip trailing Mamba speculative scratch blocks
+   from its P/D block-id exchange. The shared helper
+   `clip_ssm_state_blocks` exists in
+   `vllm/distributed/kv_transfer/kv_connector/utils.py:89-96` and is used by
+   NIXL (`nixl/base_scheduler.py:163,312-314`) and MoRIIO
+   (`moriio/moriio_connector.py:1449,1682`), but not by MooncakeConnector.
+   Mamba managers reserve `num_speculative_blocks` equal to Nano MTP depth
+   (`vllm/model_executor/layers/mamba/abstract.py:111-116`), so depth 1/2
+   direct P/D transfers the running-state block plus scratch slots. The target
+   state block is at the same leading position on both sides, and the probe
+   registers/plans the transfer correctly, so this is not a state-format
+   blocker; #177/#178 must confirm output parity, byte accounting and that
+   scratch-slot bytes do not affect decode. If device evidence shows an issue,
+   the recorded resolution is a follow-up upstream use of
+   `clip_ssm_state_blocks` (or fail-closed depth 0) rather than silent
+   weakening.
+2. With MTP depth 1/2, P's truncated prefill computes the draft KV entry at the
+   final truncated position using the token P samples after the shortened
+   prompt, whereas D runs the full prompt and caches block hashes with the true
+   next prompt token as the one-token lookahead. Hash lookahead prevents Store
+   reuse of that mismatched block; direct P/D nevertheless transfers the
+   unhashed suffix without a hash check. Target verification still governs
+   sampled outputs, but #177/#178 must validate MTP depth 1/2 acceptance and
+   continuation parity against the non-disaggregated reference, and must not
+   claim MTP device qualification from this CPU gate.
+
+**Deferred family:** Mini P/D/MultiConnector admission fails closed in #175
+with an explicit Nano-only gate; #176 extends the shared contract and guarded
+admission to Mini's convolution/local/full and DSpark draft groups after
+inspecting the pinned path against those states.
+
+### Roles, configuration and validation
+
+The plugin redirects the pinned factory entries for `MooncakeConnector` and
+`MultiConnector` to project admission subclasses (`vllm_cdna2.mooncake.pd`)
+only when `VLLM_CDNA2_MOONCAKE=1`; with the flag off the upstream registry,
+Nano/Mini defaults and the non-disaggregated reference path are untouched.
+`CDNA2MooncakeStoreConnector` remains registered by the plugin as the
+project-admitted Store wrapper. Direct P/D needs `mooncake.engine`; combined
+mode also needs `MOONCAKE_CONFIG_PATH` and the `mooncake.store` backend because
+its second child is the project Store wrapper.
+
+Supported modes are mutually exclusive and strictly validated:
+
+| Mode | Top-level `kv_connector` | Allowed roles and children |
+|---|---|---|
+| Store offload (existing) | `CDNA2MooncakeStoreConnector` | `kv_producer`, `kv_consumer` or `kv_both`; optional `lookup_timeout_s`; `reuse_pd_transfer_engine` rejected standalone. |
+| Direct P/D | `MooncakeConnector` | `kv_producer` on P or `kv_consumer` on D only (no `kv_both`); `kv_connector_module_path` must be unset; extras limited to `bootstrap_server_address`, `kv_lease_duration`, `num_workers`, `mooncake_protocol` (`rdma`/`tcp`), `device_name`. |
+| Combined P/D + Store | `MultiConnector` | Top-level `kv_producer` or `kv_consumer`; exactly two ordered dict children: child 0 `MooncakeConnector` with the same role as top-level, child 1 `CDNA2MooncakeStoreConnector` (the project Store wrapper). P Store child role `kv_producer` or `kv_both`; D Store child role `kv_consumer`. Top-level extra contains only `connectors`. Child `engine_id`, child `kv_load_failure_policy`, unknown child keys, stock `MooncakeStoreConnector` child, reversed/unordered children and unknown extras fail closed. |
+
+In combined mode the Store child accepts `namespace` (required),
+`reuse_pd_transfer_engine` (boolean; true is recommended and requires child 0
+first), `lookup_timeout_s`, `save_decode_cache` and the other existing Store
+fields; unsupported Store TP/chunk/pool options remain rejected. P and D Store
+children sharing a pool must use the same namespace and matching layout/model/
+depth/hash/TP configuration; the contract derives each Store child's
+`cache_prefix` from that namespace and layout fingerprint. D's optional
+`save_decode_cache: true` lets the Store child also save newly completed decode
+blocks; both children still receive every save/finish hook from
+`MultiConnector`, with the first positive child (`MooncakeConnector`) chosen
+for load when both match.
+
+`engine_id` is optional at top level; vLLM generates one if absent and the
+proxy discovers P's actual value from the bootstrap `/query` response. If
+provided it must be a 1-128 character whitespace-free token and is inherited
+by both children. `MultiConnector._get_connector_classes_and_configs` passes
+`KVTransferConfig(**ktc, engine_id=engine_id)` (pinned upstream lines
+304-319), so a child `engine_id` is rejected before it can raise a duplicate
+keyword `TypeError`.
+
+Bootstrap/timeout policy is validated from the existing upstream environment
+variables and extras:
+
+| Item | Default | Contract |
+|---|---|---|
+| `VLLM_MOONCAKE_BOOTSTRAP_PORT` | `8998` | Integer 1-65535; P's proxy `--prefill URL BOOTSTRAP_PORT` must use this port, or the external address when `bootstrap_server_address` is set. |
+| `VLLM_MOONCAKE_CONNECTOR_TIMEOUT` | `30.0` | Positive finite seconds; applies to bootstrap registration/metadata HTTP phases. |
+| `VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT` | `480` | Positive integer seconds; P block expiry/pull wait bound. |
+| `bootstrap_server_address` | unset | Optional `host:port` (IPv6 bracketed) in MooncakeConnector extras; disables the embedded P bootstrap server. |
+| `kv_lease_duration` | unset | Optional positive finite seconds in MooncakeConnector extras; set the same value on P and D (D renews, P enforces). |
+| `lookup_timeout_s` | `1.0` | Positive finite seconds in Store extras; circuit breaker remains fixed at 3 failures / 30 s cooldown with this probe window. |
+| `kv_load_failure_policy` | `fail` | `fail` or `recompute`, validated on the top-level transfer config. |
+
+The proxy contract is mirrored by
+`proxy_request_kv_transfer_params` / `validate_proxy_kv_transfer_params`:
+P requests carry exactly `do_remote_decode=true`,
+`do_remote_prefill=false` and `transfer_id=xfer-<request_id>` with
+`max_tokens=1` and `stream=false`; D requests carry
+`do_remote_decode=false`, `do_remote_prefill=true`, the P bootstrap
+`host:port`, P's discovered `remote_engine_id` and the same transfer id. The
+upstream proxy uses `/health` on the P API and `/query` on the bootstrap
+server. No new health or metrics endpoint is added; existing upstream
+MooncakeConnector transfer metrics and Store/project metrics remain in place
+(`MultiConnector` groups child stats by connector class name).
+
+Direct P/D example (P shown; D uses `kv_role: kv_consumer` on the decode node,
+with the same model/cache/MTP configuration):
+
+~~~sh
+VLLM_CDNA2_ENABLE=1 VLLM_CDNA2_NANO=1 VLLM_CDNA2_MOONCAKE=1 VLLM_MOONCAKE_BOOTSTRAP_PORT=8998 vllm serve /model --enable-prefix-caching   --prefix-caching-hash-algo sha256_cbor   --kv-transfer-config '{
+    "kv_connector": "MooncakeConnector",
+    "kv_role": "kv_producer",
+    "kv_load_failure_policy": "fail",
+    "kv_connector_extra_config": {"kv_lease_duration": 120}
+  }'
+# Proxy: --prefill http://PREFILL_HOST:8010 8998 --decode http://DECODE_HOST:8020
+~~~
+
+Combined P/D + Store example (P shown; D uses top-level `kv_consumer`, child 0
+`kv_consumer`, child 1 `kv_consumer` with the same namespace and optional
+`save_decode_cache: true`):
+
+~~~sh
+VLLM_CDNA2_ENABLE=1 VLLM_CDNA2_NANO=1 VLLM_CDNA2_MOONCAKE=1 MOONCAKE_CONFIG_PATH=/run/mooncake/store.json vllm serve /model --enable-prefix-caching   --prefix-caching-hash-algo sha256_cbor   --kv-transfer-config '{
+    "kv_connector": "MultiConnector",
+    "kv_role": "kv_producer",
+    "kv_load_failure_policy": "fail",
+    "kv_connector_extra_config": {
+      "connectors": [
+        {
+          "kv_connector": "MooncakeConnector",
+          "kv_role": "kv_producer",
+          "kv_connector_extra_config": {"kv_lease_duration": 120}
+        },
+        {
+          "kv_connector": "CDNA2MooncakeStoreConnector",
+          "kv_role": "kv_both",
+          "kv_connector_extra_config": {
+            "namespace": "team-a-nano-pd",
+            "reuse_pd_transfer_engine": true
+          }
+        }
+      ]
+    }
+  }'
+~~~
+
+Rollback remains disabling the opt-in flags/connector/prefix-cache flags and
+returning to the unchanged non-disaggregated reference path; for combined
+deployments, removing the Store child or using direct P/D or Store-only mode
+provides P/D-only or offload-only rollback. `mooncake_protocol` accepts `rdma`
+or `tcp` in the contract, but only RDMA is in scope for cross-node
+qualification; TCP is diagnostic only and no TCP qualification is claimed.
+
+### What #176 must extend for Mini
+
+`#176` must reuse the same `TransferSettings`/`PDTransportSettings`, child
+order, role, bootstrap/timeout/lease/lookup and proxy-hook validators and the
+same guarded `MooncakeConnector`/`MultiConnector` admission path, then add
+Mini-specific admission rather than weakening Nano checks:
+
+- extend `validate_nano_model_config`/`validate_transfer_config` family
+  dispatch to recognize the official contracted Mini profile and call
+  `mini_contract` for layout validation in direct and combined modes, while
+  keeping Mini Store-only behavior unchanged;
+- inspect and gate DSpark draft history against the pinned upstream path,
+  including the mixed full-attention group, DSpark local draft group,
+  `projects_context_kv`/`requires_draft_context_kv`, DSpark lookahead and
+  `DFlashSlidingWindowManager` options before device qualification;
+- add Mini CPU tests for default-off rollback, direct P/D, combined
+  first-child load plus both-children-save behavior, exact child ordering,
+  missing/unsupported upstream interfaces and fail-closed unsupported Mini
+  profiles. Currently #175 fails closed for Mini P/D and combined configs.
+
 ## Shared interface for #119 and later families
 
 The pure-stdlib module `vllm_cdna2.mooncake` owns the shared contract and never
@@ -117,6 +370,11 @@ imports Torch or vLLM. `vllm_cdna2.mooncake.connector` is the lazy vLLM adapter;
 | `state_key` | Maps a contracted layer to its stock Mooncake rank-local group key; `group_index` resolves the layer's group. |
 | `validate_request_hashes` | Recomputes and compares the request's chained block hashes under the contract. |
 | `ContractStats` | Stock-compatible per-operation metrics records and reduced fields for CPU contract tests and the wrapper's producer/admission hooks. |
+| `TransferSettings` / `PDTransportSettings` | Pure validation result for Store-only, direct P/D or combined Multi mode: mode, roles, engine id, child order, Store settings, validated bootstrap/timeout/lease/proxy fields. |
+| `validate_transfer_config`, `validate_pd_transfer_config`, `validate_multi_transfer_config` | Fail-closed family-mode config validators used by `validate_nano_model_config` and guarded runtime admission; enforce roles, exact child order, extras, engine-id and Store child rules. |
+| `validate_mooncake_env`, `validate_pd_extra_config`, `validate_bootstrap_address`, `validate_engine_id`, `store_lookup_policy`, `require_engine` | Validate timeout/bootstrap/lease/engine/backend contracts and the fixed 3-failure/30 s Store lookup circuit-breaker policy. |
+| `proxy_request_kv_transfer_params`, `validate_proxy_kv_transfer_params` | Exact upstream disaggregation proxy P/D `kv_transfer_params` hook contract. |
+| `register_pd_connectors` and `vllm_cdna2.mooncake.pd` | Opt-in-only factory redirection to project admission wrappers around pinned upstream `MooncakeConnector`/`MultiConnector`; unchanged upstream registry when opt-in is off. |
 
 ### Nano state layout
 
@@ -322,14 +580,21 @@ missing/evicted store entries are misses).
 | Non-reproducible hash algorithm, tampered/wrong-count/wrong-length request hashes, unsupported request features | Reject requests at `on_new_request` / lookup; record error metrics. |
 | Stock lookup raises or returns malformed result | Propagate error; record `contract_lookup` error; no fallback. |
 | Corrupted, truncated or modified KV payload, or missing checksum sidecar, with `verify_checksum=true` | Failed load: zero destination segments, remove corrupt key/sidecar, then `kv_load_failure_policy` (`fail` fails request; `recompute` recomputes and repopulates). With the default `verify_checksum=false`, stock raw-byte behaviour is unchanged. |
+| Direct P/D or MultiConnector config with unsupported role, extra, child order/name, child `engine_id`, Store option or unsupported model family (`Mini` before #176) | Reject at model/connector admission before upstream construction; missing `mooncake.engine`, `mooncake.store`, `MOONCAKE_CONFIG_PATH` or upstream interface fails closed. |
+| Invalid timeout/bootstrap/lease/engine-id/lookup-timeout value or standalone Store `reuse_pd_transfer_engine` | Reject before construction; fixed lookup circuit breaker thresholds cannot be overridden. |
+| Missing upstream `MooncakeConnector`/`MultiConnector` registry entries or required API | Opt-in plugin registration fails closed; default-off leaves upstream registry untouched. |
 
 ## Evidence
 
 Focused CPU tests are in `tests/cpu/test_mooncake_contract.py`,
 `tests/cpu/test_mooncake_connector.py`, `tests/cpu/test_mini_mooncake_contract.py`,
 `tests/cpu/test_mini_mooncake_connector.py`,
+`tests/cpu/test_mooncake_disaggregation.py`,
 `tests/draft_cpu/test_nano_mooncake.py`, `tests/draft_cpu/test_mini_mooncake.py`
 and `tests/draft_cpu/test_mooncake_integrity.py`. They cover default-off/rollback,
+direct P/D and combined MultiConnector config/role/child-order/engine-id/
+bootstrap/timeout/lease/lookup-breaker/proxy hook contracts, guarded wrapper
+admission, first-child load priority with both children saving,
 valid/invalid Nano and Mini layouts, Mini hybrid conv/attention and DSpark draft
 state separation, exact group/state/options validation, deterministic
 cross-process hashes, hash mismatch, namespace and stale-prefix isolation,
