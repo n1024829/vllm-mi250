@@ -85,10 +85,14 @@ A partial mismatch with matching scores and unchanged masses can still be
 a rounded denominator difference. Compare unnormalised PV separately.
 None of the three interventions identifies the actual device tree.
 
-The optional Triton interpreter replay is in progress. It compares initial
-and replaced-page launches of all four arms and both four-head slices.
-Its local BF16 conversion and fixed FP32 reduction adapters are scoped to
-CPU replay. Compiler results above do not imply interpreter parity.
+CPU Triton replay passed all 80 reader launches (five cases × two page
+maps × both four-head slices × four arms). Both the raw and gated merges
+ran on each. Initial and remapped tables matched the respective control
+exactly for FP32 partials, log masses, raw values, LSE and BF16 outputs.
+Live partials also matched the separately indexed NumPy reconstruction
+within 1e-6 absolute plus 2e-6 relative. The scoped interpreter adapters
+restore BF16 words and nearest-even casts and fix FP32 dot grouping at
+eight terms, so this tests the indexing and masks independently of MFMA.
 
 ## Offline hip:gfx90a:64
 
