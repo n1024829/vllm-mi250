@@ -245,3 +245,29 @@ def check_dispatch(case, control, trial):
             traces.append({i: {k: v[:count] for k, v in fields.items()} for i, fields in trace.items()})
         report[name] = quality.route_comparison(*traces, count)
     return report
+
+
+def review_eager(cases, records, *, expected_inventory):
+    """Join independently checked dispatch and paired statistics before any eager claim."""
+    from vllm_cdna2.models.mistral5_nano import quality
+
+    result = quality.review(cases, records, split="heldout", expected_inventory=expected_inventory)
+    changes = {}
+    for key, row in records.items():
+        trace = row["dispatch"]
+        nf.require(set(trace) == {"teacher", "free"}, "Incomplete dispatch")
+        for history, fields in trace.items():
+            nf.require(set(fields) == {"ids", "gains", "mixed"}, "Incomplete dispatch")
+            for field, counts in fields.items():
+                n = counts["rows"]
+                nf.require(
+                    type(n) is int and n >= 0 and (counts["first"] is None) == (n == 0),
+                    "Invalid dispatch count",
+                )
+                if n:
+                    changes.setdefault(f"{key[0]}-{key[1]}", {}).setdefault(history, {})[field] = counts
+    result["dispatch_changes"] = changes
+    # For exact positive controls gains and mixtures must also be identical.
+    # An arithmetic experiment with changes requires separate localization.
+    result["exact_dispatch_and_quality_pass"] = result["distribution_and_generation_pass"] and not changes
+    return result

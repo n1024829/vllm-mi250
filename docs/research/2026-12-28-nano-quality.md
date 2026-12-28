@@ -175,3 +175,27 @@ each request. For free answers, attribute differences only through the
 last identical input, including the input that produced the first
 different decision. A later change may simply reflect different text.
 A distribution and generation pass alone cannot qualify dispatch.
+
+## Held-out coverage and receipts
+
+Before any held-out captures, require at least one natural reference
+stop **in every slice**. In each integer task at least one correctly
+answered reference case must also stop naturally. This is a minimum
+coverage check for paired behavior. Report the full accuracy counts
+and each shared error even on an otherwise unchanged pair. No absolute
+task-quality or long-context claim follows from a paired pass.
+
+For a run spanning allocations, keep the same build, kernel pair,
+checkpoint and ordered manifest. Record the arm order and dispatch
+evidence alongside each private prompt result. Save the output of
+`quality.compare` with `dispatch=check_dispatch(case, control, trial)`.
+Discard both traces after comparison. Retain the first failed attempt
+and reject duplicate prompt keys when assembling the receipts.
+Use `review_eager` for the final exact positive control. It requires
+both trajectories, rechecks all prompt budgets and reports reference
+and trial perplexities separately. Even an identical distribution fails
+the joint check if the expert order, gains or combined outputs changed.
+For arithmetic experiments localize any gain or mixture drift separately.
+A changed expert order remains a veto. Device dispatch of the proposed
+optimization, isolated state checks and rollback still require separate
+evidence. The calibration run at `5a032a8` tests repeatability only.

@@ -257,3 +257,75 @@ def test_dispatch_audits_teacher_and_free_histories_separately():
     b["trace"]["free"][5]["ids"] = b["trace"]["free"][5]["ids"][:2]
     with pytest.raises(ValueError, match="Incomplete expert"):
         driver.check_dispatch(case, a, b)
+
+
+def test_complete_eager_review(monkeypatch):
+    from copy import deepcopy
+
+    monkeypatch.setattr(q, "VOCAB", 16)
+    monkeypatch.setitem(q.SIZES, "heldout", 2)
+    cases, records = {}, {}
+    for name in q.SLICES:
+        for i in range(2):
+            case = dict(
+                id=["heldout", name, i],
+                prompt=[q.SLICES.index(name), i],
+                teacher=[3] * 32,
+                answer=None if name == "prose" else "3",
+            )
+            cases[name, i] = case
+            arm = dict(
+                fixture=digest(case),
+                logits=torch.zeros(32, 16),
+                tokens=[3, 2],
+                scores=[-0.1, -0.01],
+                finish="stop",
+                correct=True if case["answer"] else None,
+            )
+            row = q.compare(case, arm, arm)
+            row["dispatch"] = {
+                history: {field: dict(rows=0, first=None) for field in ("ids", "gains", "mixed")}
+                for history in ("teacher", "free")
+            }
+            records[name, i] = row
+    manifest = q.inventory(cases, "heldout")
+
+    def check(data):
+        return driver.review_eager(cases, data, expected_inventory=manifest)
+
+    report = check(records)
+    assert report["exact_dispatch_and_quality_pass"]
+    assert report["slices"]["code"]["reference_perplexity"] == pytest.approx(16)
+    assert report["slices"]["code"]["trial_perplexity"] == pytest.approx(16)
+    bad = deepcopy(records)
+    for i in range(2):
+        bad["retrieval", i].update(reference_correct=False, trial_correct=False)
+    report = check(bad)
+    assert report["slices"]["retrieval"]["shared_errors"] == [0, 1]
+    assert not report["distribution_and_generation_pass"]
+    bad = deepcopy(records)
+    for i in range(2):
+        bad["prose", i].update(reference_stop="length", trial_stop="length")
+    assert not check(bad)["distribution_and_generation_pass"]
+    bad = deepcopy(records)
+    bad["code", 0]["dispatch"]["teacher"]["ids"] = dict(rows=1, first=(1, 5, 0.0, 0.0))
+    report = check(bad)
+    assert report["distribution_and_generation_pass"]
+    assert not report["exact_dispatch_and_quality_pass"]
+    del bad["code", 0]["dispatch"]["free"]
+    with pytest.raises(ValueError, match="Incomplete dispatch"):
+        check(bad)
+    bad = deepcopy(records)
+    bad["code", 0]["overlap"].pop()
+    with pytest.raises(ValueError, match="Incomplete teacher"):
+        check(bad)
+    bad["code", 0] = bad["code", 1]
+    with pytest.raises(ValueError, match="Misplaced measurement"):
+        check(bad)
+    del bad["code", 0]
+    with pytest.raises(ValueError, match="Incomplete comparison"):
+        check(bad)
+    bad = deepcopy(records)
+    bad["code", 0]["kl"][0] = 0.05
+    with pytest.raises(ValueError, match="Stale prompt decision"):
+        check(bad)

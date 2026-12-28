@@ -43,6 +43,8 @@ def distributions(reference, candidate, labels):
     return dict(
         kl=kl.clamp_min(0).tolist(),
         overlap=overlap.tolist(),
+        reference_nll=(-ref.gather(1, index).flatten()).tolist(),
+        trial_nll=(-alt.gather(1, index).flatten()).tolist(),
         delta_nll=nll.tolist(),
         winner_error=winners.tolist(),
         near=int((flipped & (margin < MARGIN)).sum()),
@@ -66,6 +68,8 @@ def summary(rows):
         p99=errors[math.ceil(0.99 * len(errors)) - 1],
         maximum=errors[-1],
         winner_max=max(collect("winner_error")),
+        reference_perplexity=math.exp(mean(collect("reference_nll"))),
+        trial_perplexity=math.exp(mean(collect("trial_nll"))),
         perplexity_change=math.expm1(mean(collect("delta_nll"))),
         near=sum(r["near"] for r in rows),
         high=sum(r["high"] for r in rows),
@@ -102,7 +106,6 @@ def compare(case, control, trial):
             "Missing answer grade",
         )
     row = distributions(control["logits"], trial["logits"], case["teacher"])
-    s = summary([row])
     first = differences(control, trial)
     for arm in (control, trial):
         require(
@@ -122,8 +125,7 @@ def compare(case, control, trial):
             and control["correct"] == trial["correct"],
             "Unstable reference controls",
         )
-    return dict(
-        **row,
+    row.update(
         fixture=digest(case),
         first=first,
         free_max=free_max,
@@ -131,19 +133,27 @@ def compare(case, control, trial):
         trial_correct=trial["correct"],
         reference_stop=control["finish"],
         trial_stop=trial["finish"],
-        within=(
-            s["mean_kl"] <= 1e-4
-            and s["max_kl"] <= 1e-3
-            and s["top10"] >= 0.98
-            and s["min_hits"] >= 8
-            and s["maximum"] <= 0.10
-            and s["winner_max"] <= 0.10
-            and abs(s["perplexity_change"]) <= 0.005
-            and not s["high"]
-            and first is None
-            and free_max <= 0.10
-            and control["correct"] == trial["correct"]
-        ),
+    )
+    row["within"] = within_limits(row)
+    return row
+
+
+def within_limits(row):
+    """Apply the same fixed budgets during capture and receipt review."""
+    s = summary([row])
+    return (
+        s["mean_kl"] <= 1e-4
+        and s["max_kl"] <= 1e-3
+        and s["top10"] >= 0.98
+        and s["min_hits"] >= 8
+        and s["maximum"] <= 0.10
+        and s["winner_max"] <= 0.10
+        and abs(s["perplexity_change"]) <= 0.005
+        and not s["high"]
+        and row["first"] is None
+        and row["free_max"] <= 0.10
+        and row["reference_stop"] == row["trial_stop"]
+        and row["reference_correct"] == row["trial_correct"]
     )
 
 
@@ -181,20 +191,43 @@ def prompt_errors(rows):
 
 def evaluate(cases, run_pair, *, split, expected_inventory):
     """No pooling or resampling positions. A single failed prompt blocks the slice."""
-    n = SIZES[split]
-    result = {}
     require(inventory(cases, split) == expected_inventory, "Fixture inventory drift")
+    records = {}
     for name in SLICES:
-        rows = []
-        for i in range(n):
+        for i in range(SIZES[split]):
             case = cases[name, i]
             identity = digest(case)
             arms = run_pair(case)
             require(digest(case) == identity, "Fixture mutated during comparison")
-            rows.append(compare(case, *arms))
+            records[name, i] = compare(case, *arms)
+    return review(cases, records, split=split, expected_inventory=expected_inventory)
+
+
+def review(cases, records, *, split, expected_inventory):
+    """Pool per-prompt measurements only after every fixed case has run exactly once."""
+    require(inventory(cases, split) == expected_inventory, "Fixture inventory drift")
+    require(records.keys() == cases.keys(), "Incomplete comparison")
+    n = SIZES[split]
+    result = {}
+    for name in SLICES:
+        rows = [records[name, i] for i in range(n)]
+        for i, row in enumerate(rows):
+            require(row["fixture"] == digest(cases[name, i]), "Misplaced measurement")
+            for key in ("kl", "overlap", "delta_nll", "reference_nll", "trial_nll", "winner_error"):
+                require(
+                    len(row[key]) == STEPS and all(math.isfinite(v) for v in row[key]),
+                    "Incomplete teacher measurement",
+                )
+            require(row["within"] is within_limits(row), "Stale prompt decision")
         stats = summary(rows)
         failures = [i for i, row in enumerate(rows) if not row["within"]]
         stops = sum(r["reference_stop"] == "stop" for r in rows)
+        # At least one successful natural reference answer must exercise each
+        # graded task. Equal failures can establish repeatability only.
+        covered = sum(
+            r["reference_stop"] == "stop" and (name == "prose" or r["reference_correct"] is True)
+            for r in rows
+        )
         result[name] = dict(
             **stats,
             prompt_standard_errors=prompt_errors(rows),
@@ -209,6 +242,12 @@ def evaluate(cases, run_pair, *, split, expected_inventory):
             positions=n * STEPS,
             failures=failures,
             stops=stops,
+            covered_natural_answers=covered,
+            shared_errors=[
+                i
+                for i, r in enumerate(rows)
+                if r["reference_correct"] is False and r["trial_correct"] is False
+            ],
             reference_correct=sum(r["reference_correct"] is True for r in rows) if name != "prose" else None,
             trial_correct=sum(r["trial_correct"] is True for r in rows) if name != "prose" else None,
             max_common_free_score_gap=max(r["free_max"] for r in rows),
@@ -224,7 +263,7 @@ def evaluate(cases, run_pair, *, split, expected_inventory):
         distribution_and_generation_pass=(
             split == "heldout"
             and all(r["within"] for r in result.values())
-            and sum(r["stops"] for r in result.values()) > 0
+            and all(r["covered_natural_answers"] > 0 for r in result.values())
         ),
     )
 
