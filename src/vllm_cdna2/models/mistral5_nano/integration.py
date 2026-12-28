@@ -298,6 +298,12 @@ class Nano(nn.Module):
             fusion_layout(fusion, tiles, single, tile, reuse)
             mxfp4_layout(tiles, single, tile, reuse, fusion=fusion)
             experiment_layout(experiments, tiles, single, tile, reuse, fusion)
+            if (
+                any(experiments)
+                and any(fusion)
+                and (not self.prefill or cfg.scheduler_config.max_num_seqs > 2)
+            ):
+                raise ValueError("Combined Nano router requires the ordered 4K prefill profile")
         elif any(experiments):
             raise ValueError("Nano experiments require the ordered 4K target")
         finalist = os.getenv("VLLM_CDNA2_NANO_FINALIST", "off")
