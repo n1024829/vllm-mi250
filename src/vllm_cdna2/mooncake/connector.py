@@ -11,6 +11,8 @@ from __future__ import annotations
 import inspect
 import math
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -59,6 +61,29 @@ def require_stock_interface(stock_cls: Any) -> None:
 
 
 require_stock_interface(_StockMooncakeStoreConnector)
+
+_STORE_CHILD_CONTEXT: ContextVar[str | None] = ContextVar("cdna2_mooncake_store_child_context", default=None)
+
+
+@contextmanager
+def multi_store_child_context():
+    """Explicit context for the admitted Store child of MultiConnector.
+
+    Upstream MultiConnector constructs its children by calling
+    ``connector_cls(temp_config, role, kv_cache_config)`` without a parent
+    argument. This narrowly scoped context lets only that second-child
+    construction enable ``reuse_pd_transfer_engine``; standalone Store
+    admission outside the context remains fail-closed.
+    """
+    token = _STORE_CHILD_CONTEXT.set("multi_store_child")
+    try:
+        yield
+    finally:
+        _STORE_CHILD_CONTEXT.reset(token)
+
+
+def store_child_context_active() -> bool:
+    return _STORE_CHILD_CONTEXT.get() == "multi_store_child"
 
 
 @dataclass(frozen=True)
@@ -441,7 +466,7 @@ def _admit_store_connector(
             kv_cache_config,
             identity=identity,
             env=env,
-            allow_reuse_pd_transfer_engine=True,
+            allow_reuse_pd_transfer_engine=store_child_context_active(),
             required_mode="store",
         )
         settings = transfer_settings.store

@@ -585,9 +585,7 @@ def validate_pd_transfer_config(
     if module_path is not None:
         raise MooncakeContractError("MooncakeConnector must use the pinned upstream module")
     _validate_transfer_policy(transfer)
-    extra = getattr(transfer, "kv_connector_extra_config", {})
-    if extra is None:
-        extra = {}
+    extra = getattr(transfer, "kv_connector_extra_config", None)
     return _pd_settings(
         role=getattr(transfer, "kv_role", None),
         engine_id=getattr(transfer, "engine_id", None),
@@ -648,8 +646,6 @@ def validate_multi_transfer_config(
     if first_role != role:
         raise MooncakeContractError("MultiConnector child 0 kv_role must match the top-level kv_role")
     first_extra = first.get("kv_connector_extra_config", {})
-    if first_extra is None:
-        first_extra = {}
     pd = _pd_settings(role=first_role, engine_id=engine_id, extra=first_extra, env=env)
     store_role = second.get("kv_role")
     allowed_store_roles = ("kv_producer", "kv_both") if role == "kv_producer" else ("kv_consumer",)

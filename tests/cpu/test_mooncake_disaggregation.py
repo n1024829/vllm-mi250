@@ -167,6 +167,14 @@ def test_direct_pd_config_contract_roles_bootstrap_and_timeouts():
     ):
         with pytest.raises(contract.MooncakeContractError, match=error):
             contract.validate_pd_transfer_config(bad, env={})
+    explicit_none = transfer_pd()
+    explicit_none.kv_connector_extra_config = None
+    with pytest.raises(contract.MooncakeContractError, match="mapping"):
+        contract.validate_pd_transfer_config(explicit_none, env={})
+    non_mapping = transfer_pd()
+    non_mapping.kv_connector_extra_config = []
+    with pytest.raises(contract.MooncakeContractError, match="mapping"):
+        contract.validate_pd_transfer_config(non_mapping, env={})
 
     for env_values in (
         {contract.PD_BOOTSTRAP_PORT_ENV: "0"},
@@ -276,6 +284,18 @@ def test_multi_connector_config_contract_roles_order_and_store_behavior():
                 )
             ),
             "Unsupported MooncakeConnector",
+        ),
+        (
+            mutate_extra(
+                lambda t: t.kv_connector_extra_config["connectors"][0].update(kv_connector_extra_config=None)
+            ),
+            "mapping",
+        ),
+        (
+            mutate_extra(
+                lambda t: t.kv_connector_extra_config["connectors"][0].update(kv_connector_extra_config=[])
+            ),
+            "mapping",
         ),
         (
             mutate_extra(
@@ -980,6 +1000,17 @@ def test_runtime_direct_pd_admission_and_guarded_wrapper(tmp_path, runtime_modul
             engine_loader=lambda name: NS(TransferEngine=object),
             build_identity="test-build",
         )
+    none_extra_config = runtime_config(tmp_path, transfer_pd("kv_producer"))[0]
+    none_extra_config.kv_transfer_config.kv_connector_extra_config = None
+    with pytest.raises(contract.MooncakeContractError, match="mapping"):
+        connector.admit_pd_connector(
+            none_extra_config,
+            "SCHEDULER",
+            kv_cache_config,
+            env=env,
+            engine_loader=lambda name: NS(TransferEngine=object),
+            build_identity="test-build",
+        )
     # Guarded wrapper admits before calling the upstream base.
     FakeUpstreamMooncakeConnector.init_calls.clear()
     wrapper = pd.CDNA2MooncakeConnector(config, "SCHEDULER", kv_cache_config)
@@ -1068,14 +1099,15 @@ def test_runtime_combined_multi_admission_and_guarded_wrapper(tmp_path, runtime_
             ),
         }
     )
-    child_auth = connector.admit_connector(
-        child_config,
-        "SCHEDULER",
-        kv_cache_config,
-        env=env,
-        backend_loader=lambda name: NS(MooncakeDistributedStore=object, ReplicateConfig=object),
-        build_identity="test-build",
-    )
+    with connector.multi_store_child_context():
+        child_auth = connector.admit_connector(
+            child_config,
+            "SCHEDULER",
+            kv_cache_config,
+            env=env,
+            backend_loader=lambda name: NS(MooncakeDistributedStore=object, ReplicateConfig=object),
+            build_identity="test-build",
+        )
     assert child_auth.layout == layout
     assert child_auth.effective_namespace == effective
     assert child_config.kv_transfer_config.kv_connector_extra_config["reuse_pd_transfer_engine"] is True
@@ -1234,3 +1266,89 @@ def test_multi_connector_first_child_load_and_both_children_save(tmp_path, runti
     pd_child.lookup_result = (None, False)
     assert runtime.get_num_new_matched_tokens(request3, 0) == (None, False)
     assert "req-3" not in runtime._requests_to_connector
+
+
+def test_runtime_store_wrapper_rejects_standalone_reuse_and_allows_child_context(
+    tmp_path, runtime_modules, monkeypatch
+):
+    connector, pd = runtime_modules
+    backend_loader = lambda name: NS(  # noqa: E731
+        MooncakeDistributedStore=object, ReplicateConfig=object
+    )
+    config, kv_cache_config, env, layout, _ = runtime_config(
+        tmp_path,
+        transfer_store(extra={"namespace": "tenant-a", "reuse_pd_transfer_engine": True}),
+    )
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(contract.MooncakeContractError, match="reuse_pd_transfer_engine"):
+        connector.admit_connector(
+            config,
+            "SCHEDULER",
+            kv_cache_config,
+            env=env,
+            backend_loader=backend_loader,
+            build_identity="test-build",
+        )
+    with pytest.raises(contract.MooncakeContractError, match="reuse_pd_transfer_engine"):
+        connector.CDNA2MooncakeStoreConnector(config, "SCHEDULER", kv_cache_config)
+    assert not connector.store_child_context_active()
+    with connector.multi_store_child_context():
+        assert connector.store_child_context_active() is True
+        auth = connector.admit_connector(
+            config,
+            "SCHEDULER",
+            kv_cache_config,
+            env=env,
+            backend_loader=backend_loader,
+            build_identity="test-build",
+        )
+    assert connector.store_child_context_active() is False
+    assert auth.settings.reuse_pd_transfer_engine is True
+    assert auth.effective_namespace == contract.effective_namespace(layout, "tenant-a")
+
+    observed = []
+    original_init = FakeUpstreamMultiConnector.__init__
+
+    def wrapped_init(self, vllm_config, role, kv_cache_config=None):
+        observed.append(connector.store_child_context_active())
+        store = vllm_config.kv_transfer_config.kv_connector_extra_config["connectors"][1]
+        child = NS(
+            **{
+                **vars(vllm_config),
+                "kv_transfer_config": NS(
+                    kv_connector=store["kv_connector"],
+                    kv_role=store["kv_role"],
+                    kv_connector_module_path=None,
+                    kv_load_failure_policy="fail",
+                    kv_connector_extra_config=store["kv_connector_extra_config"],
+                ),
+            }
+        )
+        child_auth = connector.admit_connector(
+            child,
+            "SCHEDULER",
+            kv_cache_config,
+            env=env,
+            backend_loader=backend_loader,
+            build_identity="test-build",
+        )
+        observed.append(child_auth.settings.reuse_pd_transfer_engine)
+        original_init(self, vllm_config, role, kv_cache_config)
+
+    monkeypatch.setattr(FakeUpstreamMultiConnector, "__init__", wrapped_init)
+    multi_config, multi_kv, multi_env, _, _ = runtime_config(
+        tmp_path,
+        transfer_multi(
+            "kv_producer",
+            store_extra={
+                "namespace": "tenant-a",
+                "reuse_pd_transfer_engine": True,
+            },
+        ),
+    )
+    for key, value in multi_env.items():
+        monkeypatch.setenv(key, value)
+    pd.CDNA2MultiConnector(multi_config, "SCHEDULER", multi_kv)
+    assert observed == [True, True]
+    assert connector.store_child_context_active() is False

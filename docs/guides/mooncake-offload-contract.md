@@ -241,7 +241,14 @@ Supported modes are mutually exclusive and strictly validated:
 In combined mode the Store child accepts `namespace` (required),
 `reuse_pd_transfer_engine` (boolean; true is recommended and requires child 0
 first), `lookup_timeout_s`, `save_decode_cache` and the other existing Store
-fields; unsupported Store TP/chunk/pool options remain rejected. P and D Store
+fields; unsupported Store TP/chunk/pool options remain rejected. Runtime
+Store-wrapper admission enables `reuse_pd_transfer_engine` only inside the
+explicit MultiConnector Store-child construction context; a standalone
+`CDNA2MooncakeStoreConnector` admission with `reuse_pd_transfer_engine: true`
+is rejected before stock connector construction. Direct P/D
+`kv_connector_extra_config` and MultiConnector child 0's
+`kv_connector_extra_config` must be mappings (explicit `null` or other
+non-mapping values fail closed). P and D Store
 children sharing a pool must use the same namespace and matching layout/model/
 depth/hash/TP configuration; the contract derives each Store child's
 `cache_prefix` from that namespace and layout fingerprint. D's optional

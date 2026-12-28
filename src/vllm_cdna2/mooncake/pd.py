@@ -106,4 +106,5 @@ class CDNA2MultiConnector(_UpstreamMultiConnector):
 
     def __init__(self, vllm_config: Any, role: Any, kv_cache_config: Any = None):
         _admission.admit_multi_connector(vllm_config, role, kv_cache_config)
-        super().__init__(vllm_config, role, kv_cache_config)
+        with _admission.multi_store_child_context():
+            super().__init__(vllm_config, role, kv_cache_config)
