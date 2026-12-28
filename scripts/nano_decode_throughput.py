@@ -18,11 +18,21 @@ ORDERS = (("off-1", "fusion-1"), ("fusion-2", "off-2"))
 TIMED = ("english", "code")
 CASES = ("english", "french", "code", "maths", "json")
 FUSION_FLAGS = ("VLLM_CDNA2_NANO_CONV_SILU", "VLLM_CDNA2_NANO_GATED_RMS")
+EXPERIMENT_FLAGS = ("VLLM_CDNA2_NANO_FUSED_ROUTER",)
+EXPERIMENT_KERNELS = ("router",)
+EXPERIMENT_CALLS = {"router": 28}
+CAMPAIGN_CONFIGS = ("off", "conv", "rms", "both", "router")
+REJECTED_CONFIGS = {
+    "stack": "stack config rejected on MI210 and its implementation was removed",
+    "writer": "writer config rejected on MI210 and its implementation was removed",
+    "overlap": "M2.57 overlap deferred: graph capture/stream safety is unverified",
+}
 NANO_FLAGS = (
     "VLLM_CDNA2_NANO_4K",
     "VLLM_CDNA2_NANO_GRAPH_4K",
     "VLLM_CDNA2_NANO_PREFILL_4K",
     *FUSION_FLAGS,
+    *EXPERIMENT_FLAGS,
 )
 ATOL = 0.10
 ARM_TIMEOUT = 1200
@@ -39,22 +49,77 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def expected_flags(arm):
-    require(arm in ARMS, f"Unknown arm: {arm}")
-    fusion = arm.startswith("fusion")
-    return {
+def parse_configs(value):
+    if isinstance(value, str):
+        configs = [item.strip() for item in value.split(",")]
+    else:
+        configs = list(value)
+    require(configs and all(configs), "Missing config list")
+    require(len(set(configs)) == len(configs), "Duplicate config")
+    for name in configs:
+        if name in REJECTED_CONFIGS:
+            raise ValueError(REJECTED_CONFIGS[name])
+        require(name in CAMPAIGN_CONFIGS, f"Unknown config: {name}")
+    require(configs[0] == "off", "Config list must start with off control")
+    require(len(configs) >= 2, "Config list requires at least one experiment config")
+    return tuple(configs)
+
+
+def arm_config(arm, config=None, new_mode=False):
+    if config is not None:
+        return config
+    if not new_mode and arm in ARMS:
+        return "fusion" if arm.startswith("fusion") else "off"
+    parts = arm.rsplit("-", 1)
+    require(
+        len(parts) == 2 and parts[1] in ("1", "2") and parts[0] in ("fusion", *CAMPAIGN_CONFIGS),
+        f"Unknown arm: {arm}",
+    )
+    return parts[0]
+
+
+def config_features(config):
+    require(config in ("fusion", *CAMPAIGN_CONFIGS), f"Unknown config: {config}")
+    legacy = config == "fusion"
+    return dict(
+        conv=config in ("conv", "both", "fusion"),
+        rms=config in ("rms", "both", "fusion"),
+        router=config == "router",
+        legacy=legacy,
+    )
+
+
+def expected_flags(arm, config=None, new_mode=False):
+    legacy = not new_mode and arm in ARMS and config in (None, "off", "fusion")
+    if legacy:
+        config = "fusion" if arm.startswith("fusion") else "off"
+    else:
+        config = arm_config(arm, config=config, new_mode=new_mode)
+    features = config_features(config)
+    flags = {
         "VLLM_CDNA2_NANO_4K": "1",
         "VLLM_CDNA2_NANO_GRAPH_4K": "1",
         "VLLM_CDNA2_NANO_PREFILL_4K": "0",
-        "VLLM_CDNA2_NANO_CONV_SILU": "1" if fusion else "0",
-        "VLLM_CDNA2_NANO_GATED_RMS": "1" if fusion else "0",
+        "VLLM_CDNA2_NANO_CONV_SILU": "1" if features["conv"] else "0",
+        "VLLM_CDNA2_NANO_GATED_RMS": "1" if features["rms"] else "0",
+    }
+    if not legacy:
+        flags["VLLM_CDNA2_NANO_FUSED_ROUTER"] = "1" if features["router"] else "0"
+    return flags
+
+
+def expected_calls(arm, config=None, new_mode=False):
+    config = arm_config(arm, config=config, new_mode=new_mode)
+    features = config_features(config)
+    return {
+        "conv": 32 if features["conv"] else 0,
+        "rms": 32 if features["rms"] else 0,
     }
 
 
-def expected_calls(arm):
-    require(arm in ARMS, f"Unknown arm: {arm}")
-    enabled = 32 if arm.startswith("fusion") else 0
-    return {"conv": enabled, "rms": enabled}
+def expected_experiment_calls(arm, config=None, new_mode=False):
+    config = arm_config(arm, config=config, new_mode=new_mode)
+    return {"router": EXPERIMENT_CALLS["router"] if config_features(config)["router"] else 0}
 
 
 def number(value):
@@ -71,16 +136,83 @@ def snapshot(target):
     replays = graph.replay_count
     require(type(replays) is int and replays >= 0, "Invalid graph replay counter")
     fusion = getattr(target.model.ordered, "fusion", None)
+    experiments = getattr(target.model.ordered, "experiments", None)
     return {
         "graph_replays": replays,
         "graph_failed": graph.failed,
         "fusion": None if fusion is None else fusion.receipt(),
+        "experiments": None if experiments is None else experiments.receipt(),
     }
 
 
-def check_dispatch(arm, record, first):
-    fusion_arm = arm.startswith("fusion")
-    expected = expected_calls(arm)
+def _validate_receipt_pair(kind, fb, fa, expected, flags, first, graph_delta, after_replays):
+    names = ("conv", "rms") if kind == "fusion" else EXPERIMENT_KERNELS
+    require(isinstance(fb, dict) and isinstance(fa, dict), f"Missing {kind} receipt")
+    for receipt in (fb, fa):
+        for name in names:
+            require(receipt.get(name) is flags[name], f"Wrong {kind} flags")
+        require(receipt.get("expected") == expected, f"Wrong expected {kind} calls")
+        require(receipt.get("active") is False, f"{kind.capitalize()} dispatch left active")
+        require(receipt.get("failed") is False, f"{kind.capitalize()} dispatch failed")
+        calls = receipt.get("calls")
+        require(isinstance(calls, dict) and set(calls) == set(names), f"Missing {kind} call counts")
+        for key in names:
+            require(type(calls.get(key)) is int and calls[key] >= 0, f"Invalid {kind} call count")
+        for key in ("warmups", "captures", "replays"):
+            require(type(receipt.get(key)) is int and receipt[key] >= 0, f"Invalid {kind} counter")
+        if kind == "experiment":
+            require(
+                set(receipt)
+                == {"router", "expected", "warmups", "captures", "replays", "calls", "active", "failed"},
+                "Unexpected experiment receipt fields",
+            )
+    before_calls = {key: fb["calls"][key] for key in names}
+    after_calls = {key: fa["calls"][key] for key in names}
+    zero = {key: 0 for key in names}
+    if first:
+        warmups, captures = fb["warmups"], fb["captures"]
+        require(
+            (warmups, captures) in ((0, 0), (1, 0), (1, 1)),
+            f"Invalid initial {kind} warmup/capture state: {warmups}/{captures}",
+        )
+        initial_calls = expected if warmups == 1 else zero
+        require(before_calls == initial_calls, f"Wrong initial {kind} calls: {before_calls}")
+        require(
+            fa["warmups"] == 1 and fa["captures"] == 1,
+            f"First request ended with warmups/captures {fa['warmups']}/{fa['captures']}",
+        )
+        require(after_calls == expected, f"Wrong last-bound {kind} calls: {after_calls}")
+    else:
+        require(
+            fb["warmups"] == 1 and fb["captures"] == 1,
+            f"Unexpected warmups/captures before replay: {fb['warmups']}/{fb['captures']}",
+        )
+        require(
+            fa["warmups"] == 1 and fa["captures"] == 1,
+            f"Warmup/capture changed on a replay request: {fa['warmups']}/{fa['captures']}",
+        )
+        require(before_calls == expected, f"Wrong prior {kind} calls: {before_calls}")
+        require(after_calls == expected, f"Wrong last-bound {kind} calls: {after_calls}")
+    for name in names:
+        if expected[name] == 0:
+            require(before_calls[name] == after_calls[name] == 0, f"Disabled {kind} kernel ran: {name}")
+    require(
+        fa["replays"] - fb["replays"] == graph_delta,
+        f"{kind.capitalize()} replay delta {fa['replays'] - fb['replays']} != graph delta {graph_delta}",
+    )
+    require(
+        fa["replays"] == after_replays,
+        f"{kind.capitalize()} replays {fa['replays']} != graph replays {after_replays}",
+    )
+
+
+def check_dispatch(arm, record, first, *, config=None, new_mode=False):
+    config = arm_config(arm, config=config, new_mode=new_mode)
+    features = config_features(config)
+    expected = expected_calls(arm, config=config, new_mode=True)
+    expected_exp = expected_experiment_calls(arm, config=config, new_mode=True)
+    fusion_arm = features["conv"] or features["rms"]
+    experiment_arm = any(expected_exp.values())
     endpoints = record.get("dispatch")
     require(isinstance(endpoints, dict), "Missing dispatch record")
     before, after = endpoints.get("before"), endpoints.get("after")
@@ -106,55 +238,37 @@ def check_dispatch(arm, record, first):
             f"Wrong graph replay delta {graph_delta} for length {length}",
         )
     if not fusion_arm:
-        require(before.get("fusion") is None and after.get("fusion") is None, "Off arm has fusion dispatch")
-        return
-    fb, fa = before.get("fusion"), after.get("fusion")
-    require(isinstance(fb, dict) and isinstance(fa, dict), "Missing fusion receipt")
-    for receipt in (fb, fa):
-        require(receipt.get("conv") is True and receipt.get("rms") is True, "Wrong fusion flags")
-        require(receipt.get("expected") == expected, "Wrong expected fusion calls")
-        require(receipt.get("active") is False, "Fusion dispatch left active")
-        require(receipt.get("failed") is False, "Fusion dispatch failed")
-        calls = receipt.get("calls")
-        require(isinstance(calls, dict), "Missing fusion call counts")
-        for key in ("conv", "rms"):
-            require(type(calls.get(key)) is int and calls[key] >= 0, "Invalid fusion call count")
-        for key in ("warmups", "captures", "replays"):
-            require(type(receipt.get(key)) is int and receipt[key] >= 0, "Invalid fusion counter")
-    before_calls = {key: fb["calls"][key] for key in ("conv", "rms")}
-    after_calls = {key: fa["calls"][key] for key in ("conv", "rms")}
-    if first:
-        warmups, captures = fb["warmups"], fb["captures"]
         require(
-            (warmups, captures) in ((0, 0), (1, 0), (1, 1)),
-            f"Invalid initial fusion warmup/capture state: {warmups}/{captures}",
+            before.get("fusion") is None and after.get("fusion") is None,
+            "Off arm has fusion dispatch",
         )
-        initial_calls = expected if warmups == 1 else {"conv": 0, "rms": 0}
-        require(before_calls == initial_calls, f"Wrong initial fusion calls: {before_calls}")
-        require(
-            fa["warmups"] == 1 and fa["captures"] == 1,
-            f"First request ended with warmups/captures {fa['warmups']}/{fa['captures']}",
-        )
-        require(after_calls == expected, f"Wrong last-bound fusion calls: {after_calls}")
     else:
-        require(
-            fb["warmups"] == 1 and fb["captures"] == 1,
-            f"Unexpected warmups/captures before replay: {fb['warmups']}/{fb['captures']}",
+        _validate_receipt_pair(
+            "fusion",
+            before.get("fusion"),
+            after.get("fusion"),
+            expected,
+            {"conv": features["conv"], "rms": features["rms"]},
+            first,
+            graph_delta,
+            after["graph_replays"],
         )
+    if not experiment_arm:
         require(
-            fa["warmups"] == 1 and fa["captures"] == 1,
-            f"Warmup/capture changed on a replay request: {fa['warmups']}/{fa['captures']}",
+            before.get("experiments") is None and after.get("experiments") is None,
+            "Off arm has experiment dispatch",
         )
-        require(before_calls == expected, f"Wrong prior fusion calls: {before_calls}")
-        require(after_calls == expected, f"Wrong last-bound fusion calls: {after_calls}")
-    require(
-        fa["replays"] - fb["replays"] == graph_delta,
-        f"Fusion replay delta {fa['replays'] - fb['replays']} != graph delta {graph_delta}",
-    )
-    require(
-        fa["replays"] == after["graph_replays"],
-        f"Fusion replays {fa['replays']} != graph replays {after['graph_replays']}",
-    )
+    else:
+        _validate_receipt_pair(
+            "experiment",
+            before.get("experiments"),
+            after.get("experiments"),
+            expected_exp,
+            {name: features[name] for name in EXPERIMENT_KERNELS},
+            first,
+            graph_delta,
+            after["graph_replays"],
+        )
 
 
 def validate_errors(errors, label):
@@ -246,12 +360,24 @@ def validate_timing(row, arm):
             require(trial["elapsed"] > trial["ttft"], f"Invalid elapsed time: {label}")
 
 
-def validate_dispatch(row, arm):
+def validate_dispatch(row, arm, *, config=None, new_mode=False):
     dispatch = row.get("dispatch")
     require(isinstance(dispatch, dict), f"Missing dispatch summary: {arm}")
-    fusion_arm = arm.startswith("fusion")
+    config = arm_config(arm, config=config, new_mode=new_mode)
+    features = config_features(config)
+    expected = expected_calls(arm, config=config, new_mode=True)
+    expected_exp = expected_experiment_calls(arm, config=config, new_mode=True)
+    fusion_arm = features["conv"] or features["rms"]
+    experiment_arm = any(expected_exp.values())
     require(dispatch.get("fusion") is fusion_arm, f"Wrong dispatch mode: {arm}")
-    require(dispatch.get("expected_calls") == expected_calls(arm), f"Wrong expected calls: {arm}")
+    require(dispatch.get("expected_calls") == expected, f"Wrong expected calls: {arm}")
+    if new_mode:
+        require(dispatch.get("config") == config, f"Wrong dispatch config: {arm}")
+        require(dispatch.get("experiments") is experiment_arm, f"Wrong experiment mode: {arm}")
+        require(
+            dispatch.get("expected_experiment_calls") == expected_exp,
+            f"Wrong expected experiment calls: {arm}",
+        )
     require(dispatch.get("requests") == 15 and dispatch.get("trials") == 6, f"Wrong request counts: {arm}")
     records = [*row["parity"]["short"]["requests"]]
     for record in row["parity"]["long"]:
@@ -260,7 +386,7 @@ def validate_dispatch(row, arm):
         records.extend(row["timing"][name])
     require(len(records) == CLEARS, f"Incomplete dispatch sequence: {arm}")
     for index, record in enumerate(records):
-        check_dispatch(arm, record, index == 0)
+        check_dispatch(arm, record, index == 0, config=config, new_mode=new_mode or config != "fusion")
     final = records[-1]["dispatch"]["after"]
     require(dispatch.get("graph_replays") == final["graph_replays"], f"Wrong final graph replays: {arm}")
     if fusion_arm:
@@ -270,17 +396,125 @@ def validate_dispatch(row, arm):
             require(dispatch.get(key) == receipt[key], f"Wrong final fusion {key}: {arm}")
         require(receipt["warmups"] == 1 and receipt["captures"] == 1, f"Wrong capture counts: {arm}")
         require(receipt["replays"] == final["graph_replays"], f"Wrong fusion replays: {arm}")
-        require(receipt["calls"] == expected_calls(arm), f"Wrong fusion calls: {arm}")
+        require(receipt["calls"] == expected, f"Wrong fusion calls: {arm}")
     else:
         require(dispatch.get("receipt") is None, f"Off arm has fusion receipt: {arm}")
         for key in ("warmups", "captures", "replays", "calls"):
             require(key not in dispatch, f"Off arm has fusion counters: {arm}")
+    if new_mode:
+        if experiment_arm:
+            receipt = dispatch.get("experiment_receipt")
+            require(
+                isinstance(receipt, dict) and receipt == final["experiments"],
+                f"Wrong final experiment receipt: {arm}",
+            )
+            require(receipt["warmups"] == 1 and receipt["captures"] == 1, f"Wrong experiment capture: {arm}")
+            require(receipt["replays"] == final["graph_replays"], f"Wrong experiment replays: {arm}")
+            require(receipt["calls"] == expected_exp, f"Wrong experiment calls: {arm}")
+        else:
+            require(dispatch.get("experiment_receipt") is None, f"Unexpected experiment receipt: {arm}")
+        for key in ("experiment_warmups", "experiment_captures", "experiment_replays", "experiment_calls"):
+            require(key not in dispatch, f"Unexpected experiment counters: {arm}")
 
 
-def validate_arm(row, arm):
+def validate_profile_row(row, arm):
+    from vllm_cdna2.models.mistral5_nano.decode_profile import validate_profile
+
+    require("profile" in row, f"Missing arm profile summary: {arm}")
+    validate_profile(row["profile"])
+
+
+def _validate_slots(value, label):
+    require(isinstance(value, list) and len(value) == 32, f"Invalid slot evidence: {label}")
+    require(all(type(slot) is int and 0 < slot < 2**31 for slot in value), f"Invalid recurrent slot: {label}")
+
+
+def validate_state_evidence(row, arm):
+    from vllm_cdna2.models.mistral5_nano.nano_evidence import routes_digest
+
+    evidence = row.get("state_evidence")
+    require(isinstance(evidence, dict), f"Missing state evidence: {arm}")
+    require(
+        evidence.get("method") == "post-timing-fresh-graph-exact-observation", f"Wrong evidence method: {arm}"
+    )
+    require(evidence.get("timed_graph_clean") is True, f"Timed graph not clean: {arm}")
+    require(evidence.get("clear_count") == PARITY_CLEARS, f"Wrong evidence clear count: {arm}")
+    requests = evidence.get("requests")
+    require(isinstance(requests, list) and len(requests) == 15, f"Incomplete state evidence requests: {arm}")
+    seen = set()
+    seen_slots = set()
+    all_reused = set()
+    for record in requests:
+        require(isinstance(record, dict), f"Malformed state evidence request: {arm}")
+        group = record.get("group")
+        case = record.get("case")
+        pass_index = record.get("pass")
+        require(case in CASES, f"Unknown evidence case: {arm}")
+        if group == "short":
+            require(pass_index is None and record.get("cap") == 8, f"Invalid short evidence: {arm}")
+        elif group == "long":
+            require(pass_index in (1, 2) and record.get("cap") == 64, f"Invalid long evidence: {arm}")
+        else:
+            raise ValueError(f"Unknown evidence group: {arm}")
+        label = (group, pass_index, case)
+        require(label not in seen, f"Duplicate evidence request: {arm}")
+        seen.add(label)
+        length = record.get("length")
+        require(type(length) is int and 1 < length <= record["cap"], f"Invalid evidence length: {arm}")
+        routes = record.get("routes")
+        require(isinstance(routes, list), f"Missing evidence routes: {arm}")
+        require(record.get("steps") == len(routes) == length - 1, f"Wrong evidence steps: {arm}")
+        try:
+            expected_digest = routes_digest(routes)
+        except ValueError as exc:
+            raise ValueError(f"Invalid evidence route ids: {arm}") from exc
+        require(record.get("route_digest") == expected_digest, f"Evidence route digest mismatch: {arm}")
+        require(hex_digest(record.get("output_digest")), f"Missing evidence output digest: {arm}")
+        require(record.get("finish") in ("length", "stop"), f"Invalid evidence finish: {arm}")
+        for key in ("first", "final"):
+            snapshot = record.get(key)
+            require(isinstance(snapshot, dict), f"Missing evidence {key}: {arm}")
+            require(hex_digest(snapshot.get("residual")), f"Invalid residual digest: {arm}/{key}")
+            require(hex_digest(snapshot.get("recurrent")), f"Invalid recurrent digest: {arm}/{key}")
+            _validate_slots(snapshot.get("slots"), f"{arm}/{key}")
+        used_slots = record.get("used_slots")
+        _validate_slots_ids(used_slots, f"{arm}/used")
+        require(
+            set(record["first"]["slots"]) <= set(used_slots)
+            and set(record["final"]["slots"]) <= set(used_slots),
+            f"Slot evidence outside used slots: {arm}",
+        )
+        expected_reused = sorted(set(used_slots) & seen_slots)
+        reported_reused = record.get("reused_slots")
+        require(reported_reused == expected_reused, f"Missing or wrong reused slot evidence: {arm}")
+        all_reused.update(reported_reused)
+        seen_slots.update(used_slots)
+    expected = {("short", None, case) for case in CASES}
+    expected |= {("long", index, case) for index in (1, 2) for case in CASES}
+    require(seen == expected, f"Incomplete evidence case coverage: {arm}")
+    require(any(all_reused), f"Missing reused recurrent slot evidence: {arm}")
+    require(evidence.get("reused_slots") == sorted(all_reused), f"Wrong reused slot summary: {arm}")
+
+
+def _validate_slots_ids(value, label):
+    require(isinstance(value, list) and value == sorted(set(value)), f"Invalid slot list: {label}")
+    require(all(type(slot) is int and 0 < slot < 2**31 for slot in value), f"Invalid recurrent slot: {label}")
+
+
+def validate_arm(row, arm, *, config=None, new_mode=False):
+    legacy = not new_mode and arm in ARMS and row.get("config") is None
+    if legacy:
+        resolved = "fusion" if arm.startswith("fusion") else "off"
+    else:
+        resolved = arm_config(arm, config=config or row.get("config"), new_mode=True)
     require(row.get("arm") == arm, f"Wrong arm identity: {arm}")
     require(row.get("stage") == "complete" and row.get("status") == "complete", f"Incomplete arm: {arm}")
-    require(row.get("flags") == expected_flags(arm), f"Wrong flags: {arm}")
+    require(
+        row.get("flags") == expected_flags(arm, config=resolved, new_mode=not legacy),
+        f"Wrong flags: {arm}",
+    )
+    if not legacy:
+        require(row.get("config") == resolved, f"Wrong config: {arm}")
     require(isinstance(row.get("manifest"), str) and row["manifest"], f"Missing manifest: {arm}")
     require(isinstance(row.get("identity"), str) and row["identity"], f"Missing identity: {arm}")
     require(
@@ -309,7 +543,10 @@ def validate_arm(row, arm):
     require(row.get("clear_count") == CLEARS, f"Wrong total clear count: {arm}")
     validate_parity(row, arm)
     validate_timing(row, arm)
-    validate_dispatch(row, arm)
+    validate_dispatch(row, arm, config=resolved, new_mode=not legacy)
+    if not legacy:
+        validate_profile_row(row, arm)
+        validate_state_evidence(row, arm)
 
 
 def stats(values):
@@ -322,8 +559,39 @@ def stats(values):
 def review(outdir):
     outdir = Path(outdir)
     require(outdir.is_dir(), "Missing evidence directory")
+    summary_path = outdir / "summary.json"
+    summary_row = read(summary_path) if summary_path.is_file() else None
+    if summary_row is not None:
+        require(isinstance(summary_row, dict), "Malformed summary")
+    summary_arms = summary_row.get("arms") if summary_row is not None else None
+    new_campaign = isinstance(summary_arms, list) and set(summary_arms) != set(ARMS)
+    if summary_row is not None and ("configs" in summary_row or new_campaign):
+        new_mode = True
+        if "configs" in summary_row:
+            configs = parse_configs(summary_row["configs"])
+        else:
+            require(summary_arms and len(summary_arms) >= 4 and len(summary_arms) % 2 == 0, "Missing configs")
+            configs = parse_configs([arm.rsplit("-", 1)[0] for arm in summary_arms[: len(summary_arms) // 2]])
+        _, _, expected_arms, expected_orders, config_map = campaign_plan(configs)
+        require(summary_arms == expected_arms, "Summary arms mismatch")
+        if "planned_order" in summary_row:
+            require(summary_row.get("planned_order") == expected_arms, "Summary planned order mismatch")
+        if "orders" in summary_row:
+            require(summary_row.get("orders") == expected_orders, "Summary order plan mismatch")
+        if "order" in summary_row:
+            require(summary_row.get("order") == expected_arms, "Summary execution order mismatch")
+        require(summary_row.get("status") == "complete", "Incomplete campaign summary")
+    else:
+        new_mode = False
+        configs = ("off", "fusion")
+        expected_arms = list(ARMS)
+        expected_orders = [list(ORDERS[0]), list(ORDERS[1])]
+        config_map = {arm: arm_config(arm) for arm in ARMS}
+
     by_arm = {}
     for path in sorted(outdir.glob("*.json")):
+        if path.name == "summary.json":
+            continue
         try:
             row = read(path)
         except Exception as exc:
@@ -331,16 +599,28 @@ def review(outdir):
         if not isinstance(row, dict) or "arm" not in row:
             continue
         arm = row["arm"]
-        require(arm in ARMS, f"Unknown arm: {arm}")
+        require(arm in expected_arms, f"Unknown arm: {arm}")
         require(arm not in by_arm, f"Duplicate arm: {arm}")
         by_arm[arm] = row
-    require(set(by_arm) == set(ARMS), "Missing arm evidence")
-    for arm in ARMS:
-        validate_arm(by_arm[arm], arm)
+    require(set(by_arm) == set(expected_arms), "Missing arm evidence")
+    for arm in expected_arms:
+        validate_arm(by_arm[arm], arm, config=config_map[arm], new_mode=new_mode)
+        if not new_mode:
+            if "profile" in by_arm[arm]:
+                validate_profile_row(by_arm[arm], arm)
+            if "state_evidence" in by_arm[arm]:
+                validate_state_evidence(by_arm[arm], arm)
 
-    rows = [by_arm[arm] for arm in ARMS]
+    rows = [by_arm[arm] for arm in expected_arms]
     for key in ("identity", "manifest", "hardware", "compiler", "wheel", "checkpoint"):
         require(all(row[key] == rows[0][key] for row in rows), f"Mismatched {key}")
+    if new_mode and summary_row is not None:
+        require(summary_row.get("identity") == rows[0]["identity"], "Summary identity mismatch")
+        require(summary_row.get("manifest") == rows[0]["manifest"], "Summary manifest mismatch")
+        require(summary_row.get("wheel") == rows[0]["wheel"], "Summary wheel mismatch")
+        require(summary_row.get("checkpoint") == rows[0]["checkpoint"], "Summary checkpoint mismatch")
+        require(summary_row.get("hardware") == rows[0]["hardware"], "Summary hardware mismatch")
+        require(summary_row.get("compiler") == rows[0]["compiler"], "Summary compiler mismatch")
     hardware = rows[0]["hardware"]
     require(
         isinstance(hardware.get("device"), str)
@@ -360,8 +640,6 @@ def review(outdir):
             len({row["parity"][key] for row in rows}) == 1,
             f"Mismatched parity {key}",
         )
-    # Greedy tokens and stops must match across all arms, without comparing
-    # exact float score signatures between different arithmetic paths.
     for key in ("digests", "finishes", "lengths"):
         require(
             len({json.dumps(row["parity"]["short"][key], sort_keys=True) for row in rows}) == 1,
@@ -372,9 +650,9 @@ def review(outdir):
                 len({json.dumps(row["parity"]["long"][index][key], sort_keys=True) for row in rows}) == 1,
                 f"Mismatched long {key}",
             )
-    long_outputs = {arm: by_arm[arm]["parity"]["long"][0] for arm in ARMS}
+    long_outputs = {arm: by_arm[arm]["parity"]["long"][0] for arm in expected_arms}
     for name in TIMED:
-        for arm in ARMS:
+        for arm in expected_arms:
             trials = by_arm[arm]["timing"][name]
             signatures = {(trial["digest"], trial["finish"], trial["length"]) for trial in trials}
             require(len(signatures) == 1, f"Unmatched timed work: {arm}/{name}")
@@ -392,90 +670,274 @@ def review(outdir):
             )
         signatures = {
             (trial["digest"], trial["finish"], trial["length"])
-            for arm in ARMS
+            for arm in expected_arms
             for trial in by_arm[arm]["timing"][name]
         }
         require(len(signatures) == 1, f"Cross-arm timed drift: {name}")
 
-    arm_peak = {arm: by_arm[arm]["peak_bytes"] for arm in ARMS}
-    orders = []
-    warnings = []
-    for label, pair in zip(("off-first", "fusion-first"), ORDERS, strict=True):
-        off_arm = next(arm for arm in pair if arm.startswith("off"))
-        fusion_arm = next(arm for arm in pair if arm.startswith("fusion"))
-        prompts = {}
-        for name in TIMED:
-            prompt_stats = {"off": {}, "fusion": {}}
-            for side, arm in (("off", off_arm), ("fusion", fusion_arm)):
-                trials = by_arm[arm]["timing"][name]
+    if new_mode:
+
+        def evidence_view(row):
+            view = {}
+            for record in row["state_evidence"]["requests"]:
+                key = (record["group"], record["pass"], record["case"])
+                item = {
+                    field: record[field]
+                    for field in (
+                        "steps",
+                        "routes",
+                        "route_digest",
+                        "output_digest",
+                        "finish",
+                        "length",
+                        "cap",
+                    )
+                }
+                for side in ("first", "final"):
+                    item[side] = {
+                        "residual": record[side]["residual"],
+                        "recurrent": record[side]["recurrent"],
+                    }
+                view[key] = item
+            return view
+
+        reference_evidence = evidence_view(by_arm[expected_arms[0]])
+        for arm in expected_arms[1:]:
+            require(
+                evidence_view(by_arm[arm]) == reference_evidence,
+                f"Mismatched state evidence: {arm}",
+            )
+
+    arm_peak = {arm: by_arm[arm]["peak_bytes"] for arm in expected_arms}
+    if not new_mode:
+        orders = []
+        warnings = []
+        for label, pair in zip(("off-first", "fusion-first"), ORDERS, strict=True):
+            off_arm = next(arm for arm in pair if arm.startswith("off"))
+            fusion_arm = next(arm for arm in pair if arm.startswith("fusion"))
+            prompts = {}
+            for name in TIMED:
+                prompt_stats = {"off": {}, "fusion": {}}
+                for side, arm in (("off", off_arm), ("fusion", fusion_arm)):
+                    trials = by_arm[arm]["timing"][name]
+                    for metric in ("decode_tps", "ttft", "prompt_tps", "elapsed"):
+                        prompt_stats[side][metric] = stats([trial[metric] for trial in trials])
+                delta = {}
+                ratio = {}
+                speedup = {}
                 for metric in ("decode_tps", "ttft", "prompt_tps", "elapsed"):
-                    prompt_stats[side][metric] = stats([trial[metric] for trial in trials])
-            delta = {}
-            ratio = {}
-            speedup = {}
-            for metric in ("decode_tps", "ttft", "prompt_tps", "elapsed"):
-                off_median = prompt_stats["off"][metric]["median"]
-                fusion_median = prompt_stats["fusion"][metric]["median"]
-                delta[metric] = fusion_median - off_median
-                ratio[metric] = fusion_median / off_median
-                speedup[metric] = (
-                    fusion_median / off_median
-                    if metric in ("decode_tps", "prompt_tps")
-                    else off_median / fusion_median
-                )
-            prompts[name] = {
-                "off": prompt_stats["off"],
-                "fusion": prompt_stats["fusion"],
-                "delta": delta,
-                "ratio": ratio,
-                "speedup": speedup,
+                    off_median = prompt_stats["off"][metric]["median"]
+                    fusion_median = prompt_stats["fusion"][metric]["median"]
+                    delta[metric] = fusion_median - off_median
+                    ratio[metric] = fusion_median / off_median
+                    speedup[metric] = (
+                        fusion_median / off_median
+                        if metric in ("decode_tps", "prompt_tps")
+                        else off_median / fusion_median
+                    )
+                prompts[name] = {
+                    "off": prompt_stats["off"],
+                    "fusion": prompt_stats["fusion"],
+                    "delta": delta,
+                    "ratio": ratio,
+                    "speedup": speedup,
+                }
+                if delta["ttft"] > 0:
+                    warnings.append(
+                        {"order": label, "prompt": name, "metric": "ttft", "message": "TTFT regressed"}
+                    )
+                if delta["prompt_tps"] < 0:
+                    warnings.append(
+                        {
+                            "order": label,
+                            "prompt": name,
+                            "metric": "prompt_tps",
+                            "message": "Prompt rate regressed",
+                        }
+                    )
+                if delta["elapsed"] > 0:
+                    warnings.append(
+                        {
+                            "order": label,
+                            "prompt": name,
+                            "metric": "elapsed",
+                            "message": "Elapsed time regressed",
+                        }
+                    )
+            peak = {
+                "off": arm_peak[off_arm],
+                "fusion": arm_peak[fusion_arm],
+                "delta": arm_peak[fusion_arm] - arm_peak[off_arm],
+                "ratio": arm_peak[fusion_arm] / arm_peak[off_arm],
             }
-            if delta["ttft"] > 0:
-                warnings.append(
-                    {"order": label, "prompt": name, "metric": "ttft", "message": "TTFT regressed"}
-                )
-            if delta["prompt_tps"] < 0:
+            if peak["delta"] > 0:
                 warnings.append(
                     {
                         "order": label,
-                        "prompt": name,
-                        "metric": "prompt_tps",
-                        "message": "Prompt rate regressed",
+                        "prompt": None,
+                        "metric": "peak_bytes",
+                        "message": "Peak memory regressed",
                     }
                 )
-            if delta["elapsed"] > 0:
-                warnings.append(
-                    {"order": label, "prompt": name, "metric": "elapsed", "message": "Elapsed time regressed"}
-                )
-        peak = {
-            "off": arm_peak[off_arm],
-            "fusion": arm_peak[fusion_arm],
-            "delta": arm_peak[fusion_arm] - arm_peak[off_arm],
-            "ratio": arm_peak[fusion_arm] / arm_peak[off_arm],
-        }
-        if peak["delta"] > 0:
-            warnings.append(
-                {"order": label, "prompt": None, "metric": "peak_bytes", "message": "Peak memory regressed"}
+            orders.append(
+                {
+                    "label": label,
+                    "order": list(pair),
+                    "arms": {"off": off_arm, "fusion": fusion_arm},
+                    "prompts": prompts,
+                    "peak_bytes": peak,
+                }
             )
-        orders.append(
-            {
-                "label": label,
-                "order": list(pair),
-                "arms": {"off": off_arm, "fusion": fusion_arm},
+        higher = all(
+            order["prompts"][name]["fusion"]["decode_tps"]["median"]
+            > order["prompts"][name]["off"]["decode_tps"]["median"]
+            for order in orders
+            for name in TIMED
+        )
+        action = "accept" if higher else "retain-default"
+        max_error = max(by_arm[arm]["parity"]["max_error"] for arm in expected_arms)
+        summary = {
+            "arms": list(ARMS),
+            "manifest": rows[0]["manifest"],
+            "identity": rows[0]["identity"],
+            "wheel": rows[0]["wheel"],
+            "checkpoint": rows[0]["checkpoint"],
+            "hardware": hardware,
+            "compiler": compiler,
+            "arm_peak_bytes": arm_peak,
+            "parity_max_error": max_error,
+            "parity_signature": {arm: by_arm[arm]["parity"]["signature"] for arm in ARMS},
+            "decode_tps_higher_all_orders_prompts": higher,
+            "clears_per_arm": {arm: by_arm[arm]["clear_count"] for arm in ARMS},
+            "trials_per_prompt": TRIALS,
+        }
+        return {"action": action, "orders": orders, "warnings": warnings, "summary": summary}
+
+    reports = []
+    all_warnings = []
+    config_results = {name: {"orders": [], "warnings": []} for name in configs[1:]}
+    for order_index, order in enumerate(expected_orders, 1):
+        label = f"order-{order_index}"
+        require(len(order) == len(configs), f"Wrong order size: {label}")
+        off_arms = [arm for arm in order if config_map[arm] == "off"]
+        require(len(off_arms) == 1, f"Missing off control: {label}")
+        off_arm = off_arms[0]
+        comparisons = {}
+        for arm in order:
+            config = config_map[arm]
+            if config == "off":
+                continue
+            prompts = {}
+            warnings = []
+            for name in TIMED:
+                prompt_stats = {
+                    "off": {
+                        metric: stats([t[metric] for t in by_arm[off_arm]["timing"][name]])
+                        for metric in ("decode_tps", "ttft", "prompt_tps", "elapsed")
+                    },
+                    "candidate": {
+                        metric: stats([t[metric] for t in by_arm[arm]["timing"][name]])
+                        for metric in ("decode_tps", "ttft", "prompt_tps", "elapsed")
+                    },
+                }
+                delta = {}
+                ratio = {}
+                speedup = {}
+                for metric in ("decode_tps", "ttft", "prompt_tps", "elapsed"):
+                    off_median = prompt_stats["off"][metric]["median"]
+                    value = prompt_stats["candidate"][metric]["median"]
+                    delta[metric] = value - off_median
+                    ratio[metric] = value / off_median
+                    speedup[metric] = (
+                        value / off_median if metric in ("decode_tps", "prompt_tps") else off_median / value
+                    )
+                prompts[name] = {
+                    "off": prompt_stats["off"],
+                    "candidate": prompt_stats["candidate"],
+                    "delta": delta,
+                    "ratio": ratio,
+                    "speedup": speedup,
+                }
+                if delta["ttft"] > 0:
+                    warnings.append(
+                        {
+                            "order": label,
+                            "config": config,
+                            "prompt": name,
+                            "metric": "ttft",
+                            "message": "TTFT regressed",
+                        }
+                    )
+                if delta["prompt_tps"] < 0:
+                    warnings.append(
+                        {
+                            "order": label,
+                            "config": config,
+                            "prompt": name,
+                            "metric": "prompt_tps",
+                            "message": "Prompt rate regressed",
+                        }
+                    )
+                if delta["elapsed"] > 0:
+                    warnings.append(
+                        {
+                            "order": label,
+                            "config": config,
+                            "prompt": name,
+                            "metric": "elapsed",
+                            "message": "Elapsed time regressed",
+                        }
+                    )
+            peak = {
+                "off": arm_peak[off_arm],
+                "candidate": arm_peak[arm],
+                "delta": arm_peak[arm] - arm_peak[off_arm],
+                "ratio": arm_peak[arm] / arm_peak[off_arm],
+            }
+            if peak["delta"] > 0:
+                warnings.append(
+                    {
+                        "order": label,
+                        "config": config,
+                        "prompt": None,
+                        "metric": "peak_bytes",
+                        "message": "Peak memory regressed",
+                    }
+                )
+            higher = all(
+                prompts[name]["candidate"]["decode_tps"]["median"]
+                > prompts[name]["off"]["decode_tps"]["median"]
+                for name in TIMED
+            )
+            comparison = {
+                "config": config,
+                "arm": arm,
                 "prompts": prompts,
                 "peak_bytes": peak,
+                "warnings": warnings,
+                "decode_tps_higher_all_prompts": higher,
+                "verdict": "accept" if higher else "retain-default",
             }
-        )
-    higher = all(
-        order["prompts"][name]["fusion"]["decode_tps"]["median"]
-        > order["prompts"][name]["off"]["decode_tps"]["median"]
-        for order in orders
-        for name in TIMED
-    )
-    action = "accept" if higher else "retain-default"
-    max_error = max(by_arm[arm]["parity"]["max_error"] for arm in ARMS)
+            comparisons[config] = comparison
+            all_warnings.extend(warnings)
+            config_results[config]["orders"].append(
+                {"label": label, "order": list(order), "off": off_arm, **comparison}
+            )
+            config_results[config]["warnings"].extend(warnings)
+        reports.append({"label": label, "order": list(order), "off": off_arm, "comparisons": comparisons})
+    verdicts = {}
+    for config, result in config_results.items():
+        accepted = all(order["decode_tps_higher_all_prompts"] for order in result["orders"])
+        verdicts[config] = {
+            "verdict": "accept" if accepted else "retain-default",
+            "orders": result["orders"],
+            "warnings": result["warnings"],
+        }
+    action = "accept" if all(item["verdict"] == "accept" for item in verdicts.values()) else "retain-default"
+    max_error = max(by_arm[arm]["parity"]["max_error"] for arm in expected_arms)
     summary = {
-        "arms": list(ARMS),
+        "configs": list(configs),
+        "arms": expected_arms,
         "manifest": rows[0]["manifest"],
         "identity": rows[0]["identity"],
         "wheel": rows[0]["wheel"],
@@ -484,30 +946,47 @@ def review(outdir):
         "compiler": compiler,
         "arm_peak_bytes": arm_peak,
         "parity_max_error": max_error,
-        "parity_signature": {arm: by_arm[arm]["parity"]["signature"] for arm in ARMS},
-        "decode_tps_higher_all_orders_prompts": higher,
-        "clears_per_arm": {arm: by_arm[arm]["clear_count"] for arm in ARMS},
+        "parity_signature": {arm: by_arm[arm]["parity"]["signature"] for arm in expected_arms},
+        "clears_per_arm": {arm: by_arm[arm]["clear_count"] for arm in expected_arms},
         "trials_per_prompt": TRIALS,
+        "profiles": {
+            arm: {
+                "available": by_arm[arm]["profile"]["available"],
+                "launch_mode": by_arm[arm]["profile"].get("launch_mode"),
+            }
+            for arm in expected_arms
+        },
+        "state_evidence_reused_slots": {
+            arm: by_arm[arm]["state_evidence"]["reused_slots"] for arm in expected_arms
+        },
     }
-    return {"action": action, "orders": orders, "warnings": warnings, "summary": summary}
+    return {
+        "action": action,
+        "orders": reports,
+        "configs": verdicts,
+        "warnings": all_warnings,
+        "summary": summary,
+    }
 
 
-def arm_environment(source, arm):
+def arm_environment(source, arm, *, config=None, new_mode=False):
     from vllm_cdna2.models.mistral5_nano import run_4k
 
-    require(arm in ARMS, f"Unknown arm: {arm}")
+    resolved = arm_config(arm, config=config, new_mode=new_mode)
     env = {key: value for key, value in source.items() if not key.startswith("VLLM_CDNA2_")}
     env.update({key: value for key, value in run_4k.ENV.items() if key != "ROCR_VISIBLE_DEVICES"})
     env["ROCR_VISIBLE_DEVICES"] = source.get(
         "ROCR_VISIBLE_DEVICES", run_4k.ENV.get("ROCR_VISIBLE_DEVICES", "0")
     )
-    env.update(expected_flags(arm))
+    env.update(expected_flags(arm, config=resolved, new_mode=new_mode))
     return env
 
 
-def reset_qualification_state(target, arm, new_dispatch):
-    require(arm in ARMS, f"Unknown arm: {arm}")
-    fusion_arm = arm.startswith("fusion")
+def reset_qualification_state(target, arm, new_dispatch, *, config=None, new_mode=False):
+    resolved = arm_config(arm, config=config, new_mode=new_mode)
+    features = config_features(resolved)
+    expected = expected_calls(arm, config=resolved, new_mode=True)
+    fusion_arm = features["conv"] or features["rms"]
     graph = target.decode_graph
     if graph is not None:
         graph.invalidate()
@@ -523,8 +1002,11 @@ def reset_qualification_state(target, arm, new_dispatch):
         require(dispatch is not previous, "Fusion dispatch was not replaced")
         ordered.fusion = dispatch
         receipt = dispatch.receipt()
-        require(receipt.get("conv") is True and receipt.get("rms") is True, "Wrong fresh fusion flags")
-        require(receipt.get("expected") == expected_calls(arm), "Wrong fresh expected fusion calls")
+        require(
+            receipt.get("conv") is features["conv"] and receipt.get("rms") is features["rms"],
+            "Wrong fresh fusion flags",
+        )
+        require(receipt.get("expected") == expected, "Wrong fresh expected fusion calls")
         require(
             receipt.get("warmups") == 0
             and receipt.get("captures") == 0
@@ -539,8 +1021,45 @@ def reset_qualification_state(target, arm, new_dispatch):
     return None
 
 
-def spawn_arm(model, kit, checksum, out, arm, identity, timeout):
-    env = arm_environment(os.environ, arm)
+def reset_experiment_state(target, arm, new_dispatch, *, config=None, new_mode=False):
+    resolved = arm_config(arm, config=config, new_mode=new_mode)
+    features = config_features(resolved)
+    expected = expected_experiment_calls(arm, config=resolved, new_mode=True)
+    experiment_arm = any(expected.values())
+    graph = target.decode_graph
+    if graph is not None:
+        graph.invalidate()
+        graph.replay_count = 0
+        require(
+            graph.failed is False and graph.owner is None and graph.replay_count == 0,
+            "Decode graph did not reset cleanly",
+        )
+    ordered = target.model.ordered
+    previous = getattr(ordered, "experiments", None)
+    if experiment_arm:
+        dispatch = new_dispatch()
+        require(dispatch is not previous, "Experiment dispatch was not replaced")
+        ordered.experiments = dispatch
+        receipt = dispatch.receipt()
+        for name in EXPERIMENT_KERNELS:
+            require(receipt.get(name) is features[name], "Wrong fresh experiment flags")
+        require(receipt.get("expected") == expected, "Wrong fresh expected experiment calls")
+        require(
+            receipt.get("warmups") == 0
+            and receipt.get("captures") == 0
+            and receipt.get("replays") == 0
+            and receipt.get("calls") == {name: 0 for name in EXPERIMENT_KERNELS}
+            and receipt.get("active") is False
+            and receipt.get("failed") is False,
+            "Experiment dispatch did not reset cleanly",
+        )
+        return dispatch
+    require(previous is None, "Off arm has experiment dispatch")
+    return None
+
+
+def spawn_arm(model, kit, checksum, out, arm, identity, timeout, *, config=None, new_mode=False):
+    env = arm_environment(os.environ, arm, config=config, new_mode=new_mode)
     code = "from scripts.nano_decode_throughput import child_main; child_main()"
     command = [
         sys.executable,
@@ -553,6 +1072,10 @@ def spawn_arm(model, kit, checksum, out, arm, identity, timeout):
         arm,
         identity,
     ]
+    if config is not None:
+        command.extend(["--config", config])
+    if new_mode:
+        command.append("--new-mode")
     logs = out / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / f"{arm}.log").open("wb") as log:
@@ -580,7 +1103,19 @@ def spawn_arm(model, kit, checksum, out, arm, identity, timeout):
                 raise RuntimeError(f"Arm timed out after {timeout}s: {arm}")
 
 
-def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT):
+def campaign_plan(configs=None):
+    if configs is None:
+        orders = [list(ORDERS[0]), list(ORDERS[1])]
+        return False, None, list(ARMS), orders, {arm: arm_config(arm) for arm in ARMS}
+    parsed = parse_configs(configs)
+    first = [f"{name}-1" for name in parsed]
+    second = [f"{name}-2" for name in reversed(parsed)]
+    orders = [first, second]
+    config_map = {arm: arm[:-2] for arm in (*first, *second)}
+    return True, list(parsed), [*first, *second], orders, config_map
+
+
+def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT, configs=None):
     from vllm_cdna2.models.mistral5_nano import qualification as q
     from vllm_cdna2.models.mistral5_nano import run_4k
     from vllm_cdna2.models.mistral5_nano.nano_full import require as check
@@ -589,6 +1124,7 @@ def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT):
     if out.exists() and any(out.iterdir()):
         raise ValueError("Evidence directory must be new")
     out.mkdir(parents=True, exist_ok=True)
+    new_mode, parsed_configs, arms, orders, config_map = campaign_plan(configs)
     run_4k.verify(kit, checksum)
     manifest = read(Path(kit) / "manifest.json")
     wheel_name = manifest["wheel"]
@@ -609,8 +1145,8 @@ def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT):
         "status": "running",
         "order": [],
         "attempted_order": [],
-        "planned_order": list(ARMS),
-        "arms": list(ARMS),
+        "planned_order": list(arms),
+        "arms": list(arms),
         "manifest": checksum,
         "identity": identity_digest,
         "wheel": wheel,
@@ -619,14 +1155,26 @@ def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT):
         "compiler": None,
         "arm_peak_bytes": {},
     }
+    if new_mode:
+        summary.update(configs=parsed_configs, orders=orders)
     save(out / "summary.json", summary)
     try:
-        for arm in ARMS:
+        for arm in arms:
             summary["attempted_order"].append(arm)
             summary["stage"] = arm
             save(out / "summary.json", summary)
             if launch is None:
-                spawn_arm(model, kit, checksum, out, arm, identity_digest, timeout)
+                spawn_arm(
+                    model,
+                    kit,
+                    checksum,
+                    out,
+                    arm,
+                    identity_digest,
+                    timeout,
+                    config=config_map.get(arm),
+                    new_mode=new_mode,
+                )
             else:
                 launch(arm)
             result_path = out / f"{arm}.json"
@@ -640,7 +1188,12 @@ def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT):
             )
             require_file(result.get("identity") == identity_digest, f"Changed identity: {arm}")
             require_file(result.get("manifest") == checksum, f"Changed manifest: {arm}")
-            require_file(result.get("flags") == expected_flags(arm), f"Wrong flags: {arm}")
+            require_file(
+                result.get("flags") == expected_flags(arm, config=config_map[arm], new_mode=new_mode),
+                f"Wrong flags: {arm}",
+            )
+            if new_mode:
+                require_file(result.get("config") == config_map[arm], f"Wrong config: {arm}")
             require_file(result.get("wheel") == wheel, f"Changed wheel: {arm}")
             require_file(result.get("checkpoint") == checkpoint, f"Changed checkpoint: {arm}")
             require_file(
@@ -654,6 +1207,9 @@ def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT):
                 f"Missing checkpoint: {arm}",
             )
             require_file(isinstance(result.get("wheel"), dict) and result["wheel"], f"Missing wheel: {arm}")
+            if new_mode:
+                require_file("profile" in result, f"Missing profile: {arm}")
+                require_file("state_evidence" in result, f"Missing state evidence: {arm}")
             if summary["hardware"] is None:
                 summary["hardware"] = result["hardware"]
                 summary["compiler"] = result["compiler"]
@@ -677,7 +1233,113 @@ def run(model, kit, checksum, outdir, *, launch=None, timeout=ARM_TIMEOUT):
     return summary
 
 
-def run_arm(model, kit, checksum, outdir, arm, identity_digest):
+def collect_state_evidence(engine, target, arm, *, config, new_mode, features, parity):
+    from vllm_cdna2.models.mistral5_nano import candidate
+    from vllm_cdna2.models.mistral5_nano import nano_full as nf
+    from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
+    from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+    from vllm_cdna2.models.mistral5_nano.nano_evidence import EvidenceRecorder
+
+    ordered = target.model.ordered
+    require(getattr(ordered, "evidence", None) is None, "Unexpected evidence recorder")
+    old_graph = target.decode_graph
+    if old_graph is not None:
+        old_graph.invalidate()
+    target.decode_graph = DecodeGraph()
+    reset_qualification_state(
+        target,
+        arm,
+        lambda: candidate.FusionDispatch(conv=features["conv"], rms=features["rms"]),
+        config=config,
+        new_mode=new_mode,
+    )
+
+    def experiment_factory():
+        from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
+
+        return ExperimentDispatch(router=features["router"])
+
+    reset_experiment_state(target, arm, experiment_factory, config=config, new_mode=new_mode)
+    residual_keys = sorted(ordered.writer)
+    route_prefixes = [f"layers.{index}." for index, _, moe in layers() if moe]
+    recurrent_prefixes = [f"layers.{index}." for index, kind, _ in layers() if kind == "M"]
+    device = ordered.gate.device
+    recorder = EvidenceRecorder(
+        device,
+        residual_keys=residual_keys,
+        route_prefixes=route_prefixes,
+        recurrent_prefixes=recurrent_prefixes,
+    )
+    ordered.evidence = recorder
+    target.decode_graph.after_step = recorder.after_step
+    requests = []
+    clears = 0
+
+    def clear():
+        nonlocal clears
+        require(not engine.has_unfinished_requests(), "Evidence reset with active requests")
+        count = nf.clear_state(engine, target, draft=None)
+        require(count == 72, "Wrong evidence cache count")
+        clears += 1
+
+    def request(group, pass_index, case, cap):
+        clear()
+        prompt = nf.CASES[case][1]
+        recorder.begin_request()
+        row = nf.generate(
+            engine,
+            prompt,
+            f"{arm}-evidence-{group}-{pass_index or 0}-{case}",
+            worker.sampling(cap),
+            cap=cap,
+        )
+        record = recorder.finish_request()
+        if group == "short":
+            ref = parity["short"]
+        else:
+            ref = parity["long"][pass_index - 1]
+        require(
+            digest(row["tokens"]) == ref["digests"][case]
+            and row["finish"] == ref["finishes"][case]
+            and len(row["tokens"]) == ref["lengths"][case],
+            "Evidence request output drift",
+        )
+        record.update(
+            group=group,
+            case=case,
+            cap=cap,
+            length=len(row["tokens"]),
+            output_digest=digest(row["tokens"]),
+            finish=row["finish"],
+        )
+        if group == "short":
+            record["pass"] = None
+        else:
+            record["pass"] = pass_index
+        requests.append(record)
+
+    try:
+        for case in nf.CASES:
+            request("short", None, case, 8)
+        for pass_index in (1, 2):
+            for case in nf.CASES:
+                request("long", pass_index, case, 64)
+        reused = sorted({value for record in requests for value in record["reused_slots"]})
+        return {
+            "method": "post-timing-fresh-graph-exact-observation",
+            "timed_graph_clean": True,
+            "clear_count": clears,
+            "requests": requests,
+            "reused_slots": reused,
+        }
+    finally:
+        target.decode_graph.after_step = None
+        if getattr(ordered, "evidence", None) is recorder:
+            delattr(ordered, "evidence")
+
+
+def run_arm(model, kit, checksum, outdir, arm, identity_digest, *, config=None, new_mode=False):
     from importlib.metadata import version
 
     import torch
@@ -693,9 +1355,13 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
     from vllm_cdna2.models.mistral5_nano.nano_full import CASES as CASES_BY_NAME
     from vllm_cdna2.models.mistral5_nano.reference_4k import prefix
 
-    require(arm in ARMS, f"Unknown arm: {arm}")
-    fusion_arm = arm.startswith("fusion")
-    flags = expected_flags(arm)
+    resolved = arm_config(arm, config=config, new_mode=new_mode)
+    features = config_features(resolved)
+    flags = expected_flags(arm, config=resolved, new_mode=new_mode)
+    fusion_arm = features["conv"] or features["rms"]
+    expected_fusion = expected_calls(arm, config=resolved, new_mode=True)
+    expected_exp = expected_experiment_calls(arm, config=resolved, new_mode=True)
+    experiment_arm = any(expected_exp.values())
     for key, value in run_4k.ENV.items():
         if key == "ROCR_VISIBLE_DEVICES":
             continue
@@ -709,10 +1375,16 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
     identity = read(outdir / "identity.json")
     require(digest(identity) == identity_digest, "Changed identity file")
     baseline, expected = q.worker_inputs(kit, model, identity)
-    require(layout.petit_tiles(candidate=True, draft=False) == (0, 0), "Fusion requires default Petit layout")
-    require(layout.single_widths((0, 0)) is None, "Fusion requires default single layout")
-    require(candidate.expert_options() == (16, False), "Fusion requires default expert layout")
-    require(candidate.fusion_options() == (fusion_arm, fusion_arm), "Wrong fusion options")
+    require(
+        layout.petit_tiles(candidate=True, draft=False) == (0, 0), "Experiment requires default Petit layout"
+    )
+    require(layout.single_widths((0, 0)) is None, "Experiment requires default single layout")
+    require(candidate.expert_options() == (16, False), "Experiment requires default expert layout")
+    require(
+        candidate.fusion_options() == (features["conv"], features["rms"]),
+        "Wrong fusion options",
+    )
+    require(candidate.experiment_options() == (features["router"],), "Wrong experiment options")
 
     compiler = worker.check_environment(torch)
     props = torch.cuda.get_device_properties(0)
@@ -754,12 +1426,15 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
         "clear_count": 0,
         "peak_bytes": None,
     }
+    if new_mode:
+        report["config"] = resolved
     result_path = outdir / f"{arm}.json"
 
-    def progress(stage):
+    def progress(stage, *, update_peak=True):
         torch.cuda.synchronize()
-        report["peak_bytes"] = torch.cuda.max_memory_allocated()
-        report["free_bytes"], report["total_bytes"] = torch.cuda.mem_get_info()
+        if update_peak:
+            report["peak_bytes"] = torch.cuda.max_memory_allocated()
+            report["free_bytes"], report["total_bytes"] = torch.cuda.mem_get_info()
         report["stage"] = stage
         save(result_path, report)
         print(arm, stage, flush=True)
@@ -795,21 +1470,46 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
         fusion = getattr(ordered, "fusion", None)
         if fusion_arm:
             require(isinstance(fusion, candidate.FusionDispatch), "Missing fusion dispatch")
+            receipt = fusion.receipt()
             require(
-                fusion.receipt()["conv"] is True and fusion.receipt()["rms"] is True, "Wrong fusion dispatch"
+                receipt["conv"] is features["conv"] and receipt["rms"] is features["rms"],
+                "Wrong fusion dispatch",
             )
-            require(fusion.receipt()["expected"] == expected_calls(arm), "Wrong fusion expected calls")
+            require(receipt["expected"] == expected_fusion, "Wrong fusion expected calls")
         else:
             require(fusion is None, "Off arm has fusion dispatch")
             require(
                 not hasattr(ordered, "conv_count") and not hasattr(ordered, "rms_count"),
                 "Off arm has fusion counters",
             )
+        experiments = getattr(ordered, "experiments", None)
+        if experiment_arm:
+            from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
+
+            require(isinstance(experiments, ExperimentDispatch), "Missing experiment dispatch")
+            receipt = experiments.receipt()
+            require(receipt["router"] is features["router"], "Wrong experiment dispatch")
+            require(receipt["expected"] == expected_exp, "Wrong experiment expected calls")
+        else:
+            require(experiments is None, "Off arm has experiment dispatch")
+            require(not hasattr(ordered, "experiments"), "Off arm has experiment objects or counters")
         fusion = reset_qualification_state(
             target,
             arm,
-            lambda: candidate.FusionDispatch(conv=True, rms=True),
+            lambda: candidate.FusionDispatch(conv=features["conv"], rms=features["rms"]),
+            config=resolved,
+            new_mode=new_mode,
         )
+
+        def experiment_factory():
+            from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
+
+            return ExperimentDispatch(router=features["router"])
+
+        experiments = reset_experiment_state(
+            target, arm, experiment_factory, config=resolved, new_mode=new_mode
+        )
+        require(getattr(ordered, "evidence", None) is None, "Unexpected evidence recorder")
         tokenizer = llm.get_tokenizer()
         template = q.check_tokenizer(tokenizer)
         tokenizer_info = {
@@ -843,7 +1543,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
                 "finish": row["finish"],
                 "dispatch": {"before": before, "after": after},
             }
-            check_dispatch(arm, record, first_request)
+            check_dispatch(arm, record, first_request, config=resolved, new_mode=new_mode)
             first_request = False
             return record
 
@@ -960,7 +1660,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
                     "decode_tps": result["decode_tps"],
                     "dispatch": {"before": before, "after": after},
                 }
-                check_dispatch(arm, record, first_request)
+                check_dispatch(arm, record, first_request, config=resolved, new_mode=new_mode)
                 first_request = False
                 timing[name].append(record)
                 progress(f"timing-{name}-{index}")
@@ -969,7 +1669,7 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
         final = snapshot(target)
         dispatch = {
             "fusion": fusion_arm,
-            "expected_calls": expected_calls(arm),
+            "expected_calls": expected_calls(arm, config=resolved, new_mode=True),
             "requests": parity["clear_count"],
             "trials": TRIALS * len(TIMED),
             "graph_replays": final["graph_replays"],
@@ -983,9 +1683,45 @@ def run_arm(model, kit, checksum, outdir, arm, identity_digest):
                 replays=receipt["replays"],
                 calls=receipt["calls"],
             )
+        if new_mode:
+            dispatch.update(
+                config=resolved,
+                experiments=experiment_arm,
+                expected_experiment_calls=expected_exp,
+                experiment_receipt=None if experiments is None else experiments.receipt(),
+            )
         report["dispatch"] = dispatch
         require(report["peak_bytes"] is not None and report["peak_bytes"] > 0, "Missing peak memory")
-        progress("complete")
+        timing_peak = int(torch.cuda.max_memory_allocated())
+        report["peak_bytes"] = timing_peak
+
+        def evidence_clear():
+            require(not engine.has_unfinished_requests(), "Profile reset with active requests")
+            count = nf.clear_state(engine, target, draft=None)
+            require(count == 72, "Wrong profile cache count")
+
+        from vllm_cdna2.models.mistral5_nano.decode_profile import capture_step
+
+        report["profile"] = capture_step(
+            engine,
+            evidence_clear,
+            f"{arm}-profile",
+            prompt=CASES_BY_NAME["english"][1],
+            max_tokens=16,
+        )
+        progress("profile", update_peak=False)
+        report["state_evidence"] = collect_state_evidence(
+            engine,
+            target,
+            arm,
+            config=resolved,
+            new_mode=new_mode,
+            features=features,
+            parity=parity,
+        )
+        report["evidence_peak_bytes"] = int(torch.cuda.max_memory_allocated())
+        report["peak_bytes"] = timing_peak
+        progress("complete", update_peak=False)
         report["stage"] = "complete"
         report["status"] = "complete"
         save(result_path, report)
@@ -1007,8 +1743,19 @@ def child_main():
     parser.add_argument("outdir", type=Path)
     parser.add_argument("arm")
     parser.add_argument("identity")
+    parser.add_argument("--config")
+    parser.add_argument("--new-mode", action="store_true")
     args = parser.parse_args()
-    run_arm(args.model, args.kit, args.sha256, args.outdir, args.arm, args.identity)
+    run_arm(
+        args.model,
+        args.kit,
+        args.sha256,
+        args.outdir,
+        args.arm,
+        args.identity,
+        config=args.config,
+        new_mode=args.new_mode,
+    )
 
 
 def main(argv=None):
@@ -1019,11 +1766,20 @@ def main(argv=None):
     run_parser.add_argument("kit", type=Path)
     run_parser.add_argument("manifest_sha256")
     run_parser.add_argument("outdir", type=Path)
+    run_parser.add_argument("--configs", help="Comma-separated config list starting with off")
+    run_parser.add_argument("--timeout", type=int, default=ARM_TIMEOUT)
     review_parser = commands.add_parser("review")
     review_parser.add_argument("outdir", type=Path)
     args = parser.parse_args(argv)
     if args.command == "run":
-        summary = run(args.model, args.kit, args.manifest_sha256, args.outdir)
+        summary = run(
+            args.model,
+            args.kit,
+            args.manifest_sha256,
+            args.outdir,
+            timeout=args.timeout,
+            configs=args.configs,
+        )
         print(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
     else:
         report = review(args.outdir)

@@ -137,6 +137,41 @@ def _expert_four(
 
 
 @triton.jit
+def _expert_stream(
+    X,
+    W,
+    S,
+    Ids,
+    Y,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    REPEAT: tl.constexpr,
+    B: tl.constexpr,
+):
+    """Single-token ordered projection with BK=128 loads split to four K groups."""
+    token = tl.program_id(0).to(tl.int64)
+    rows = tl.program_id(1) * B + tl.arange(0, B)
+    expert = tl.load(Ids + token).to(tl.int64)
+    names = expert * N + rows[:, None]
+    base = token // REPEAT * K
+    sums = tl.full((B, 4), 0.0, tl.float32)
+    for start in range(0, K, 128):
+        w = _weights(W, S, names, start, K, B, 128, "packed")
+        a = tl.load(X + base + start + tl.arange(0, 128))
+        w_lo, w_hi = tl.split(tl.permute(tl.reshape(w, (B, 2, 64)), (0, 2, 1)))
+        a_lo, a_hi = tl.split(tl.permute(tl.reshape(a, (2, 64)), (1, 0)))
+        w0, w1 = tl.split(tl.permute(tl.reshape(w_lo, (B, 2, 32)), (0, 2, 1)))
+        a0, a1 = tl.split(tl.permute(tl.reshape(a_lo, (2, 32)), (1, 0)))
+        sums = _accumulate(sums, w0, a0, B)
+        sums = _accumulate(sums, w1, a1, B)
+        w2, w3 = tl.split(tl.permute(tl.reshape(w_hi, (B, 2, 32)), (0, 2, 1)))
+        a2, a3 = tl.split(tl.permute(tl.reshape(a_hi, (2, 32)), (1, 0)))
+        sums = _accumulate(sums, w2, a2, B)
+        sums = _accumulate(sums, w3, a3, B)
+    tl.store(Y + token * N + rows, _finish(sums, B))
+
+
+@triton.jit
 def _expert_pairs(
     X,
     W,
@@ -205,6 +240,7 @@ def projector(
     expert_tile=16,
     reuse=False,
     expert_dispatch=None,
+    stream=False,
 ):
     if four and not experts:
         raise ValueError("Four-lane accumulation is specific to the expert bmm")
@@ -218,6 +254,12 @@ def projector(
         raise ValueError("Expected ordered four-way expert options")
     if expert_tile != 16 and (any(tiles) or single is not None):
         raise ValueError("Expert tile width conflicts with Petit tiles")
+    if not isinstance(stream, bool):
+        raise ValueError("Expected boolean MXFP4 stream switch")
+    if stream and not (experts and four):
+        raise ValueError("MXFP4 stream requires the ordered four-way expert bmm")
+    if stream and (any(tiles) or single is not None or expert_tile != 16 or reuse):
+        raise ValueError("MXFP4 stream requires default Petit, single and expert layout")
     layout_dispatch = dispatch if any(tiles) else None
     if expert_dispatch is not None:
         m2_dispatch = expert_dispatch
@@ -234,10 +276,10 @@ def projector(
         packed = mode == "packed"
         tile = tiles[0 if repeat == 10 else 1] if packed else 0
         if tile:
-            groups = (512, n // tile, k // 32, tile)
+            geometry = (512, n // tile, k // 32, tile)
             valid = (
-                w.shape == (*groups, 16)
-                and s.shape == groups
+                w.shape == (*geometry, 16)
+                and s.shape == geometry
                 and w.dtype == s.dtype == torch.uint8
                 and x.dtype == out.dtype == torch.bfloat16
                 and ids.dtype == torch.int32
@@ -248,7 +290,7 @@ def projector(
         else:
             valid = w.shape[-2:] == (n, k) and s.shape[-2:] == (n, k // 32)
         if (
-            (routing is not None and not (reuse and packed and len(ids) > 16))
+            (routing is not None and not (reuse and packed and 16 < len(ids) <= 512))
             or not 1 <= len(out) <= max_rows * (10 if packed else 1)
             or k % 32
             or n % 8
@@ -311,21 +353,36 @@ def projector(
                 )
                 name = "pairs"
             else:
-                _expert_four[(len(out), n // width)](
-                    x,
-                    w,
-                    s,
-                    ids,
-                    out,
-                    k,
-                    n,
-                    repeat,
-                    width,
-                    bool(tile),
-                    STORAGE=tile if adaptive else 0,
-                    **options,
-                )
-                name = f"tile{width}"
+                if stream and len(ids) == 1 and not tile and not adaptive and n % 16 == 0 and k % 128 == 0:
+                    _expert_stream[(len(out), n // 16)](
+                        x,
+                        w,
+                        s,
+                        ids,
+                        out,
+                        k,
+                        n,
+                        repeat,
+                        16,
+                        **options,
+                    )
+                    name = "stream"
+                else:
+                    _expert_four[(len(out), n // width)](
+                        x,
+                        w,
+                        s,
+                        ids,
+                        out,
+                        k,
+                        n,
+                        repeat,
+                        width,
+                        bool(tile),
+                        STORAGE=tile if adaptive else 0,
+                        **options,
+                    )
+                    name = f"tile{width}"
             if layout_dispatch is not None:
                 layout_dispatch[("w1" if repeat == 10 else "w2", width if adaptive else tile)] += 1
             if m2_dispatch is not None:

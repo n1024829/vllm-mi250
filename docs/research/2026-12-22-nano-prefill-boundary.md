@@ -64,7 +64,7 @@ for i in (7, 8):
 PY
 ~~~
 
-A fresh clone built with Docker reproduced the exported bytes. Its installed package and the locally tested wheel have the same Python and JSON site hash `00c8b3e75be5740e780f6e4da283f87636a3539821d46fef438b7860de81a6f6`. The MI250 check on this revision is outstanding.
+A fresh clone built with Docker reproduced the exported bytes. Its installed package and the locally tested wheel have the same Python and JSON site hash `00c8b3e75be5740e780f6e4da283f87636a3539821d46fef438b7860de81a6f6`. The MI250 check [passed on this revision](#mi250-result--23-december-2026).
 
 ## MI250 handoff
 
@@ -93,3 +93,7 @@ apptainer exec --rocm --env VLLM_CDNA2_ENABLE=0,ATEN_CPU_CAPABILITY=avx2 \
 ~~~
 
 Require one gfx90a device, the intended site hash, four complete cases, 16 successful comparisons and exit zero. The script calls the existing ordered attention with prefill off → on → on → off per case, recreating the cache each time. It checks the prefill counter, the observed softmax calls and the synthetic router projection. Stop on the first discrepancy, missing dispatch, timeout or resource error. Discard the process and test caches to roll back. Production defaults remain unchanged. No timing or full-model parity claim follows from this synthetic test.
+
+## MI250 result · 23 December 2026
+
+[Slurm job `11902`](https://github.com/n1024829/vllm-mi250/pull/7#issuecomment-7982568831) on one MI250 gfx90a device completed with exit `0:0` and passed all 16 exact comparisons at tested commit [`47d0dfd3b1de`](https://github.com/n1024829/vllm-mi250/commit/47d0dfd3b1de1db0e9a22cc5bc227726cb7de1ea), merged in [#7](https://github.com/n1024829/vllm-mi250/pull/7). Cases A, B, A→B and B→A matched in prefill off → on → on → off order with confirmed prefill dispatch. SIF SHA-256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`; wheel SHA-256 `ace631ab05effd0cb42d60ee5aae82c83966c235d5e3be0909d079b74166bc90`. This is a weight-free synthetic check only and makes no timing, full-model or combined-prefill claim.

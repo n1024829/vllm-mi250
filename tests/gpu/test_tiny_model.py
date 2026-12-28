@@ -301,12 +301,18 @@ def test_tiny_looped_model_owns_every_pass_cache(tmp_path, _in_process_engine_co
 @pytest.mark.skipif(not _gfx90a, reason="Inkling 2 Mini requires gfx90a")
 def test_tiny_looped_model_selected_tp_generates(tmp_path, pytestconfig):
     """Run the loop on the requested number of visible dies."""
+    tp = pytestconfig.getoption("--tp")
     llm = _tiny_loop_llm(
         tmp_path,
-        tensor_parallel_size=pytestconfig.getoption("--tp"),
+        tensor_parallel_size=tp,
+        worker_extension_cls="tests.helpers.tp2_probe.TP2Probe" if tp == 2 else "",
         distributed_executor_backend="mp",
         disable_custom_all_reduce=True,
     )
+    if tp == 2:
+        records = llm.collective_rpc("cdna2_tp2_sum")
+        assert sorted(map(tuple, records)) == [(0, 2, 0, 3.0), (1, 2, 1, 3.0)]
+
     out = llm.generate(
         [{"prompt_token_ids": list(range(2, 130))}],
         SamplingParams(max_tokens=8, temperature=0, ignore_eos=True, detokenize=False),

@@ -123,12 +123,18 @@ def test_opt_in_and_hf_round_trip(binding, monkeypatch, tmp_path):
 @pytest.mark.parametrize("depth,block", [(0, 1408), (1, 1152), (2, 1216), (3, 1280)])
 def test_hybrid_cache_plan(binding, depth, block):
     c = cfg(depth)
-    t = binding.CDNA2NanoForCausalLM(vllm_config=c)
-    ctx = c.compilation_config.static_forward_context
-    assert len(ctx) == 40
+    # Keep synthetic four-snapshot sizing coverage without enabling depth three.
+    t = binding.CDNA2NanoForCausalLM
     assert t.get_mamba_state_shape_from_config(c) == ((depth + 3, 16896), (24, 64, 128))
     mbytes = (depth + 3) * 16896 * 2 + 24 * 64 * 128 * 4
     assert t.get_packed_hybrid_block_size(c, 1024, mbytes, 16) == block
+    if depth == 3:
+        with pytest.raises(ValueError, match="MTP depth"):
+            t(vllm_config=c)
+        return
+    t(vllm_config=c)
+    ctx = c.compilation_config.static_forward_context
+    assert len(ctx) == 40
     assert sum(isinstance(layer, binding.RecurrentLayer) for layer in ctx.values()) == 32
     if depth:
         binding.CDNA2NanoMTP(vllm_config=c)
@@ -144,7 +150,7 @@ def test_hybrid_cache_plan(binding, depth, block):
 
 
 def test_shared_embedding_precedes_mtp_and_full_logits(binding):
-    c = cfg(3)
+    c = cfg(2)
     t = binding.CDNA2NanoForCausalLM(vllm_config=c)
     d = binding.CDNA2NanoMTP(vllm_config=c)
     w = torch.arange(4100 * 4).reshape(-1, 4).to(torch.bfloat16)
@@ -202,7 +208,7 @@ def test_4k_candidate_scope(binding, monkeypatch):
 
 
 def test_reject_unverified_modes(binding):
-    c = cfg(3)
+    c = cfg(2)
     c.cache_config.enable_prefix_caching = True
     with pytest.raises(ValueError):
         binding.CDNA2NanoForCausalLM(vllm_config=c)
@@ -210,8 +216,80 @@ def test_reject_unverified_modes(binding):
     c.model_config.enforce_eager = False
     with pytest.raises(ValueError):
         binding.CDNA2NanoForCausalLM(vllm_config=c)
-    for depth in (0, 4):
+    for depth in (0, 3, 4):
         with pytest.raises(ValueError):
             binding.NanoSpeculatorConfig.adapt_draft_model_config(
                 NS(num_speculative_tokens=depth, draft_lm_head_quantization=None)
             )
+
+
+def test_vocab_head_modes_are_opt_in_and_keep_head_weight(binding, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import vocab_head
+
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "0")
+    weight = ((torch.arange(37 * 19).reshape(37, 19) % 7) - 3).to(torch.bfloat16)
+    hidden = ((torch.arange(4 * 19).reshape(4, 19) % 5) - 2).float().add(0.25).to(torch.bfloat16)
+    expected = torch.cat(
+        [torch.nn.functional.linear(hidden.float(), tile.float()) for tile in weight.split(4096)], -1
+    )
+    for mode in vocab_head.MODES:
+        monkeypatch.setenv(vocab_head.FLAG, mode)
+        c = cfg(1 if mode == vocab_head.OFF else 0)
+        target = binding.CDNA2NanoForCausalLM(vllm_config=c)
+        draft = binding.CDNA2NanoMTP(vllm_config=c)
+        with patch.object(target.model, "load"):
+            target.model.values = {"tok_embeddings.weight": weight, "output.weight": weight}
+            target.load_weights([])
+        assert target.vocab_head_mode == mode and draft.vocab_head_mode == mode
+        pointer = target.lm_head.weight.data_ptr()
+        assert torch.equal(target._logits(hidden).view(torch.int32), expected.view(torch.int32))
+        assert target.lm_head.weight.data_ptr() == pointer
+        assert torch.equal(target.lm_head.weight, weight)
+        assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
+        if mode == vocab_head.OFF:
+            assert not hasattr(target.lm_head, vocab_head.CACHE_ATTR)
+        else:
+            assert mode == vocab_head.CACHED_FP32
+            assert vocab_head.CACHE_ATTR in target.lm_head._buffers
+            assert vocab_head.CACHE_ATTR not in target.lm_head.state_dict()
+            assert getattr(target.lm_head, vocab_head.CACHE_ATTR).dtype == torch.float32
+            draft.lm_head = target.lm_head
+            assert torch.equal(draft.compute_logits(hidden).view(torch.int32), expected.view(torch.int32))
+
+    monkeypatch.setenv(vocab_head.FLAG, "off")
+    off = binding.CDNA2NanoForCausalLM(vllm_config=cfg(0))
+    with (
+        patch.object(vocab_head, "prepare", side_effect=AssertionError("off called prepare")),
+        patch.object(off.model, "load"),
+    ):
+        off.model.values = {"tok_embeddings.weight": weight, "output.weight": weight}
+        off.load_weights([])
+    assert not hasattr(off.lm_head, vocab_head.CACHE_ATTR)
+    assert torch.equal(off._logits(hidden).view(torch.int32), expected.view(torch.int32))
+
+
+def test_vocab_head_invalid_flag_and_memory_failure_fail_before_cache(binding, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import vocab_head
+
+    monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "0")
+    monkeypatch.setattr(
+        binding, "Bank", lambda *args, **kwargs: pytest.fail("Bank allocated before validation")
+    )
+    for bad in ("both", "tiled_bf16", "tiled"):
+        monkeypatch.setenv(vocab_head.FLAG, bad)
+        with pytest.raises(ValueError, match=vocab_head.FLAG):
+            binding.CDNA2NanoForCausalLM(vllm_config=cfg(0))
+        assert "vllm_cdna2.models.mistral5_nano.vocab_head_kernel" not in sys.modules
+
+    monkeypatch.setattr(binding, "Bank", lambda device, *args: weights.Bank("cpu", *args))
+    monkeypatch.setenv(vocab_head.FLAG, vocab_head.CACHED_FP32)
+    weight = torch.randn(23, 13).bfloat16()
+    original = weight.clone()
+    monkeypatch.setattr(vocab_head, "device_free_bytes", lambda tensor: 0)
+    target = binding.CDNA2NanoForCausalLM(vllm_config=cfg(0))
+    with patch.object(target.model, "load"):
+        target.model.values = {"tok_embeddings.weight": weight, "output.weight": weight}
+        with pytest.raises(MemoryError, match=str(vocab_head.cache_bytes((23, 13)))):
+            target.load_weights([])
+    assert not hasattr(target.lm_head, vocab_head.CACHE_ATTR)
+    assert torch.equal(target.lm_head.weight, original)

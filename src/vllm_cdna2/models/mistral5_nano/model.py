@@ -30,11 +30,30 @@ def routed(w, p, shortcut, reduce):
     ordered = getattr(w, "ordered", None)
     if ordered:
         from vllm_cdna2.models.mistral5_nano.ordered_panel import router_logits
-        from vllm_cdna2.models.mistral5_nano.ordered_router import ordered_route
 
-        gains, ids = ordered_route(
-            router_logits(shortcut, w[p + "gate.weight"]), w[p + "router_biases"], vector_exp=True
-        )
+        bias = w[p + "router_biases"]
+        score = router_logits(shortcut, w[p + "gate.weight"])
+        experiment = getattr(ordered, "experiments", None)
+        if (
+            experiment is not None
+            and experiment.active
+            and experiment.router
+            and len(shortcut) == 1
+            and score.is_cuda
+            and score.shape == (1, 512)
+            and bias.shape == (512,)
+        ):
+            from vllm_cdna2.models.mistral5_nano.ordered_router_fused import launch as fused_route
+
+            gains, ids = fused_route(score, bias)
+            experiment.note("router")
+        else:
+            from vllm_cdna2.models.mistral5_nano.ordered_router import ordered_route
+
+            gains, ids = ordered_route(score, bias, vector_exp=True)
+        evidence = getattr(ordered, "evidence", None)
+        if evidence is not None:
+            evidence.record_route(p, ids)
     elif audit:
         gains, ids = stable.route(shortcut, w[p + "gate.weight"], w[p + "router_biases"])
     else:
@@ -42,7 +61,18 @@ def routed(w, p, shortcut, reduce):
         gains, ids = route(logits, w[p + "router_biases"])
     latent = w.linear(shortcut, p + "routed_expert_down_proj")
     mixed = reduce(w.partial(latent, ids, gains, p)).to(cpu.BF)
-    if w.tp == 2:
+    if w.tp == 2 and ordered and mixed.is_cuda:
+        from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+
+        # Match TP1 gain accumulation after the FP32 sharded reduction
+        # and its single BF16 rounding. Retain the full ten-slot tensor.
+        slots = mixed.contiguous()
+        mixed = torch.empty_like(latent)
+        width = latent.shape[1]
+        launch.ops.combine[(len(latent), (width + 255) // 256)](
+            slots, gains.contiguous(), mixed, H=width, B=256, **launch.OPTIONS
+        )
+    elif w.tp == 2:
         mixed = (mixed.float() * gains[..., None]).sum(1).to(cpu.BF)
     normed = (ordered or (stable if audit else cpu)).rms(mixed, w[p + "routed_expert_norm.weight"])
     return w.linear(normed, p + "routed_expert_up_proj"), ids
@@ -256,8 +286,8 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
 def target(w, embeddings, lookup, reduce):
     streams = embeddings[:, None, :].expand(-1, 3, -1)
     for i, kind, moe in layers():
-        cache, meta = lookup(i) if kind != "-" else (None, None)
-        streams = block(w, f"layers.{i}.", kind, moe, streams, cache, meta, reduce)
+        pool, meta = lookup(i) if kind != "-" else (None, None)
+        streams = block(w, f"layers.{i}.", kind, moe, streams, pool, meta, reduce)
     math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
     return math.wide_read(
         streams, w["wide_residual_readout.read_logit"], w["norm.weight"], config()["norm_eps"]

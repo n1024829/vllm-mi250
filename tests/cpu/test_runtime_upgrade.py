@@ -122,3 +122,20 @@ def test_release_lock_is_separate_and_matches_checkout(tmp_path, monkeypatch):
     git("commit", "-am", "changed", "--quiet")
     with pytest.raises(ValueError, match="does not match"):
         upgrade.release_commit(tmp_path, "1.2.3")
+
+
+def test_metrics_relocation_only_changes_drift_inspection(tmp_path):
+    from vllm_cdna2.cli.compat import speculative_metrics_module
+
+    old = "vllm.v1.spec_decode.metrics"
+    new = "vllm.v1.metrics.spec_decode"
+    assert speculative_metrics_module(tmp_path, drift=True) == old
+    moved = tmp_path / "vllm/v1/metrics/spec_decode.py"
+    moved.parent.mkdir(parents=True)
+    moved.touch()
+    assert speculative_metrics_module(tmp_path, drift=False) == old
+    assert speculative_metrics_module(tmp_path, drift=True) == new
+    prior = tmp_path / "vllm/v1/spec_decode/metrics.py"
+    prior.parent.mkdir()
+    prior.touch()
+    assert speculative_metrics_module(tmp_path, drift=True) == old
