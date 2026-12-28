@@ -60,24 +60,20 @@ def routed(w, p, shortcut, reduce):
         logits = F.linear(shortcut.float(), w[p + "gate.weight"].float())
         gains, ids = route(logits, w[p + "router_biases"])
     latent = w.linear(shortcut, p + "routed_expert_down_proj")
-    study = getattr(w, "tp2_study", None) if w.tp == 2 else None
-    if study is not None and study.mode == "post" and len(latent) == 1:
-        mixed = study.combine(reduce(w.partial(latent, ids, gains, p)), gains, latent)
-    else:
-        mixed = reduce(w.partial(latent, ids, gains, p)).to(cpu.BF)
-        if w.tp == 2 and ordered and mixed.is_cuda:
-            from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+    mixed = reduce(w.partial(latent, ids, gains, p)).to(cpu.BF)
+    if w.tp == 2 and ordered and mixed.is_cuda:
+        from vllm_cdna2.models.mistral5 import mistral5_launch as launch
 
-            # Match TP1 gain accumulation after the FP32 sharded reduction
-            # and its single BF16 rounding. Retain the full ten-slot tensor.
-            slots = mixed.contiguous()
-            mixed = torch.empty_like(latent)
-            width = latent.shape[1]
-            launch.ops.combine[(len(latent), (width + 255) // 256)](
-                slots, gains.contiguous(), mixed, H=width, B=256, **launch.OPTIONS
-            )
-        elif w.tp == 2:
-            mixed = (mixed.float() * gains[..., None]).sum(1).to(cpu.BF)
+        # Match TP1 gain accumulation after the FP32 sharded reduction
+        # and its single BF16 rounding. Retain the full ten-slot tensor.
+        slots = mixed.contiguous()
+        mixed = torch.empty_like(latent)
+        width = latent.shape[1]
+        launch.ops.combine[(len(latent), (width + 255) // 256)](
+            slots, gains.contiguous(), mixed, H=width, B=256, **launch.OPTIONS
+        )
+    elif w.tp == 2:
+        mixed = (mixed.float() * gains[..., None]).sum(1).to(cpu.BF)
     normed = (ordered or (stable if audit else cpu)).rms(mixed, w[p + "routed_expert_norm.weight"])
     return w.linear(normed, p + "routed_expert_up_proj"), ids
 
@@ -266,10 +262,6 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
 
     if moe:
         shortcut = read("shortcut_moe_reader", "shortcut_moe_pre_norm")
-        study = getattr(w, "tp2_study", None)
-        overlap = study is not None and study.mode == "overlap" and len(shortcut) == 1
-        if overlap:
-            study.fork(routed, w, p, shortcut, reduce)
     if kind != "-":
         x = read("attention_connection.reader", "attention_norm")
         if kind == "M" and isinstance(meta, torch.Tensor):
@@ -283,7 +275,7 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
         x = read("ffn_connection.reader", "ffn_norm")
         update = ffn(w, p + ("shared_experts" if moe else "ffn.ffn"), x)
         if moe:
-            expert, routes = study.join(p) if overlap else routed(w, p, shortcut, reduce)
+            expert, routes = routed(w, p, shortcut, reduce)
             update = update.float() + expert.float()
         streams = write(update, "ffn_connection")
     if getattr(w, "observer", None) is not None:

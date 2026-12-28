@@ -79,27 +79,6 @@ class NanoProbe:
     def nano_memory(self):
         return memory(self.get_model())
 
-    def nano_start_study(self, mode):
-        import torch
-
-        from scripts.nano_tp2_study import Study
-
-        bank = self.get_model().model
-        bank.tp2_study = Study(bank, mode, torch.cuda)
-
-    def nano_begin_stop(self):
-        target = self.get_model()
-        target.model.tp2_study.begin_stop(target)
-
-    def nano_end_stop(self, prompt):
-        return self.get_model().model.tp2_study.end_stop(prompt)
-
-    def nano_finish_study(self):
-        bank = self.get_model().model
-        study = bank.tp2_study
-        del bank.tp2_study
-        return (bank.rank, *study.finish())
-
     def nano_start_phases(self):
         import torch
         import vllm.distributed as dist
@@ -509,13 +488,7 @@ def main():
         action="store_true",
         help="Separate TP2 gather, reduction and residual events after timing",
     )
-    parser.add_argument("--study", choices=("overlap", "post"), help="One isolated eager TP2 trial")
     args = parser.parse_args()
-    if args.study:
-        nf.require(
-            args.control and args.holdout and not args.phases and not args.depth,
-            "Study requires a traced target-only holdout comparison",
-        )
     if args.phases:
         nf.require(
             args.benchmark and args.row_w2 and not args.depth, "Phases require target-only row W2 benchmark"
@@ -575,10 +548,6 @@ def main():
         check_ranks(llm.collective_rpc("nano_rank_evidence", args=(args.ordered,)), expected)
         q.check_tokenizer(llm.get_tokenizer())
         params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
-        if args.study:
-            from scripts.nano_tp2_study import count, verify, verify_stop
-
-            llm.collective_rpc("nano_start_study", args=(args.study,))
         errors = replay(llm, params, baseline, depth=args.depth, traces=traces)
         print("TP2 short parity", errors, flush=True)
         q.worker_inputs(KIT, MODEL, identity)
@@ -596,18 +565,6 @@ def main():
             nf.require(traces[:5] == traces[5:][::-1], "Serial state changed with request order")
             save(args.control, dict(identity=args.digest, traces=traces))
             print("Serial trace SHA256", sha(args.control), flush=True)
-        if args.study:
-            nf.require(
-                sha(args.control) == "87c9b79934db57d83a5c64aa02b0348a63b1165a286050cd48b4be7a5c6f946d",
-                "TP2 trial changed states",
-            )
-            calls = 2 * sum(
-                count(args.study, len(ids), len(baseline[name]["tokens"]))
-                for name, (_, ids) in nf.CASES.items()
-            )
-            verify(llm.collective_rpc("nano_finish_study"), args.study, calls)
-            print("TP2 trial parity", args.study, calls, flush=True)
-            llm.collective_rpc("nano_start_study", args=(args.study,))
         before = check_windows(llm.collective_rpc("nano_batched_windows"), args.batch_verify)
         if args.benchmark:
             from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
@@ -624,28 +581,11 @@ def main():
                 nf.require(
                     [len(prompts[k]) for k in ("code", "edit")] == [26, 63], "Holdout tokenization changed"
                 )
-                prose = prompts.pop("prose")
-                if args.study:
-                    nf.require(held["prose"]["tokens"] == [2], "Expected immediate EOS")
-                    llm.collective_rpc("nano_begin_stop")
                 early = nf.generate(
-                    llm.llm_engine, prose, "held-stop", sampling(q.DECISIONS), cap=q.DECISIONS
+                    llm.llm_engine, prompts.pop("prose"), "held-stop", sampling(q.DECISIONS), cap=q.DECISIONS
                 )
                 nf.compare_case("prose", early, held["prose"], cap=q.DECISIONS)
-                if args.study:
-                    consumed = verify_stop(llm.collective_rpc("nano_end_stop", args=(prose,)))
-                    print("TP2 trial EOS consumed", args.study, consumed, flush=True)
                 results = benchmark(llm, sampling(q.DECISIONS), held, prompts=prompts, phases=args.phases)
-                if args.study:
-                    # Each prompt has one warmup, two orders of scored trials
-                    # and one extra instrumented request for the first prompt.
-                    calls = 0
-                    for i, (name, prompt) in enumerate(prompts.items()):
-                        calls += (1 + 2 * q.REPEATS + int(i == 0)) * count(
-                            args.study, len(prompt), len(held[name]["tokens"])
-                        )
-                    verify(llm.collective_rpc("nano_finish_study"), args.study, calls)
-                    print("TP2 trial benchmark", args.study, calls, flush=True)
             q.worker_inputs(KIT, MODEL, identity)
             after = check_windows(llm.collective_rpc("nano_batched_windows"), args.batch_verify)
             if args.batch_verify:
