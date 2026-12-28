@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+from decimal import Decimal
 from pathlib import Path
 from statistics import median
 
@@ -117,6 +118,11 @@ def positive(v):
     return type(v) in (int, float) and math.isfinite(v) and v > 0
 
 
+def percent(value, reference):
+    """Compare the recorded decimal values before rounding any summary statistic."""
+    return Decimal(str(value)) * 100 / Decimal(str(reference))
+
+
 def inspect(rows):
     """Fail closed on incomplete or incomparable exact-reader summary examples."""
     template = example()
@@ -164,25 +170,24 @@ def inspect(rows):
                 restored = pairs[stage, repeat, "restore"]["control"]
                 if any(a[k] != b[k] or a[k] != restored[k] for k in MATCH):
                     return "mismatched", {}
-                for k in METRICS:
-                    if abs(restored[k] / a[k] - 1) > 0.05:
-                        return "failed", {}
-                if any(
-                    abs(x / y - 1) > 0.05 for x, y in zip(restored["per_user"], a["per_user"], strict=True)
-                ):
+                recovery = [percent(restored[k], a[k]) for k in METRICS]
+                recovery.extend(
+                    percent(x, y) for x, y in zip(restored["per_user"], a["per_user"], strict=True)
+                )
+                if not all(95 <= ratio <= 105 for ratio in recovery):
                     return "failed", {}
-                gain = min(
-                    [x / y - 1 for x, y in zip(b["per_user"], a["per_user"], strict=True)]
-                    + [b["aggregate_tps"] / a["aggregate_tps"] - 1]
+                worst = min(
+                    [percent(x, y) for x, y in zip(b["per_user"], a["per_user"], strict=True)]
+                    + [percent(b["aggregate_tps"], a["aggregate_tps"])]
                 )
                 if (
-                    gain < (0.05 if stage != "4k" else -0.02)
-                    or b["prefill_tps"] < 0.98 * a["prefill_tps"]
+                    worst < (105 if stage != "4k" else 98)
+                    or percent(b["prefill_tps"], a["prefill_tps"]) < 98
                     or b["peak_bytes"] > a["peak_bytes"] + 256 * 2**20
-                    or any(b[k] > a[k] * 1.05 for k in ("cold_s", "warm_s"))
+                    or any(percent(b[k], a[k]) > 105 for k in ("cold_s", "warm_s"))
                 ):
                     return "failed", {}
-                rates.append(gain)
+                rates.append(float((worst - 100) / 100))
             summary[stage][order] = {"minimum": min(rates), "median": median(rates), "maximum": max(rates)}
     return "consistent synthetic example", summary
 

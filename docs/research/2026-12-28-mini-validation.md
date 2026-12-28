@@ -46,6 +46,10 @@ The valid example gives 0% at 4K and 6% in each long slice in both orders.
 Removing the last restoration gives incomplete, subtracting one verified
 proposal gives mismatched and setting gap to 0.02 gives failed. The tests
 also reject wrong dispatch, NaN, a slow fourth user and failed restoration.
+The rehearsal compares decimal rates before rounding the summary. For
+an 18 tokens/s control, exactly 17.64 at 4K and 18.9 in a claimed long
+slice meet the inclusive rate limits. Lower values fail. The teacher
+gap limit remains strict.
 The example reviewer is deliberately restricted to the mock manifest.
 Real evidence requires the original runners and human review of individual
 requests, state and allocation, not a conversion to this example.

@@ -73,3 +73,25 @@ def test_restore_and_pairing():
         rows = example()
         rows[1][key] = "wrong"
         assert inspect(rows)[0] == "mismatched"
+
+
+@pytest.mark.parametrize(
+    "index, key, edge, outside",
+    [
+        (1, "aggregate_tps", 17.64, 17.639999),
+        (1, "per_user", [19.6], [19.599999]),
+        (1, "warm_s", 0.525, 0.525001),
+        (1, "prefill_tps", 588, 587.999999),
+        (1, "peak_bytes", 65000000000 + 256 * 2**20, 65000000001 + 256 * 2**20),
+        (4, "per_user", [19.0], [18.999999]),
+        (4, "cold_s", 1.05, 1.050001),
+        (11, "aggregate_tps", 18.9, 18.899999),
+        (11, "per_user", [21.0], [20.999999]),
+    ],
+)
+def test_inclusive_limits_do_not_depend_on_binary_rounding(index, key, edge, outside):
+    data = example()
+    data[index][key] = edge
+    assert inspect(data)[0] == "consistent synthetic example"
+    data[index][key] = outside
+    assert inspect(data)[0] == "failed"
