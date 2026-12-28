@@ -116,3 +116,60 @@ runs 32 recurrent prefill kernels and routes the eight attention
 layers through the small-context fallback. The probe must verify
 each attention call separately and require 32 total prefill dispatches
 there. The 504- and 512-row first chunks still require 40.
+
+## Model rejection at 17 tokens
+
+Job 12651 on 28 December 2026 failed the declared decision check.
+The rollback completed before the check. Use the same image as 12623,
+wheel SHA-256
+`ca10a72fc8fc8039d1ecfe464e01ee70b1c8811b47c58e9c170d430c71e031da`
+and private integration `8a3e1e480752f0c1f49a260df29a3287a9c1c8ed`
+of `e317681`, `a8fc98c` and `5125359`. One MI210, TP1, 4K graph,
+512-token chunks, scalar indexing, `wide16_expert128`, depth zero.
+Run the five eight-token controls and then the #125
+`repeated_prompt` fixtures, eight forced-length greedy decisions each.
+Invalidate the graph and clear state before each request.
+
+The private probe computed both projections on the same input for
+every target GDP `wk` call above 16 rows. Only the trial passed the
+Triton output on to the model. Record both trajectories at the key
+input, key output, convolution, memory, GDP output, residuals and router.
+Independently verify top ten and gains on each arm. Remove the probe,
+invalidate the graph, clear state and repeat the ordered request before
+checking trial acceptance.
+
+- Five controls passed. At 16 tokens neither arm used MFMA. Decisions,
+  intermediate observations and scores matched. At 17 tokens each arm
+  dispatched 32 GDP prefill calls and eight fallback attention calls.
+  The trial dispatched 32 matrix projections. The driver reported a
+  limit of eight resident workgroups per CU for the loaded 256-thread
+  function. This is a ceiling. The instruction was
+  `v_mfma_f32_32x32x8bf16_1k`, with 64 registers, zero spills and
+  8,192 bytes of LDS.
+- **Identical operands** produced 1,104 disputed BF16 words in 5,013,504
+  dots (0.0220%). All disputed Triton FP32 sums passed the forward
+  error screen. Recompute just these dots from both BF16 operands in
+  FP64, then round through FP32 to BF16. The ordered result matched
+  729, Triton matched 324, and 51 matched neither. At layer zero, row
+  zero, column 4,256 the FP64 sum was 0.016784577281214297. The BF16
+  neighbors were 0.0167236328125 and 0.016845703125. Their midpoint
+  was 0.01678466796875. The ordered result rounded down and Triton up.
+- **Propagated differences** first reached the GDP output and residual
+  at layer zero, zero-based row 11. All 32 final memory tensors differed.
+  At layer five, gains first changed at row 5 and IDs at row 13. Across
+  476 routed rows, 359 changed ordered IDs, 196 changed membership,
+  and 448 changed gains. Do not mix the 4,089,781 changed key outputs
+  across trajectories with the identical-input count above.
+- The first three choices agreed with maximum score difference
+  0.0677301 nat. At decision four the top two exchanged places. The
+  ordered margin was 0.021146 nat and the trial margin was 0.382909.
+  On that **same history** the reference winner moved by 0.254768 nat
+  and the other token by 0.149287 nat. Both exceed 0.10. The logged
+  0.486271 maximum over all eight selected scores includes divergent
+  histories and is unsuitable for a paired likelihood claim.
+
+Both ordered rollbacks reproduced all eight IDs and scores exactly.
+Reject the direct substitution. The changed expert order and free
+completion stop the study before the longer cases, held-out tests and
+model timing. No model switch was installed. Both original component
+failures and the failed 12647 dispatch check remain above.
