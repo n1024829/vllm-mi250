@@ -256,3 +256,46 @@ For arithmetic experiments localize any gain or mixture drift separately.
 A changed expert order remains a veto. Device dispatch of the proposed
 optimization, isolated state checks and rollback still require separate
 evidence. The calibration run at `5a032a8` tests repeatability only.
+
+## Reference repeat and task coverage · 28 December 2026
+
+Job 12645 completed in 35m24s with peak allocation 58,152,810,496 bytes.
+It ran the v1 calibration twice per prompt on one MI210 at
+`2239ba9c0eb21111f0eaf1ed541c6c4da92a329b` with wheel SHA-256
+`b56218ab20e1edde25ec14be892d6396bdee992f3c5ea44105d374c2c3d81c09`
+and the pinned runtime image
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`.
+Use the 4K ordered TP1 target with one active sequence, 512-token chunks,
+eager execution, scalar indexing, AVX2 CPU controls and greedy sampling.
+Disable prefix reuse, prefill experiments, graph replay and MTP. Reset all
+72 target cache entries before each teacher and free request.
+
+The tokenizer materialized both disjoint v1 inventories before capture.
+Only calibration requests were sampled. The fixture digests are
+
+- Calibration `607756ac601bf7e4e3e898883f06298151d3153cddbc53a39fceab184852bbfb`
+- Held out `a6e3cb81cf4f950adf8fd5c76f4759ec420421727445af51d29f0a8a340d698b`
+
+| Workload | Teacher rows | Perplexity in both runs | Stops | Leading integer correct |
+| --- | ---: | ---: | ---: | ---: |
+| Prose | 128 | 30.899 | 0/4 | — |
+| Code | 128 | 47.940 | 0/4 | 0/4 |
+| Reasoning | 128 | 86.610 | 0/4 | 0/4 |
+| Retrieval | 128 | 51.846 | 0/4 | 0/4 |
+
+All 512 paired teacher distributions were identical. KL, teacher and
+winner log-probability errors, perplexity change and flip counts were
+zero. Every top ten matched. The paired standard errors were zero
+for these repeats. Both arms agreed on all 1,024 free token IDs, scores,
+expert orders, gains and mixture results. Five sealed short controls
+passed. Swapping the first two selected experts at layer 5 was detected
+at the first input. Perturbing the final teacher logit by 10 failed the
+repeatability check. After removing the probes and resetting, the
+original English control passed again.
+
+**Coverage failed.** Every free request reached the cap. No graded
+workload produced a correct leading integer. This establishes repeatability
+only. The paired errors say nothing about the correctness of shared
+answers. Keep the original grades, caps and thresholds. Hold out the
+candidate comparison until the reference can exercise natural stopping
+and correct answers.
