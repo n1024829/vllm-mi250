@@ -138,3 +138,79 @@ shape. Weighting each size and order by its share of the `12699`
 profile gives a conditional 22.07–22.14% first-token saving if every
 role qualifies and the savings transfer in full. This is a reason to run
 the paired model test. Component checks do not establish a model gain.
+
+## Full-model comparison at 4K
+
+The untimed pilot in MI210 job `12742` passed both prompts and both
+ordered rollbacks. The worker combined the
+[QKV path](https://github.com/n1024829/vllm-mi250/commit/1c636a3)
+with the [panel experiment](https://github.com/n1024829/vllm-mi250/commit/412d1f3).
+Private integration `d9a5e673e785b4cba9db7daf2c480c90de2925e4`
+has the same `src` as the QKV path. Runtime image SHA-256
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`.
+Wheel SHA-256
+`36a39fec4357f70348f00cd8a458531cc5f5188fe177213acc51be3ade439444`.
+
+Use TP1 with `wide16_expert128_qkv` and 4K graph replay in every arm.
+Disable prefix reuse and MTP. Use 512-token chunks and one request at
+a time. The only difference between arms is the signed panel call in
+the B worker. For a reproduction, import the helper in the isolated
+worker. Bind `original` before temporarily replacing
+`ordered_panel.project` with `fast` for the request. Restore the original
+in a `finally` block.
+
+```python
+from scripts import nano_cold_panels as panels
+from vllm_cdna2.models.mistral5_nano import ordered_panel
+
+original = ordered_panel.project
+tile = (16, 16)
+accepted = panels.SHAPES
+
+
+def eligible(x, w, mode, repeat, prefill_tile):
+    return (
+        mode == "trunc_signed"
+        and repeat == 1
+        and not prefill_tile
+        and 384 <= len(x) <= 512
+        and tuple(w.shape) in accepted
+    )
+
+
+def fast(x, w, s, ids, out, mode, repeat=1, *, prefill_tile=False):
+    if eligible(x, w, mode, repeat, prefill_tile):
+        panels.launch(x, w, s, out, tile)
+        return
+    return original(x, w, s, ids, out, mode, repeat, prefill_tile=prefill_tile)
+```
+
+All 80 weights were signed. Check their packed bytes, scales, addresses
+and shapes before and after the request. At each eligible call, compare
+the original and candidate projections as both FP32 and stored BF16,
+including the BF16 conversion of the candidate FP32 result. For each
+prompt there were 640 calls across eight chunks. Packing used 40
+registers and projection used 58–59. Neither kernel spilled.
+
+| Input | Final chunk | Outputs checked per precision | Generated tokens | Stop |
+| ---: | ---: | ---: | ---: | --- |
+| 4,088 | 504 | 1,306,066,944 | 8 | Length |
+| 3,968 | 384 | 1,267,728,384 | 128 | Length |
+
+All compared words matched. For each prompt the pilot also matched
+352 residual snapshots, 256 convolution tails, 256 recurrent memories
+and 256 recurrent outputs. It verified 224 route selections, gains and
+selection margins against the ordered run, independently reconstructing
+the stable top ten and gains on CPU. All 64 sparse selections and
+attention outputs matched. The five short controls passed. Generated
+IDs, scores, top two and stops matched the locked fixtures on each
+prompt, including the rollback. Both requests used fixed output caps
+with EOS ignored. Neither case measures natural stopping.
+
+The timing comparison uses fresh A/B/B/A workers. Clear the graph
+before each workload and exclude its first request. For each of the
+three subsequent requests, reset the cache, check the selected tokens,
+require 320 prefill dispatches and count 7 or 127 decode replays.
+Prompt rate divides input length by time to the first token. Decode
+rate excludes that token. Peak allocation and reserved memory use
+the per-request PyTorch counters.
