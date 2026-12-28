@@ -48,9 +48,22 @@ for this purpose does not justify the added risk to state addressing.
 | 12524, single eager, chunk 256 | 837 | 6,222,458,880 | 6,224,347,136 | 57,482,100,736 |
 
 The 12555 receipts agree in both orders for 3,968 + 128 tokens per
-request. The 23,800,479,744 bytes in logical layer views span a virtual
-reservation. Only 4,936,695,808 bytes were physically mapped. Of the 664
-committed blocks, at most 29 were needed at those lengths.
+request. The four-slot budget requires 29 of the 664 committed blocks
+at these lengths. Three byte counts describe the pool.
+
+- The [accounting helper](../../src/vllm_cdna2/models/mistral5_nano/isolation.py)
+  sums the elements of all 72 tensor views. For each block index the
+  eight sparse views contribute 7,434,240 bytes and the 32 pairs of
+  convolution and recurrent views contribute 28,409,856 bytes.
+  Multiplying the sum by 664 gives the observed 23,800,479,744 bytes.
+  The views share backing storage. The sum counts the same bytes more
+  than once and cannot establish the virtual address reservation.
+- Each physical block can serve sparse or recurrent pages. Charging the
+  packed stride once per block gives 664 × 7,434,240 = 4,936,335,360
+  bytes before mapping granularity.
+- Rounding that extent up to 2 MiB adds 360,448 bytes, reproducing the
+  4,936,695,808 bytes reported by the runtime. These are physical cache
+  bytes. Account for the allocator separately.
 
 - After the timed requests the allocator held 57,335,163,904 live bytes
   and 179,229,696 bytes of slack. Live allocation peaked 795,351,040
