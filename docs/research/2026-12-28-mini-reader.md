@@ -3,12 +3,12 @@
 **Hold both variants for device evidence.** The [old C4 result](2026-12-19-mini-readers.md)
 (79.39 ms control, 50.05 KQ16) compared different outputs. Neither speed nor
 the first hardware divergence can be recovered from those times.
-[#138](https://github.com/n1024829/vllm-mi250/pull/145) distinguishes this
+[The #138 audit in PR #145](https://github.com/n1024829/vllm-mi250/pull/145) distinguishes this
 from the unrelated tiled expert-bank result.
 
 ## Reproduction
 
-Base e317681, probe c888bae, isolated sum and PV checks a405691. Use a full checkout with the
+Base e317681, probe c888bae, isolated sum and PV checks a405691, review at 24c8b42. Use a full checkout with the
 [archived parent](https://github.com/n1024829/vllm-mi250/blob/9aefc3d0e7c9b8ec497bd8c2406138d0fb639452/plugin/profiles/mini_parity/ops/attention.py)
 available to git show. The [builder](https://github.com/n1024829/vllm-mi250/blob/9aefc3d0e7c9b8ec497bd8c2406138d0fb639452/scripts/mini_reader.py)
 and [offline recipe](https://github.com/n1024829/vllm-mi250/blob/9aefc3d0e7c9b8ec497bd8c2406138d0fb639452/scripts/reader_offline.py)
@@ -24,7 +24,10 @@ K times Q transpose. Their historical 16-query PV branch is unreachable.
 The original merger and sink/gate functions are common to all interpreter arms.
 
 Windows CPU, Python 3.12.16, NumPy 2.5.5, torch 2.16.0+cpu and
-triton-windows 3.9.0.post30 in an isolated environment. From the root run
+triton-windows 3.9.0.post30 in an isolated environment. The bundled AMD
+backend reports LLVM 24.0.0git (b010a18d2b648cab83c83967ff26b8fde11acdc6)
+in the dumped IR, code object ABI v5. No external ROCm installation was
+used. From the root run
 
 ~~~powershell
 $env:CUDA_VISIBLE_DEVICES = ""
@@ -33,7 +36,12 @@ $env:ROCR_VISIBLE_DEVICES = ""
 python -m pytest --tier draft_cpu tests/draft_cpu/test_mini_reader_replay.py
 python -m scripts.mini_reader_replay
 $env:TRITON_INTERPRET = "0"
+$env:TRITON_DUMP_DIR = "$env:TEMP\mini-reader-dump"
+$env:TRITON_KERNEL_DUMP = "1"
+$env:TRITON_ALWAYS_COMPILE = "1"
 python -m scripts.mini_reader_build
+$env:TRITON_KERNEL_DUMP = "0"
+$env:TRITON_ALWAYS_COMPILE = "0"
 $env:TRITON_INTERPRET = "1"
 python -m scripts.mini_reader_interpret
 ~~~
@@ -55,7 +63,7 @@ uses concatenated pages and physical prefix truncation. Score tolerance is
 2e-6 absolute plus 2e-6 relative. The real-valued output check budgets one
 BF16 relative rounding unit (1/256) times attention-weighted absolute V,
 plus 4e-6 for FP32 arithmetic. Wrong second-page indexing fails at key 32
-on head 7. Restoring the table passes. Replacing a shared second page
+on KV head 7. Restoring the table passes. Replacing a shared second page
 changes the intended reader and leaves the other unchanged.
 
 Vary **only** FP32 score grouping from 8 to 16 terms, keeping PV grouped by 8.
@@ -72,11 +80,17 @@ C1 request 0, KV head 0, rows in canonical token-major order.
 | Natural log mass | 55 | 2 | 4.91089153 → 4.91089106 |
 | Gated BF16 | 3 | 6, 102 | −0.00193023682 → −0.00193786621 |
 
+Counts and the first BF16 flip depend on the CPU math libraries.
+[Independent Linux replay](https://github.com/n1024829/vllm-mi250/pull/146)
+with NumPy 2.4.5 reproduced the first six stage deltas and 42,183 score
+changes, with four gated changes starting at C4 private, KV head 4, row 20,
+column 32. Use the stated Windows environment for the table above.
+
 Two more interventions hold QK and maxima bitwise fixed.
 
 | Only change | Changed partials | Changed masses | Merged | LSE | Gated |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Sum probabilities by 16 columns then across columns | 116,028 | 229 | 71,729 | 85 | 16 |
+| Sum each set of four probabilities spaced 16 keys apart, then sum the 16 results | 116,028 | 229 | 71,729 | 85 | 16 |
 | PV grouping 8 → 16 | 29,791 | 0 | 19,165 | 0 | 3 |
 
 The denominator tree changed more gated values on this fixture than the
@@ -86,7 +100,10 @@ a rounded denominator difference. Compare unnormalised PV separately.
 None of the three interventions identifies the actual device tree.
 
 CPU Triton replay passed all 80 reader launches (five cases × two page
-maps × both four-head slices × four arms). Both the raw and gated merges
+maps × both four-KV-head slices × four arms). Each slice has 12 query
+heads. Two splits deliberately exercise distribution of the three tiles
+across programs. Serving would use one split for this short input. Each
+tile starts a separate partial in either case. Both the raw and gated merges
 ran on each. Initial and remapped tables matched the respective control
 exactly for FP32 partials, log masses, raw values, LSE and BF16 outputs.
 Live partials also matched the separately indexed NumPy reconstruction
@@ -100,7 +117,16 @@ Four waves, one stage, FP fusion enabled. All 14 AMD ELF objects use 16 KiB
 Triton shared storage, zero fixed private scratch and zero VGPR spills.
 Pairs are generic/aligned dynamic strides, both with aligned pointers.
 Control output stride is dynamic. Each other row reproduces with 24 and
-12 compact output heads, retaining 24-head Q/bias and 8-head KV strides.
+12 compact query output heads, retaining 24-head Q/bias and 8-head KV strides.
+
+The draft CPU tests check the replay, command help and rejection of bad
+compiler metadata. The interpreter and compilation runs here are manual.
+The builder fails on unexpected MFMA type, shape, count, shared storage,
+wave size, scratch or spills (the control permits SGPR spills). Recompiling
+without IR dumping reproduced all 14 original SHA-256 hashes. With dumping
+enabled the ELF hashes changed. The executable .text sections were identical
+in all 14 pairs. Differences in section contents were confined to .comment,
+.shstrtab and .relro_padding.
 
 | Arm | BF16 MFMA | Static count | VGPR | SGPR | SGPR spills |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -120,5 +146,5 @@ its register cost. Retain the original as a third reference. Capture identical
 operands and the first score, mask, peak, PV, mass, history and gate deltas
 on the exact runtime compiler. Stop for unexplained changes. An explained
 FP32 order difference still fails the old exact comparison and requires a
-separate [#137](https://github.com/n1024829/vllm-mi250/pull/143) quality study.
+separate [#137 evaluation in PR #143](https://github.com/n1024829/vllm-mi250/pull/143) quality study.
 Keep the current reader gate and default. Drop these probes for rollback.

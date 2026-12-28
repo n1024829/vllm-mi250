@@ -1,5 +1,6 @@
 """Optional CPU-only differential replay of the same Triton sources used for compilation."""
 
+import argparse
 import os
 from unittest.mock import patch
 
@@ -188,4 +189,5 @@ def main():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()

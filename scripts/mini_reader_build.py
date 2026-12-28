@@ -1,13 +1,13 @@
 """Offline-only extraction of Mini's pre-migration reader and gfx90a code generation."""
 
+import argparse
 import ast
 import hashlib
 import json
 import linecache
 import re
 import subprocess
-import sys
-from importlib.metadata import version
+from importlib.metadata import distributions
 
 BASE = "9aefc3d0e7c9b8ec497bd8c2406138d0fb639452"
 ARMS = {"control": None, "q8": 16, "kq16": 16, "kq32": 32}
@@ -50,6 +50,21 @@ def reconstruct(source, arm, heads):
     # The historical alternative PV path was guarded by BLOCK_Q == 16,
     # dead in both KQ arms. Preserve the original dot for all probes.
     return source.replace("def _rel_attention_kernel(", f"def _reader_{arm}("), strides
+
+
+def check_codegen(row):
+    """Require the measured instruction family and resource bounds for this pinned recipe."""
+    arm = row["arm"]
+    shape = "32x32x8" if arm in ("control", "kq32") else "16x16x16"
+    count = {"control": 48, "q8": 48, "kq16": 32, "kq32": 24}[arm]
+    if row["ops"] != [f"v_mfma_f32_{shape}bf16_1k"] or row["mfma"] != count:
+        raise ValueError(f"Unexpected BF16 MFMA for {arm}")
+    if row["lds"] != 16384 or row["wavefront_size"] != 64:
+        raise ValueError(f"Unexpected LDS or wave size for {arm}")
+    if row["vgpr_spill_count"] or row["private_segment_fixed_size"]:
+        raise ValueError(f"VGPR spills or scratch in {arm}")
+    if arm != "control" and row["sgpr_spill_count"]:
+        raise ValueError(f"SGPR spills in {arm}")
 
 
 def build(source, arm, heads, aligned):
@@ -98,6 +113,7 @@ def build(source, arm, heads, aligned):
         obj.metadata.target != target
         or "gfx90a" not in asm
         or blob[:6] != b"\x7fELF\x02\x01"
+        or int.from_bytes(blob[16:18], "little") != 3
         or int.from_bytes(blob[18:20], "little") != 224
     ):
         raise ValueError("Wrong target")
@@ -114,8 +130,6 @@ def build(source, arm, heads, aligned):
         )
     }
     instructions = re.findall(r"\bv_mfma\w+", asm)
-    if not instructions or stats["wavefront_size"] != 64:
-        raise ValueError("Missing wave64 MFMA")
     return dict(
         arm=arm,
         heads=heads,
@@ -123,6 +137,7 @@ def build(source, arm, heads, aligned):
         **stats,
         mfma=len(instructions),
         ops=sorted(set(instructions)),
+        compiler_ids=re.findall(r'!"((?:LLVM|Triton) version [^"]+)"', obj.asm["llir"]),
         lds=obj.metadata.shared,
         sha256=hashlib.sha256(blob).hexdigest(),
     )
@@ -136,7 +151,10 @@ def main():
     print(
         json.dumps(
             dict(
-                version=version("triton-windows" if sys.platform == "win32" else "triton"),
+                version=triton.__version__,
+                distributions={
+                    d.name: d.version for d in distributions() if "triton" in (d.name or "").lower()
+                },
                 target="hip:gfx90a:64",
                 source=BASE,
                 device=False,
@@ -147,8 +165,11 @@ def main():
     for arm in ARMS:
         for heads in (24, 12) if ARMS[arm] else (24,):
             for aligned in (False, True):
-                print(json.dumps(build(source, arm, heads, aligned)), flush=True)
+                row = build(source, arm, heads, aligned)
+                print(json.dumps(row), flush=True)
+                check_codegen(row)
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()

@@ -1,5 +1,6 @@
 """Reduced Mini full-attention readout with an independently indexed dense check."""
 
+import argparse
 import json
 
 import numpy as np
@@ -169,4 +170,5 @@ def run():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     print(json.dumps(run(), allow_nan=False))
