@@ -167,3 +167,45 @@ distinguish a worker effect from an interaction with the captured graph.
 The [separate diagnostic](https://github.com/n1024829/vllm-mi250/issues/158#issuecomment-8155521661)
 holds the worker fixed while rebuilding the graph for D and E. The
 original failure stands regardless of that result.
+
+**Follow-up on one MI210, job 12700.** The two workers used the same
+source, runtime image and inputs as 12696. The rebuilt wheel had SHA256
+`b9b4324e8c93ea693159c8f7985e97d23c97e9978997d4e3e46266e3ec549afb`.
+Slurm recorded 15m14s and no overlapping visible allocation on that host.
+The worker running D1, E1, E2, D2 held the model fixed and rebuilt the
+decode graph at each change. A second worker ran E1, D1, D2, E2. Each
+period used one warm-up followed by three 64-token requests per prompt.
+The table reports median TTFT in milliseconds with the min–max range.
+Changes compare E with D of the same index within the same worker.
+
+| Worker | Pair | Prompt | D (ms) | E (ms) | TTFT change | Decode change |
+|---|---|---|---:|---:|---:|---:|
+| 1 | 1 | English | 788.5 (788.0–790.7) | 792.7 (789.7–793.0) | +0.53% | +7.73% |
+| 1 | 1 | Code | 911.9 (910.6–913.8) | 914.8 (914.8–915.3) | +0.32% | +7.77% |
+| 1 | 2 | English | 790.1 (789.4–790.3) | 790.3 (789.8–791.7) | +0.02% | +7.72% |
+| 1 | 2 | Code | 911.6 (910.3–912.4) | 915.1 (914.5–915.7) | +0.39% | +7.73% |
+| 2 | 1 | English | 775.1 (774.7–776.5) | 775.4 (775.0–776.5) | +0.04% | +7.75% |
+| 2 | 1 | Code | 895.8 (895.5–897.6) | 896.5 (894.5–896.7) | +0.08% | +7.71% |
+| 2 | 2 | English | 777.2 (775.5–777.7) | 778.1 (777.2–778.9) | +0.12% | +7.70% |
+| 2 | 2 | Code | 895.8 (895.4–897.2) | 897.4 (895.7–898.6) | +0.18% | +7.71% |
+
+For the full requests the paired TTFT changes ranged from +0.02% to +0.53%.
+All eight paired differences were below 1% in magnitude. The size of
+the original delay did not reproduce within either worker. The test
+cannot determine what caused that earlier delay. Decode medians
+were 19.515–19.533 tokens/s for D and 21.020–21.048 for E.
+
+As a check, each period also included four one-token requests per prompt.
+After discarding the first of four, median first-token changes ranged
+from -0.40% to +0.60%. The graph body, head and replay counts stayed fixed
+through those requests. All returned the expected first ID and score.
+Thread CPU time excludes time waiting off CPU. The stream interval
+can include gaps between host submissions. Neither measures the
+duration of the projection kernels alone.
+
+Both workers reproduced the original state and history digests. The five
+controls and refill passed. Each period verified 503 replays. Both workers
+then rebuilt D and checked 125 replays against the original outputs.
+Peak allocation was 60,523,028,480 bytes in every period.
+Minimum sampled free memory was 4,271,898,624 bytes. These observations leave
+the original rejection and D rollback unchanged.
