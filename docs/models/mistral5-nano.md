@@ -102,4 +102,6 @@ cross-readers, stale-prefix isolation, corrupted payload rejection under
 RDMA peer-loss behavior and flag-off rollback all passed as recorded there.
 Mini single/two-node baseline qualification is recorded under #122; Mini
 lifecycle/failure coverage remains deferred. Performance qualification
-(#105/ADR 0002) remains open; no performance claim is made here.
+(#105/ADR 0002) remains open; no performance claim is made here. The
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+consolidates hashes, profiles, limits, non-results and explicit non-claims.

@@ -45,4 +45,6 @@ pool lifecycle/failure coverage is recorded in the
 [Nano lifecycle qualification](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md);
 Mini-specific lifecycle/failure coverage remains deferred, and performance
 claims remain outstanding. Mini remains experimental and Mooncake offload is
-opt-in and off by default.
+opt-in and off by default. The
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+records tested profiles, transport, limits, non-results and explicit non-claims.
