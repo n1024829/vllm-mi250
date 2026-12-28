@@ -397,9 +397,7 @@ def admit_connector(
         )
     elif model_type == "inkling2_loop":
         scheduler_block_size = _resolved_scheduler_block_size(kv_cache_config)
-        settings = contract.validate_mini_model_config(
-            vllm_config, scheduler_block_size=scheduler_block_size
-        )
+        settings = contract.validate_mini_model_config(vllm_config, scheduler_block_size=scheduler_block_size)
         if contract.MINI_TARGET not in architectures:
             raise contract.MooncakeContractError(
                 "Project Mooncake connector requires Mini target architecture"

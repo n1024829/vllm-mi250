@@ -1318,9 +1318,7 @@ def _mini_draft_config(spec: Any, *, target_parallel: Any, max_model_len: int) -
     return draft
 
 
-def validate_mini_model_config(
-    config: Any, *, scheduler_block_size: int | None = None
-) -> ConnectorSettings:
+def validate_mini_model_config(config: Any, *, scheduler_block_size: int | None = None) -> ConnectorSettings:
     """Strict model-side admission for opt-in Mini Mooncake offload.
 
     Model construction runs before vLLM's hybrid layout resolution, so the
