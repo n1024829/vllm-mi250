@@ -192,3 +192,51 @@ both prompts in each arm.
 Across the four pairs, median TTFT changed by -10.56% to -0.83%,
 decode by +7.84% to +8.00% and elapsed time by -8.08% to -6.07%.
 2 of 4 comparisons cleared the F gate.
+
+## Paired first-token diagnostic
+
+Job `12734` on 28 December 2026 UTC completed 0:0 in 8m21s
+on one MI210 without visible same-node overlap. It used the same
+`074bd4b` integration and runtime as 12732. Wheel SHA-256
+`c15c69fe8cf0843cf32a74879df3461ca20ee3cbcc1f2071800d54433124f4ce`.
+
+Does changing the **prompt only** help within one process? Keep the
+D weights, graph and one-row decode fixed. Toggle the six prompt
+projections in D/S/S/D and S/D/D/S order. Run English first during
+the first sequence and code first during the second. For each of eight
+periods and each prompt, issue four one-token requests. Discard the first
+and compare the median of the next three to the adjacent period. These
+are 64 requests in one worker, including 16 discarded observations.
+The four pairs per prompt share a worker and a prompt.
+
+All eight comparisons passed the diagnostic criterion. TTFT and wall
+time fell in every pair. The table shows TTFT medians by arm and
+differences of medians (D minus S) in milliseconds. Wall time ends at
+the final synchronized stream event. CPU time covers the submitting
+thread. Stream events can include gaps waiting for the host.
+
+| Sequence | Pair | Prompt | D | S | TTFT saved | Wall saved | CPU saved | Stream saved |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DSSD | D → S | English | 859.82 | 764.91 | 94.91 | 94.93 | 94.89 | 94.91 |
+| DSSD | D → S | Code | 994.36 | 880.34 | 114.02 | 114.06 | 113.94 | 114.03 |
+| DSSD | S → D | English | 857.38 | 767.62 | 89.76 | 89.76 | 90.17 | 89.76 |
+| DSSD | S → D | Code | 994.63 | 881.40 | 113.23 | 113.52 | 113.28 | 113.23 |
+| SDDS | S → D | English | 860.26 | 765.87 | 94.39 | 94.39 | 94.57 | 94.39 |
+| SDDS | S → D | Code | 993.97 | 879.46 | 114.51 | 114.51 | 114.66 | 114.51 |
+| SDDS | D → S | English | 859.47 | 767.33 | 92.14 | 92.14 | 92.39 | 92.14 |
+| SDDS | D → S | Code | 995.40 | 880.50 | 114.90 | 114.62 | 114.50 | 114.91 |
+
+Median TTFT fell 10.47–11.04% on English and 11.38–11.54% on code.
+Across the 24 retained requests per arm, D recorded 10,546 voluntary
+and 38 involuntary context switches. S recorded 11,447 and 44. No
+request ended on a different CPU from where it started. That endpoint
+test cannot rule out migration during a request. Neither the switch
+counts nor the events establish the cause of the fresh-worker spread.
+
+The 64 projection checks covered all 32 recurrent layers. The first
+generated token and score matched the full control in every isolated
+request. The graph had no calls, replacement or replay during those
+requests. The full English and code controls, histories, refill and D
+rollback passed with 377 replays in total. The result supports a prompt
+benefit in the tested worker. It cannot change the failed fresh-worker
+comparison for F, or establish the 64-output-token throughput target.
