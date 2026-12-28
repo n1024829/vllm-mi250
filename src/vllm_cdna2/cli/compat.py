@@ -217,6 +217,21 @@ def check_source(upstream, site=None, *, drift=False):
             "def hash_block_tokens(",
             "def resolve_kv_cache_block_sizes(",
         ),
+        "vllm.v1.core.kv_cache_planning": (
+            "def get_kv_cache_groups",
+            "def unify_kv_cache_spec_page_size",
+        ),
+        "vllm.v1.core.single_type_kv_cache_manager": (
+            "class SlidingWindowManager(",
+            "class FullAttentionManager(",
+            "class DFlashSlidingWindowManager(",
+            "def layer_config(",
+        ),
+        "vllm.v1.kv_cache_interface": (
+            "class KVCacheGroup",
+            "class KVCacheConfig",
+            "class AttentionSpec",
+        ),
         "vllm.config.cache": ("prefix_caching_hash_algo", "use_replayssm"),
         "vllm.config.kv_transfer": ("kv_cache_access", "kv_load_failure_policy"),
         "vllm.model_executor.models.registry": ("def register_model(", "def resolve_model_cls("),
@@ -226,7 +241,6 @@ def check_source(upstream, site=None, *, drift=False):
         ),
         "vllm.config.vllm": ("quant_config.maybe_update_config(",),
         "vllm.model_executor.layers.attention_layer_base": ("def get_kv_cache_config(",),
-        "vllm.v1.core.single_type_kv_cache_manager": ("def layer_config(",),
         "vllm.models.inkling2.configs": ("def layer_visit_ids(", "def check_loop_options("),
         "vllm.models.inkling.amd.sconv_swa_attn": ("class InklingConvState", "class InklingSconvMetadata"),
         "vllm.model_executor.layers.fused_moe.moe_align_block_size": (

@@ -40,6 +40,85 @@ NANO_MAMBA_LAYERS = 32
 NANO_SPARSE_LAYERS = 8
 NANO_MTP_LAYERS = 1
 
+MINI_TARGET = "Inkling2LoopForConditionalGeneration"
+MINI_DRAFT = "Inkling2DSparkModel"
+MINI_LAYERS = 24
+MINI_VISITS = 48
+MINI_LOOP_CORE = range(6, 18)
+MINI_LOCAL_LAYERS = (0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22)
+MINI_FULL_LAYERS = (5, 11, 17, 23)
+MINI_ATTENTION_BLOCK_SIZE = 32
+MINI_CONV_BLOCK_SIZE = 8
+MINI_SCHEDULER_BLOCK_SIZE = 32
+MINI_HASH_BLOCK_SIZE = 8
+MINI_CACHE_HIT_ALIGNMENT = 32
+MINI_PAGE_BYTES = 131072
+MINI_ATTENTION_CONTENT_BYTES = 512
+MINI_ATTENTION_STATE_BYTES = 4096
+MINI_CONV_CONTENT_BYTES = 2048
+MINI_CONV_STATE_BYTES = 16384
+MINI_NUM_HEADS = 8
+MINI_ATTENTION_HEAD_SIZE = 128
+MINI_CONV_HEAD_SIZE = 1024
+MINI_DRAFT_LAYERS = 3
+MINI_DRAFT_LOCAL_LAYERS = (0, 2)
+MINI_DRAFT_TOKENS = 7
+MINI_MAX_MODEL_LEN_4K = 4096
+MINI_MAX_MODEL_LEN_256K = 262928
+MINI_LAYOUT = "LBNHC"
+MINI_DFLASH_MAX_IN_FLIGHT = 2
+MINI_DFLASH_LOOKAHEAD = 8
+MINI_DRAFT_LAYER_NAMES = tuple(f"model.layers.{i}.self_attn.attn" for i in range(MINI_DRAFT_LAYERS))
+MINI_TARGET_TEXT_FIELDS = {
+    "num_hidden_layers": MINI_LAYERS,
+    "hidden_size": 2304,
+    "num_attention_heads": 24,
+    "num_key_value_heads": 8,
+    "head_dim": 128,
+    "swa_num_attention_heads": 24,
+    "swa_num_key_value_heads": 8,
+    "swa_head_dim": 128,
+    "sliding_window_size": 1024,
+    "sconv_kernel_size": 4,
+    "rel_extent": 1024,
+    "d_rel": 16,
+}
+MINI_DRAFT_FIELDS = {
+    "hidden_size": 2304,
+    "num_hidden_layers": MINI_DRAFT_LAYERS,
+    "num_attention_heads": 24,
+    "num_key_value_heads": 8,
+    "head_dim": 128,
+    "intermediate_size": 9216,
+    "max_position_embeddings": 1048576,
+    "rms_norm_eps": 1e-6,
+    "rope_theta": 1000000,
+    "sliding_window_size": 1024,
+    "markov_rank": 256,
+}
+# Manager options mirror the pinned vLLM 0.35 manager Params dataclasses.
+MINI_CONV_MANAGER_OPTIONS = (
+    ("sliding_window", 4),
+    ("extra_retained_tokens", 0),
+    ("bounded_replay", False),
+    ("rebuilt_by_replay", False),
+)
+MINI_LOCAL_MANAGER_OPTIONS = (
+    ("sliding_window", 1024),
+    ("extra_retained_tokens", 0),
+    ("bounded_replay", False),
+    ("rebuilt_by_replay", False),
+)
+MINI_DFLASH_MANAGER_OPTIONS = (
+    ("sliding_window", 1024),
+    ("extra_retained_tokens", 0),
+    ("bounded_replay", False),
+    ("rebuilt_by_replay", False),
+    ("num_speculative_tokens", MINI_DRAFT_TOKENS),
+    ("max_in_flight_steps", MINI_DFLASH_MAX_IN_FLIGHT),
+    ("num_lookahead_tokens", MINI_DFLASH_LOOKAHEAD),
+)
+
 STOCK_OPERATIONS = ("lookup_exists", "lookup_lease", "save_exists", "save_put", "load_get")
 PROJECT_OPERATIONS = ("contract_lookup", "contract_validation")
 METRIC_REDUCED_SUFFIXES = (
@@ -282,9 +361,10 @@ def block_hash_chain(
 ) -> tuple[bytes, ...]:
     """Hash full blocks with vLLM 0.35's tuple shape and fixed seed.
 
-    Nano is text-only under this contract, so MM, LoRA, cache salt and prompt
-    embeddings are absent. With MTP enabled vLLM sets one hash-lookahead token
-    and adds ``(None, next_token)`` to each block hash input.
+    Nano and Mini are text-only under this contract, so MM, LoRA, cache salt
+    and prompt embeddings are absent. Nano MTP depth 1/2 sets one
+    hash-lookahead token and adds ``(None, next_token)`` to each block hash
+    input; Mini target-only and DSpark both use no hash lookahead.
     """
     if type(block_size) is not int or block_size <= 0:
         raise MooncakeContractError("Invalid Mooncake hash block size")
@@ -352,10 +432,30 @@ def attention_signature(
     head_size: int,
     max_tp_shards: int | None,
     tokens_per_state: Any,
+    role: str | None = None,
 ) -> str:
+    suffix = "" if role is None else f":role={role}"
     return (
         f"attention:{dtype}:heads={num_heads}:head={head_size}:content={content_bytes}:"
-        f"page={page_bytes}:shards={max_tp_shards}:tps={tokens_per_state}"
+        f"page={page_bytes}:shards={max_tp_shards}:tps={tokens_per_state}{suffix}"
+    )
+
+
+def conv_signature(
+    *,
+    content_bytes: int,
+    page_bytes: int,
+    dtype: str,
+    num_heads: int,
+    head_size: int,
+    max_tp_shards: int | None,
+    tokens_per_state: Any,
+    role: str | None = None,
+) -> str:
+    suffix = "" if role is None else f":role={role}"
+    return (
+        f"conv:{dtype}:heads={num_heads}:head={head_size}:content={content_bytes}:"
+        f"page={page_bytes}:shards={max_tp_shards}:tps={tokens_per_state}{suffix}"
     )
 
 
@@ -399,6 +499,7 @@ class GroupSpec:
     manager: str
     prefix_cacheable: bool
     states: tuple[StateSpec, ...]
+    options: tuple[tuple[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -416,9 +517,36 @@ class LayoutContract:
     hash_algo: str
     hash_lookahead_tokens: int
     groups: tuple[GroupSpec, ...]
+    kv_cache_layout: str = ""
+    cache_hit_alignment_tokens: int | None = None
+    max_model_len: int | None = None
     fingerprint: str = field(init=False)
 
     def __post_init__(self) -> None:
+        groups = []
+        for group in self.groups:
+            entry = {
+                "role": group.role,
+                "kind": group.kind,
+                "layers": list(group.layers),
+                "block_size": group.block_size,
+                "page_bytes": group.page_bytes,
+                "manager": group.manager,
+                "prefix_cacheable": group.prefix_cacheable,
+                "states": [
+                    {
+                        "layer": state.layer,
+                        "role": state.role,
+                        "kind": state.kind,
+                        "page_bytes": state.page_bytes,
+                        "signature": state.signature,
+                    }
+                    for state in group.states
+                ],
+            }
+            if group.options:
+                entry["options"] = [list(item) for item in group.options]
+            groups.append(entry)
         canonical = {
             "family": self.family,
             "architecture": self.architecture,
@@ -432,29 +560,14 @@ class LayoutContract:
             "hash_block_size": self.hash_block_size,
             "hash_algo": self.hash_algo,
             "hash_lookahead_tokens": self.hash_lookahead_tokens,
-            "groups": [
-                {
-                    "role": group.role,
-                    "kind": group.kind,
-                    "layers": list(group.layers),
-                    "block_size": group.block_size,
-                    "page_bytes": group.page_bytes,
-                    "manager": group.manager,
-                    "prefix_cacheable": group.prefix_cacheable,
-                    "states": [
-                        {
-                            "layer": state.layer,
-                            "role": state.role,
-                            "kind": state.kind,
-                            "page_bytes": state.page_bytes,
-                            "signature": state.signature,
-                        }
-                        for state in group.states
-                    ],
-                }
-                for group in self.groups
-            ],
+            "groups": groups,
         }
+        if self.kv_cache_layout:
+            canonical["kv_cache_layout"] = self.kv_cache_layout
+        if self.cache_hit_alignment_tokens is not None:
+            canonical["cache_hit_alignment_tokens"] = self.cache_hit_alignment_tokens
+        if self.max_model_len is not None:
+            canonical["max_model_len"] = self.max_model_len
         raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False)
         object.__setattr__(self, "fingerprint", hashlib.sha256(raw.encode("utf-8")).hexdigest())
 
@@ -548,6 +661,8 @@ def validate_layout(contract: LayoutContract, actual: Sequence[GroupSpec]) -> No
                 detail = "prefix-cacheable group policy differs"
             elif got.page_bytes != want.page_bytes:
                 detail = f"group page bytes {got.page_bytes} != {want.page_bytes}"
+            elif got.options != want.options:
+                detail = "manager options differ"
             elif got.states != want.states:
                 detail = "state signature or layer order differs"
             else:
@@ -818,6 +933,502 @@ def validate_nano_model_config(config: Any, *, draft: bool = False) -> Connector
         raise MooncakeContractError(f"Nano Mooncake offload requires kv_connector={CONNECTOR_NAME}")
     if getattr(transfer, "kv_role", None) not in ("kv_producer", "kv_consumer", "kv_both"):
         raise MooncakeContractError("Nano Mooncake offload requires a valid kv_role")
+    module_path = getattr(transfer, "kv_connector_module_path", None)
+    if module_path not in (None, CONNECTOR_MODULE):
+        raise MooncakeContractError("Unexpected kv_connector_module_path for project Mooncake connector")
+    policy = getattr(transfer, "kv_load_failure_policy", None)
+    if policy not in ("fail", "recompute"):
+        raise MooncakeContractError("Mooncake kv_load_failure_policy must be 'fail' or 'recompute'")
+    return validate_extra_config(getattr(transfer, "kv_connector_extra_config", None))
+
+
+# ---------------------------------------------------------------------------
+# Mini hybrid conv/attention and DSpark draft-state contract (#119).
+# ---------------------------------------------------------------------------
+
+
+def _mini_target_layer_names() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    conv: list[str] = []
+    local: list[str] = []
+    full: list[str] = []
+    local_layers = set(MINI_LOCAL_LAYERS)
+    core_layers = set(MINI_LOOP_CORE)
+    for index in range(MINI_LAYERS):
+        passes = 3 if index in core_layers else 1
+        for pass_idx in range(passes):
+            suffix = "" if pass_idx == 0 else f".pass{pass_idx}"
+            conv.append(f"model.layers.{index}.conv_state{suffix}")
+        for pass_idx in range(1, passes):
+            name = f"model.layers.{index}.attn.pass{pass_idx}"
+            (local if index in local_layers else full).append(name)
+        name = f"model.layers.{index}.attn"
+        (local if index in local_layers else full).append(name)
+    if (
+        len(conv) != MINI_VISITS
+        or len(local) != 40
+        or len(full) != 8
+        or len(MINI_DRAFT_LAYER_NAMES) != MINI_DRAFT_LAYERS
+        or set(MINI_LOCAL_LAYERS) | set(MINI_FULL_LAYERS) != set(range(MINI_LAYERS))
+        or set(MINI_LOCAL_LAYERS) & set(MINI_FULL_LAYERS)
+    ):
+        raise MooncakeContractError("Pinned Mini cache layer inventory changed")
+    return tuple(conv), tuple(local), tuple(full)
+
+
+def _mini_split_layers(layers: tuple[str, ...], group_size: int) -> tuple[tuple[str, ...], ...]:
+    num_groups = _ceil_div(len(layers), group_size)
+    return tuple(tuple(layers[i::num_groups]) for i in range(num_groups))
+
+
+def _mini_group_size(counts: list[int]) -> int:
+    minimum = min(counts)
+    maximum = max(counts)
+    return maximum if maximum < minimum * 1.5 else minimum
+
+
+def mini_contract(
+    *,
+    depth: int,
+    max_model_len: int = MINI_MAX_MODEL_LEN_4K,
+    block_size: int = MINI_ATTENTION_BLOCK_SIZE,
+    tp_size: int = 1,
+    model_name: str,
+    model_identity: str = "",
+    build_identity: str,
+    hash_algo: str = DEFAULT_HASH_ALGO,
+) -> LayoutContract:
+    """Build the pinned Mini hybrid/DSpark layout used by the project connector.
+
+    ``depth`` is 0 for the target-only Mini and 7 for the bundled DSpark
+    drafter. The contracted layout is vLLM 0.35's default layer-compact LBNHC
+    packing of the unified 131072-byte pages: conv groups have 8-token blocks
+    and all attention/draft groups have 32-token blocks, so request hashes are
+    computed every 8 tokens with no lookahead.
+    """
+    if type(depth) is not int or depth not in (0, MINI_DRAFT_TOKENS):
+        raise MooncakeContractError("Mini Mooncake depth must be 0 or 7 (official DSpark)")
+    if type(max_model_len) is not int or max_model_len not in (
+        MINI_MAX_MODEL_LEN_4K,
+        MINI_MAX_MODEL_LEN_256K,
+    ):
+        raise MooncakeContractError(
+            "Mini Mooncake supports only the official 4K (4096) or packed 256K (262928) profiles"
+        )
+    if depth == 0 and max_model_len != MINI_MAX_MODEL_LEN_4K:
+        raise MooncakeContractError("Mini Mooncake target-only profile requires max_model_len=4096")
+    if type(tp_size) is not int or tp_size != 1:
+        raise MooncakeContractError("Mini Mooncake requires TP1")
+    if type(block_size) is not int or block_size != MINI_ATTENTION_BLOCK_SIZE:
+        raise MooncakeContractError("Mini Mooncake requires base block_size=32")
+    if hash_algo not in HASH_ALGOS:
+        raise MooncakeContractError(
+            f"Mooncake requires a reproducible hash algorithm in {HASH_ALGOS}, got {hash_algo!r}"
+        )
+    if type(model_name) is not str or not MODEL_NAME_PATTERN.fullmatch(model_name):
+        raise MooncakeContractError("Invalid model name for Mooncake namespace")
+    if not isinstance(build_identity, str) or not build_identity.strip():
+        raise MooncakeContractError("Mooncake layout requires a build identity")
+    if not isinstance(model_identity, str):
+        raise MooncakeContractError("Mooncake model identity must be a string")
+
+    conv_names, local_names, full_names = _mini_target_layer_names()
+    sizing = [len(conv_names), len(local_names), len(full_names) + (1 if depth else 0)]
+    group_size = _mini_group_size(sizing)
+    conv_groups = _mini_split_layers(conv_names, group_size)
+    local_groups = _mini_split_layers(local_names, group_size)
+    full_layers = full_names + ((MINI_DRAFT_LAYER_NAMES[1],) if depth else ())
+    full_groups = _mini_split_layers(full_layers, group_size)
+
+    conv_state_signature = conv_signature(
+        content_bytes=MINI_CONV_CONTENT_BYTES,
+        page_bytes=MINI_PAGE_BYTES,
+        dtype="bfloat16",
+        num_heads=MINI_NUM_HEADS,
+        head_size=MINI_CONV_HEAD_SIZE,
+        max_tp_shards=None,
+        tokens_per_state=1,
+        role="target",
+    )
+    target_signature = attention_signature(
+        content_bytes=MINI_ATTENTION_CONTENT_BYTES,
+        page_bytes=MINI_PAGE_BYTES,
+        dtype="bfloat16",
+        num_heads=MINI_NUM_HEADS,
+        head_size=MINI_ATTENTION_HEAD_SIZE,
+        max_tp_shards=None,
+        tokens_per_state=1,
+        role="target",
+    )
+    draft_signature = attention_signature(
+        content_bytes=MINI_ATTENTION_CONTENT_BYTES,
+        page_bytes=MINI_PAGE_BYTES,
+        dtype="bfloat16",
+        num_heads=MINI_NUM_HEADS,
+        head_size=MINI_ATTENTION_HEAD_SIZE,
+        max_tp_shards=None,
+        tokens_per_state=1,
+        role="draft",
+    )
+
+    groups: list[GroupSpec] = []
+    for layers in conv_groups:
+        states = tuple(
+            StateSpec(
+                layer=name,
+                role="target",
+                kind="conv",
+                page_bytes=MINI_PAGE_BYTES,
+                signature=conv_state_signature,
+            )
+            for name in layers
+        )
+        groups.append(
+            GroupSpec(
+                role="target",
+                kind="conv",
+                layers=layers,
+                block_size=MINI_CONV_BLOCK_SIZE,
+                page_bytes=len(layers) * MINI_PAGE_BYTES,
+                manager="SlidingWindowManager",
+                prefix_cacheable=True,
+                states=states,
+                options=MINI_CONV_MANAGER_OPTIONS,
+            )
+        )
+    for layers in local_groups:
+        states = tuple(
+            StateSpec(
+                layer=name,
+                role="target",
+                kind="attention",
+                page_bytes=MINI_PAGE_BYTES,
+                signature=target_signature,
+            )
+            for name in layers
+        )
+        groups.append(
+            GroupSpec(
+                role="target",
+                kind="attention",
+                layers=layers,
+                block_size=MINI_ATTENTION_BLOCK_SIZE,
+                page_bytes=len(layers) * MINI_PAGE_BYTES,
+                manager="SlidingWindowManager",
+                prefix_cacheable=True,
+                states=states,
+                options=MINI_LOCAL_MANAGER_OPTIONS,
+            )
+        )
+    for layers in full_groups:
+        states = []
+        for name in layers:
+            role = "draft" if depth and name == MINI_DRAFT_LAYER_NAMES[1] else "target"
+            states.append(
+                StateSpec(
+                    layer=name,
+                    role=role,
+                    kind="attention",
+                    page_bytes=MINI_PAGE_BYTES,
+                    signature=draft_signature if role == "draft" else target_signature,
+                )
+            )
+        groups.append(
+            GroupSpec(
+                role="mixed" if depth else "target",
+                kind="attention",
+                layers=layers,
+                block_size=MINI_ATTENTION_BLOCK_SIZE,
+                page_bytes=len(layers) * MINI_PAGE_BYTES,
+                manager="FullAttentionManager",
+                prefix_cacheable=True,
+                states=tuple(states),
+                options=(),
+            )
+        )
+    if depth:
+        draft_local_layers = tuple(MINI_DRAFT_LAYER_NAMES[index] for index in MINI_DRAFT_LOCAL_LAYERS)
+        draft_local_groups = _mini_split_layers(draft_local_layers, group_size)
+        for layers in draft_local_groups:
+            states = tuple(
+                StateSpec(
+                    layer=name,
+                    role="draft",
+                    kind="attention",
+                    page_bytes=MINI_PAGE_BYTES,
+                    signature=draft_signature,
+                )
+                for name in layers
+            )
+            groups.append(
+                GroupSpec(
+                    role="draft",
+                    kind="attention",
+                    layers=layers,
+                    block_size=MINI_ATTENTION_BLOCK_SIZE,
+                    page_bytes=len(layers) * MINI_PAGE_BYTES,
+                    manager="DFlashSlidingWindowManager",
+                    prefix_cacheable=True,
+                    states=states,
+                    options=MINI_DFLASH_MANAGER_OPTIONS,
+                )
+            )
+
+    return LayoutContract(
+        family="mini",
+        architecture=MINI_TARGET,
+        version=CONTRACT_VERSION,
+        model_name=model_name,
+        model_identity=model_identity,
+        build_identity=build_identity,
+        tp_size=tp_size,
+        depth=depth,
+        block_size=block_size,
+        hash_block_size=MINI_HASH_BLOCK_SIZE,
+        hash_algo=hash_algo,
+        hash_lookahead_tokens=0,
+        groups=tuple(groups),
+        kv_cache_layout=MINI_LAYOUT,
+        cache_hit_alignment_tokens=MINI_CACHE_HIT_ALIGNMENT,
+        max_model_len=max_model_len,
+    )
+
+
+def _mini_text_config(hf_config: Any) -> Any:
+    text = getattr(hf_config, "text_config", None)
+    if text is None:
+        raise MooncakeContractError("Mini Mooncake requires the Inkling 2 Mini text config")
+    for field_name, expected in MINI_TARGET_TEXT_FIELDS.items():
+        if getattr(text, field_name, None) != expected:
+            raise MooncakeContractError(f"Mini Mooncake unsupported text geometry field {field_name}")
+    local = getattr(text, "local_layer_ids", None)
+    if (
+        not isinstance(local, (list, tuple))
+        or any(type(index) is not int for index in local)
+        or sorted(local) != list(MINI_LOCAL_LAYERS)
+        or len(local) != len(MINI_LOCAL_LAYERS)
+    ):
+        raise MooncakeContractError("Mini Mooncake unsupported local layer inventory")
+    if getattr(text, "loop_share_cache", False) is not False:
+        raise MooncakeContractError("Mini Mooncake requires loop_share_cache=False")
+    if getattr(text, "num_loop_passes", None) != 3:
+        raise MooncakeContractError("Mini Mooncake requires three loop passes")
+    loop_core = getattr(text, "loop_core_layers", None)
+    if loop_core is None:
+        loop_config = getattr(text, "loop_config", None)
+        if isinstance(loop_config, Mapping):
+            start, end = loop_config.get("core_start"), loop_config.get("core_end")
+            if type(start) is int and type(end) is int:
+                loop_core = range(start, end)
+    if not isinstance(loop_core, (range, list, tuple)) or tuple(loop_core) != tuple(MINI_LOOP_CORE):
+        raise MooncakeContractError("Mini Mooncake requires loop core layers 6..17")
+    return text
+
+
+def _mini_draft_config(spec: Any, *, target_parallel: Any, max_model_len: int) -> Any:
+    if getattr(spec, "method", None) != "dspark" or getattr(spec, "custom_method", None):
+        raise MooncakeContractError("Mini Mooncake supports only the official DSpark speculation")
+    if getattr(spec, "num_speculative_tokens", None) != MINI_DRAFT_TOKENS:
+        raise MooncakeContractError("Mini Mooncake DSpark requires seven speculative tokens")
+    if getattr(spec, "draft_sample_method", None) not in ("greedy", "probabilistic"):
+        raise MooncakeContractError("Mini Mooncake DSpark requires a supported draft sampler")
+    if getattr(spec, "rejection_sample_method", None) != "standard":
+        raise MooncakeContractError("Mini Mooncake DSpark requires standard rejection")
+    for name in (
+        "enable_adaptive_verification",
+        "prefill_context_kv_only",
+        "use_local_argmax_reduction",
+    ):
+        if getattr(spec, name, False):
+            raise MooncakeContractError(f"Mini Mooncake DSpark does not support {name}")
+    if getattr(spec, "kv_cache_dtype", "auto") not in ("auto", "bfloat16"):
+        raise MooncakeContractError("Mini Mooncake DSpark requires BF16 draft KV")
+    for name in ("quantization", "draft_lm_head_quantization", "dspark_draft_topk"):
+        if getattr(spec, name, None) is not None:
+            raise MooncakeContractError(f"Mini Mooncake DSpark does not support {name}")
+    if getattr(spec, "num_speculative_tokens_per_batch_size", None) is not None:
+        raise MooncakeContractError("Mini Mooncake DSpark requires fixed proposal width")
+    if getattr(spec, "draft_tensor_parallel_size", 1) != 1:
+        raise MooncakeContractError("Mini Mooncake DSpark requires draft TP1")
+    if getattr(spec, "draft_load_config", None) is not None:
+        raise MooncakeContractError("Mini Mooncake DSpark does not support draft_load_config")
+    if getattr(target_parallel, "data_parallel_size", 1) != 1:
+        raise MooncakeContractError("Mini Mooncake requires data parallel size 1")
+    draft = getattr(spec, "draft_model_config", None)
+    if draft is None:
+        raise MooncakeContractError("Mini Mooncake DSpark requires a draft model config")
+    spec_model = getattr(spec, "model", None)
+    draft_model = getattr(draft, "model", None)
+    if not isinstance(spec_model, str) or spec_model != draft_model:
+        raise MooncakeContractError("Mini Mooncake DSpark requires one local draft model snapshot")
+    if str(getattr(draft, "dtype", "")).removeprefix("torch.") != "bfloat16":
+        raise MooncakeContractError("Mini Mooncake DSpark requires a BF16 draft model")
+    if getattr(draft, "quantization", None) is not None:
+        raise MooncakeContractError("Mini Mooncake DSpark requires an unquantized draft model")
+    hf = getattr(draft, "hf_config", None)
+    if hf is None:
+        raise MooncakeContractError("Mini Mooncake DSpark requires a draft hf_config")
+    model_type = getattr(hf, "model_type", None)
+    if model_type not in (None, "inkling2_dspark"):
+        raise MooncakeContractError("Mini Mooncake DSpark requires inkling2_dspark")
+    architectures = getattr(hf, "architectures", None)
+    if not isinstance(architectures, (list, tuple)) or tuple(architectures) != (MINI_DRAFT,):
+        raise MooncakeContractError("Mini Mooncake DSpark requires Inkling2DSparkModel")
+    for field_name, expected in MINI_DRAFT_FIELDS.items():
+        if getattr(hf, field_name, None) != expected:
+            raise MooncakeContractError(f"Mini Mooncake unsupported DSpark geometry field {field_name}")
+    dtype = getattr(hf, "torch_dtype", None) or getattr(hf, "dtype", None)
+    if str(dtype).removeprefix("torch.") != "bfloat16":
+        raise MooncakeContractError("Mini Mooncake DSpark requires bfloat16 checkpoint precision")
+    if getattr(hf, "q_bias", None) is not False or getattr(hf, "o_bias", None) is not False:
+        raise MooncakeContractError("Mini Mooncake DSpark geometry changed q_bias/o_bias")
+    local = getattr(hf, "local_layer_ids", None)
+    if (
+        not isinstance(local, (list, tuple))
+        or any(type(index) is not int for index in local)
+        or list(local) != list(MINI_DRAFT_LOCAL_LAYERS)
+    ):
+        raise MooncakeContractError("Mini Mooncake unsupported DSpark local layer inventory")
+    draft_block = getattr(hf, "draft_block_size", getattr(hf, "block_size", None))
+    if draft_block != 8 or getattr(hf, "dspark_block_size", MINI_DRAFT_TOKENS) != MINI_DRAFT_TOKENS:
+        raise MooncakeContractError("Mini Mooncake DSpark requires block geometry 8 with seven proposals")
+    if getattr(hf, "markov_head_type", None) != "rnn_hidden":
+        raise MooncakeContractError("Mini Mooncake DSpark requires the rnn_hidden Markov head")
+    target_layers = getattr(hf, "target_layer_ids", ())
+    if (
+        not isinstance(target_layers, (list, tuple))
+        or any(type(index) is not int for index in target_layers)
+        or list(target_layers) != [5, 23, 41, 48]
+    ):
+        raise MooncakeContractError("Mini Mooncake DSpark target feature captures changed")
+    if getattr(hf, "is_causal", None) is not False or getattr(hf, "sample_from_anchor", None) is not False:
+        raise MooncakeContractError("Mini Mooncake DSpark requires non-causal fill-in drafting")
+    if max_model_len > getattr(hf, "max_position_embeddings", 0):
+        raise MooncakeContractError("Mini Mooncake DSpark max_model_len exceeds draft positions")
+    return draft
+
+
+def validate_mini_model_config(config: Any) -> ConnectorSettings:
+    """Strict model-side admission for opt-in Mini Mooncake offload."""
+    model_config = getattr(config, "model_config", None)
+    if model_config is None:
+        raise MooncakeContractError("Mini Mooncake requires a model config")
+    hf_config = getattr(model_config, "hf_config", None)
+    if hf_config is None:
+        raise MooncakeContractError("Mini Mooncake requires an Inkling 2 Mini config")
+    if getattr(hf_config, "model_type", None) != "inkling2_loop":
+        raise MooncakeContractError("Mini Mooncake requires the inkling2_loop model type")
+    architectures = getattr(hf_config, "architectures", None)
+    if not isinstance(architectures, (list, tuple)) or MINI_TARGET not in architectures:
+        raise MooncakeContractError("Mini Mooncake requires Inkling2LoopForConditionalGeneration")
+    _mini_text_config(hf_config)
+    if str(getattr(model_config, "dtype", "")).removeprefix("torch.") != "bfloat16":
+        raise MooncakeContractError("Mini Mooncake requires BF16 model dtype")
+    max_model_len = getattr(model_config, "max_model_len", None)
+    if type(max_model_len) is not int or max_model_len not in (
+        MINI_MAX_MODEL_LEN_4K,
+        MINI_MAX_MODEL_LEN_256K,
+    ):
+        raise MooncakeContractError(
+            "Mini Mooncake supports only the official 4K (4096) or packed 256K (262928) profiles"
+        )
+    cache = getattr(config, "cache_config", None)
+    if cache is None:
+        raise MooncakeContractError("Mini Mooncake requires a cache config")
+    if getattr(cache, "cache_dtype", None) not in ("auto", "bfloat16"):
+        raise MooncakeContractError("Mini Mooncake requires BF16 KV cache")
+    if getattr(cache, "block_size", None) != MINI_ATTENTION_BLOCK_SIZE:
+        raise MooncakeContractError("Mini Mooncake requires base block_size=32")
+    if getattr(cache, "use_replayssm", False):
+        raise MooncakeContractError("Mini Mooncake does not support ReplaySSM")
+    if getattr(cache, "kv_cache_dtype_skip_layers", None):
+        raise MooncakeContractError("Mini Mooncake does not support KV precision overrides")
+    if getattr(cache, "prefix_match_unit", None) is not None:
+        raise MooncakeContractError("Mini Mooncake requires prefix_match_unit unset")
+    if getattr(cache, "prefix_caching_hash_algo", None) not in HASH_ALGOS:
+        raise MooncakeContractError(f"Mini Mooncake requires prefix_caching_hash_algo in {HASH_ALGOS}")
+    parallel = getattr(config, "parallel_config", None)
+    if parallel is None:
+        raise MooncakeContractError("Mini Mooncake requires a parallel config")
+    if (
+        getattr(parallel, "tensor_parallel_size", 1) != 1
+        or getattr(parallel, "pipeline_parallel_size", 1) != 1
+        or getattr(parallel, "decode_context_parallel_size", 1) != 1
+        or getattr(parallel, "prefill_context_parallel_size", 1) != 1
+        or getattr(parallel, "data_parallel_size", 1) != 1
+        or getattr(parallel, "enable_expert_parallel", False) is not False
+    ):
+        raise MooncakeContractError("Mini Mooncake requires TP1, PP1, DP1, CP1 and no expert parallel")
+    scheduler = getattr(config, "scheduler_config", None)
+    if scheduler is None:
+        raise MooncakeContractError("Mini Mooncake requires a scheduler config")
+    if getattr(scheduler, "disable_hybrid_kv_cache_manager", False) is not False:
+        raise MooncakeContractError("Mini Mooncake requires the hybrid KV cache manager")
+    if getattr(scheduler, "async_scheduling", None) is False:
+        raise MooncakeContractError("Mini Mooncake requires async scheduling with depth 2")
+    if getattr(scheduler, "async_scheduling_depth", 2) != 2:
+        raise MooncakeContractError("Mini Mooncake requires async scheduling with depth 2")
+    if getattr(scheduler, "enable_chunked_prefill", True) is not True:
+        raise MooncakeContractError("Mini Mooncake requires chunked prefill enabled")
+    if getattr(config, "num_hash_lookahead_tokens", 0) != 0:
+        raise MooncakeContractError("Mini Mooncake requires num_hash_lookahead_tokens=0")
+    max_seqs = getattr(scheduler, "max_num_seqs", None)
+    max_batched = getattr(scheduler, "max_num_batched_tokens", None)
+    enable_prefix = getattr(cache, "enable_prefix_caching", None)
+    if type(enable_prefix) is not bool:
+        raise MooncakeContractError("Mini Mooncake requires a boolean prefix caching policy")
+
+    spec = getattr(config, "speculative_config", None)
+    draft = None
+    if spec is not None:
+        draft = _mini_draft_config(spec, target_parallel=parallel, max_model_len=max_model_len)
+        if getattr(spec, "num_speculative_tokens", None) != MINI_DRAFT_TOKENS:
+            raise MooncakeContractError("Mini Mooncake DSpark requires seven speculative tokens")
+
+    if max_model_len == MINI_MAX_MODEL_LEN_4K:
+        if enable_prefix is not False:
+            raise MooncakeContractError("Mini Mooncake 4K profile requires prefix caching disabled")
+        if type(max_seqs) is not int or not 1 <= max_seqs <= 4:
+            raise MooncakeContractError("Mini Mooncake 4K profile requires 1-4 sequences")
+        if type(max_batched) is not int or not 1 <= max_batched <= 512:
+            raise MooncakeContractError("Mini Mooncake 4K profile requires at most 512 batched tokens")
+        if getattr(scheduler, "scheduler_cls", None) is not None:
+            raise MooncakeContractError("Mini Mooncake 4K profile requires the default scheduler")
+    else:
+        if spec is None or draft is None:
+            raise MooncakeContractError("Mini Mooncake 256K profile requires DSpark speculation")
+        if getattr(spec, "draft_sample_method", None) != "probabilistic":
+            raise MooncakeContractError("Mini Mooncake 256K DSpark profile requires probabilistic drafting")
+        if enable_prefix is not True:
+            raise MooncakeContractError("Mini Mooncake 256K profile requires prefix caching enabled")
+        if max_batched != 4096:
+            raise MooncakeContractError("Mini Mooncake 256K profile requires 4096 batched tokens")
+        if max_seqs not in (2, 4):
+            raise MooncakeContractError("Mini Mooncake 256K profile requires two or four sequences")
+        retention = getattr(cache, "prefix_cache_retention_interval", None)
+        scheduler_cls = getattr(scheduler, "scheduler_cls", None)
+        shared_name = "vllm_cdna2.models.inkling2_mini.mini_shared.SharedPrefixScheduler"
+        shared_name_class = getattr(scheduler_cls, "__name__", None)
+        if max_seqs == 2:
+            if retention != 0 or scheduler_cls is not None:
+                raise MooncakeContractError(
+                    "Mini Mooncake 256K profile with two sequences requires the chats profile"
+                )
+        else:
+            if retention != 16384 or (
+                scheduler_cls != shared_name
+                and not (isinstance(scheduler_cls, type) and shared_name_class == "SharedPrefixScheduler")
+            ):
+                raise MooncakeContractError(
+                    "Mini Mooncake 256K profile with four sequences requires the shared profile"
+                )
+
+    transfer = getattr(config, "kv_transfer_config", None)
+    if transfer is None:
+        raise MooncakeContractError("Mini Mooncake offload requires kv_transfer_config")
+    if getattr(transfer, "kv_connector", None) != CONNECTOR_NAME:
+        raise MooncakeContractError(f"Mini Mooncake offload requires kv_connector={CONNECTOR_NAME}")
+    if getattr(transfer, "kv_role", None) not in ("kv_producer", "kv_consumer", "kv_both"):
+        raise MooncakeContractError("Mini Mooncake offload requires a valid kv_role")
     module_path = getattr(transfer, "kv_connector_module_path", None)
     if module_path not in (None, CONNECTOR_MODULE):
         raise MooncakeContractError("Unexpected kv_connector_module_path for project Mooncake connector")
