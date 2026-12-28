@@ -1,14 +1,16 @@
 # Mooncake KV offload contract
 
-**CPU contract only · 28 December 2026 · #118 and #119**
+**CPU contract and single-node MI210 evidence · 28 December 2026 · #118, #119 and #120**
 
 This guide defines the opt-in project integration around vLLM 0.35.0
 `MooncakeStoreConnector` and the shared cache-layout interface used by Nano and
-Mini. It changes no serving default and makes no GPU, transfer or
-performance claim. Real host-DRAM offload on MI210 requires #120, #121 and
-Mini device qualification #122; the pinned `mooncake-transfer-engine-rocm`
-wheel and image packaging belong to #117 and must be installed from that
-outcome before GPU use.
+Mini. It changes no serving default and makes no performance claim. Real
+host-DRAM offload on MI210 is covered for one MI210 node by the
+[single-node qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md);
+cross-node pooling (#121), Mini device qualification (#122) and lifecycle/failure
+coverage (#123) remain open. The pinned `mooncake-transfer-engine-rocm` wheel and
+image packaging belong to #117 and must be installed from that outcome before
+GPU use.
 
 ## Opt-in and rollback
 
@@ -289,9 +291,9 @@ missing/evicted store entries are misses).
 | Non-reproducible hash algorithm, tampered/wrong-count/wrong-length request hashes, unsupported request features | Reject requests at `on_new_request` / lookup; record error metrics. |
 | Stock lookup raises or returns malformed result | Propagate error; record `contract_lookup` error; no fallback. |
 
-## CPU evidence
+## Evidence
 
-Focused tests are in `tests/cpu/test_mooncake_contract.py`,
+Focused CPU tests are in `tests/cpu/test_mooncake_contract.py`,
 `tests/cpu/test_mooncake_connector.py`, `tests/cpu/test_mini_mooncake_contract.py`,
 `tests/cpu/test_mini_mooncake_connector.py`,
 `tests/draft_cpu/test_nano_mooncake.py` and
@@ -301,5 +303,14 @@ state separation, exact group/state/options validation, deterministic
 cross-process hashes, hash mismatch, namespace and stale-prefix isolation,
 Mini geometry/profile/speculation rejection, metrics reduction/merging, missing
 store/backend/stock interfaces and lookup failures using only CPU stand-ins.
-They do not exercise real Mooncake transfers or GPU kernels; #120, #121 and
-Mini device qualification #122 remain outstanding.
+They also cover deferring the resolved hybrid block/mamba layout check from
+Nano model construction to connector admission, which runs after vLLM aligns
+the packed block size.
+
+The [single-node MI210 qualification](../research/2026-12-28-nano-mooncake-single-node-mi210.md)
+exercised the opt-in Nano connector with a real Mooncake Store host-DRAM owner:
+Store PUT/GET bytes, exact contract keys, cached tokens, forced fresh-worker
+load without local prefill, exact parity, bounded memory, clean shutdown and
+flag-off rollback passed on one MI210 node. Cross-node pooling (#121), Mini
+device qualification (#122), lifecycle/failure coverage (#123) and performance
+qualification remain outstanding.

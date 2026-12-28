@@ -575,3 +575,18 @@ def test_nano_model_config_admission_is_strict():
     for bad, message in mutations:
         with pytest.raises(contract.MooncakeContractError, match=message):
             contract.validate_nano_model_config(bad)
+
+    # Model construction runs before the platform aligns hybrid block sizes
+    # and sets mamba_block_size. Only connector admission may accept the
+    # resolved layout; unresolved values still fail the default strict check.
+    unresolved = config(cache={"block_size": 16, "mamba_block_size": None})
+    assert (
+        contract.validate_nano_model_config(unresolved, require_resolved_layout=False).namespace == "tenant-a"
+    )
+    for message, cache in (
+        ("multiple", {"block_size": 16}),
+        ("mamba_block_size", {"block_size": 1408, "mamba_block_size": None}),
+        ("prefix_match_unit", {"block_size": 1408, "mamba_block_size": 1408, "prefix_match_unit": 64}),
+    ):
+        with pytest.raises(contract.MooncakeContractError, match=message):
+            contract.validate_nano_model_config(config(cache=cache))
