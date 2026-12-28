@@ -110,7 +110,7 @@ def compare(case, control, trial):
     for arm in (control, trial):
         require(
             len(arm["scores"]) == len(arm["tokens"])
-            and all(math.isfinite(x) and x <= 0 for x in arm["scores"]),
+            and all(type(x) in (int, float) and math.isfinite(x) and x <= 0 for x in arm["scores"]),
             "Invalid free scores",
         )
     common = len(control["tokens"]) if first is None else first - 1
@@ -203,6 +203,52 @@ def evaluate(cases, run_pair, *, split, expected_inventory):
     return review(cases, records, split=split, expected_inventory=expected_inventory)
 
 
+def check_record(case, row):
+    """Recheck the witnesses that survive serialization of the paired comparison."""
+
+    def number(x):
+        return type(x) in (float, int) and math.isfinite(x)
+
+    require(row["fixture"] == digest(case), "Misplaced measurement")
+    for key in ("kl", "overlap", "delta_nll", "reference_nll", "trial_nll", "winner_error"):
+        require(len(row[key]) == STEPS and all(number(v) for v in row[key]), "Incomplete teacher measurement")
+    require(
+        all(type(hits) is int and 0 <= hits <= 10 for hits in row["overlap"])
+        and all(min(row[k]) >= 0 for k in ("kl", "winner_error", "reference_nll", "trial_nll"))
+        and all(
+            b - a == delta
+            for a, b, delta in zip(row["reference_nll"], row["trial_nll"], row["delta_nll"], strict=True)
+        ),
+        "Inconsistent teacher statistics",
+    )
+    # JSON object keys become strings. Retain one-based positions without aliases.
+    flips = row["flips"]
+    positions = {str(j) for j in range(1, STEPS + 1)}
+    require(
+        isinstance(flips, dict)
+        and len({str(i) for i in flips}) == len(flips)
+        and all(str(i) in positions for i in flips)
+        and all(number(m) and m >= 0 for m in flips.values())
+        and type(row["high"]) is type(row["near"]) is int
+        and row["high"] == sum(m >= MARGIN for m in flips.values())
+        and row["near"] == len(flips) - row["high"],
+        "Inconsistent flip margins",
+    )
+    first = row["first"]
+    require(
+        (first is None or (type(first) is int and 1 <= first <= CAP))
+        and number(row["free_max"])
+        and row["free_max"] >= 0
+        and all(row[f"{arm}_stop"] in ("stop", "length") for arm in ("reference", "trial"))
+        and all(
+            (v is None if case["answer"] is None else type(v) is bool)
+            for v in (row["reference_correct"], row["trial_correct"])
+        ),
+        "Invalid generation evidence",
+    )
+    require(row["within"] is within_limits(row), "Stale prompt decision")
+
+
 def review(cases, records, *, split, expected_inventory):
     """Pool per-prompt measurements only after every fixed case has run exactly once."""
     require(inventory(cases, split) == expected_inventory, "Fixture inventory drift")
@@ -212,13 +258,7 @@ def review(cases, records, *, split, expected_inventory):
     for name in SLICES:
         rows = [records[name, i] for i in range(n)]
         for i, row in enumerate(rows):
-            require(row["fixture"] == digest(cases[name, i]), "Misplaced measurement")
-            for key in ("kl", "overlap", "delta_nll", "reference_nll", "trial_nll", "winner_error"):
-                require(
-                    len(row[key]) == STEPS and all(math.isfinite(v) for v in row[key]),
-                    "Incomplete teacher measurement",
-                )
-            require(row["within"] is within_limits(row), "Stale prompt decision")
+            check_record(cases[name, i], row)
         stats = summary(rows)
         failures = [i for i, row in enumerate(rows) if not row["within"]]
         stops = sum(r["reference_stop"] == "stop" for r in rows)
