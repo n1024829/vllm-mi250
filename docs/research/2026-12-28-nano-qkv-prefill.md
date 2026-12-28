@@ -67,8 +67,16 @@ per CU. This is a resource bound. The selected K assembly contained
 ## Selected projection timings
 
 Times are diagnostic medians in ms (min–max). A is the original tile
-and B the selected geometry. Peak bytes are transient allocations above
-the resident inputs and weights for the pair.
+and B the selected geometry. Each shape has one peak measurement
+across AB and BA, repeated in both rows. After warm-up the harness
+reset peak statistics and subtracted the initial live allocation from
+the maximum live allocation after both orders.
+
+For Q at 504 rows the job 12672 receipt records 9,388,032 bytes.
+The FP32 output and BF16 conversion contain 9,289,728 bytes in total.
+The measurement exceeds this payload by 98,304 bytes. The harness
+did not record an allocation trace, so the cause is unknown. The
+full-model peaks below come from separate measurements.
 
 | Shape | Rows | Order | A | B | Peak bytes |
 | --- | --- | --- | --- | --- | --- |

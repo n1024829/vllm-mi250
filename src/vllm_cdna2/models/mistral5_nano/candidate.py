@@ -344,7 +344,9 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
         or os.getenv("VLLM_CDNA2_NANO_C4_GRAPH", "0") != "0"
         or os.getenv("VLLM_CDNA2_NANO_LONG_CONTEXT", "0") != "0"
     ):
-        raise ValueError("Ordered Nano QKV prefill requires the standard 4K graph")
+        raise ValueError(
+            "Ordered Nano QKV prefill requires the single-request 4K graph with C4 and long context off"
+        )
     if not prefill:
         raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill")
     if any(tiles) or single is not None or tile != 16 or reuse:
