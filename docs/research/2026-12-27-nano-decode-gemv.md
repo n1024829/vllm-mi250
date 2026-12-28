@@ -1,5 +1,9 @@
 # Nano single-token BF16 projections · 27 December 2026
 
+**Rejected on MI210.** All-layer Q changed the English decision at 15.
+Both English and code exceeded the chosen-score limit. The earlier
+K and V failures stand. [Full diagnosis and rollback](#sixty-four-decisions-and-rollback).
+
 [Issue #111](https://github.com/n1024829/vllm-mi250/issues/111) starts with
 the unscaled Q, K and V matrices in the first recurrent layer. The
 [short decode profile](https://github.com/n1024829/vllm-mi250/blob/27d3e5a7c82bc48e8276f0fe313b649370f644bc/docs/research/2026-12-27-nano-mi210.md)
@@ -7,6 +11,8 @@ attributes about 32% of fused GPU busy time to projections as a group.
 Only part of that time belongs to these three matrices.
 
 ## Comparison
+
+Check out the [measured revision](https://github.com/n1024829/vllm-mi250/tree/eabbbfa8c4afaccecab98768dd3e37c9862802aa) to reproduce this experiment.
 
 A wave processing one output row can use more independent FP32 sums and
 shorten the dependency chain. Compare this with the existing eight-row
@@ -117,3 +123,130 @@ residuals for every step in both cases. This screen was selected after
 the CPU observations. It cannot certify query quality on held-out data or
 waive any of the four query reference discrepancies. A full-model trial
 must test the query change separately from key and value.
+
+## Device screen and full-model failure · 28 December 2026
+
+Use the [diagnostic revision](https://github.com/n1024829/vllm-mi250/tree/eabbbfa8c4afaccecab98768dd3e37c9862802aa)
+for the commands above. On MI210, job 12533 reproduced both CPU reductions
+and casts. The 30 BF16 disagreements in 270,336 outputs remain exact
+failures. Only Q advanced to a diagnostic timing. Each entry gives the
+median and range in microseconds across seven groups of 32 calls.
+The two rows per prompt follow actual arm order, with the original
+projection restored and checked after each set.
+
+| Prompt | First arm | Ordered (µs) | Parallel (µs) |
+| --- | --- | ---: | ---: |
+| English | Ordered | 62.76 (60.89–64.16) | 59.25 (58.67–60.90) |
+| English | Parallel | 61.61 (61.02–62.12) | 58.67 (57.70–65.03) |
+| Code | Ordered | 61.54 (61.18–62.74) | 58.35 (57.99–59.69) |
+| Code | Parallel | 63.44 (63.12–64.70) | 59.72 (57.95–66.00) |
+
+Each arm added 18,432 bytes above its starting allocation and peaked
+at 18,905,088 bytes. Multiplying the median differences by all 32 recurrent
+layers gives just 0.09–0.12 ms per token if the whole saving is exposed.
+This is a scale estimate for one component. The full model failed the
+next check before any speed comparison.
+
+### Where drift reaches the router
+
+Job 12609 was interrupted before inference. In job 12622 a fresh eager
+TP1 worker used the unchanged ordered prompt, 4,096 context, one slot,
+512-row chunks, scalar indexing, no graph, prefix reuse or speculation.
+After a cache reset repeat the sealed English request, substituting
+only the single-token GDP Q projection after the first decision.
+Observe the same 224 projection calls, 504 residual writes and 196
+expert dispatches in each arm. Compare identical logical steps up to
+the first different input token. The eight IDs and stop were identical.
+The maximum absolute chosen-score difference was 0.057062 nat.
+
+| First changed quantity at the first decode input | Checkpoint layer |
+| --- | ---: |
+| Rounded Q and convolution history | 7 |
+| GDP output before the residual write | 16 |
+| Residual after attention | 50 |
+| Subsequent projection input, recurrent memory, router scores and gains | 52 |
+| Ordered top-ten expert IDs | 61 |
+
+The downstream comparison counts differences on evolving inputs.
+Across seven decode inputs, 214 of 1,960 expert slots changed.
+On each arm independently, the AVX2 CPU reproduced all 196 rankings
+and dispatched gains given that arm's actual router logits. Rank sigmoid
+scores plus the checkpoint bias with stable descending order and normalize
+the ten unbiased scores. The smallest tenth-to-eleventh gap was
+0.00003833 on the control and 0.00001477 on the trial.
+
+Separately, recomputing ordered Q on the candidate's own operands gave
+80 differing BF16 elements. Of those, FP64 rounded through FP32 agreed
+with parallel on 50, ordered on 25 and neither on five. Better local
+agreement on some rows cannot certify later recurrent or routing decisions.
+The worker stopped on the failed downstream invariant. No code prompt
+or full-model rollback ran in this attempt. Preserve the failed allocation
+and exclude this path from held-out qualification under #105.
+
+Both runs used the pinned checkpoint and image above. The following hashes identify the wheels.
+
+- 12533 · `4bb6646ee9088db06f03bf8dcce150e01ebdaa9e665dee1be2d4fc87b6a398c9`
+- 12622 · `26cbda2be36a262686a95e8cc0fb82bbb2cbeb166ce2e3170a04c5833fe23ef7`
+
+### Sixty-four decisions and rollback
+
+Job 12627 completed the diagnosis in 6 min 28 s on 28 December.
+Use the same image, checkpoint, diagnostic revision, single MI210 and
+settings as in 12622. The new wheel SHA-256 was
+`e97fd4f31fae4646e440eac3df3e25cfe89255123406c7ac33e0fa5b11cc26f9`.
+Peak PyTorch allocation including instrumentation was 58,152,810,496 bytes.
+
+For each sealed prompt, generate up to 64 greedy decisions with the
+ordered model, the Q change, then the restored model. Clear all 72
+caches between arms. In a private worker wrap `Bank.linear` only after
+the first logits call, for keys ending in `.attention.wq` with output
+shape 1 × 3,072. Feed the original input and checkpoint weight to both
+`project_fp32` modes. On every BF16 disagreement, recompute both
+FP32 trees for those weight rows with `reduce_cpu` and independently
+sum the products in FP64. The device results matched each corresponding
+CPU tree exactly. Both satisfied the conservative serial FP32 error
+bound γ₃₀₇₂ times the sum of absolute products, with unit roundoff 2⁻²⁴.
+
+Record the first decode residual difference at `wide_write`, the winning
+logit margins before sampling, and actual IDs and gains passed to
+`Bank.partial`. Independently verify every dispatch as in 12622.
+Compare route rows only while the inputs are identical. When decision 15
+differs, those rows include the decode input that produces decision 15.
+Use only matching chosen tokens for score gaps. Steps and decisions are
+one-based, checkpoint layers are zero-based.
+
+| Observation | English | Code |
+| --- | ---: | ---: |
+| Common greedy decisions | 14/64 | 64/64 |
+| First chosen-score gap above 0.10 nat | 11 | 31 |
+| Maximum absolute gap on common tokens (nat) | 0.113133 | 0.117204 |
+| First changed residual at decode input 1, layer | 50 | 25 |
+| First changed ranking, input / layer | 1 / 61 | 1 / 32 |
+| First changed membership, input / layer | 4 / 25 | 1 / 32 |
+| Changed ordered top-ten rows | 193/392 | 1,275/1,764 |
+| Changed ten-expert sets | 62/392 | 605/1,764 |
+| Changed slots | 554/3,920 | 4,725/17,640 |
+
+English changed its winning ID at decision 15. The ordered winning margin
+was 0.094669 nat, above the 0.05 high-margin boundary in #105. The
+new winner's margin was 0.021120 nat. At the first ranking change, two
+experts swapped order without a membership change. The tenth-to-eleventh
+gaps at the first **membership** change were 0.001126 and 0.001212
+for English and 0.002020 and 0.003453 for code, in router score units.
+All four generated trajectories reached the length limit.
+
+Across 2,016 query calls per candidate history, the local disputed
+BF16 counts were 769 for English and 746 for code. Given the candidate's
+own operands, rounded FP64 agreed with ordered / parallel / neither on
+195 / 544 / 30 and 212 / 486 / 48 respectively. These counts cover the
+entire free run, including English after divergence. They cannot be used
+as measurements on a common history.
+
+**Reject the parallel Q, K and V paths.** Both 64-decision rollback
+runs reproduced their ordered controls including every chosen score,
+stop and ID, and passed the sealed checks. Preserve the earlier failures.
+The changed routing and chosen scores already preclude qualification,
+so no held-out comparison, end-to-end speed claim or timed #104 run
+was warranted. The submitted change retains the report only. The
+[experimental implementation and tests](https://github.com/n1024829/vllm-mi250/tree/eabbbfa8c4afaccecab98768dd3e37c9862802aa)
+remain available at the measured revision.

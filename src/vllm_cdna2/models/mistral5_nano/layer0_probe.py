@@ -1,8 +1,7 @@
 """Bounded, single-process instrumentation for the real Nano layer-zero block.
 
-No plugin changes. The optional projection callback runs only on decode
-Q, K and V. The gate and output norm keep their usual implementation.
-All captured tensors are private.
+No plugin changes. Only the input RMS arithmetic varies. The gate and output
+norm keep their usual implementation. All captured tensors are private.
 """
 
 from contextlib import ExitStack
@@ -120,7 +119,7 @@ def fixed_stages(row, raw):
     return changes({k: row[k] for k in actual}, actual)
 
 
-def capture(raw, embeddings, prompt_size, projection, mode="native", fixed=None, *, decode_project=None):
+def capture(raw, embeddings, prompt_size, projection, mode="native", fixed=None):
     """Observe each one-row GDP window while retaining the real prefill shape."""
     device = embeddings.device
     require(projection in ("ordered", "precise"), "Unknown projection")
@@ -148,15 +147,13 @@ def capture(raw, embeddings, prompt_size, projection, mode="native", fixed=None,
         return fields["x"]
 
     def project(x, name):
-        key = name.split(".")[-1]
-        if decode_project is not None and index > prompt_size and key in ("wq", "wk", "wv"):
-            y = decode_project(x, raw[name + ".weight"], key)
-        elif x.is_cuda and projection == "ordered":
+        if x.is_cuda and projection == "ordered":
             from vllm_cdna2.models.mistral5_nano.ordered_mv import project as ordered
 
             y = ordered(x, raw[name + ".weight"])
         else:
             y = linear(x, name)
+        key = name.split(".")[-1]
         if key == "wo":
             current["wo_input"] = x[0]
         current[key] = y[0]
