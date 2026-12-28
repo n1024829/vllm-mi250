@@ -91,6 +91,15 @@ Store pool, fresh workers on each node loaded a 1,408-token prefix written by
 the other node with 35,844,096 PUT/GET bytes, 1,408 cached tokens, zero local
 prefix-cache hits and no local prefill, both directions matched exactly (0.0
 nat) with all 5×8 and 5×64 reference checks passing, and shutdown, memory
-bounds and flag-off rollback passed. Mini (#122), lifecycle/failure coverage
-(#123) and performance qualification (#105/ADR 0002) remain open; no
-performance claim is made here.
+bounds and flag-off rollback passed.
+
+The [lifecycle/failure qualification](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md)
+exercised the opt-in `verify_checksum` guard (default off; five 64-byte
+SHA-256 sidecars per five-key, 35,844,096-byte prefix) on one and two MI210
+nodes: capacity/eviction and full-segment exhaustion, concurrent writers and
+cross-readers, stale-prefix isolation, corrupted payload rejection under
+`fail`/`recompute`, owner/master loss, restart repopulation/reload, two-node
+RDMA peer-loss behavior and flag-off rollback all passed as recorded there.
+Mini single/two-node baseline qualification is recorded under #122; Mini
+lifecycle/failure coverage remains deferred. Performance qualification
+(#105/ADR 0002) remains open; no performance claim is made here.
