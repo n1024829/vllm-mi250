@@ -37,4 +37,4 @@ python -m "$module" "$FLASH" "$HISTORY" "$PRIVATE/cpu.json" --mode cpu "${ref[@]
 python -m "$module" "$FLASH" "$HISTORY" "$PRIVATE/mi210.json" --mode mi210 "${ref[@]}"
 ~~~
 
-Use the SHA256 recorded at capture when transferring the CPU reference. Verify the pinned manifest before using either report. Job 12527 requests one MI210 and six CPUs for up to 20 minutes. Each prompt stops at its first mismatch. Omit the new device command to return to the verified offline CPU workflow. Keep serving disabled.
+Use the SHA256 recorded at capture when transferring the CPU reference. Verify the pinned manifest before using either report. [Job 12527 passed](2026-12-28-flash-draft-results.md) on one MI210 with six CPUs and a 20-minute limit. Each prompt stops at its first mismatch. Omit the new device command to return to the verified offline CPU workflow. Keep serving disabled.
