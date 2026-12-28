@@ -265,13 +265,14 @@ def test_both_ranks_require_complete_phase_evidence(prompt, expert_calls):
     from scripts.nano_tp2_eager import check_phases
 
     phases = {}
-    for key, calls, rows in [
-        ("gather", expert_calls, 280),
-        ("reduce", expert_calls, 28),
-        ("read", 6464, 101),
-        ("write", 4608, 72),
+    for key, calls, rows, size in [
+        ("gather", expert_calls, 280, 4096),
+        ("reduce", expert_calls, 28, 30720),
+        ("read", 6464, 101, 18432),
+        ("write", 4608, 72, 18432),
     ]:
-        phases[key] = dict(calls=calls, rows=rows * (prompt + 63), input_bytes=4096, ms=1.0)
+        count = rows * (prompt + 63)
+        phases[key] = dict(calls=calls, rows=count, input_bytes=size * count, ms=1.0)
     ranks = [dict(rank=i, phases=deepcopy(phases)) for i in range(2)]
     check_phases(ranks, prompt, 64)
     with pytest.raises(ValueError):
@@ -282,3 +283,12 @@ def test_both_ranks_require_complete_phase_evidence(prompt, expert_calls):
             broken[1]["phases"][name][key] = bad
             with pytest.raises(ValueError):
                 check_phases(broken, prompt, 64)
+    for key in phases:
+        broken = deepcopy(ranks)
+        for rank in broken:
+            rank["phases"][key]["input_bytes"] //= 2
+        with pytest.raises(ValueError):
+            check_phases(broken, prompt, 64)
+    del ranks[1]["phases"]["read"]
+    with pytest.raises(ValueError, match="inventory"):
+        check_phases(ranks, prompt, 64)

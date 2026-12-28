@@ -323,18 +323,21 @@ def check_phases(ranks, prompt, outputs):
     rows = prompt + outputs - 1
     # Short prefills are routed one token at a time. Long ones use one batched W1.
     routed = (prompt if prompt <= 16 else 1) + outputs - 1
-    counts = dict(
-        gather=(28 * routed, 280 * rows),
-        reduce=(28 * routed, 28 * rows),
-        read=(101 * outputs, 101 * rows),
-        write=(72 * outputs, 72 * rows),
+    # Per invocation of an expert layer each row gathers ten 2048-wide BF16
+    # shards and reduces ten 768-wide FP32 slots. Residuals have three BF16 streams.
+    layout = dict(
+        gather=(28 * routed, 280 * rows, 2048 * 2),
+        reduce=(28 * routed, 28 * rows, 10 * 768 * 4),
+        read=(101 * outputs, 101 * rows, 3 * 3072 * 2),
+        write=(72 * outputs, 72 * rows, 3 * 3072 * 2),
     )
-    for label, expected in counts.items():
-        a, b = [rank["phases"][label] for rank in ranks]
-        nf.require(a["input_bytes"] == b["input_bytes"] > 0, "Inconsistent TP2 input sizes")
-        for record in (a, b):
+    for rank in ranks:
+        phases = rank["phases"]
+        nf.require(phases.keys() == layout.keys(), "Unexpected TP2 phase inventory")
+        for label, (calls, count, size) in layout.items():
+            record = phases[label]
             nf.require(
-                (record["calls"], record["rows"]) == expected
+                (record["calls"], record["rows"], record["input_bytes"]) == (calls, count, count * size)
                 and math.isfinite(record["ms"])
                 and record["ms"] > 0,
                 f"Incomplete TP2 {label}",
