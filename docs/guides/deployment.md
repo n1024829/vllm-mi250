@@ -1,5 +1,7 @@
 # Deployment on gfx90a
 
+For your first Slurm job, follow the [HPC quick start](hpc-quickstart.md) to check one MI210 and send an offline request with Apptainer.
+
 Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.lock.json). Run the [build helper](../../scripts/build-container.sh) from a checkout. It builds the project wheel inside the container from source, then installs that wheel and the pinned Mooncake ROCm wheel in the runtime stage. The [Mooncake lock](../../src/vllm_cdna2/data/mooncake.lock.json) pins `mooncake-transfer-engine-rocm` version, filename, URL, SHA-256 and tested vLLM/Python/ROCm combination. The Docker and Apptainer recipes use the same pinned digest, version, environment, configs, Mooncake lock, smoke helpers and installed paths; [hygiene](../../.github/hygiene.py) keeps them in sync. No weights or private run files enter the build context.
 
 ~~~sh
