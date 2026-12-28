@@ -760,8 +760,16 @@ def nano_contract(
     )
 
 
-def validate_nano_model_config(config: Any, *, draft: bool = False) -> ConnectorSettings:
-    """Strict model-side admission for opt-in Nano Mooncake offload."""
+def validate_nano_model_config(
+    config: Any, *, draft: bool = False, require_resolved_layout: bool = True
+) -> ConnectorSettings:
+    """Strict model-side admission for opt-in Nano Mooncake offload.
+
+    ``require_resolved_layout`` may be false only during model construction,
+    before the platform aligns the hybrid block size and sets
+    ``mamba_block_size``. Connector admission always requires the resolved
+    layout, so an unresolved model cannot bypass the contract.
+    """
     model = getattr(config, "model_config", None)
     if model is None or getattr(model, "enforce_eager", None) is not True:
         raise MooncakeContractError("Nano Mooncake requires eager execution")
@@ -777,20 +785,23 @@ def validate_nano_model_config(config: Any, *, draft: bool = False) -> Connector
         raise MooncakeContractError(
             f"Nano Mooncake offload requires prefix_caching_hash_algo in {HASH_ALGOS}"
         )
-    block_size = getattr(cache, "block_size", None)
-    if type(block_size) is not int or block_size % NANO_BLOCK_ALIGN:
-        raise MooncakeContractError(f"Nano Mooncake block size must be a multiple of {NANO_BLOCK_ALIGN}")
     depth = getattr(config, "num_speculative_tokens", None)
     if type(depth) is not int or depth not in (0, 1, 2):
         raise MooncakeContractError("Nano MTP depth must be 0, 1 or 2")
-    minimum = nano_packed_block_size(depth)
-    if block_size < minimum:
-        raise MooncakeContractError(f"Nano hybrid block size must be >= {minimum}")
-    if getattr(cache, "mamba_block_size", None) != block_size:
-        raise MooncakeContractError("Nano Mooncake requires mamba_block_size == block_size")
-    prefix_match = getattr(cache, "prefix_match_unit", None)
-    if prefix_match not in (None, block_size):
-        raise MooncakeContractError("Nano Mooncake requires prefix_match_unit unset or equal to block_size")
+    if require_resolved_layout:
+        block_size = getattr(cache, "block_size", None)
+        if type(block_size) is not int or block_size % NANO_BLOCK_ALIGN:
+            raise MooncakeContractError(f"Nano Mooncake block size must be a multiple of {NANO_BLOCK_ALIGN}")
+        minimum = nano_packed_block_size(depth)
+        if block_size < minimum:
+            raise MooncakeContractError(f"Nano hybrid block size must be >= {minimum}")
+        if getattr(cache, "mamba_block_size", None) != block_size:
+            raise MooncakeContractError("Nano Mooncake requires mamba_block_size == block_size")
+        prefix_match = getattr(cache, "prefix_match_unit", None)
+        if prefix_match not in (None, block_size):
+            raise MooncakeContractError(
+                "Nano Mooncake requires prefix_match_unit unset or equal to block_size"
+            )
     expected_lookahead = 1 if depth else 0
     if getattr(config, "num_hash_lookahead_tokens", None) != expected_lookahead:
         raise MooncakeContractError(f"Nano Mooncake requires num_hash_lookahead_tokens={expected_lookahead}")

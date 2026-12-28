@@ -175,7 +175,8 @@ class Nano(nn.Module):
         ):
             raise ValueError("Nano requires eager BF16 TP1/2, no prefix cache, ReplaySSM, PP, CP or EP")
         if mooncake_offload:
-            mooncake.validate_nano_model_config(cfg, draft=self.draft)
+            # Hybrid block/mamba sizes are aligned after model construction.
+            mooncake.validate_nano_model_config(cfg, draft=self.draft, require_resolved_layout=False)
         self.tp = get_tensor_model_parallel_world_size()
         if self.tp not in (1, 2):
             raise ValueError("Nano requires TP1 or TP2")
