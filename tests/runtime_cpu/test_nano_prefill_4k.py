@@ -170,7 +170,6 @@ def test_compile_prefill_gdp():
             Final="*fp32",
             T="i32",
         ),
-        RELOAD=False,
     )
 
 

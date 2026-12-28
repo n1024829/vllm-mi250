@@ -8,9 +8,7 @@ from vllm_cdna2.models.mistral5_nano.ordered_device import OPTS, normalize
 
 
 @triton.jit
-def _chunk(M, Q, K, V, Beta, Decay, Y, Final, T, RELOAD: tl.constexpr = False):
-    if RELOAD:
-        tl.static_assert(T == 1, "Key reload requires a single decode token")
+def _chunk(M, Q, K, V, Beta, Decay, Y, Final, T):
     # One wave per head. Each lane owns one independent 128-word memory
     # row across the entire chunk. Only the final state goes back to HBM.
     h = tl.program_id(0)
@@ -35,11 +33,7 @@ def _chunk(M, Q, K, V, Beta, Decay, Y, Final, T, RELOAD: tl.constexpr = False):
             step = tl.load(Beta + k) * err
             updated = ()
             for c in tl.static_range(128):
-                # The 24 decode heads each use three keys, so k is already in [0, 71].
-                # Keep a distinct address expression for the first five groups even
-                # when the HIP JIT specialises K for 32-bit buffer offsets.
-                key = K + tl.minimum(k, 71) * 128 if RELOAD and c < 80 else K + k * 128
-                updated += (memory[c] + step * tl.load(key + c),)
+                updated += (memory[c] + step * tl.load(K + k * 128 + c),)
             memory = updated
         read = tl.full((64,), 0.0, tl.float32)
         for c in tl.static_range(128):
