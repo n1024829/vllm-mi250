@@ -299,3 +299,58 @@ only. The paired errors say nothing about the correctness of shared
 answers. Keep the original grades, caps and thresholds. Hold out the
 candidate comparison until the reference can exercise natural stopping
 and correct answers.
+
+## Independent answer protocol v2
+
+The v1 calibration failed its task coverage gate. Do not rescore it,
+change its receipts or consume its held-out outputs. The v1 fixtures and
+64-token comparisons remain the default. The following separate protocol
+is registered before v2 generation. Its purpose is to test full natural
+answers. It cannot certify the original v1 workload.
+
+Use `fixtures(tokenizer, answers=True)` with the same locked checkpoint,
+tokenizer, 512-token chunk profile and four task templates. Select the
+publisher's low reasoning effort through the chat template, with no
+inserted assistant prefix, early forced stop or special sampling rules.
+The new independent seed is the digest of
+`["nano-quality-v2", [split, slice, index]]`. Check the prompt inventories
+against each other and v1. Record both v2 inventory digests before
+running the first pair and require them again before evaluation.
+
+| Workload | Prompt | Maximum free decisions | Reference coverage |
+| --- | --- | ---: | --- |
+| Prose | Workshop | 1,024 | Nonempty visible answer and EOS |
+| Code | Python | 1,024 | Correct leading integer and EOS |
+| Reasoning | Inventory | 1,024 | Correct leading integer and EOS |
+| Retrieval | 3,584 tokens | 512 | Correct leading integer and EOS |
+
+Keep the full 4,096-token allocation. The shorter retrieval history
+reserves room for the answer and is a distinct capacity claim from
+3,968 or longer histories. Retain all 32 original-style teacher labels
+for each independent prompt. This is a fixed continuation test of the
+model distributions. The labels do not model a sampled reasoning trace.
+
+Compare every raw greedy decision, including any reasoning span, all
+selected log probabilities, the first disagreement, the full stop and
+the grades. Preserve the same budgets for every position and prompt as
+in v1, including the first 64 positions when present. Only the answer
+grade uses visible text. For a stopped response, accept either direct
+text or a single leading Tekken reasoning span delimited by IDs 34 and
+35 before that text. Reject unpaired, misplaced or repeated delimiters
+and empty responses. Exclude EOS from the text. Require the same leading
+integer rule for all three graded tasks. A capped response cannot earn
+credit even if the answer appears earlier. Retain only aggregate results
+and hashes publicly.
+
+Require identical A/A controls, deliberate fault rejection and rollback.
+Each slice must cover at least three of four independent calibration
+prompts before held-out access. Require coverage on at least 55 of 88
+held-out prompts in **each** slice, in addition to every v1 numerical
+and paired agreement limit. For independent draws with coverage
+probability at most one half, the upper binomial tail from 55 is
+0.01231142, below 0.05/4. The tail from 54 is 0.02110531. This gives
+a separate simultaneous coverage check over the four generators. The
+zero-paired-failure bound remains as in v1. Each statement uses its own
+95% family and applies only to its specified event. Report common errors
+and capped requests. Identical failures cannot earn coverage. Keep the
+held-out set closed if any calibration control or coverage check fails.

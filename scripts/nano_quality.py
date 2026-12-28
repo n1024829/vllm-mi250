@@ -5,14 +5,26 @@ from unittest.mock import patch
 from vllm_cdna2.io import digest
 from vllm_cdna2.models.mistral5_nano import nano_full as nf
 from vllm_cdna2.models.mistral5_nano import qualification, qualification_worker
-from vllm_cdna2.models.mistral5_nano.quality import CAP, SIZES, SLICES, STEPS, VOCAB
+from vllm_cdna2.models.mistral5_nano.quality import (
+    ANSWER_CAP,
+    ANSWER_PROTOCOL,
+    CAP,
+    RETRIEVAL_CAP,
+    SIZES,
+    SLICES,
+    STEPS,
+    VOCAB,
+    free_cap,
+)
 
 
-def fixture(tokenizer, split, name, i):
+def fixture(tokenizer, split, name, i, *, answers=False):
     """Public synthetic tasks, with disjoint versioned calibration and holdout seeds."""
     nf.require(name in SLICES and type(i) is int and 0 <= i < SIZES[split], "Invalid quality case")
     key = [split, name, i]
-    seed = int(digest(["nano-quality-v1", key]), 16)
+    nf.require(type(answers) is bool, "Expected explicit answer protocol selection")
+    version = ANSWER_PROTOCOL if answers else "nano-quality-v1"
+    seed = int(digest([version, key]), 16)
     a, b, c = 10 + seed % 89, 2 + (seed >> 16) % 18, 1 + (seed >> 32) % 9
     code = 10000 + (seed >> 48) % 90000
     answer = None
@@ -57,8 +69,9 @@ def fixture(tokenizer, split, name, i):
             "I used the entry marked lighthouse, not the survey entries recording bird counts "
             "at the other stations along the river."
         )
+    options = {"reasoning_effort": "low"} if answers else {}
     prompt = tokenizer.apply_chat_template(
-        [{"role": "user", "content": question}], add_generation_prompt=True
+        [{"role": "user", "content": question}], add_generation_prompt=True, **options
     )
     if name == "retrieval":
         # Retain BOS and the full question. Insert a unique entry at variable depth.
@@ -69,23 +82,28 @@ def fixture(tokenizer, split, name, i):
                 for j in range(240)
             )
         )[1:]
-        remaining = 3968 - len(prompt) - len(marker)
+        context = 4096 - RETRIEVAL_CAP if answers else 3968
+        remaining = context - len(prompt) - len(marker)
         pos = (seed >> 80) % remaining
         prompt = [1] + filler[:pos] + marker + filler[pos:remaining] + prompt[1:]
-        nf.require(len(prompt) == 3968, "Short retrieval history")
+        nf.require(len(prompt) == context, "Short retrieval history")
+    budget = (RETRIEVAL_CAP if name == "retrieval" else ANSWER_CAP) if answers else CAP
     target = tokenizer.encode(continuation)[1 : 1 + STEPS]
     nf.require(
         len(target) == STEPS
-        and len(prompt) <= 4096 - CAP
+        and len(prompt) <= 4096 - budget
         and prompt[0] == 1
         and all(type(t) is int and 0 <= t < VOCAB for t in prompt + target)
         and not {1, 2}.intersection(target),
         "Invalid Tekken history",
     )
-    return dict(id=key, prompt=prompt, teacher=target, answer=answer)
+    case = dict(id=key, prompt=prompt, teacher=target, answer=answer)
+    if answers:
+        case["protocol"] = ANSWER_PROTOCOL
+    return case
 
 
-def fixtures(tokenizer):
+def fixtures(tokenizer, *, answers=False):
     qualification.check_tokenizer(tokenizer)
     cases = {}
     seen = set()
@@ -93,7 +111,7 @@ def fixtures(tokenizer):
         cases[split] = {}
         for name in SLICES:
             for i in range(n):
-                case = fixture(tokenizer, split, name, i)
+                case = fixture(tokenizer, split, name, i, answers=answers)
                 h = digest(case["prompt"])
                 nf.require(h not in seen, "Duplicate prompt across quality fixtures")
                 seen.add(h)
@@ -165,7 +183,7 @@ def capture(engine, target, reset, case, tag, tokenizer, *, audit=False):
         "Wrong teacher history",
     )
     reset()
-    free = request("free", prompt, CAP)
+    free = request("free", prompt, free_cap(case))
     return dict(
         trace=traces,
         fixture=digest(case),
@@ -181,9 +199,25 @@ def grade(tokenizer, case, tokens):
     """Match the requested leading integer. Never execute a generated program."""
     import re
 
+    if free_cap(case) != CAP:
+        # Keep every generated decision in the numerical comparison. Only
+        # the answer grade uses the text after Tekken v15's closing marker.
+        if tokens[-1] != 2:
+            return False if case["answer"] is not None else None
+        visible = tokens[:-1]
+        marks = [t for t in visible if t in (34, 35)]
+        if marks:
+            nf.require(marks == [34, 35] and visible[0] == 34, "Malformed reasoning delimiters")
+            visible = visible[visible.index(35) + 1 :]
+        nf.require(visible and not {1, 2}.intersection(visible), "Missing answer")
+        text = tokenizer.decode(visible)
+        nf.require(text.strip(), "Empty answer")
+    else:
+        if case["answer"] is None:
+            return None
+        text = tokenizer.decode(tokens[:-1] if tokens[-1] == 2 else tokens)
     if case["answer"] is None:
         return None
-    text = tokenizer.decode(tokens[:-1] if tokens[-1] == 2 else tokens)
     number = re.match(r"\s*([0-9]+)(?![\w]|[.,][0-9])", text)
     return bool(number and number.group(1) == case["answer"])
 
@@ -232,7 +266,7 @@ def check_dispatch(case, control, trial):
     """Report each trajectory separately. Free comparisons end at the first differing input."""
     from vllm_cdna2.models.mistral5_nano import quality
 
-    first = quality.differences(control, trial)
+    first = quality.differences(control, trial, cap=free_cap(case))
     report = {}
     for name in ("teacher", "free"):
         traces = []

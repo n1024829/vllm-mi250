@@ -10,6 +10,11 @@ SLICES = ("prose", "code", "reasoning", "retrieval")
 SIZES = {"calibration": 4, "heldout": 88}
 STEPS = 32
 CAP = 64
+ANSWER_CAP = 1024
+RETRIEVAL_CAP = 512
+ANSWER_PROTOCOL = "nano-quality-v2"
+# For n=88 the upper tail at 55 under Binomial(88, 1/2) is 0.0123114.
+ANSWER_MINIMUM = {"calibration": 3, "heldout": 55}
 VOCAB = 262144
 MARGIN = 0.05
 
@@ -76,16 +81,25 @@ def summary(rows):
     )
 
 
-def differences(a, b):
+def free_cap(case):
+    """The frozen v1 case has no protocol field. Never reinterpret its receipts."""
+    if "protocol" not in case:
+        return CAP
+    require(case["protocol"] == ANSWER_PROTOCOL, "Unknown quality protocol")
+    return RETRIEVAL_CAP if case["id"][1] == "retrieval" else ANSWER_CAP
+
+
+def differences(a, b, *, cap=CAP):
     """Return one-based first disagreement, including a different stop or length."""
+    require(cap in (CAP, RETRIEVAL_CAP, ANSWER_CAP), "Invalid free cap")
     for row in (a, b):
         ids = row["tokens"]
         require(
-            0 < len(ids) <= CAP
+            0 < len(ids) <= cap
             and all(type(t) is int and 0 <= t < VOCAB for t in ids)
             and 2 not in ids[:-1]
             and row["finish"] == ("stop" if ids[-1] == 2 else "length")
-            and (ids[-1] == 2 or len(ids) == CAP),
+            and (ids[-1] == 2 or len(ids) == cap),
             "Invalid natural completion",
         )
     for pos, (x, y) in enumerate(zip(a["tokens"], b["tokens"]), 1):
@@ -106,7 +120,7 @@ def compare(case, control, trial):
             "Missing answer grade",
         )
     row = distributions(control["logits"], trial["logits"], case["teacher"])
-    first = differences(control, trial)
+    first = differences(control, trial, cap=free_cap(case))
     for arm in (control, trial):
         require(
             len(arm["scores"]) == len(arm["tokens"])
@@ -161,6 +175,7 @@ def inventory(cases, split):
     """Check all prompt IDs before exposing any candidate results."""
     expected = {(name, i) for name in SLICES for i in range(SIZES[split])}
     require(cases.keys() == expected, "Incomplete Nano fixture inventory")
+    require(len({c.get("protocol") for c in cases.values()}) == 1, "Mixed quality protocols")
     seen = set()
     hashes = []
     for name, i in sorted(expected):
@@ -172,6 +187,12 @@ def inventory(cases, split):
             len(case["teacher"]) == STEPS and all(type(t) is int and 0 <= t < VOCAB for t in case["teacher"]),
             "Invalid teacher labels",
         )
+        if free_cap(case) != CAP:
+            require(
+                16 < len(case["prompt"]) <= 4096 - free_cap(case)
+                and (name != "retrieval" or len(case["prompt"]) == 4096 - RETRIEVAL_CAP),
+                "Invalid answer protocol context",
+            )
         hashes.append(digest(case))
     return digest(hashes)
 
@@ -236,7 +257,7 @@ def check_record(case, row):
     )
     first = row["first"]
     require(
-        (first is None or (type(first) is int and 1 <= first <= CAP))
+        (first is None or (type(first) is int and 1 <= first <= free_cap(case)))
         and number(row["free_max"])
         and row["free_max"] >= 0
         and all(row[f"{arm}_stop"] in ("stop", "length") for arm in ("reference", "trial"))
@@ -254,6 +275,7 @@ def review(cases, records, *, split, expected_inventory):
     require(inventory(cases, split) == expected_inventory, "Fixture inventory drift")
     require(records.keys() == cases.keys(), "Incomplete comparison")
     n = SIZES[split]
+    minimum = ANSWER_MINIMUM[split] if free_cap(cases[SLICES[0], 0]) == ANSWER_CAP else 1
     result = {}
     for name in SLICES:
         rows = [records[name, i] for i in range(n)]
@@ -262,8 +284,7 @@ def review(cases, records, *, split, expected_inventory):
         stats = summary(rows)
         failures = [i for i, row in enumerate(rows) if not row["within"]]
         stops = sum(r["reference_stop"] == "stop" for r in rows)
-        # At least one successful natural reference answer must exercise each
-        # graded task. Equal failures can establish repeatability only.
+        # Score the natural reference answer separately from pairwise agreement.
         covered = sum(
             r["reference_stop"] == "stop" and (name == "prose" or r["reference_correct"] is True)
             for r in rows
@@ -283,6 +304,8 @@ def review(cases, records, *, split, expected_inventory):
             failures=failures,
             stops=stops,
             covered_natural_answers=covered,
+            minimum_coverage=minimum,
+            coverage_pass=covered >= minimum,
             shared_errors=[
                 i
                 for i, r in enumerate(rows)
@@ -303,7 +326,7 @@ def review(cases, records, *, split, expected_inventory):
         distribution_and_generation_pass=(
             split == "heldout"
             and all(r["within"] for r in result.values())
-            and all(r["covered_natural_answers"] > 0 for r in result.values())
+            and all(r["coverage_pass"] for r in result.values())
         ),
     )
 

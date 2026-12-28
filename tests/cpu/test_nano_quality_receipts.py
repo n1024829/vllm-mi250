@@ -62,3 +62,109 @@ def test_invalid_measurements_cannot_pass_review(change):
     case, row = witness()
     with pytest.raises(ValueError):
         q.check_record(case, row | change)
+
+
+def test_full_answer_uses_visible_integer_but_compares_every_raw_decision():
+    from scripts.nano_quality import grade
+
+    class Tokenizer:
+        def decode(self, tokens):
+            return "".join({4: "42", 5: "7", 6: " ", 34: "[THINK]", 35: "[/THINK]"}[t] for t in tokens)
+
+    tokenizer = Tokenizer()
+    original = dict(answer="42", id=["calibration", "code", 0])
+    case = dict(original, protocol=q.ANSWER_PROTOCOL)
+    assert not grade(tokenizer, original, [34, 5, 35, 4, 2])
+    assert grade(tokenizer, case, [34, 5, 35, 4, 2])
+    assert grade(tokenizer, case, [4, 2])
+    assert not grade(tokenizer, case, [34, 4, 35, 5, 2])
+    assert not grade(tokenizer, case, [34, 4, 35, 4])
+    for ids in ([34, 4, 2], [35, 4, 2], [4, 34, 5, 35, 2], [34, 34, 35, 35, 4, 2], [34, 5, 35, 6, 2], [2]):
+        with pytest.raises(ValueError):
+            grade(tokenizer, case, ids)
+
+    def row(t):
+        return dict(tokens=[34] + [5] * 80 + [t, 35, 4, 2], finish="stop")
+
+    assert q.differences(row(4), row(5), cap=q.free_cap(case)) == 82
+    with pytest.raises(ValueError):
+        q.differences(row(4), row(5))
+    assert q.free_cap(original) == 64 and q.free_cap(case) == 1024
+    retrieval = dict(case, id=["calibration", "retrieval", 0])
+    assert q.free_cap(retrieval) == 512
+    with pytest.raises(ValueError):
+        q.free_cap(dict(case, protocol="unknown"))
+
+
+@pytest.mark.parametrize("split,minimum", [("calibration", 3), ("heldout", 55)])
+def test_answer_coverage_is_separate_from_paired_agreement(split, minimum):
+    cases, rows = {}, {}
+    for name in q.SLICES:
+        for i in range(q.SIZES[split]):
+            case, row = witness()
+            case.update(
+                id=[split, name, i],
+                teacher=[3] * q.STEPS,
+                protocol=q.ANSWER_PROTOCOL,
+                prompt=[1, q.SLICES.index(name) + 10, i] + [9] * (3581 if name == "retrieval" else 24),
+            )
+            if name == "prose":
+                case["answer"] = None
+            correct = None if name == "prose" else i < minimum
+            row.update(
+                fixture=digest(case), reference_correct=correct, trial_correct=correct, near=0, flips={}
+            )
+            cases[name, i], rows[name, i] = case, row
+    identity = q.inventory(cases, split)
+
+    def review():
+        return q.review(cases, rows, split=split, expected_inventory=identity)
+
+    report = review()
+    assert all(r["coverage_pass"] for r in report["slices"].values())
+    assert report["distribution_and_generation_pass"] is (split == "heldout")
+    rows["retrieval", 0].update(
+        reference_stop="length", trial_stop="length", reference_correct=False, trial_correct=False
+    )
+    report = review()
+    assert report["slices"]["retrieval"]["within"] and not report["slices"]["retrieval"]["coverage_pass"]
+    assert not report["distribution_and_generation_pass"]
+    del cases["prose", 0]["protocol"]
+    with pytest.raises(ValueError, match="Mixed quality"):
+        q.inventory(cases, split)
+
+
+def test_protocol_selection_keeps_original_prompt_and_caps():
+    from scripts.nano_quality import fixture
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, *, add_generation_prompt, **kwargs):
+            assert add_generation_prompt
+            self.options = kwargs
+            return [1] + [999] * 25
+
+        def encode(self, text):
+            return [1] + [2048 + ord(c) for c in text]
+
+    tok = Tokenizer()
+    original = fixture(tok, "calibration", "retrieval", 0)
+    assert tok.options == {} and "protocol" not in original and len(original["prompt"]) == 3968
+    for name in q.SLICES:
+        case = fixture(tok, "calibration", name, 0, answers=True)
+        assert tok.options == {"reasoning_effort": "low"}
+        assert case["protocol"] == q.ANSWER_PROTOCOL
+        assert len(case["prompt"]) + q.free_cap(case) <= 4096
+    assert len(case["prompt"]) == 3584 and case["answer"] != original["answer"]
+    assert fixture(tok, "calibration", "retrieval", 0) == original
+
+
+def test_v2_minimum_coverage_is_first_passing_exact_tail():
+    import math
+
+    n = q.SIZES["heldout"]
+    threshold = q.ANSWER_MINIMUM["heldout"]
+
+    def tail(k):
+        return sum(math.comb(n, j) for j in range(k, n + 1)) / 2**n
+
+    assert tail(threshold) <= 0.05 / len(q.SLICES) < tail(threshold - 1)
