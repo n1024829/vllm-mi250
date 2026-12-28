@@ -9,6 +9,7 @@ is missing or incompatible.
 from __future__ import annotations
 
 import inspect
+import math
 import threading
 from dataclasses import dataclass, fields
 from typing import Any
@@ -345,6 +346,17 @@ def _validate_cache_config(
             )
 
 
+def _resolved_scheduler_block_size(kv_cache_config: Any) -> int | None:
+    """Return the resolved LCM block size from the actual hybrid cache groups."""
+    groups = getattr(kv_cache_config, "kv_cache_groups", None)
+    if not groups:
+        return None
+    sizes = [getattr(group, "block_size", None) for group in groups]
+    if any(type(size) is not int or size <= 0 for size in sizes):
+        return None
+    return math.lcm(*sizes)
+
+
 def admit_connector(
     vllm_config: Any,
     role: Any,
@@ -384,7 +396,8 @@ def admit_connector(
             hash_algo=cache_config.prefix_caching_hash_algo,
         )
     elif model_type == "inkling2_loop":
-        settings = contract.validate_mini_model_config(vllm_config)
+        scheduler_block_size = _resolved_scheduler_block_size(kv_cache_config)
+        settings = contract.validate_mini_model_config(vllm_config, scheduler_block_size=scheduler_block_size)
         if contract.MINI_TARGET not in architectures:
             raise contract.MooncakeContractError(
                 "Project Mooncake connector requires Mini target architecture"
@@ -395,7 +408,7 @@ def admit_connector(
         layout = contract.mini_contract(
             depth=depth,
             max_model_len=model_config.max_model_len,
-            block_size=cache_config.block_size,
+            block_size=scheduler_block_size if scheduler_block_size is not None else cache_config.block_size,
             tp_size=parallel.tensor_parallel_size,
             model_name=_model_name(model_config),
             model_identity=_model_identity(model_config),
@@ -430,7 +443,25 @@ class CDNA2MooncakeStoreConnector(_StockMooncakeStoreConnector):
         self._effective_namespace = admission.effective_namespace
         self._project_stats = contract.ContractStats()
         self._project_stats_lock = threading.Lock()
+        self._integrity_service = None
         super().__init__(vllm_config, role, kv_cache_config)
+        if self._settings.verify_checksum:
+            worker = getattr(self, "connector_worker", None)
+            service = getattr(worker, "store_service", None)
+            if service is not None:
+                from vllm_cdna2.mooncake import integrity
+
+                wrapper = integrity.VerifiedStoreService(service)
+                service.put = wrapper.put
+                service.get = wrapper.get
+                self._integrity_service = wrapper
+
+    def register_kv_caches(self, kv_caches: Any):
+        if self._integrity_service is not None:
+            from vllm_cdna2.mooncake import integrity
+
+            self._integrity_service.set_regions(integrity.collect_tensor_regions(kv_caches))
+        return super().register_kv_caches(kv_caches)
 
     def _record_metric(
         self,

@@ -148,7 +148,7 @@ def _expert_stream(
     REPEAT: tl.constexpr,
     B: tl.constexpr,
 ):
-    """Single-token ordered projection with BK=128 loads split to four K groups."""
+    """Ordered projection with BK=128 loads split to four K groups."""
     token = tl.program_id(0).to(tl.int64)
     rows = tl.program_id(1) * B + tl.arange(0, B)
     expert = tl.load(Ids + token).to(tl.int64)
@@ -241,7 +241,11 @@ def projector(
     reuse=False,
     expert_dispatch=None,
     stream=False,
+    prefill_stream=False,
+    prefill_panel=False,
 ):
+    if not isinstance(prefill_panel, bool) or (prefill_panel and not panels):
+        raise ValueError("Prefill panel switch requires ordered panels")
     if four and not experts:
         raise ValueError("Four-lane accumulation is specific to the expert bmm")
     if len(tiles) != 2 or any(b not in (0, 8, 16, 32) for b in tiles) or (any(tiles) and not four):
@@ -254,11 +258,11 @@ def projector(
         raise ValueError("Expected ordered four-way expert options")
     if expert_tile != 16 and (any(tiles) or single is not None):
         raise ValueError("Expert tile width conflicts with Petit tiles")
-    if not isinstance(stream, bool):
+    if not isinstance(stream, bool) or not isinstance(prefill_stream, bool):
         raise ValueError("Expected boolean MXFP4 stream switch")
-    if stream and not (experts and four):
+    if (stream or prefill_stream) and not (experts and four):
         raise ValueError("MXFP4 stream requires the ordered four-way expert bmm")
-    if stream and (any(tiles) or single is not None or expert_tile != 16 or reuse):
+    if (stream or prefill_stream) and (any(tiles) or single is not None or expert_tile != 16 or reuse):
         raise ValueError("MXFP4 stream requires default Petit, single and expert layout")
     layout_dispatch = dispatch if any(tiles) else None
     if expert_dispatch is not None:
@@ -353,7 +357,9 @@ def projector(
                 )
                 name = "pairs"
             else:
-                if stream and len(ids) == 1 and not tile and not adaptive and n % 16 == 0 and k % 128 == 0:
+                # Keep decode and short verification batches independent of prefill.
+                wide_prefill = prefill_stream and 16 < len(ids) <= 512
+                if (wide_prefill or (stream and len(ids) == 1)) and k % 128 == 0:
                     _expert_stream[(len(out), n // 16)](
                         x,
                         w,
@@ -366,7 +372,7 @@ def projector(
                         16,
                         **options,
                     )
-                    name = "stream"
+                    name = "prefill_stream" if wide_prefill else "stream"
                 else:
                     _expert_four[(len(out), n // width)](
                         x,
@@ -391,6 +397,8 @@ def projector(
         if panels:
             from vllm_cdna2.models.mistral5_nano.ordered_panel import project as run
 
+            if prefill_panel:
+                return run(x, w, s, ids, out, mode, repeat, prefill_tile=True)
             return run(x, w, s, ids, out, mode, repeat)
         _projection[(len(out), n // 8)](
             x, w, s, ids, out, k, n, mode, repeat, 8, num_warps=1, num_stages=1, enable_fp_fusion=False

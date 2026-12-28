@@ -173,6 +173,31 @@ def test_mini_admission_success_profiles_and_derived_prefix(
         admission(module, config, kv_cache_config, tmp_path, build_identity="build-b")
 
 
+def test_mini_admission_accepts_engine_resolved_min_group_block_size(connector_module, tmp_path):
+    # After EngineCore resolves the hybrid groups it rewrites cache_config.block_size
+    # to the minimum participating group size (8), while the actual groups still
+    # contract to scheduler block size 32.
+    module = connector_module
+    config = helper.mini_config(depth=7, max_model_len=4096)
+    config.cache_config.block_size = contract.MINI_CONV_BLOCK_SIZE
+    layout = helper.layout_config(depth=7, max_model_len=4096)
+    kv_cache_config = helper.fake_kv_cache_config(layout)
+    auth = admission(module, config, kv_cache_config, tmp_path)
+    assert auth.layout == layout
+    assert auth.layout.block_size == contract.MINI_SCHEDULER_BLOCK_SIZE == 32
+    assert auth.effective_namespace == contract.effective_namespace(layout, "tenant-a")
+    # A resolved layout whose groups all collapsed to 8 cannot satisfy the contract.
+    bad_groups = helper.fake_groups(layout)
+    for group in bad_groups:
+        group.block_size = contract.MINI_CONV_BLOCK_SIZE
+    bad_kv = NS(**{**vars(kv_cache_config), "kv_cache_groups": bad_groups})
+    with pytest.raises(contract.MooncakeContractError, match="block_size=32"):
+        admission(module, config, bad_kv, tmp_path)
+    # Model-side validation before EngineCore resolution still requires 32.
+    with pytest.raises(contract.MooncakeContractError, match="block_size=32"):
+        contract.validate_mini_model_config(config)
+
+
 def test_mini_admission_fails_closed_for_default_missing_backend_and_layout(connector_module, tmp_path):
     module = connector_module
     config = helper.mini_config(depth=7, max_model_len=262928)

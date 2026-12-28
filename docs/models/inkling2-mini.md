@@ -4,7 +4,7 @@ On one 64 GiB MI210, two independent histories each reused 262,144 cached tokens
 
 [Study](../research/2026-12-19-mi210-results.md) · [Roadmap](../../ROADMAP.md)
 
-## Mooncake offload contract (CPU only)
+## Mooncake offload contract and MI210 qualification
 
 Off default. [The shared Mooncake contract](../guides/mooncake-offload-contract.md)
 adds explicit opt-in `CDNA2MooncakeStoreConnector` admission for Mini's hybrid
@@ -18,8 +18,33 @@ speculation/length combinations fail closed. The layout uses vLLM 0.35's
 default LBNHC packing, 13 groups with DSpark (12 target-only), 8-token request
 hashes, layout-bound namespaces and separate draft state signatures/keys.
 CPU contract tests cover hashes, namespaces, metrics, rollback and failure
-paths using only CPU stand-ins. They do not exercise real Mooncake transfers or
-GPU kernels. The pinned Mooncake ROCm wheel/image comes from #117; Nano
-single-node MI210 offload (#120) and the two-node InfiniBand host-DRAM pool
-(#121) are qualified, while Mini device qualification (#122) remains
-outstanding. No Mini transfer or performance claim is made here.
+paths using only CPU stand-ins.
+
+Real device qualification on MI210 is recorded in the
+[Mini Mooncake qualification report](../research/2026-12-28-mini-mooncake-mi210.md).
+One MI210 node offloaded a 256-token hybrid conv/attention/DSpark prefix to a
+Mooncake Store host-DRAM owner over RDMA (`mlx5_0`) with the official 4K
+DSpark greedy profile, preserving publisher BF16/NVFP4 precision: 68 contract
+keys (66,060,288 bytes) were stored and the fresh restarted consumer loaded
+62 keys (59,768,832 bytes), reporting 256 cached tokens, 256 external
+prefix-cache hits and zero local prefix-cache hits. Two MI210 nodes shared
+one **575,374,622,720-byte (535.86 GiB)** host-DRAM pool over InfiniBand RDMA
+(395,975,852,032 bytes from node A and 179,398,770,688 bytes from node B) with
+the same budget policy as the Nano qualification; in both directions a fresh
+consumer on the opposite node loaded the producer's 62-key prefix
+(59,768,832 bytes) with 256 cached tokens, 256 external prefix-cache hits and
+zero local hits. Teacher reference checks (16 and 64 decisions), exact output
+parity and flag-off rollback passed. Model-specific limits: the official 4K
+profile requires local prefix caching disabled, so local prefix-cache hits
+are zero by configuration and the offload is observed through external hits,
+`cached_tokens` and Store bytes; the 256K probabilistic DSpark profiles are
+contract-admitted but not device-qualified here. The pinned Mooncake ROCm
+wheel/image comes from #117; Nano single-node (#120), Nano two-node (#121) and
+Mini single/two-node (#122) MI210 offload are qualified. Nano
+pool lifecycle/failure coverage is recorded in the
+[Nano lifecycle qualification](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md);
+Mini-specific lifecycle/failure coverage remains deferred, and performance
+claims remain outstanding. Mini remains experimental and Mooncake offload is
+opt-in and off by default. The
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+records tested profiles, transport, limits, non-results and explicit non-claims.

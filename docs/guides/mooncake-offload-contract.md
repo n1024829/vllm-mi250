@@ -1,17 +1,24 @@
 # Mooncake KV offload contract
 
-**CPU contract and MI210 evidence · 28 December 2026 · #118, #119, #120 and #121**
+**CPU contract and MI210 evidence · 28 December 2026 · #118, #119, #120, #121, #122 and #123**
 
 This guide defines the opt-in project integration around vLLM 0.35.0
 `MooncakeStoreConnector` and the shared cache-layout interface used by Nano and
 Mini. It changes no serving default and makes no performance claim. Real
 host-DRAM offload on MI210 is covered for one MI210 node by the
-[single-node qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
-and the two-node InfiniBand host-DRAM pool is covered by the
-[cross-node qualification report](../research/2026-12-28-nano-mooncake-cross-node-mi210.md);
-Mini device qualification (#122) and lifecycle/failure coverage (#123) remain
-open. The pinned `mooncake-transfer-engine-rocm` wheel and image packaging
-belong to #117 and must be installed from that outcome before GPU use.
+[single-node Nano qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
+the two-node InfiniBand host-DRAM pool by the
+[cross-node Nano qualification report](../research/2026-12-28-nano-mooncake-cross-node-mi210.md),
+both single-node and two-node Mini qualification by the
+[Mini qualification report](../research/2026-12-28-mini-mooncake-mi210.md),
+and the Nano pool lifecycle/failure matrix by the
+[lifecycle qualification report](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md);
+Mini lifecycle/failure coverage remains deferred. The pinned
+`mooncake-transfer-engine-rocm` wheel and image packaging belong to #117 and
+must be installed from that outcome before GPU use. The
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+consolidates exit criteria, artifact hashes, non-results, model/transport limits
+and explicit non-claims.
 
 ## Opt-in and rollback
 
@@ -69,6 +76,28 @@ publisher precision configuration without changing it. Rollback is disabling
 the flag (or removing the connector/prefix-cache flags) and returning to that
 path; for a deployed image, keep the previous image from #117 as the rollback.
 No deploy or image recipe is changed by #118 or #119.
+
+### Optional payload checksums
+
+Stock vLLM 0.35 `MooncakeStoreConnector` transfers raw KV bytes without a
+content checksum. The project contract adds an **off-by-default** per-key
+integrity guard: set `kv_connector_extra_config.verify_checksum` to `true`
+(boolean, default `false`). When enabled, the worker wrapper computes a SHA-256
+over each key's ordered physical cache segments after a successful Store put
+and writes it to a fixed-length sidecar key
+`cdna2.integrity.v1.sha256.<sha256(kv_key)>`. When loading, it requires the 64
+hex character sidecar, verifies the bytes written into the destination KV
+segments, and treats a missing sidecar, wrong-size payload, or digest mismatch
+as a failed load: the destination segments are zeroed, the corrupt KV key and
+its sidecar are removed for a later fresh save, and stock
+`kv_load_failure_policy` applies (`fail` returns a failed request; `recompute`
+recomputes and repopulates). Sidecar keys are namespace-qualified through the
+KV key digest and never alter the contracted KV keys. With the default off, the
+wrapper leaves stock Store puts/gets untouched. The CPU/draft tests cover the
+option validation, fixed sidecar naming, checksum/zero helpers and
+fail-closed corruption handling; the Nano MI210 lifecycle qualification
+exercised the enabled option across capacity, exhaustion, concurrency,
+corruption, owner/master loss, restart repopulation and rollback.
 
 ## Shared interface for #119 and later families
 
@@ -292,14 +321,15 @@ missing/evicted store entries are misses).
 | Unsupported Mini profile, geometry, draft geometry, speculative/length combination or Mini `kv_transfer_config` without opt-in | Reject before allocation/stock connector construction. |
 | Non-reproducible hash algorithm, tampered/wrong-count/wrong-length request hashes, unsupported request features | Reject requests at `on_new_request` / lookup; record error metrics. |
 | Stock lookup raises or returns malformed result | Propagate error; record `contract_lookup` error; no fallback. |
+| Corrupted, truncated or modified KV payload, or missing checksum sidecar, with `verify_checksum=true` | Failed load: zero destination segments, remove corrupt key/sidecar, then `kv_load_failure_policy` (`fail` fails request; `recompute` recomputes and repopulates). With the default `verify_checksum=false`, stock raw-byte behaviour is unchanged. |
 
 ## Evidence
 
 Focused CPU tests are in `tests/cpu/test_mooncake_contract.py`,
 `tests/cpu/test_mooncake_connector.py`, `tests/cpu/test_mini_mooncake_contract.py`,
 `tests/cpu/test_mini_mooncake_connector.py`,
-`tests/draft_cpu/test_nano_mooncake.py` and
-`tests/draft_cpu/test_mini_mooncake.py`. They cover default-off/rollback,
+`tests/draft_cpu/test_nano_mooncake.py`, `tests/draft_cpu/test_mini_mooncake.py`
+and `tests/draft_cpu/test_mooncake_integrity.py`. They cover default-off/rollback,
 valid/invalid Nano and Mini layouts, Mini hybrid conv/attention and DSpark draft
 state separation, exact group/state/options validation, deterministic
 cross-process hashes, hash mismatch, namespace and stale-prefix isolation,
@@ -309,17 +339,40 @@ They also cover deferring the resolved hybrid block/mamba layout check from
 Nano model construction to connector admission, which runs after vLLM aligns
 the packed block size.
 
-The [single-node MI210 qualification](../research/2026-12-28-nano-mooncake-single-node-mi210.md)
+The [single-node Nano MI210 qualification](../research/2026-12-28-nano-mooncake-single-node-mi210.md)
 exercised the opt-in Nano connector with a real Mooncake Store host-DRAM owner:
 Store PUT/GET bytes, exact contract keys, cached tokens, forced fresh-worker
 load without local prefill, exact parity, bounded memory, clean shutdown and
 flag-off rollback passed on one MI210 node. The
-[cross-node MI210 qualification](../research/2026-12-28-nano-mooncake-cross-node-mi210.md)
+[cross-node Nano MI210 qualification](../research/2026-12-28-nano-mooncake-cross-node-mi210.md)
 extended the same opt-in connector and Nano contract to two MI210 nodes sharing
 one Mooncake Store pool over InfiniBand RDMA (`mlx5_0`): each node contributed
 its configured host-DRAM share, a fresh worker on either node loaded a prefix
 written by the other with no local prefill, both directions recorded
 35,844,096 PUT/GET bytes, exact parity and flag-off rollback passed, and the
-pool, memory accounting and cleanup were bounded and recorded. Mini device
-qualification (#122), lifecycle/failure coverage (#123) and performance
-qualification remain outstanding.
+pool, memory accounting and cleanup were bounded and recorded. The
+[Mini MI210 qualification](../research/2026-12-28-mini-mooncake-mi210.md)
+extended single-node host-DRAM offload and the two-node RDMA pool to Mini's
+hybrid conv/attention plus DSpark draft state with the official 4K greedy
+DSpark profile and publisher precision: on one node and in both cross-node
+directions it recorded the same exact contract keys and PUT/GET bytes
+(68 keys / 66,060,288 bytes stored, 62 keys / 59,768,832 bytes loaded), 256
+cached tokens, 256 external prefix-cache hits with zero local prefix-cache
+hits, 16- and 64-decision teacher reference checks, exact
+continuation/rollback parity, bounded memory, clean shutdown and flag-off
+rollback; the two-node run pooled 575,374,622,720 bytes (535.86 GiB) of
+host DRAM over InfiniBand RDMA (`mlx5_0`). 256K probabilistic Mini profiles
+remain outside that qualification. Mini device qualification (#122) is now
+recorded there. The
+[Nano pool lifecycle/failure qualification](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md)
+recorded capacity/eviction, space exhaustion, concurrent writers and readers,
+stale-prefix isolation, checksummed corruption under fail/recompute policies,
+owner/master loss, master/owner restart repopulation and flag-off rollback on
+MI210, plus two-node RDMA peer-loss behavior with fail-closed and recompute
+paths as recorded there; Mini lifecycle/failure coverage remains deferred and
+performance qualification remains outstanding. The two-node failure injection
+is process-level owner loss over RDMA (owner `SIGSTOP`/`SIGKILL`), not physical
+RDMA link-down or a network partition, and the `verify_checksum` guard remains
+off by default. No performance claim is made; the
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+records the complete claim boundaries.
