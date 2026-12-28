@@ -8,17 +8,29 @@ On one 64 GiB MI210, two independent histories each reused 262,144 cached tokens
 
 Off default. [The shared Mooncake contract](../guides/mooncake-offload-contract.md)
 adds explicit opt-in `CDNA2MooncakeStoreConnector` admission for Mini's hybrid
-conv/attention cache and DSpark draft state using the shared #118 interface.
+conv/attention cache and DSpark draft state using the shared #118 interface,
+and extends the #175 direct `MooncakeConnector` P/D and combined
+`MultiConnector` (`MooncakeConnector` first, project Store wrapper second)
+contract and guarded admission to the same official Mini profiles in #176.
 It preserves the existing Mini `kv_transfer_config` rejection and reference
 path when `VLLM_CDNA2_MOONCAKE` is disabled, and reads the official DSpark
 configuration and publisher precision without changing either. The admitted
 Mini profiles are the official 4K profile (target-only or DSpark) and packed
-256K DSpark profiles; unsupported geometry, draft state, layout, precision or
-speculation/length combinations fail closed. The layout uses vLLM 0.35's
-default LBNHC packing, 13 groups with DSpark (12 target-only), 8-token request
-hashes, layout-bound namespaces and separate draft state signatures/keys.
-CPU contract tests cover hashes, namespaces, metrics, rollback and failure
-paths using only CPU stand-ins.
+256K DSpark profiles; unsupported geometry, draft state, DSpark
+context-KV/lookahead interface, layout, precision or speculation/length
+combinations fail closed. The layout uses vLLM 0.35's default LBNHC packing
+(preserved by the Mini-only P/D layout preference override), 13 groups with
+DSpark (12 target-only), 8-token request hashes, layout-bound namespaces and
+separate draft state signatures/keys. Direct P/D and combined P/D+Store use
+the same role, child-order, engine-id, timeout, lease, lookup-breaker and
+first-child-load/both-children-save semantics as Nano; P and D must use the
+same Mini profile and, for DSpark profiles, the same official DSpark
+configuration because the pinned connector requires matching draft context KV
+on both endpoints. CPU contract tests cover hashes, namespaces, metrics,
+rollback, direct/combined admission and failure paths using only CPU
+stand-ins. #176 records no device P/D or combined-offload claim for Mini;
+device qualification remains #179, and 256K probabilistic DSpark profiles
+remain contract-admitted without device qualification.
 
 Real device qualification on MI210 is recorded in the
 [Mini Mooncake qualification report](../research/2026-12-28-mini-mooncake-mi210.md).
