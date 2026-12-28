@@ -1,12 +1,19 @@
 """Admission rules for the isolated Mini KV wheel. Stock builds never select it."""
 
+from vllm_cdna2 import mooncake
 from vllm_cdna2.catalog import MINI, models
 
 
-def validate(config, enabled):
+def validate(config, enabled, *, allow_transfer: bool = False):
     parallel, cache = config.parallel_config, config.cache_config
     text = config.model_config.hf_config.text_config
     expected = models()[MINI]["config"]["text_config"]
+    if getattr(config, "kv_transfer_config", None) is not None and (
+        not allow_transfer or not mooncake.opt_in()
+    ):
+        raise ValueError(
+            "Mini kv_transfer_config requires explicit VLLM_CDNA2_MOONCAKE=1 opt-in and contract validation"
+        )
     fields = (
         "num_hidden_layers",
         "hidden_size",
@@ -33,7 +40,6 @@ def validate(config, enabled):
         or cache.cache_dtype not in ("auto", "bfloat16")
         or cache.block_size != 32
         or getattr(cache, "kv_cache_dtype_skip_layers", None)
-        or getattr(config, "kv_transfer_config", None) is not None
         or getattr(config.scheduler_config, "disable_hybrid_kv_cache_manager", False)
         or text.loop_share_cache
         or text.num_loop_passes != 3

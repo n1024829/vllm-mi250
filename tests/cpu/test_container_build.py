@@ -80,6 +80,37 @@ def test_current_container_recipes_pass_hygiene():
             '--build-arg "VERSION=$version" ',
             "",
         ),
+        (
+            "docker",
+            "COPY src/vllm_cdna2/data/mooncake.lock.json /opt/cdna2/mooncake.lock.json\n",
+            "",
+        ),
+        (
+            "docker",
+            "COPY scripts/install_mooncake.py /opt/cdna2/install_mooncake.py\n",
+            "",
+        ),
+        (
+            "docker",
+            "COPY scripts/mooncake_smoke.py /opt/cdna2/mooncake_smoke.py\n",
+            "",
+        ),
+        (
+            "docker",
+            "python /opt/cdna2/mooncake_smoke.py /opt/cdna2/mooncake.lock.json",
+            "",
+        ),
+        ("apptainer", "    scripts/install_mooncake.py /opt/build/install_mooncake.py\n", ""),
+        (
+            "apptainer",
+            "    python /opt/build/install_mooncake.py /opt/build/src/vllm_cdna2/data/mooncake.lock.json\n",
+            "",
+        ),
+        (
+            "apptainer",
+            "    python /opt/cdna2/mooncake_smoke.py /opt/cdna2/mooncake.lock.json\n",
+            "",
+        ),
     ],
     ids=[
         "docker-source-files",
@@ -91,6 +122,13 @@ def test_current_container_recipes_pass_hygiene():
         "apptainer-version-label",
         "helper-apptainer-version",
         "helper-docker-version",
+        "docker-mooncake-lock",
+        "docker-mooncake-installer",
+        "docker-mooncake-smoke",
+        "docker-mooncake-smoke-run",
+        "apptainer-mooncake-installer",
+        "apptainer-mooncake-install-run",
+        "apptainer-mooncake-smoke-run",
     ],
 )
 def test_recipe_parity_rejects_instruction_drift(recipe, original, replacement):
@@ -115,8 +153,11 @@ def test_build_context_contains_dockerfile_and_only_tracked_inputs(tmp_path):
     for relative in (
         "pyproject.toml",
         "src/vllm_cdna2/data/runtime.lock.json",
+        "src/vllm_cdna2/data/mooncake.lock.json",
         "deploy/docker/Dockerfile",
         "deploy/apptainer/apptainer.def",
+        "scripts/install_mooncake.py",
+        "scripts/mooncake_smoke.py",
         ".gitignore",
     ):
         destination = repo / relative
@@ -153,8 +194,11 @@ def test_build_context_contains_dockerfile_and_only_tracked_inputs(tmp_path):
         "src/vllm_cdna2/__init__.py",
         "configs/mini-4k.yaml",
         "scripts/smoke.py",
+        "scripts/install_mooncake.py",
+        "scripts/mooncake_smoke.py",
         "deploy/docker/Dockerfile",
         "deploy/apptainer/apptainer.def",
+        "src/vllm_cdna2/data/mooncake.lock.json",
     ]
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "add", "--", *tracked], cwd=repo, check=True)
@@ -192,10 +236,30 @@ def test_build_context_contains_dockerfile_and_only_tracked_inputs(tmp_path):
         "src/vllm_cdna2/__init__.py",
         "configs/mini-4k.yaml",
         "scripts/smoke.py",
+        "scripts/install_mooncake.py",
+        "scripts/mooncake_smoke.py",
         "deploy/docker/Dockerfile",
+        "src/vllm_cdna2/data/mooncake.lock.json",
     }
     assert names.isdisjoint(private)
     docker_args = args.read_text().splitlines()
     assert "-f" in docker_args
     assert docker_args[docker_args.index("-f") + 1] == "deploy/docker/Dockerfile"
     assert docker_args[docker_args.index("--build-arg") + 1] == "VERSION=0.2.0"
+
+
+def test_dockerignore_allows_all_recipe_inputs():
+    lines = set((ROOT / "deploy/docker/Dockerfile.dockerignore").read_text().splitlines())
+    required = {
+        "!pyproject.toml",
+        "!README.md",
+        "!LICENSE",
+        "!NOTICE",
+        "!THIRD_PARTY.md",
+        "!src/**",
+        "!configs/*.yaml",
+        "!scripts/smoke.py",
+        "!scripts/install_mooncake.py",
+        "!scripts/mooncake_smoke.py",
+    }
+    assert required <= lines

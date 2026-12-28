@@ -1,6 +1,6 @@
 # Apptainer
 
-Build the SIF directly from the [Apptainer recipe](apptainer.def). The recipe uses the same pinned base image, environment, version and installed paths as the [Dockerfile](../docker/Dockerfile); the [hygiene check](../../.github/hygiene.py) keeps them in sync. The wheel is built and installed inside the container.
+Build the SIF directly from the [Apptainer recipe](apptainer.def). The recipe uses the same pinned base image, environment, version, Mooncake lock and installed paths as the [Dockerfile](../docker/Dockerfile); the [hygiene check](../../.github/hygiene.py) keeps them in sync. The project wheel is built and installed inside the container, and the pinned Mooncake ROCm wheel is downloaded, hash-verified and installed before the build runs the Mooncake smoke check.
 
 Run from the checkout root because `%files` paths are relative to the working directory. For large builds, point `APPTAINER_TMPDIR` at disk-backed storage and use Apptainer 1.5 or later.
 
@@ -18,7 +18,11 @@ The [local validation](../../docs/research/2026-12-20-container-validation.md) u
 ~~~sh
 apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 vllm-cdna2-0.2.0.sif python /opt/cdna2/smoke.py
 apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 vllm-cdna2-0.2.0.sif vllm --help
+apptainer exec --cleanenv vllm-cdna2-0.2.0.sif \
+  python /opt/cdna2/mooncake_smoke.py /opt/cdna2/mooncake.lock.json
 ~~~
+
+The Mooncake smoke check verifies the installed wheel version, Store and Transfer Engine imports and construction, `mooncake_master --help`, HIP runtime loading and shared-library resolution without requiring a GPU or RDMA device.
 
 ## GPU serving
 

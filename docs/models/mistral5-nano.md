@@ -62,3 +62,14 @@ reduced median time to first token at 4,088 tokens from about 48 seconds
 to 26 seconds on MI210. Decode throughput was effectively unchanged.
 The [earlier explicit comparison](../research/2026-12-28-nano-prefill-comparison.md)
 includes small decode regressions.
+
+## Mooncake offload contract (CPU only)
+
+Off default. [The shared Mooncake contract](../guides/mooncake-offload-contract.md)
+adds an explicit opt-in `CDNA2MooncakeStoreConnector` admission around stock
+vLLM 0.35 `MooncakeStoreConnector` with reproducible Nano KV/MTP block hashes,
+layout-bound namespaces, metrics and fail-closed checks. It preserves the
+existing prefix-cache rejection and reference path when disabled. The pinned
+Mooncake ROCm wheel/image comes from #117; single-node MI210 offload (#120) and
+the cross-node InfiniBand DRAM pool (#121) still need GPU qualification, and
+no transfer or performance claim is made here.

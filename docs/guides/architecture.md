@@ -7,6 +7,7 @@ The vllm-cdna2 distribution and command use the vllm_cdna2 Python package and ge
 | CDNA2_INKLING | VLLM_CDNA2_ENABLE | 1 registers the plugin, 0 leaves vLLM untouched |
 | Built profile | VLLM_CDNA2_PROFILE | default uses parity attention, two-warp LUT experts and single-row linear tuning. untuned restores four-warp grouped projections and teacher-consistent stock attention (unsplit target decode with a 128-row query tile) |
 | CDNA2_NANO | VLLM_CDNA2_NANO | 1 opts into experimental Nano with the plugin enabled |
+| CDNA2_MOONCAKE | VLLM_CDNA2_MOONCAKE | 1 opts into the project Mooncake connector contract; default off, see [Mooncake offload](mooncake-offload-contract.md) |
 | CDNA2_EVIDENCE_DIR | VLLM_CDNA2_EVIDENCE_DIR | Worker evidence directory |
 | CDNA2_TRAFFIC | VLLM_CDNA2_TRAFFIC | Request instrumentation |
 | CDNA2_TEST_WHEELS | VLLM_CDNA2_TEST_WHEELS | Offline test wheel directory |
