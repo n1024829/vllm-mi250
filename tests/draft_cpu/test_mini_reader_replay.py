@@ -9,6 +9,10 @@ def test_layout_is_exact_but_score_grouping_can_propagate():
     assert result["checked"] == 96
     assert result["grouping"]["score"] > 0
     assert result["grouping"]["merged"] > 0
+    for experiment in result["isolated"].values():
+        assert experiment["score"] == experiment["peak"] == 0
+        assert experiment["partial"] > 0
+    assert result["isolated"]["pv_width"]["mass"] == 0
 
 
 def test_bad_second_page_is_detected_and_reversible():

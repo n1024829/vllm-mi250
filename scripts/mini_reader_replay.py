@@ -53,7 +53,7 @@ def dot(a, b, width):
     return acc
 
 
-def replay(data, req, head, *, transposed=False, width=8, wrong_page=False):
+def replay(data, req, head, *, transposed=False, width=8, wrong_page=False, alternate_sum=False, pv_width=8):
     q, bias, gate, sink, kv, table, cu, seq = data
     start, end = cu[req : req + 2]
     m = end - start
@@ -82,8 +82,8 @@ def replay(data, req, head, *, transposed=False, width=8, wrong_page=False):
         s = np.where(j <= pos[:, None], s, -np.inf)
         peak = s.max(axis=1)
         p = np.exp2(s - np.where(np.isfinite(peak), peak, 0)[:, None])
-        z = p.sum(axis=1)
-        part = dot(bf(p), v, 8) / np.where(z > 0, z, 1)[:, None]
+        z = p.reshape(len(p), 4, 16).sum(axis=1).sum(axis=1) if alternate_sum else p.sum(axis=1)
+        part = dot(bf(p), v, pv_width) / np.where(z > 0, z, 1)[:, None]
         mass = peak + np.log2(np.where(z > 0, z, 1))
         parts.append(tuple(a[back] for a in (s, peak, part, mass)))
     s, peak, part, mass = (np.stack(values) for values in zip(*parts, strict=True))
@@ -143,6 +143,7 @@ def differences(a, b):
 def run():
     totals = dict.fromkeys(STAGES, 0)
     first = {}
+    isolated = {kind: dict.fromkeys(STAGES, 0) for kind in ("alternate_sum", "pv_width")}
     count = 0
     for case in CASES:
         data = inputs(*case)
@@ -160,7 +161,11 @@ def run():
                 for stage, item in differences(ref, replay(data, req, h, transposed=True, width=16)).items():
                     totals[stage] += item["count"]
                     first.setdefault(stage, dict(case=case, request=req, kv_head=h, **item))
-    return dict(checked=count, grouping=totals, first=first)
+                for key, value in (("alternate_sum", True), ("pv_width", 16)):
+                    alt = replay(data, req, h, transposed=True, **{key: value})
+                    for stage, item in differences(ref, alt).items():
+                        isolated[key][stage] += item["count"]
+    return dict(checked=count, grouping=totals, first=first, isolated=isolated)
 
 
 if __name__ == "__main__":
