@@ -40,6 +40,8 @@ def test_stock_draft_share_and_candidate_ranking(monkeypatch):
     inner = object.__new__(DFlash2Qwen3Model)
     nn.Module.__init__(inner)
     inner.embed_tokens = table
+    # Stock 0.36 casts lookup results to the mask dtype even for shared embeddings.
+    inner.mask_embedding = nn.Parameter(table.weight.new_zeros(table.embedding_dim), requires_grad=False)
     inner.has_separate_mask_embedding = False
     inner.input_embedding_scale = 2.0
     conf = dict(

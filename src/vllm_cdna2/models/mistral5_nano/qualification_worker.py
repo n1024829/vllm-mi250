@@ -157,9 +157,12 @@ def trial(engine, name, tag, ref, *, suffix=False):
 
 def check_environment(torch):
     try:
+        locked = runtime.rocm_build()
+        builds = {"0.35.0+rocm101": "2.13.0+rocm10.1.0", "0.36.0+rocm101": "2.14.0+rocm10.1.0"}
         require(
-            version("vllm") == runtime.rocm_build()
-            and torch.__version__ == "2.13.0+rocm10.1.0"
+            locked in builds
+            and version("vllm") == locked
+            and torch.__version__ == builds[locked]
             and torch.version.hip
             and torch.cuda.device_count() == 1
             and torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] == "gfx90a",

@@ -44,8 +44,8 @@ def decode_checked(raw, scales):
 
 def build(weights, ids):
     """Only the expert storage is compact. The stock router always sees every expert."""
-    if transformers.__version__ != "5.25.1":
-        raise ValueError("Recheck Ergo eager hooks before changing Transformers 5.25.1")
+    if transformers.__version__ not in ("5.25.1", "5.27.0"):
+        raise ValueError("Recheck Ergo eager hooks before changing Transformers")
     width, experts = weights["gate_kernel"].shape
     cfg = transformers.ErgoConfig(
         hidden_size=width,

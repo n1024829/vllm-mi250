@@ -63,7 +63,7 @@ class Bank:
 
 def build(weights):
     """Replace only the two expert storage attributes. No remapping or forced routes."""
-    if transformers.__version__ != "5.25.1":
+    if transformers.__version__ not in ("5.25.1", "5.27.0"):
         raise ValueError("Recheck the eager Ergo interface before changing Transformers")
     width, count = weights["gate_kernel"].shape
     cfg = transformers.ErgoConfig(
