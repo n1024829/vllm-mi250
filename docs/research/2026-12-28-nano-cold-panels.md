@@ -214,3 +214,46 @@ require 320 prefill dispatches and count 7 or 127 decode replays.
 Prompt rate divides input length by time to the first token. Decode
 rate excludes that token. Peak allocation and reserved memory use
 the per-request PyTorch counters.
+
+### 4K decision
+
+**Retain the 16 × 16 signed panels for the 8K experiment.** Job
+`12742` completed 0:0 in 34m05s on 28 December 2026 UTC. Slurm showed
+no overlapping allocation on this MI210. The last A worker reproduced
+the ordered path. All four comparisons cleared the registered gates
+without a decode, elapsed time or peak allocation regression.
+
+The 4,088-token prompt saved 4.968 s with the control launched first
+and 4.954 s with the candidate first. At 3,968 tokens the savings were
+4.822 s and 4.825 s. Across both cases and orders this is a 22.38–22.43%
+reduction in time to first token and a 28.83–28.92% increase in prompt
+rate. The reduction slightly exceeded the 22.07–22.14% projection from
+the separate component and profiling runs. Those estimates assumed that
+the rest of the model cost stayed fixed.
+
+Each entry gives the median of three trials and the minimum and maximum
+when they differ at the precision shown. Launch order runs down the table
+for each prompt. A uses the original signed panels, B the 16 × 16 tile.
+Both arms keep ordered QKV and the streamed expert projections.
+
+| Prompt + cap | Arm | TTFT s | Prompt tok/s | Decode tok/s | Elapsed s | Peak MiB | Reserved MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,088 + 8 | A1 | 22.150 (22.130–22.153) | 184.56 (184.54–184.72) | 11.187 (11.185–11.188) | 22.775 (22.756–22.779) | 55,217.09 | 55,486 |
+| 4,088 + 8 | B1 | 17.181 (17.176–17.181) | 237.93 (237.93–238.01) | 11.194 (11.191–11.197) | 17.807 (17.801–17.807) | 55,217.09 | 55,486 |
+| 4,088 + 8 | B2 | 17.187 (17.171–17.188) | 237.85 (237.85–238.08) | 11.207 (11.204–11.212) | 17.812 (17.795–17.812) | 55,217.09 | 55,486 |
+| 4,088 + 8 | A2 | 22.142 (22.135–22.149) | 184.63 (184.57–184.68) | 11.190 (11.186–11.195) | 22.767 (22.761–22.774) | 55,217.09 | 55,486 |
+| 3,968 + 128 | A1 | 21.508 (21.506–21.511) | 184.49 (184.46–184.51) | 11.137 (11.136–11.137) | 32.913 (32.910–32.915) | 55,217.09 | 55,486 |
+| 3,968 + 128 | B1 | 16.686 (16.685–16.687) | 237.80 (237.79–237.81) | 11.161 | 28.066 (28.064–28.066) | 55,217.09 | 55,486 |
+| 3,968 + 128 | B2 | 16.690 (16.690–16.692) | 237.74 (237.72–237.75) | 11.174 (11.167–11.174) | 28.056 (28.055–28.065) | 55,217.09 | 55,486 |
+| 3,968 + 128 | A2 | 21.515 (21.509–21.516) | 184.43 (184.42–184.48) | 11.155 | 32.900 (32.895–32.901) | 55,217.09 | 55,486 |
+
+The two memory counters were constant at 57,899,312,640 bytes allocated
+and 58,181,287,936 bytes reserved at peak. The temporary packed weights
+fit below the request peak. This observation does not remove the scratch
+cost measured in the component test. Steady decode changed by +0.06% to
++0.22%. These long, fixed-length prompts do not measure the short
+single-request target in #104.
+
+The [8K protocol](https://github.com/n1024829/vllm-mi250/issues/169#issuecomment-8167480156)
+compares the full prefill package against the original eager survey
+worker. Keep the 4K panel result separate from the 8K package comparison.
