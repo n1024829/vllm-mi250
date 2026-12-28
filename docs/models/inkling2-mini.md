@@ -19,7 +19,7 @@ default LBNHC packing, 13 groups with DSpark (12 target-only), 8-token request
 hashes, layout-bound namespaces and separate draft state signatures/keys.
 CPU contract tests cover hashes, namespaces, metrics, rollback and failure
 paths using only CPU stand-ins. They do not exercise real Mooncake transfers or
-GPU kernels. The pinned Mooncake ROCm wheel/image comes from #117; single-node
-MI210 offload (#120), the cross-node InfiniBand DRAM pool (#121) and Mini
-device qualification (#122) remain outstanding, and no transfer or performance
-claim is made here.
+GPU kernels. The pinned Mooncake ROCm wheel/image comes from #117; Nano
+single-node MI210 offload (#120) and the two-node InfiniBand host-DRAM pool
+(#121) are qualified, while Mini device qualification (#122) remains
+outstanding. No Mini transfer or performance claim is made here.
