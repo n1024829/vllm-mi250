@@ -12,13 +12,24 @@ remove 1.28 ms per token if the component savings transferred in full.
 
 ## Reproduction
 
-Run [the isolated experiment](https://github.com/n1024829/vllm-mi250/tree/ef4663d016e1ea0c0be7067c450ab613f8748fd2)
-on one MI210. Job 12655 used runtime
+The [retained revision](https://github.com/n1024829/vllm-mi250/tree/ef4663d016e1ea0c0be7067c450ab613f8748fd2)
+contains the projection helper and the two GPU exactness tests.
+To repeat those checks on one MI210, use the GPU tier on
+`tests/gpu/test_nano_gdp_pointers.py`. Each test seeds its CUDA
+generator with `158 + offset`. For each operand it draws
+`rows * 3072 + offset` values and drops the first `offset` BF16
+elements. The one-element offset therefore also changes the seed to 159.
+
+Job 12655 used runtime
 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`
 and wheel `459b8efa59ce41f6ba50b96a2145e9c4e7673214377e608a82c78ebaa32e2402`.
 Both GPU tests at offsets zero and one passed. Compare raw FP32
 words to six ordered products and rounded BF16 words after splitting
 the output. Reject spills, wrong weight order and multi-row inputs.
+
+The following timing and assembly protocol used a separate private
+harness. The eight-bank generator, graph measurements, instruction and
+address checks, and raw receipts are outside the retained revision.
 
 A uses six one-row ordered projections and concatenates Q, K and V.
 B passes all six original pointers to one kernel. Each program computes
@@ -30,7 +41,8 @@ and zero spills. Check FP32 multiply and add instructions and reject
 MFMA and fused multiply-add. The assembly SHA-256 digest was
 `87b50dae22c899788aaa7e44d2ccf08e290c034ce700a29ff41cc44c762c62ee`.
 
-Use Torch CUDA generator seed 158. Draw eight independent banks, each
+The timing harness used Torch CUDA generator seed 158 and drew
+eight independent banks of contiguous operands, each
 with one 3,072-element input and six matrices of widths 3,072 and
 heights 3,072, 9,216, 4,608, 72, 24 and 1,536. Draw standard normals in
 FP32 and round to BF16. Check 56 distinct addresses. Warm three times,
@@ -57,7 +69,10 @@ about 3.5–3.6 ms from decode at 32 layers with perfect transfer.
 The [new comparison](https://github.com/n1024829/vllm-mi250/issues/158#issuecomment-8153499144)
 starts at the measured D configuration from
 [#168](https://github.com/n1024829/vllm-mi250/pull/168).
-Use the same runtime and locked Nano checkpoint on one MI210. Job 12696
+Jobs 12696 and 12700 each used one MI210 with runtime SHA-256
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`
+and locked Nano revision `734979ee6f2e51b194a223139ce58b00f7a6dde2`.
+Job 12696
 used private integration `63bace4d4d31d2d8129ad36979019b799a8518c1`,
 the D build `035b58d` plus the two files from `ef4663d`. Wheel SHA-256
 `b7c8dc01ac9c0f97d1140557cb60f110052a7ec28e1cc2217be6a6a91c6c55cc`. The two GPU offset tests, 33 draft tests and
@@ -160,7 +175,7 @@ median here.
 
 Both prompts run the eager path before any one-row decode replay.
 The D medians in 12680 varied between 0.7710 and 0.8065 s for English
-and between 0.8911 and 0.9343 s for code across workers. The D medians
+and between 0.8910 and 0.9343 s for code across workers. The D medians
 in 12696 are below those ranges. The measurements alone cannot
 distinguish a worker effect from an interaction with the captured graph.
 
@@ -196,9 +211,18 @@ cannot determine what caused that earlier delay. Decode medians
 were 19.515–19.533 tokens/s for D and 21.020–21.048 for E.
 
 As a check, each period also included four one-token requests per prompt.
-After discarding the first of four, median first-token changes ranged
-from -0.40% to +0.60%. The graph body, head and replay counts stayed fixed
-through those requests. All returned the expected first ID and score.
+Discard the first of four and compare medians of the next three,
+pairing E with D by worker, period index and prompt. Across eight pairs,
+time to first token changed by -0.404% to +0.601%. Wall time through
+the final stream event changed by -0.404% to +0.601% at the same rounding.
+Thread CPU time changed by -0.387% to +0.587%. The graph body, head
+and replay counts stayed fixed. All requests returned the expected
+first ID and score.
+
+Across the 24 measured requests per arm, D recorded 3,630 voluntary
+and 55 involuntary thread context switches. E recorded 4,072 and 61.
+The sampled CPU matched at entry and exit for every measured request.
+These endpoint checks cannot rule out migration during a request.
 Thread CPU time excludes time waiting off CPU. The stream interval
 can include gaps between host submissions. Neither measures the
 duration of the projection kernels alone.
