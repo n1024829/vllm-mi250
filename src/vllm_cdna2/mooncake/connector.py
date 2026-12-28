@@ -430,7 +430,25 @@ class CDNA2MooncakeStoreConnector(_StockMooncakeStoreConnector):
         self._effective_namespace = admission.effective_namespace
         self._project_stats = contract.ContractStats()
         self._project_stats_lock = threading.Lock()
+        self._integrity_service = None
         super().__init__(vllm_config, role, kv_cache_config)
+        if self._settings.verify_checksum:
+            worker = getattr(self, "connector_worker", None)
+            service = getattr(worker, "store_service", None)
+            if service is not None:
+                from vllm_cdna2.mooncake import integrity
+
+                wrapper = integrity.VerifiedStoreService(service)
+                service.put = wrapper.put
+                service.get = wrapper.get
+                self._integrity_service = wrapper
+
+    def register_kv_caches(self, kv_caches: Any):
+        if self._integrity_service is not None:
+            from vllm_cdna2.mooncake import integrity
+
+            self._integrity_service.set_regions(integrity.collect_tensor_regions(kv_caches))
+        return super().register_kv_caches(kv_caches)
 
     def _record_metric(
         self,
