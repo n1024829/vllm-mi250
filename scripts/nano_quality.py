@@ -165,3 +165,43 @@ def grade(tokenizer, case, tokens):
     text = tokenizer.decode(tokens[:-1] if tokens[-1] == 2 else tokens)
     number = re.match(r"\s*([0-9]+)(?![\w]|[.,][0-9])", text)
     return bool(number and number.group(1) == case["answer"])
+
+
+def audited_request(bank, generate):
+    """Run one untimed eager request. Match gate outputs to real expert dispatch."""
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import ordered_panel, quality
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    nf.require(bank.tp == 1 and bank.ordered is not None, "Expected ordered TP1")
+    project = ordered_panel.router_logits
+    partial = bank.partial
+    pending = []
+    rows = {f"layers.{i}.": [] for i, _, moe in layers() if moe}
+
+    def gate(x, weight):
+        nf.require(not pending, "Missing dispatch")
+        logits = project(x, weight)
+        pending.append((weight, logits.detach().clone()))
+        return logits
+
+    def observe(x, ids, gains, prefix):
+        nf.require(prefix in rows and len(pending) == 1, "Missing gate")
+        weight, logits = pending.pop()
+        nf.require(weight is bank[prefix + "gate.weight"], "Wrong gate layer")
+        inputs = [v.detach().cpu().clone() for v in (logits, ids, gains)]
+        mixed = partial(x, ids, gains, prefix)
+        rows[prefix].append((*inputs, mixed.detach().cpu().clone()))
+        return mixed
+
+    with patch.object(ordered_panel, "router_logits", gate), patch.object(bank, "partial", observe):
+        result = generate()
+    nf.require(not pending and all(rows.values()), "Incomplete router capture")
+    trace = {}
+    for prefix, samples in rows.items():
+        bias = bank[prefix + "router_biases"].detach().cpu()
+        logits, ids, gains, mixed = (torch.cat(tensors) for tensors in zip(*samples))
+        trace[int(prefix.split(".")[1])] = quality.dispatch(logits, bias, ids, gains, mixed)
+        samples.clear()
+    return result, trace

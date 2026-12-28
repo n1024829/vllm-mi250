@@ -187,3 +187,40 @@ def test_capture_checks_real_prefix_and_restores_sampler(monkeypatch, corrupt):
         assert torch.equal(result["logits"], original.expand(32, 16))
         assert len(resets) == 2
     assert target.compute_logits(None) is original
+
+
+def test_real_dispatch_uses_unbiased_gains_and_identifies_first_layer():
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    logits = torch.zeros(3, 512)
+    bias = torch.zeros(512)
+    bias[12] = 0.125
+    ids = torch.tensor([[12, *range(9)]] * 3)
+    gains = torch.full((3, 10), 0.1) * 3.16
+    mixed = torch.zeros(3, 768, dtype=torch.bfloat16)
+    row = q.dispatch(logits, bias, ids, gains, mixed)
+    assert row["gap"].tolist() == [0] * 3
+    with pytest.raises(ValueError, match="gains"):
+        q.dispatch(logits, bias, ids, gains + 0.1, mixed)
+    with pytest.raises(ValueError, match="tie order"):
+        q.dispatch(logits, bias, ids.roll(1, dims=1), gains, mixed)
+    with pytest.raises(ValueError, match="expert capture"):
+        q.dispatch(logits, bias, ids, gains, mixed + float("nan"))
+    left = {i: row for i, _, moe in layers() if moe}
+    assert len(left) == 28
+    assert all(v["rows"] == 0 for v in q.route_comparison(left, left, 3).values())
+    with pytest.raises(ValueError, match="Missing expert layer"):
+        q.route_comparison(left, {}, 3)
+    with pytest.raises(ValueError, match="history length"):
+        q.route_comparison(left, left, 2)
+    right = left.copy()
+    for layer, index in [(5, 2), (7, 0), (9, 0)]:
+        after = ids.clone()
+        after[index] = torch.tensor([12, 9, *range(8)])
+        different = logits.clone()
+        different[index, 9] = 0.2
+        scores = different.sigmoid().gather(-1, after)
+        right[layer] = q.dispatch(different, bias, after, scores / scores.sum(-1, keepdim=True) * 3.16, mixed)
+    report = q.route_comparison(left, right, 3)
+    assert report["ids"] == dict(rows=3, first=(1, 7, 0.0, 0.0))
+    assert report["gains"]["rows"] == 3 and report["mixed"]["rows"] == 0

@@ -247,3 +247,58 @@ def route_check(scores, ids):
     require(torch.equal(ids, order[:, :10]), "Incorrect expert dispatch or tie order")
     boundary = scores.gather(1, order[:, 9:11])
     return boundary[:, 0] - boundary[:, 1]
+
+
+def dispatch(logits, bias, ids, gains, mixed):
+    """Check the inputs to TP1 partial() independently on the pinned AVX2 CPU."""
+    import torch
+
+    require(
+        logits.device.type == "cpu"
+        and logits.dtype == torch.float32
+        and logits.ndim == 2
+        and logits.shape[1] == 512
+        and bias.shape == (512,)
+        and torch.isfinite(logits).all()
+        and mixed.shape == (len(logits), 768)
+        and mixed.dtype == torch.bfloat16
+        and torch.isfinite(mixed).all(),
+        "Invalid expert capture",
+    )
+    scores = logits.sigmoid()
+    gap = route_check(scores + bias.float(), ids)
+    selected = scores.gather(1, ids.long())
+    expected = selected / selected.sum(-1, keepdim=True) * 3.16
+    require(
+        gains.dtype == torch.float32 and torch.isfinite(gains).all() and torch.equal(gains, expected),
+        "Incorrect expert gains",
+    )
+    return dict(ids=ids, gains=gains, gap=gap, mixed=mixed)
+
+
+def route_comparison(left, right, count):
+    """Compare equal histories in logical input order, independent of chunk sizes."""
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    expected = {i for i, _, moe in layers() if moe}
+    require(count > 0 and left.keys() == right.keys() == expected, "Missing expert layer")
+    report = {}
+    for field in ("ids", "gains", "mixed"):
+        first = None
+        total = 0
+        for layer in sorted(expected):
+            a, b = left[layer], right[layer]
+            require(
+                a[field].shape == b[field].shape
+                and len(a[field]) == count
+                and a["gap"].shape == b["gap"].shape == (count,),
+                "Wrong expert history length",
+            )
+            changed = (a[field] != b[field]).any(-1).nonzero().flatten()
+            total += len(changed)
+            if len(changed):
+                i = int(changed[0])
+                mismatch = (i + 1, layer, float(a["gap"][i]), float(b["gap"][i]))
+                first = mismatch if first is None else min(first, mismatch)
+        report[field] = dict(rows=total, first=first)
+    return report

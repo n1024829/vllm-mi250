@@ -150,3 +150,20 @@ when a later token disagrees. For reference repeats require exact free
 scores and identical unnormalized teacher logits, including offsets that
 cancel in softmax. This check is prospective and leaves both historic
 score failures intact.
+
+## Router localization on eager TP1
+
+Wrap a single untimed generation with `audited_request(target.model, generate)`.
+The probe pairs the actual gate weight and projection with the dispatch
+to `Bank.partial` and copies its combined BF16 output. The pinned AVX2
+CPU independently computes sigmoid, stable biased ranking and unbiased
+normalized gains. Reject a missing gate, wrong layer, changed tie order,
+incorrect gain or nonfinite mixture. For each pass, provide
+`route_comparison` with both traces and the input count (prompt length
+plus number of decisions minus one). Demand all 28 layers, independent
+of prefill chunk boundaries. Inspect the first changed row by one-based
+input position, checkpoint layer and both boundary gaps for each of
+expert order, gains and output. A routing change blocks the candidate.
+Trace earlier arithmetic for changes in gains or output. For A/A repeats
+require all three counts to be zero. Do not retain traces across pairs.
+Graph replay requires separate device-side evidence.
