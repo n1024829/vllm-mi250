@@ -110,6 +110,37 @@ offline test distinguished the 727-projection trace from the complete
 one before the repeat. No limits changed. Only 12567 contributes to the
 table above.
 
+## Device spans and gaps
+
+Each cell gives milliseconds for one instrumented step. Device span runs
+from the first device event to the end of the last. Busy time is the union
+of device intervals. The remaining span has no recorded device work.
+The host range covers the engine step and may overlap the GPU or finish
+before the GPU. Do not sum those columns. Individual component duration
+sums and interval unions differ by less than 0.02 ms here, including
+timestamp rounding. The trace gives no cause for the uncovered time.
+
+| Phase | Order | Device span | Busy | Gaps | Host range |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Short prefill | Forward | 4,175.05 | 862.66 | 3,312.39 | 4,179.26 |
+| Short prefill | Reverse | 3,197.40 | 862.14 | 2,335.26 | 3,190.58 |
+| First short decode | Forward | 293.28 | 288.05 | 5.23 | 66.91 |
+| First short decode | Reverse | 292.77 | 288.03 | 4.75 | 66.01 |
+| Steady short decode | Forward | 292.01 | 287.96 | 4.04 | 45.81 |
+| Steady short decode | Reverse | 292.79 | 288.73 | 4.06 | 46.38 |
+| First long prefill chunk | Forward | 13,314.30 | 6,920.43 | 6,393.87 | 13,262.49 |
+| First long prefill chunk | Reverse | 13,423.94 | 6,913.21 | 6,510.73 | 13,372.01 |
+| Long decode step 4 | Forward | 318.32 | 306.53 | 11.80 | 74.79 |
+| Long decode step 4 | Reverse | 312.47 | 308.56 | 3.91 | 65.62 |
+| Long decode step 7 | Forward | 330.60 | 307.39 | 23.21 | 21.84 |
+| Long decode step 7 | Reverse | 312.62 | 308.56 | 4.05 | 45.00 |
+
+The four-request traces use kernel names without full graph capture
+annotations. This prevents a reliable split of generic operations among
+the vocabulary head, routing and other work. No hardware traffic counters
+were collected. Keep the [single-request component analysis](2026-12-27-nano-mi210.md#gpu-time-by-component)
+separate. Its logical byte estimates do not measure four-request traffic.
+
 ## Procedure, identities and rollback
 
 - Run one TP1 replica on an AMD Instinct MI210 with four CPUs and the
