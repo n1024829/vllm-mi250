@@ -74,7 +74,10 @@ a >256 MiB increase, preemption or missing allocation evidence.
 driver for the reconstructed arms, actual operand captures, sealed long
 quality data and independent review. The existing
 [gate](../../tests/helpers/mini_reader_gate.py) handles original/q8local
-only. Do not relabel q8local as KQ16. A future component driver must load
+only. Its selection helper calls scripts.mini_reader_gate, whose device
+entry point did not survive migration. A probe error falls back to the
+original reader and counts as **missing evidence**. Do not relabel q8local
+as KQ16. A future component driver must load
 the reviewed sources, run full target BF16 shapes only with eight query
 rows, three heads per KV head, D=128, 32-token pages and at least 4096
 logical tiles, and retain fallback everywhere else. Require actual dispatch
