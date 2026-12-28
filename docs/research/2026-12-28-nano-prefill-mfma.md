@@ -55,8 +55,8 @@ The generic and CU104 objects contain the same 5,888 bytes (SHA-256
 Both contain 40 static `v_mfma_f32_16x16x16bf16_1k` instructions.
 The metadata reports wave64, 120 VGPRs, 64 SGPRs, no spills, zero
 private bytes, and 13,824 LDS bytes per workgroup. With 64 KiB of LDS
-this permits at most four resident groups per CU. Achieved occupancy
-was not measured.
+this permits at most four resident groups per CU. See the [later measurements](#hardware-occupancy-on-the-512-row-projection)
+for achieved occupancy.
 
 ## Numerical differences
 
@@ -370,3 +370,66 @@ Reject universal equivalence. Keep the failed test, its original radius
 and the 12651 failure. Any further study of this filter is restricted to
 the opt-in arithmetic protocol under ADR 0002, subject to independent
 #105 calibration and held-out gates. There is no runtime selector.
+
+## Hardware occupancy on the 512-row projection
+
+Job 12678 failed with signal 6 after the runtime tests, before a
+counter measurement. LLVM reported duplicate option registration.
+The image resolves the default profiler through the development SDK.
+The core and development copies of the compiler library have distinct
+inodes and the same build ID. For the retry select the profiler and SDK
+from the core package using its ROCm root and SDK soname version 1.
+Job 12687 passed compiler startup but stopped before measurements.
+Its string check rejected the core package's symbolic link to the
+development copy of the profiler SDK. For the retry require a single
+mapped file for each of the compiler, profiler and tool. Verify file
+identity through the links and check all three SHA-256 digests before
+and after the study.
+
+Job 12689 completed in 2m21s on one MI210 at `8a82a79ee95eff3e964baf03fd4230733893efc9` used
+the same runtime as 12623 and wheel
+`6225e5c696998a9eeb22df48c5c65c4557902e3af8c98a78edf9ad949f70b131`. Reuse the 512-row Gaussian
+screen at seed 91. For each of eight repetitions request
+`MeanOccupancyPerCU` via `rocprofv3`. Require the rocBLAS event
+symbol from 12623 and the four Triton kernel names, one agent,
+40 distinct dispatch IDs and eight finite positive counter values per
+kernel. Report median (min–max). The rocBLAS register and LDS values
+come from the earlier code object match. The others come from the
+loaded functions, all with zero spills.
+
+| Kernel | Mean waves/CU | VGPRs | LDS bytes |
+| --- | --- | --- | --- |
+| rocBLAS | 14.729 (14.618–14.895) | 120 | 13824 |
+| Ordered 16-token tile | 10.245 (9.559–10.965) | 54 | 4096 |
+| Triton matrix product | 21.823 (21.784–21.909) | 64 | 8192 |
+| Screen | 15.283 (15.264–15.307) | 85 | 8192 |
+| Ordered repair | 25.011 (23.397–26.933) | 37 | 256 |
+
+The counter CSV also reports the following dispatch metadata. For
+each kernel these fields were constant across all eight launches.
+
+| Kernel | Grid | Group | LDS block B | Scratch B | VGPR | Accum VGPR | SGPR |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| rocBLAS | 589824 | 256 | 13824 | 0 | 120 | 8 | 80 |
+| Ordered | 2359296 | 64 | 0 | 0 | 56 | 0 | 32 |
+| Triton product | 294912 | 256 | 0 | 0 | 64 | 0 | 32 |
+| Screen | 294912 | 256 | 0 | 0 | 88 | 0 | 64 |
+| Repair | 1260416 | 64 | 0 | 0 | 40 | 0 | 32 |
+
+Keep the two sources separate. For example, the screen reports 85
+registers and 8,192 B shared memory in Triton, and 88 VGPRs and zero
+LDS block bytes in the dispatch record. The latter field alone would
+miss the compiler's shared-memory requirement. The library's dispatch
+record gives 80 SGPRs against 64 in its code object. Use the measured
+wave counts for occupancy. The 256-thread rocBLAS group contains four
+waves, so the four-group LDS ceiling above allows 16 waves per CU.
+The median of 14.729 is approximately 92% of that ceiling. The screen
+recorded a median of 15.283 waves per CU against a driver ceiling of
+20. Neither ratio measures the fraction of cycles spent on MFMA.
+
+All eight repetitions reproduced 1,408 changed BF16 words for the
+Triton matrix product, 1,412 for rocBLAS and 1,408 before repair in
+the screen. Recomputing 157,550 selected dots restored the ordered
+BF16 result on this input. The original operands and final ordered
+FP32 rollback matched exactly. These are diagnostic counter runs.
+The repeated-tie counterexample remains a failure.
