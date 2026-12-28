@@ -37,11 +37,15 @@ chosen IDs, supplied by the caller. Keep the same vocabulary order and mask
 outside-vocabulary padding identically before comparison. Never pool chunks
 as independent prompts. `evaluate` enforces the reduced seed inventory only.
 
-Require exact calibration. Incomplete, duplicate, unstable or reordered inputs
+Require two independent clean generations per calibration seed. The initial
+run used one clean pair per seed plus repeated suite runs. The reviewed
+fixture now regenerates both sides on every calibration pass. Incomplete, duplicate, unstable or reordered inputs
 are inconclusive. Per slice require mean KL(ref || candidate) <= 1e-5 nat,
 mean top-five loss <= 0.01, upper empirical p99 absolute chosen gap <= 0.005
 nat, exp(mean paired NLL difference) - 1 <= 0.001 and zero exact failures.
-Flag top-one flips with reference margin >= 0.1 nat separately.
+Any top-one flip fails the strict check, including a near tie. Count
+flips with reference margin >= 0.1 nat separately. A named divergence
+without a corresponding logit or token change fails as unexplained.
 Report standard errors across 32 prompt means, maxima and first differences.
 Zero events in 32 prompts still allow about 8.9% at the one-sided 95% binomial
 upper bound. Inspect outliers individually. Never fit limits to the candidate.
@@ -64,7 +68,8 @@ a seven-slot trace. It supplies no model proposals or sampling evidence.
 
 ## Unresolved device evidence
 
-Model verdict **inconclusive**. Before any finalist, independently seal the
+Model verdict **inconclusive**. No MI210 or other GPU was used. Every
+real-model check below still needs MI210 evidence. Before any finalist, independently seal the
 real prompt/token manifests, reference build, model hashes, disjoint controls
 and held-out data, by workload, concurrency and context length. Predeclare
 model-specific bounds from clean repeats, sample sizes, blind grading,

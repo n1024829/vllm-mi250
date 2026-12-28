@@ -143,6 +143,8 @@ def evaluate(section, calibration, held_out):
     report = summary(samples)
     failures = [k for k, limit in LIMITS.items() if report[k] is None or report[k] > limit]
     failures.extend(k for k in ("high", "stop", "answer", "recovery", "stale", "bad_mask") if report[k])
+    if any(s["stage"] and s["first_logit"] is None and s["first_token"] is None for s in samples):
+        failures.append("unexplained stage")
     if report["max_gap"] >= 0.02 or report["flips"]:
         failures.append("strict teacher")
     return dict(

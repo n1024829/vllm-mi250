@@ -1,5 +1,7 @@
 """mini-cpu-v1. Reduced arithmetic and deterministic token tasks, never a Mini forward."""
 
+from dataclasses import replace
+
 import numpy as np
 
 from scripts.mini_quality import SLICES, WIDTH, Pair, evaluate, seed_range
@@ -133,6 +135,13 @@ def make_pair(section, seed, fault=None):
 def run(fault=None):
     def rows(section, control):
         for seed in seed_range(section, control):
-            yield make_pair(section, seed, None if control else fault)
+            pair = make_pair(section, seed, None if control else fault)
+            if control:
+                # Independently regenerate the clean fixture, including recovery.
+                repeat = make_pair(section, seed)
+                pair = replace(
+                    pair, candidate=repeat.candidate, generated=repeat.generated, recovered=repeat.recovered
+                )
+            yield pair
 
     return {s: evaluate(s, rows(s, True), rows(s, False)) for s in SLICES}
