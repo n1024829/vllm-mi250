@@ -119,6 +119,23 @@ def fixtures(tokenizer, *, answers=False):
     return cases
 
 
+def free_history(case, free, inputs, positions):
+    """Match actual forwards, including at most one consumption of the final EOS."""
+    tokens = free["tokens"]
+    history = case["prompt"] + tokens[:-1]
+    terminal = (
+        free["finish"] == "stop"
+        and len(tokens) < free_cap(case)
+        and tokens[-1] == 2
+        and inputs == history + [2]
+    )
+    nf.require(
+        (inputs == history or terminal) and positions == list(range(len(inputs))),
+        f"Wrong free history ({len(inputs)} inputs for {len(history)} committed positions)",
+    )
+    return terminal
+
+
 def capture(engine, target, reset, case, tag, tokenizer, *, audit=False):
     """Observe original logits and force only the sampler copy. Never time this request."""
     import torch
@@ -183,9 +200,14 @@ def capture(engine, target, reset, case, tag, tokenizer, *, audit=False):
         "Wrong teacher history",
     )
     reset()
-    free = request("free", prompt, free_cap(case))
+    inputs.clear()
+    positions.clear()
+    with patch.object(target, "forward", record):
+        free = request("free", prompt, free_cap(case))
+    terminal = free_history(case, free, torch.cat(inputs).tolist(), torch.cat(positions).tolist())
     return dict(
         trace=traces,
+        terminal_eos=terminal,
         fixture=digest(case),
         correct=grade(tokenizer, case, free["tokens"]),
         logits=torch.cat(rows),
@@ -267,14 +289,31 @@ def check_dispatch(case, control, trial):
     from vllm_cdna2.models.mistral5_nano import quality
 
     first = quality.differences(control, trial, cap=free_cap(case))
+    terminal = []
+    for arm in (control, trial):
+        extra = arm.get("terminal_eos", False)
+        nf.require(
+            type(extra) is bool
+            and (
+                not extra
+                or (
+                    arm["finish"] == "stop" and arm["tokens"][-1] == 2 and len(arm["tokens"]) < free_cap(case)
+                )
+            ),
+            "Invalid terminal input",
+        )
+        terminal.append(extra)
+    nf.require(first is not None or terminal[0] == terminal[1], "Different terminal lookahead")
     report = {}
     for name in ("teacher", "free"):
         traces = []
         prefix = len(case["prompt"])
         common = STEPS if name == "teacher" else first or len(control["tokens"])
-        count = prefix + common - 1
-        for arm in (control, trial):
-            expected = prefix + (STEPS if name == "teacher" else len(arm["tokens"])) - 1
+        # Compare *all* rows for identical output, including the EOS input
+        # when both workers scheduled it. Never credit an extra decision.
+        count = prefix + common - 1 + int(name == "free" and first is None and terminal[0])
+        for arm, extra in zip((control, trial), terminal, strict=True):
+            expected = prefix + (STEPS if name == "teacher" else len(arm["tokens"]) + extra) - 1
             nf.require(
                 set(arm["trace"]) == {"teacher", "free"} and arm["fixture"] == digest(case),
                 "Missing or unrelated expert trace",
@@ -284,7 +323,7 @@ def check_dispatch(case, control, trial):
                 nf.require(
                     set(fields) == {"ids", "gains", "mixed", "gap"}
                     and all(len(v) == expected for v in fields.values()),
-                    "Incomplete expert trace",
+                    f"Incomplete expert trace for {name}, expected {expected} inputs",
                 )
             traces.append({i: {k: v[:count] for k, v in fields.items()} for i, fields in trace.items()})
         report[name] = quality.route_comparison(*traces, count)

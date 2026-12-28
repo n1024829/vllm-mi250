@@ -164,6 +164,7 @@ def test_capture_checks_real_prefix_and_restores_sampler(monkeypatch, corrupt, c
     def generate(engine, prompt, tag, params, cap):
         if tag.endswith("-free"):
             assert target.compute_logits(None) is original
+            target.forward(torch.tensor(prompt + [3, 2]), positions=torch.arange(len(prompt) + 2))
             return dict(tokens=[3, 2], scores=[-0.3, -0.05], finish="stop")
         pos = 0
         if chunks != "whole":
@@ -191,7 +192,7 @@ def test_capture_checks_real_prefix_and_restores_sampler(monkeypatch, corrupt, c
     else:
         result = run()
         assert torch.equal(result["logits"], original.expand(32, 16))
-        assert len(resets) == 2
+        assert len(resets) == 2 and result["terminal_eos"]
     assert target.compute_logits(None) is original
 
 
@@ -251,6 +252,20 @@ def test_dispatch_audits_teacher_and_free_histories_separately():
     def arm(tokens):
         trace = dict(teacher=history(33), free=history(len(tokens) + 1))
         return dict(tokens=tokens, finish="stop", fixture=digest(case), trace=trace)
+
+    a, b = arm([3, 2]), arm([3, 2])
+    for r in (a, b):
+        r["terminal_eos"] = True
+        r["trace"]["free"] = history(4)
+    b["trace"]["free"][5]["ids"][-1, 0] = 9
+    assert driver.check_dispatch(case, a, b)["free"]["ids"]["first"] == (4, 5, 0.0, 0.0)
+    b["terminal_eos"] = False
+    with pytest.raises(ValueError, match="Different terminal"):
+        driver.check_dispatch(case, a, b)
+    b["terminal_eos"] = True
+    b["trace"]["free"] = history(5)
+    with pytest.raises(ValueError, match="Incomplete expert"):
+        driver.check_dispatch(case, a, b)
 
     a, b = arm([3, 2]), arm([4, 5, 2])
     b["trace"]["free"][5]["ids"][2, 0] = 9

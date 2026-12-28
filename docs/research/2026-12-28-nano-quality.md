@@ -354,3 +354,25 @@ zero-paired-failure bound remains as in v1. Each statement uses its own
 95% family and applies only to its specified event. Report common errors
 and capped requests. Identical failures cannot earn coverage. Keep the
 held-out set closed if any calibration control or coverage check fails.
+
+### Free-history accounting
+
+At `5c2cff6`, MI210 job 12659 passed 19 CPU checks, 20 distribution
+tests and five sealed model controls. It reproduced the v1 manifests and
+verified 736 unique prompt histories across both protocols and splits.
+The [registered v2 digests](https://github.com/n1024829/vllm-mi250/issues/105#issuecomment-8148563622)
+are required on retry. The first paired prose capture failed the expert
+trace length check. The failure did not save actual input IDs or count
+the extra or missing rows. No prompt pair passed, no rollback was
+established and no held-out outputs were examined.
+
+The [async timing study](2026-12-25-nano-timings.md) observed an
+additional forward consuming EOS after a natural stop. Verify this
+hypothesis from the actual free input IDs and absolute positions. The
+only permissible input beyond the full prompt and committed prefix is
+one final EOS at the next position after an early natural stop. Require
+the same consumption on matching trajectories. Check every expert
+row including that terminal input on both arms. Never count that
+forward as another output decision. Reject a missing, repeated, wrong
+or mispositioned input, an unexplained trace length or a changed
+dispatch. The input inventories and all numerical limits stay frozen.

@@ -168,3 +168,25 @@ def test_v2_minimum_coverage_is_first_passing_exact_tail():
         return sum(math.comb(n, j) for j in range(k, n + 1)) / 2**n
 
     assert tail(threshold) <= 0.05 / len(q.SLICES) < tail(threshold - 1)
+
+
+def test_terminal_forward_is_only_eos_at_next_position():
+    from scripts.nano_quality import free_history
+
+    case = dict(prompt=[1, 7, 9], id=["calibration", "code", 0], protocol=q.ANSWER_PROTOCOL)
+    free = dict(tokens=[8, 2], finish="stop")
+    history = [1, 7, 9, 8]
+    assert not free_history(case, free, history, list(range(4)))
+    assert free_history(case, free, history + [2], list(range(5)))
+    for ids, pos in [
+        (history + [2], [0, 1, 2, 3, 3]),
+        (history + [2, 2], list(range(6))),
+        (history + [3], list(range(5))),
+        (history[:-1], list(range(3))),
+        ([1, 7, 9, 10, 2], list(range(5))),
+    ]:
+        with pytest.raises(ValueError, match="Wrong free history"):
+            free_history(case, free, ids, pos)
+    for row in (dict(tokens=[8, 3], finish="length"), dict(tokens=[8, 3], finish="stop")):
+        with pytest.raises(ValueError, match="Wrong free history"):
+            free_history(case, row, history + [2], list(range(5)))
