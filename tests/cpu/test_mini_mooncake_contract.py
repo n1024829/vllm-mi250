@@ -383,6 +383,37 @@ def test_mini_model_config_admission_accepts_official_profiles(kwargs):
     assert settings.namespace == "tenant-a"
 
 
+def test_mini_post_resolution_hybrid_block_size_admission():
+    # EngineCore rewrites cache_config.block_size to the minimum participating
+    # hybrid group size (8 for Mini convolution groups) while the scheduler
+    # block size remains the 32-token contracted layout base.
+    config = helper.mini_config(depth=7, max_model_len=4096)
+    config.cache_config.block_size = contract.MINI_CONV_BLOCK_SIZE
+    with pytest.raises(contract.MooncakeContractError, match="block_size=32"):
+        contract.validate_mini_model_config(config)
+    settings = contract.validate_mini_model_config(
+        config, scheduler_block_size=contract.MINI_SCHEDULER_BLOCK_SIZE
+    )
+    assert settings.namespace == "tenant-a"
+    for bad_cache in (0, 1, 16, 64, None):
+        mutated = helper.mini_config(depth=7, max_model_len=4096)
+        mutated.cache_config.block_size = bad_cache
+        with pytest.raises(contract.MooncakeContractError, match="block_size=32"):
+            contract.validate_mini_model_config(
+                mutated, scheduler_block_size=contract.MINI_SCHEDULER_BLOCK_SIZE
+            )
+    for bad_scheduler in (0, 8, 16, 64, None, True):
+        mutated = helper.mini_config(depth=7, max_model_len=4096)
+        mutated.cache_config.block_size = contract.MINI_CONV_BLOCK_SIZE
+        with pytest.raises(contract.MooncakeContractError, match="block_size=32"):
+            contract.validate_mini_model_config(mutated, scheduler_block_size=bad_scheduler)
+    # Pre-resolution validation also stays strict on the resolved pair.
+    resolved = helper.mini_config(depth=7, max_model_len=4096)
+    resolved.cache_config.block_size = contract.MINI_CONV_BLOCK_SIZE
+    with pytest.raises(contract.MooncakeContractError, match="block_size=32"):
+        contract.validate_mini_model_config(resolved)
+
+
 def test_mini_model_config_rejects_unsupported_geometry_and_profiles():
     base = helper.mini_config(depth=7, max_model_len=262928)
 
