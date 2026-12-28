@@ -10,6 +10,28 @@ from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
 
 
+def context_limit(cfg, *, candidate):
+    value = os.getenv("VLLM_CDNA2_NANO_LONG_CONTEXT")
+    if value is None:
+        return 4096
+    if (
+        value not in ("8192", "16384", "32768", "65536", "131072", "262144")
+        or not candidate
+        or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
+        or cfg.model_config.max_model_len != int(value)
+        or cfg.num_speculative_tokens
+        or cfg.scheduler_config.max_num_seqs != 1
+        or cfg.scheduler_config.max_num_batched_tokens not in (256, 512)
+        or cfg.cache_config.enable_prefix_caching
+        or getattr(cfg, "kv_transfer_config", None) is not None
+        or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") != "0"
+    ):
+        raise ValueError("Nano long context requires an exact single-request eager target profile")
+    return int(value)
+
+
 def prefill_enabled():
     flag = os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
     if flag not in ("0", "1"):
@@ -350,6 +372,7 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
 
 
 class Ordered(Tables):
+    context_limit = 4096
     wide_read = Tables.read
     wide_write = Tables.write
 
@@ -449,8 +472,12 @@ class Ordered(Tables):
     def attend(self, pages, batch, q, kv, iq, key, weights):
         from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
 
-        if pages.draft or not 0 < batch.maximum <= 4096 or q.shape != (len(batch.slots), 16, 256):
-            raise ValueError("Expected TP1 target queries within 4096 positions")
+        if (
+            pages.draft
+            or not 0 < batch.maximum <= self.context_limit
+            or q.shape != (len(batch.slots), 16, 256)
+        ):
+            raise ValueError(f"Expected TP1 target queries within {self.context_limit} positions")
         pages.write(batch, key, kv)
         ids = pages.select(batch, iq, weights)
         count = min(TOP, 1 << (max(16, batch.maximum) - 1).bit_length())

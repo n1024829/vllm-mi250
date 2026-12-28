@@ -15,7 +15,10 @@ and the Nano pool lifecycle/failure matrix by the
 [lifecycle qualification report](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md);
 Mini lifecycle/failure coverage remains deferred. The pinned
 `mooncake-transfer-engine-rocm` wheel and image packaging belong to #117 and
-must be installed from that outcome before GPU use.
+must be installed from that outcome before GPU use. The
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+consolidates exit criteria, artifact hashes, non-results, model/transport limits
+and explicit non-claims.
 
 ## Opt-in and rollback
 
@@ -367,4 +370,9 @@ stale-prefix isolation, checksummed corruption under fail/recompute policies,
 owner/master loss, master/owner restart repopulation and flag-off rollback on
 MI210, plus two-node RDMA peer-loss behavior with fail-closed and recompute
 paths as recorded there; Mini lifecycle/failure coverage remains deferred and
-performance qualification remains outstanding.
+performance qualification remains outstanding. The two-node failure injection
+is process-level owner loss over RDMA (owner `SIGSTOP`/`SIGKILL`), not physical
+RDMA link-down or a network partition, and the `verify_checksum` guard remains
+off by default. No performance claim is made; the
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+records the complete claim boundaries.
