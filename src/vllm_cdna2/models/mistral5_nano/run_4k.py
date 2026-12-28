@@ -220,6 +220,24 @@ def supervise(args):
 
 
 def reap_worker(process):
+    # A second controller interrupt must not strand descendants during the
+    # grace period. Defer it through both signals and the final wait.
+    pending = False
+
+    def defer(*_):
+        nonlocal pending
+        pending = True
+
+    previous = signal.signal(signal.SIGTERM, defer)
+    try:
+        _stop_group(process)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    if pending:
+        raise InterruptedError("Controller interrupted during worker cleanup")
+
+
+def _stop_group(process):
     # The HTTP server and engine may outlive their session leader. A completed
     # wait on the worker alone does not establish that its group is empty.
     if process.poll() is None:

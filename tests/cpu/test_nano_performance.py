@@ -600,6 +600,7 @@ def test_synthetic_combined_worker_checks_dispatch_before_timing(tmp_path, monke
     else:
         run()
         result = read(tmp_path / arm / "result.json")
+        assert result["run_id"] == tmp_path.name
         summary = perf.summary(result, "combined", full, REF, result)
         assert len(summary["capture_seconds"]) == (3 if full else 1)
         assert len(result["passes"]) == (2 if full else 1)
@@ -728,3 +729,112 @@ def test_isolated_4k_dispatch(tmp_path, mode, phase, corrupt):
         state = read(tmp_path / "status.json")
         assert state["stage"] == mode + "-2" and state["status"] == "stopped"
         assert "boundary_stats" not in state
+
+
+def test_worker_entry_point_stamps_verified_http_and_rejected_receipts(monkeypatch, tmp_path):
+    from vllm_cdna2.models.mistral5_nano import http_4k
+
+    def invoke(arm):
+        (tmp_path / arm).mkdir()
+        argv = ["test", "worker", "model", "kit", "manifest", str(tmp_path), arm, "--variant", "graph"]
+        monkeypatch.setattr(sys, "argv", [*argv, "--level", "screen"])
+        run_4k.main()
+        row = read(tmp_path / arm / "result.json")
+        assert (row["arm"], row["run_id"], row["manifest"]) == (arm, tmp_path.name, "manifest")
+        return row
+
+    for k, v in {**run_4k.ENV, **perf.flags("graph"), "NANO_RUN_ID": tmp_path.name}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(run_4k, "verify", lambda *a: None)
+    monkeypatch.setattr(q, "inputs", lambda *a, **kw: (None, None, IDENTITY))
+    monkeypatch.setattr(q, "check_mount", lambda *a: None)
+    monkeypatch.setattr(q, "check_tokenizer", lambda *a: None)
+    monkeypatch.setitem(sys.modules, "vllm.tokenizers.registry", NS(get_tokenizer=lambda *a, **kw: None))
+    assert invoke("verify")["stage"] == "complete"
+
+    def reject(*args, **kwargs):
+        raise ValueError("synthetic rejection")
+
+    monkeypatch.setattr(worker, "run", reject)
+    assert invoke("graph-2")["stage"] == "rejected"
+
+    server = NS(poll=lambda: None, terminate=lambda: None, wait=lambda **kw: 0)
+    client = NS(request=lambda *a: None, getresponse=lambda: NS(status=200), close=lambda: None)
+    monkeypatch.setattr(http_4k, "subprocess", NS(Popen=lambda *a, **kw: server))
+    monkeypatch.setattr(http_4k, "HTTPConnection", lambda *a, **kw: client)
+    monkeypatch.setattr(http_4k, "worker_inputs", lambda *a: (REF, {}))
+    monkeypatch.setattr(http_4k, "exercise", lambda *a: {})
+    (tmp_path / "graph-1").mkdir()
+    session.save(tmp_path / "graph-1" / "result.json", dict(chat={}))
+    session.save(tmp_path / "graph-1" / "boundary.json", {})
+    assert invoke("http")["stage"] == "complete"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux campaign supervisor")
+def test_repeated_termination_resumes_only_after_cleanup(monkeypatch, tmp_path):
+    import signal
+
+    previous = signal.getsignal(signal.SIGTERM)
+    sent = []
+    process = NS(pid=42, returncode=None)
+    process.poll = lambda: process.returncode
+
+    def wait(timeout):
+        if len(sent) == 1:
+            signal.raise_signal(signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
+            raise subprocess.TimeoutExpired("synthetic", timeout)
+        process.returncode = -signal.SIGKILL
+
+    def interrupted(*args):
+        handler = signal.getsignal(signal.SIGTERM)
+        try:
+            signal.raise_signal(signal.SIGTERM)
+        finally:
+            try:
+                run_4k.reap_worker(process)
+            finally:
+                assert signal.getsignal(signal.SIGTERM) is handler
+
+    process.wait = wait
+    monkeypatch.setattr(run_4k, "os", NS(killpg=lambda pid, sig: sent.append(sig)))
+    monkeypatch.setattr(run_4k, "run_stages", interrupted)
+    args = NS(out=tmp_path / "test", approved_run="test", stop_epoch=run_4k.time.time() + 3600)
+    with pytest.raises(InterruptedError, match="during worker cleanup"):
+        run_4k.supervise(args)
+    assert signal.getsignal(signal.SIGTERM) is previous
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
+    assert process.returncode == -signal.SIGKILL
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux campaign supervisor")
+@pytest.mark.parametrize("early", [False, True])
+def test_real_worker_group_cleanup(early):
+    import os
+    import select
+    import signal
+    from contextlib import ExitStack
+
+    # Start both members as children of the test so it can reap both.
+    with ExitStack() as stack:
+
+        def spawn(group, handler):
+            program = (
+                f"import os, signal; os.setpgid(0, {group}); "
+                f"signal.signal(signal.SIGTERM, signal.{handler}); "
+                "print('ready', flush=True); signal.pause()"
+            )
+            p = stack.enter_context(subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE))
+            stack.callback(p.kill)
+            assert select.select([p.stdout], [], [], 5)[0] and p.stdout.readline() == b"ready\n"
+            assert os.getpgid(p.pid) == (group or p.pid)
+            return p
+
+        leader = spawn(0, "SIG_DFL")
+        member = spawn(leader.pid, "SIG_IGN")
+        if early:
+            leader.terminate()
+            assert leader.wait(timeout=5) == -signal.SIGTERM
+        run_4k.reap_worker(leader)
+        assert leader.returncode == -signal.SIGTERM
+        assert member.wait(timeout=5) == -signal.SIGKILL
