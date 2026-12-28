@@ -394,3 +394,38 @@ before collecting calibration results. Repeat the reference, fault and
 rollback controls on the new calibration set. Keep the same v2 thresholds
 and sample sizes. Do not select among seeds based on outcomes. A failed
 draw remains evidence even if implementation changes justify a new trial.
+
+### Reference calibration on the original v2 draw
+
+Job 12666 on 28 December 2026 completed in 47m24s on one MI210 at
+`d6c6b74d31cc70f9ac4cd3d21fbc3a5db8bd7eaa`, ordered eager TP1,
+512-row chunks, graph off, grouped prefill off and no proposals.
+The runtime and wheel SHA-256 digests were
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`
+and `a2ca16571c4d5a05470ef0405110d9df857d60905021c7151757462eab7bfaf5`.
+Peak allocation was 58,152,810,496 bytes. The two CPU checks each passed
+20 tests. The worker verified the original draw, 736 distinct histories
+across the two versions, five sealed controls and the registered v2
+inventories. Adding ten to a teacher label logit failed the reference
+check as intended. A fresh English request passed after the study.
+
+Two runs per prompt gave exact teacher distributions and free
+sequences. KL divergence and chosen score differences were zero.
+All ten top entries overlapped at all 512 teacher positions. Both
+repeats matched on expert IDs, gains and mixed outputs. Totals below
+are per pass. The EOS column counts additional verified forwards
+after stopping, excluded from generated length. Coverage requires
+a natural stop and, for the three graded slices, a correct answer.
+
+| Slice | Teacher positions | Perplexity | Free decisions | Stops | EOS | Covered |
+| --- | --- | --- | --- | --- | --- | --- |
+| prose | 128 | 21.1039 | 1310 | 4 | 4 | 4/4 |
+| code | 128 | 34.4129 | 458 | 4 | 4 | 4/4 |
+| reasoning | 128 | 49.6853 | 331 | 4 | 4 | 4/4 |
+| retrieval | 128 | 19.6316 | 506 | 4 | 4 | 3/4 |
+
+Both repetitions failed the answer check on retrieval prompt 1 (zero-based).
+
+Each slice cleared the fixed three-of-four requirement. This checks the
+reference calibration only. The paired prefill control still has a
+separate four-prompt screen before the held-out study.
