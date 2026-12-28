@@ -29,13 +29,38 @@ def capacity(lookup, rows=1, *, medium=False, read=live, zero=False):
             continue
         seen.add(id(meta))
         if kind == "M":
-            if rows > 1 or zero:
+            if rows == 4:
+                if meta.num_prefills or meta.num_decodes != 4 or meta.non_spec_state_indices_tensor is None:
+                    return None
+            elif rows > 1 or zero:
                 if meta.num_prefills or meta.spec_state_indices_tensor is None:
                     return None
             elif meta.num_prefills or meta.num_decodes != 1 or meta.non_spec_state_indices_tensor is None:
                 return None
         else:
             prefilling = meta.is_prefilling
+            if rows == 4:
+                if (
+                    prefilling is None
+                    or prefilling.shape != (4,)
+                    or prefilling.any().item()
+                    or len(meta.table) != 4
+                    or len(meta.ends) != 4
+                    or not 1 < meta.maximum <= min(4096, pool.p * meta.table.size(1))
+                    or not all(1 < end <= meta.maximum for end in meta.ends.tolist())
+                    or (maximum is not None and maximum != meta.maximum)
+                ):
+                    return None
+                slots = meta.slots.tolist()
+                if (
+                    meta.requests.tolist() != list(range(4))
+                    or len(slots) != 4
+                    or len(set(slots)) != 4
+                    or min(slots) < 0
+                ):
+                    raise ValueError("Invalid multi-request write slots")
+                maximum = meta.maximum
+                continue
             if (
                 prefilling is None
                 or prefilling.shape != (1,)
@@ -69,7 +94,10 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self, *, verify=False, medium=False, batch_reads=False, zero=False):
+    def __init__(self, *, verify=False, medium=False, batch_reads=False, zero=False, four=False):
+        if four and (verify or zero):
+            raise ValueError("Four-slot replay requires target only")
+        self.four = four
         self.zero = zero
         self.batch_reads = batch_reads
         if medium and verify:
@@ -111,7 +139,13 @@ class DecodeGraph:
         def eager():
             return model.target(bank, x, target.lookup, target.reduce)
 
-        eligible = self.eligible_shape(x) and bank.observer is None
+        rows = self.rows
+        if self.four:
+            rows = 1 if single_row(x) else 4
+            eligible = rows == 1 or (x.shape == (4, 3072) and x.dtype == torch.bfloat16 and x.is_cuda)
+        else:
+            eligible = self.eligible_shape(x)
+        eligible = eligible and bank.observer is None
         if not eligible and self.owner is None:
             return eager()
         stream = torch.cuda.current_stream(x.device)
@@ -128,15 +162,16 @@ class DecodeGraph:
         ):
             raise ValueError("Expected ordered TP1 target")
         current = {i: target.lookup(i) for i, kind, _ in layers() if kind != "-"}
-        read = validation_reader(current, self.rows) if self.batch_reads else live
-        limit = capacity(current.__getitem__, self.rows, medium=self.medium, read=read, zero=self.zero)
+        read = validation_reader(current, rows) if self.batch_reads and rows != 4 else live
+        limit = capacity(current.__getitem__, rows, medium=self.medium, read=read, zero=self.zero)
         if limit is None:
             return eager()
         # Bank.load forbids weight reload. Pin the ordered tables and head too.
         identity = (bank, bank.ordered, address(target.lm_head.weight))
-        if self.owner is not None and self.identity != identity:
+        if self.owner is not None and (self.identity != identity or rows != self.rows):
             self.invalidate()
         if self.owner is None:
+            self.rows = rows
             self.owner = stream
             self.identity = identity
             self.head = self.new_replay()
@@ -197,6 +232,6 @@ class DecodeGraph:
         ):
             return target._eager_logits(hidden)
         self.failed = True
-        logits = self.head.run(target._logits, hidden)
+        logits = self.head.run(target._eager_logits if self.rows == 4 else target._logits, hidden)
         self.failed = False
         return logits

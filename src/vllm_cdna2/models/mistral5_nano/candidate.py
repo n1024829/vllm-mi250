@@ -289,6 +289,50 @@ def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
     return stream
 
 
+PREFILL_KERNEL = "VLLM_CDNA2_NANO_PREFILL_KERNEL"
+MV_TILES = {"mv2": 2, "mv4": 4, "mv8": 8, "mv16": 16, "wide16": 16, "wide16_expert128": 16}
+
+
+def prefill_kernel(prefill, tiles, single, tile, reuse):
+    """Use the verified ordered kernels only in the matching target profile."""
+    name = os.getenv(PREFILL_KERNEL)
+    if name == "off":
+        return name
+    if name is None:
+        if (
+            not prefill
+            or os.getenv("VLLM_CDNA2_NANO_4K") != "1"
+            or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1"
+        ):
+            return "off"
+    elif name not in (*MV_TILES, "panel2", "expert128"):
+        raise ValueError(f"Unknown {PREFILL_KERNEL}: {name!r}")
+    if not prefill:
+        raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill")
+    if any(tiles) or single is not None or tile != 16 or reuse:
+        if name is None:
+            return "off"
+        raise ValueError(f"{PREFILL_KERNEL} requires the default expert layout")
+    from vllm_cdna2.models.mistral5_nano import arithmetic
+
+    if (
+        os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+        or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
+        or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
+        or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
+        or arithmetic.selected()
+        or mxfp4_options()
+        or any(experiment_options())
+        or any(fusion_options())
+        or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
+    ):
+        if name is None:
+            return "off"
+        raise ValueError(f"{PREFILL_KERNEL} requires an isolated ordered baseline")
+    return name if name is not None else "wide16_expert128"
+
+
 class Ordered(Tables):
     wide_read = Tables.read
     wide_write = Tables.write
@@ -308,6 +352,10 @@ class Ordered(Tables):
         ):
             raise ValueError("Expected AVX2 and matching target topology")
         tile, self.expert_reuse, single = expert_layout(bank.tiles)
+        self.prefill_kernel = prefill_kernel(prefill, bank.tiles, single, tile, self.expert_reuse)
+        if self.prefill_kernel != getattr(bank, "prefill_kernel", self.prefill_kernel):
+            raise ValueError(f"{PREFILL_KERNEL} changed during weight loading")
+        self.mv_tile = MV_TILES.get(self.prefill_kernel, 1)
         fuse_conv, fuse_rms = fusion_options()
         fusion_layout((fuse_conv, fuse_rms), bank.tiles, single, tile, self.expert_reuse)
         stream = mxfp4_layout(bank.tiles, single, tile, self.expert_reuse, fusion=(fuse_conv, fuse_rms))
@@ -341,6 +389,8 @@ class Ordered(Tables):
             reuse=self.expert_reuse,
             expert_dispatch=self.expert_dispatch,
             stream=stream,
+            prefill_panel=self.prefill_kernel == "panel2",
+            prefill_stream=self.prefill_kernel in ("expert128", "wide16_expert128"),
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
