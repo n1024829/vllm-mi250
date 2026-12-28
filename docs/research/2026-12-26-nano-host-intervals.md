@@ -55,7 +55,7 @@ observed after that step. The replay interval includes body and head.
 | Eager English | 352.05 | 274.60 | 131.74 | 92.68 | 47.79 | — | — | 4.19 | 2.79 |
 | Eager code | 345.09 | 203.50 | 132.27 | 80.78 | 46.55 | — | — | 3.77 | 3.00 |
 | Graph English | 823.73 | 178.36 | 104.38 | 49.69 | 43.12 | 897.96 | 19,337.60 | 109.62 | 84.53 |
-| Graph code | 306.17 | 184.20 | 105.89 | 54.56 | 44.60 | 896.99 | 17,103.52 | 118.34 | 92.79 |
+| Graph code | 306.17 | 184.21 | 105.89 | 54.56 | 44.60 | 896.99 | 17,103.52 | 118.34 | 92.79 |
 
 Intervals can overlap. Clip device activity to the annotated host
 step and subtract its union once. Then subtract only annotated host
