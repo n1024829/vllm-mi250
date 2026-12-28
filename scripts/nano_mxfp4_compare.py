@@ -539,6 +539,8 @@ def arm_environment(source, arm):
         "ROCR_VISIBLE_DEVICES", run_4k.ENV.get("ROCR_VISIBLE_DEVICES", "0")
     )
     env.update(expected_flags(arm))
+    # Keep the original prefill implementation fixed across this experiment.
+    env["VLLM_CDNA2_NANO_PREFILL_KERNEL"] = "off"
     return env
 
 

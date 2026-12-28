@@ -301,6 +301,7 @@ class Nano(nn.Module):
             fusion_options,
             mxfp4_layout,
             mxfp4_options,
+            prefill_kernel,
         )
 
         fusion = fusion_options()
@@ -317,6 +318,7 @@ class Nano(nn.Module):
             experiment_layout(experiments, tiles, single, tile, reuse, fusion)
         elif any(experiments):
             raise ValueError("Nano experiments require the ordered 4K target")
+        selected_prefill = prefill_kernel(self.prefill, tiles, single, tile, reuse)
         finalist = os.getenv("VLLM_CDNA2_NANO_FINALIST", "off")
         if finalist != "off":
             from vllm_cdna2.models.mistral5_nano import finalist_model
@@ -336,6 +338,7 @@ class Nano(nn.Module):
                 fusion=fusion,
             )
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
+        self.model.prefill_kernel = selected_prefill
         rows = os.getenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
         if rows not in ("0", "1") or (rows == "1" and ordered != "1"):
             raise ValueError("Row-sharded W2 requires ordered Nano TP2")
