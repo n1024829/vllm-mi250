@@ -43,13 +43,21 @@ The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results
 
 The [qualification report](../research/2026-12-20-nano-4k-mi210.md#target-result) records the combined experiment as incomplete because there was insufficient time for both multi-token prediction (MTP) launch orders. Before production use, validate natural stopping and long answers, agree latency and load limits, run a sustained workload and rehearse deployment rollback.
 
-## Mooncake offload contract (CPU only)
+## Mooncake offload (opt-in, single-node MI210 qualified)
 
 Off default. [The shared Mooncake contract](../guides/mooncake-offload-contract.md)
 adds an explicit opt-in `CDNA2MooncakeStoreConnector` admission around stock
 vLLM 0.35 `MooncakeStoreConnector` with reproducible Nano KV/MTP block hashes,
 layout-bound namespaces, metrics and fail-closed checks. It preserves the
 existing prefix-cache rejection and reference path when disabled. The pinned
-Mooncake ROCm wheel/image comes from #117; single-node MI210 offload (#120) and
-the cross-node InfiniBand DRAM pool (#121) still need GPU qualification, and
-no transfer or performance claim is made here.
+Mooncake ROCm wheel/image comes from #117.
+
+The [single-node MI210 qualification](../research/2026-12-28-nano-mooncake-single-node-mi210.md)
+passed on one MI210 node: a producer stored a 1,408-token Nano KV prefix to a
+host-DRAM Store owner (35,844,096 PUT bytes, five keys), a fresh worker loaded
+it from the Store (35,844,096 GET bytes, 1,408 cached tokens, zero local
+prefix-cache hits) without local prefill, and outputs matched exactly within the
+Nano reference limits. Shutdown, memory bounds and the Mooncake-disabled
+rollback path passed. Cross-node InfiniBand pooling (#121), Mini (#122),
+lifecycle/failure coverage (#123) and performance qualification (#105/ADR 0002)
+remain open; no transfer or performance claim is made here.
