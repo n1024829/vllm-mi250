@@ -384,6 +384,19 @@ def test_http_output_identity(monkeypatch):
 
     monkeypatch.setattr(http_4k, "post", respond)
     assert http_4k.exercise(cpu, chat, boundary)["completions"] == choices
+    rejected = False
+
+    def stale_after_rejection(path, **kwargs):
+        nonlocal rejected
+        if rejected:
+            return dict(choices=[choices[0], dict(choices[1], token_ids=[0])])
+        rejected = kwargs.get("expected_status") == 400
+        return respond(path, **kwargs)
+
+    monkeypatch.setattr(http_4k, "post", stale_after_rejection)
+    with pytest.raises(ValueError, match="completion mismatch"):
+        http_4k.exercise(cpu, chat, boundary)
+    monkeypatch.setattr(http_4k, "post", respond)
     with pytest.raises(ValueError, match="4K"):
         http_4k.exercise(cpu, chat, dict(tokens=[5] * 8, finish="length"))
     choices[1]["prompt_token_ids"] = choices[0]["prompt_token_ids"]
@@ -520,3 +533,35 @@ def test_dynamic_graph_transition_uses_previous_width(used):
     for invalid in [frame(2 + used, 2, 1), frame(3 + used, 1, 2), frame(2 + used, 1, 2)]:
         with pytest.raises(ValueError):
             rollback.graph_prefixes(frames[:2] + [invalid], 7, 3 + used, 1, fallback=True)
+
+
+@pytest.mark.parametrize("failure", [503, "truncated", TimeoutError, InterruptedError])
+def test_http_closes_failed_request_before_retry(monkeypatch, failure):
+    from vllm_cdna2.models.mistral5_nano import http_4k
+
+    closed = []
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            self.status = 503 if failure == 503 else 200
+
+        def request(self, *args):
+            if failure in (TimeoutError, InterruptedError):
+                raise failure
+
+        def getresponse(self):
+            return self
+
+        def read(self):
+            return b'{"ok":' if failure == "truncated" else b'{"ok":true}'
+
+        def close(self):
+            closed.append(self.status)
+
+    monkeypatch.setattr(http_4k, "HTTPConnection", Connection)
+    with pytest.raises(failure if isinstance(failure, type) else ValueError):
+        http_4k.post("completions")
+    assert closed == [503 if failure == 503 else 200]
+    failure = None
+    assert http_4k.post("completions") == {"ok": True}
+    assert len(closed) == 2
