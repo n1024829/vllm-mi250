@@ -36,6 +36,63 @@ no stale state, and matching rollback after disabling the switch and
 rebuilding graphs and caches. Keep speculation off. The fixed target's
 official MTP checks remain separate.
 
+### Paired CPU replay on 28 December 2026
+
+Slurm 12624 completed 0:0 in 29m47s on six CPU cores in the MI210 partition
+with device execution disabled. It used `f935d2e61e20428de997cca0aa206dd485f15d88`,
+the image with SHA-256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`
+and wheel `e73a4216523f35b31c37a440aeb8300d49900eb7d1c2ed01684b69d4cb4fa472`.
+Checkpoint revision `734979ee6f2e51b194a223139ce58b00f7a6dde2` and the
+original five histories were locked. All 15 preliminary tests passed.
+
+The independent regeneration matched **320/320 decisions, every stored
+score exactly and all five length finishes** after changing just the
+scalar tail of the CPU softplus. For heads 16–23, reuse the CPU table
+builder's scalar expf, FP64 log1p and FP32 rounding. Keep the first
+16 heads, clamping, accumulation and publisher weights unchanged.
+The output reference SHA-256 was
+`da55a41563f9adb768714798f1aee46f91d88668985743f827cc311f51055317` and
+the hidden-state SHA-256 was
+`06813e5e791d037f364e680bc87d0c905b0ff9eca4ad21f64d2ec46285c6e980`.
+Both match the prior seals. An independent FP64 head projection on
+those states chose the same 320 winners with maximum score error
+0.000281794 nat.
+
+A second CPU trajectory consumed exactly the same input IDs with the
+original arithmetic and separate mutable state. In every case the first
+decay factor differed by at most 4.471e-8 on input 1 in layer 9. The
+first FP32 memory difference followed on input 2. Each pair below gives
+the one-based input position including prompt and the checkpoint layer
+index. A changed route counts one layer and position where the ordered
+top ten differed, including permutations. The final column is the
+original independent **free** generation in 12209.
+
+| Case | First memory | First residual | First route | Changed routes | First wrong token in 12209 |
+| --- | --- | --- | --- | ---: | ---: |
+| English | 2, 2 | 44, 43 | 44, 50 | 101 / 1,932 | 62 |
+| Code | 2, 25 | 43, 36 | 43, 41 | 216 / 1,960 | None |
+| French | 2, 16 | 26, 25 | 26, 30 | 468 / 1,960 | 34 |
+| JSON | 2, 25 | 10, 61 | 13, 66 | 17 / 1,876 | 47 |
+| Maths | 2, 16 | 7, 41 | 7, 52 | 1,115 / 1,932 | None |
+
+The original English and French common-prefix score errors exceeded
+0.10 nat at decisions 47 and 33. Those failures stand. Code and maths
+show why matching greedy IDs alone cannot certify routing. The scalar
+intervention suffices to restore these sealed histories on this image.
+This experiment does not qualify different reduction orders or change
+the default CPU reference.
+
+For [reproduction](2026-12-28-nano-decay-audit.py), run in the pinned
+offline CPU environment with AVX2, one OpenBLAS thread per worker, the
+locked Nano checkpoint and the Nano 4K kit. Use a fresh private output
+directory. The script packages the paired probe with additional receipt
+checks. It restores the original functions before running the FP64 audit.
+
+```sh
+ATEN_CPU_CAPABILITY=avx2 OPENBLAS_NUM_THREADS=1 python \
+  docs/research/2026-12-28-nano-decay-audit.py "$MODEL" "$KIT" "$OUTPUT"
+```
+
 ## Frozen comparison
 
 Use checkpoint `734979ee6f2e51b194a223139ce58b00f7a6dde2` and the locked
