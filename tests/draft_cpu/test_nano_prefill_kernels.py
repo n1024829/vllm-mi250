@@ -17,6 +17,7 @@ def reset(monkeypatch):
     for key in list(candidate.os.environ):
         if key.startswith("VLLM_CDNA2_NANO_"):
             monkeypatch.delenv(key)
+    monkeypatch.delenv("VLLM_CDNA2_MOONCAKE", raising=False)
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_GRAPH_4K", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "1")
@@ -125,6 +126,13 @@ def test_isolated(monkeypatch, flag):
 def test_implicit_choice_keeps_independent_controls(monkeypatch, flag, value):
     monkeypatch.setenv("VLLM_CDNA2_NANO_" + flag, value)
     assert candidate.prefill_kernel(True, (0, 0), None, 16, False) == "off"
+
+
+def test_mooncake_keeps_its_prefill_control(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_MOONCAKE", "1")
+    assert candidate.prefill_kernel(True, (0, 0), None, 16, False) == "off"
+    monkeypatch.setenv("VLLM_CDNA2_MOONCAKE", "0")
+    assert candidate.prefill_kernel(True, (0, 0), None, 16, False) == "wide16_expert128"
 
 
 def test_implicit_choice_and_rollback(monkeypatch):

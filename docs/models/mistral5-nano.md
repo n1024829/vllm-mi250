@@ -55,7 +55,8 @@ or fewer and decode keep their original implementations.
 
 Set `VLLM_CDNA2_NANO_PREFILL_KERNEL=off` before starting a fresh process
 to restore the previous kernels. Alternative expert layouts, arithmetic,
-fusion and index experiments keep their existing controls. This change
+fusion, index and Mooncake offload experiments keep their existing controls.
+This change
 leaves the model registration, eager profile and speculation settings alone.
 The [default and rollback comparison](../research/2026-12-28-nano-prefill-default.md)
 reduced median time to first token at 4,088 tokens from about 48 seconds

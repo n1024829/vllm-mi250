@@ -308,6 +308,7 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
             or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
             or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
             or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
+            or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
         ):
             return "off"
     elif name not in (*MV_TILES, "panel2", "expert128"):
