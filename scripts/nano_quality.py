@@ -360,3 +360,51 @@ def review_eager(cases, records, *, expected_inventory):
     # An arithmetic experiment with changes requires separate localization.
     result["exact_dispatch_and_quality_pass"] = result["distribution_and_generation_pass"] and not changes
     return result
+
+
+def check_prefill_control(case, row):
+    """Check the v2 ordered one-row vs 16-row positive control before pooling."""
+    from vllm_cdna2.models.mistral5_nano import quality
+
+    quality.check_record(case, row)
+    nf.require(
+        case.get("protocol") == ANSWER_PROTOCOL
+        and row["within"]
+        and row["exact_logits"] is True
+        and row["exact_free"] is True
+        and not row["flips"]
+        and row["free_max"] == 0
+        and min(row["overlap"]) == 10
+        and all(not any(row[k]) for k in ("kl", "winner_error", "delta_nll")),
+        "Ordered prefill control changed",
+    )
+    count = row["free_count"]
+    cap = free_cap(case)
+    stopped = row["reference_stop"] == "stop"
+    nf.require(
+        type(count) is int
+        and 0 < count <= cap
+        and (stopped or count == cap)
+        and type(row["terminal_eos"]) is bool
+        and (not row["terminal_eos"] or (stopped and count < cap)),
+        "Invalid terminal step",
+    )
+    # Each prompt runs once for teacher forcing and once for free generation.
+    full, tail = divmod(len(case["prompt"]), 512)
+    chunks = full + int(tail > 16)
+    ordinary, tiled = row["launches"]
+    nf.require(
+        all(type(n) is int and n >= 0 for arm in (ordinary, tiled) for n in arm.values())
+        and all(type(n) is int for n in row["order"])
+        and row["order"] == ([16, 1] if case["id"][2] % 2 else [1, 16])
+        and not ordinary.get("tile", 0)
+        and not tiled.get("ordinary-rows", 0)
+        and ordinary["ordinary-rows"] == tiled["tiled-rows"] > 0
+        and tiled["tile"] > 0
+        and all(c["single"] > 0 and c["w1"] == c["w2"] == 2 * 28 * chunks > 0 for c in (ordinary, tiled)),
+        "Wrong prefill control dispatch",
+    )
+    empty = {k: dict(rows=0, first=None) for k in ("ids", "gains", "mixed")}
+    nf.require(
+        digest(row["dispatch"]) == digest(dict(teacher=empty, free=empty)), "Nonidentical expert trajectories"
+    )

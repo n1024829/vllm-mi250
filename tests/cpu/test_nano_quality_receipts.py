@@ -225,3 +225,55 @@ def test_revision_draws_keep_control_seeds_and_bind_receipts(monkeypatch):
             draw(invalid)
         with pytest.raises(ValueError, match="full candidate"):
             q.inventory({k: dict(c, candidate=invalid) for k, c in left.items()}, "calibration")
+
+
+@pytest.mark.parametrize("name,index,length,chunks", [("code", 0, 55, 1), ("retrieval", 1, 3584, 7)])
+def test_exact_ordered_control_is_stricter_than_an_arithmetic_trial(name, index, length, chunks):
+    from copy import deepcopy
+
+    from scripts.nano_quality import check_prefill_control
+
+    case, row = witness()
+    case.update(protocol=q.ANSWER_PROTOCOL, prompt=[3] * length, id=["heldout", name, index])
+    calls = dict(single=64, w1=56 * chunks, w2=56 * chunks)
+    unchanged = {key: dict(rows=0, first=None) for key in ("ids", "gains", "mixed")}
+    row.update(
+        fixture=digest(case),
+        near=0,
+        flips={},
+        exact_logits=True,
+        exact_free=True,
+        free_count=64,
+        terminal_eos=True,
+        order=[16, 1] if index else [1, 16],
+        launches=[calls | {"ordinary-rows": length}, calls | {"tile": 1, "tiled-rows": length}],
+        dispatch=dict(teacher=unchanged, free=deepcopy(unchanged)),
+    )
+    check_prefill_control(case, json.loads(json.dumps(row)))
+    for change in (
+        dict(exact_logits=False),
+        dict(exact_free=False),
+        dict(free_max=0.01),
+        dict(kl=[1e-6] * 32),
+        dict(near=1, flips={32: 0.01}),
+        dict(order=row["order"][::-1]),
+        dict(order=[True if t == 1 else t for t in row["order"]]),
+        dict(free_count=q.free_cap(case)),
+    ):
+        q.check_record(case, row | change)
+        with pytest.raises(ValueError):
+            check_prefill_control(case, row | change)
+    for arm, key in ((0, "w1"), (1, "w2"), (0, "single"), (1, "tile"), (1, "tiled-rows")):
+        bad = deepcopy(row)
+        bad["launches"][arm][key] = 0
+        with pytest.raises(ValueError, match="dispatch"):
+            check_prefill_control(case, bad)
+    bad = deepcopy(row)
+    bad["launches"][1]["tile"] = True
+    with pytest.raises(ValueError, match="dispatch"):
+        check_prefill_control(case, bad)
+    for phase in ("teacher", "free"):
+        bad = deepcopy(row)
+        bad["dispatch"][phase]["gains"] = dict(rows=1, first=2)
+        with pytest.raises(ValueError, match="trajectories"):
+            check_prefill_control(case, bad)

@@ -429,3 +429,55 @@ Both repetitions failed the answer check on retrieval prompt 1 (zero-based).
 Each slice cleared the fixed three-of-four requirement. This checks the
 reference calibration only. The paired prefill control still has a
 separate four-prompt screen before the held-out study.
+
+### Paired prefill calibration on the original v2 draw
+
+Job 12686 exited 1 in 38 s before startup because the outer script
+checked the argument positions of the inner command. Correcting the
+wrapper left the model, fixtures and budgets unchanged. Job 12688
+completed in 17m02s on one MI210. The private integration
+`14700d3937640996f8678bb69d9deb4ea52e2dea` used `406af9b` with the
+Nano prefill implementation from `b8cc593` and quality code from
+`d6c6b74`. Runtime and wheel SHA-256 digests were
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`
+and `cbf70c8d81c3a73b60804d2c7272dd153c10dc98141fa301196db8384ba506b0`.
+
+Use the same locked 4K TP1 kit, scalar index, one slot and 512-token
+chunks. Disable graph replay, prefix caching and speculation. Enable
+ordered prefill with `wide16_expert128`. Pass the five sealed controls.
+Change only `ordered.mv_tile` between 1 and 16 within each reset pair.
+Keep the streamed expert implementation in both arms. Run the first
+calibration case per workload, then alternate which arm starts by
+within-workload index for the held-out draw. Always store the launch
+records in one-row, 16-row order and record execution order separately.
+
+For each `capture(..., audit=True)`, count actual calls of
+`ordered_mv`, `ordered_mv_tiled` and `_expert_stream`. Count ordinary
+and tiled projection rows above 16 input rows and at least 128 outputs.
+Require equal totals. The 16-row tile must execute in the second
+implementation only. Each eligible chunk must call both streamed
+expert projections at all 28 layers, once in each of the teacher and
+free passes. Check the terminal forward separately from generated tokens.
+Store `torch.equal` on all logits as `exact_logits` and equality of free
+IDs, scores, finish and grade as `exact_free`. Run
+[`check_prefill_control`](../../scripts/nano_quality.py) on each paired
+receipt before combining a full inventory with `review_eager`. This is
+the exact positive control. The arithmetic budgets above remain separate.
+
+| Slice | Teacher positions | Free decisions | Eligible rows per arm | Tiled calls |
+| --- | --- | --- | --- | --- |
+| Prose | 32 | 379 | 21,952 | 448 |
+| Code | 32 | 120 | 24,640 | 448 |
+| Reasoning | 32 | 75 | 23,744 | 448 |
+| Retrieval | 32 | 149 | 1,605,632 | 3,136 |
+
+All 128 full distributions and 723 generated decisions agreed exactly.
+The reference grades and scores matched 12666. All four stopped, all
+three graded answers were correct and all four terminal forwards were
+verified. Expert IDs, gains and mixtures agreed on both histories.
+Peak allocation was 58,152,810,496 bytes. A new process with prefill
+disabled passed the sealed controls. The paired receipt digest was
+`c66603224494133699fb8a6dcd37f7c7952165bd623dc70cb874234d8591fca2`.
+This establishes calibration only. A later tokenizer-only process
+for a separate candidate aborted at LLVM startup before drawing any
+new inputs. It produced no candidate measurements.
