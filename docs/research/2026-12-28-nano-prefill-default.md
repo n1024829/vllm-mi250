@@ -21,8 +21,8 @@ path in this branch. Leave the kernel selector unset. To roll back, set
 Both controls exercised this rollback. The model and graph settings
 remain separately enabled. This test covers one request at TP1. Four
 simultaneous requests, longer contexts and fusion combinations require
-separate evidence. Intermediate recurrent states and runtime register
-spills still need direct checks before review.
+separate evidence. The [integrated follow-up](2026-12-28-nano-prefill-integrated.md)
+checked recurrent state and register spills on the updated branch.
 
 ## Reproduction and verification
 

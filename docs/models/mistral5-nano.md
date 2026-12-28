@@ -31,18 +31,6 @@ The solo request took **134.89 s to first token**. Peak PyTorch allocation reach
 
 The [earlier graph study](../research/2026-12-19-nano-ordered-mi210.md) used one request and at most 128 positions. The corrected 4K target ran in eager mode throughout the December 20 tests.
 
-## Optimisation work
-
-The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results.md) measured 11.105 tokens/s warm decode and 48.070 seconds to first token for the combined path at 4,088 + 8. The [follow-up](../research/2026-12-21-mi210-followup-results.md) isolated graph replay at 11.008 tokens/s versus 2.830 eager. Graph replay alone did not reduce time to first token. These are integrated results with two launches per mode and seven decode intervals per warm request.
-
-| Workstream | Next GPU check |
-|---|---|
-| [M2.4 · Decode graphs](../research/2026-12-20-nano-decode-graphs.md) | Verify bucket transitions, both slot orders, eviction and sustained memory use. |
-| [M2.5 · Prefill](../research/2026-12-20-nano-prefill-4k.md) | Check the 256/257 boundary, masks, intermediate cache and routes against ordered execution. |
-| [M2.6 · Performance runner](../research/2026-12-20-nano-performance-runner.md) | Check standalone fault handling and retain the integrated rollback evidence. |
-
-The [qualification report](../research/2026-12-20-nano-4k-mi210.md#target-result) records the combined experiment as incomplete because there was insufficient time for both multi-token prediction (MTP) launch orders. Before production use, validate natural stopping and long answers, agree latency and load limits, run a sustained workload and rehearse deployment rollback.
-
 ## Ordered 4K prefill kernel selection
 
 With the ordered target, graph replay and chunked prefill enabled
@@ -56,13 +44,24 @@ or fewer and decode keep their original implementations.
 Set `VLLM_CDNA2_NANO_PREFILL_KERNEL=off` before starting a fresh process
 to restore the previous kernels. Alternative expert layouts, arithmetic,
 fusion, index and Mooncake offload experiments keep their existing controls.
-This change
-leaves the model registration, eager profile and speculation settings alone.
-The [default and rollback comparison](../research/2026-12-28-nano-prefill-default.md)
+This change leaves the model registration, eager profile and speculation settings alone.
+The [integrated default and rollback comparison](../research/2026-12-28-nano-prefill-integrated.md)
 reduced median time to first token at 4,088 tokens from about 48 seconds
 to 26 seconds on MI210. Decode throughput was effectively unchanged.
 The [earlier explicit comparison](../research/2026-12-28-nano-prefill-comparison.md)
 includes small decode regressions.
+
+## Optimisation work
+
+The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results.md) measured 11.105 tokens/s warm decode and 48.070 seconds to first token for the combined path at 4,088 + 8. The [follow-up](../research/2026-12-21-mi210-followup-results.md) isolated graph replay at 11.008 tokens/s versus 2.830 eager. Graph replay alone did not reduce time to first token. These are integrated results with two launches per mode and seven decode intervals per warm request.
+
+| Workstream | Next GPU check |
+|---|---|
+| [M2.4 · Decode graphs](../research/2026-12-20-nano-decode-graphs.md) | Verify bucket transitions, both slot orders, eviction and sustained memory use. |
+| [M2.5 · Prefill](../research/2026-12-20-nano-prefill-4k.md) | Check the 256/257 boundary, masks, intermediate cache and routes against ordered execution. |
+| [M2.6 · Performance runner](../research/2026-12-20-nano-performance-runner.md) | Check standalone fault handling and retain the integrated rollback evidence. |
+
+The [qualification report](../research/2026-12-20-nano-4k-mi210.md#target-result) records the combined experiment as incomplete because there was insufficient time for both multi-token prediction (MTP) launch orders. Before production use, validate natural stopping and long answers, agree latency and load limits, run a sustained workload and rehearse deployment rollback.
 
 ## Mooncake offload contract (CPU only)
 
