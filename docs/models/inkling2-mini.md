@@ -40,6 +40,11 @@ are zero by configuration and the offload is observed through external hits,
 `cached_tokens` and Store bytes; the 256K probabilistic DSpark profiles are
 contract-admitted but not device-qualified here. The pinned Mooncake ROCm
 wheel/image comes from #117; Nano single-node (#120), Nano two-node (#121) and
-Mini single/two-node (#122) MI210 offload are qualified. Lifecycle/failure
-coverage (#123) and performance claims remain outstanding; Mini remains
-experimental and Mooncake offload is opt-in and off by default.
+Mini single/two-node (#122) MI210 offload are qualified. Nano
+pool lifecycle/failure coverage is recorded in the
+[Nano lifecycle qualification](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md);
+Mini-specific lifecycle/failure coverage remains deferred, and performance
+claims remain outstanding. Mini remains experimental and Mooncake offload is
+opt-in and off by default. The
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+records tested profiles, transport, limits, non-results and explicit non-claims.

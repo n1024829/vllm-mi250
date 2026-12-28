@@ -31,6 +31,30 @@ The solo request took **134.89 s to first token**. Peak PyTorch allocation reach
 
 The [earlier graph study](../research/2026-12-19-nano-ordered-mi210.md) used one request and at most 128 positions. The corrected 4K target ran in eager mode throughout the December 20 tests.
 
+## Ordered 4K prefill kernel selection
+
+With the ordered target, graph replay and chunked prefill enabled
+(`VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1` and
+`VLLM_CDNA2_NANO_PREFILL_4K=1`), the scalar index and standard expert
+layout select `wide16_expert128` automatically. This combines 16-token
+tiles for BF16 projections of at least 128 outputs with streamed packed
+expert projections. Both retain ordered accumulation. Chunks of 16 rows
+or fewer and decode keep their original implementations.
+
+Set `VLLM_CDNA2_NANO_PREFILL_KERNEL=off` before starting a fresh process
+to restore the previous kernels. Alternative expert layouts, arithmetic,
+fusion, index and Mooncake offload experiments keep their existing controls.
+Explicit kernel names also require isolation. The selector applies to the
+entire eligible 4K worker, including a two-slot worker. The measurements
+below cover one active request. Simultaneous two-request prefill remains
+unqualified. Use `off` to retain the previous kernels for that workload.
+This change leaves the model registration, eager profile and speculation settings alone.
+The [integrated default and rollback comparison](../research/2026-12-28-nano-prefill-integrated.md)
+reduced median time to first token at 4,088 tokens from about 48 seconds
+to 26 seconds on MI210. Decode throughput was effectively unchanged.
+The [earlier explicit comparison](../research/2026-12-28-nano-prefill-comparison.md)
+includes small decode regressions.
+
 ## Optimisation work
 
 The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results.md) measured 11.105 tokens/s warm decode and 48.070 seconds to first token for the combined path at 4,088 + 8. The [follow-up](../research/2026-12-21-mi210-followup-results.md) isolated graph replay at 11.008 tokens/s versus 2.830 eager. Graph replay alone did not reduce time to first token. These are integrated results with two launches per mode and seven decode intervals per warm request.
@@ -67,6 +91,17 @@ Store pool, fresh workers on each node loaded a 1,408-token prefix written by
 the other node with 35,844,096 PUT/GET bytes, 1,408 cached tokens, zero local
 prefix-cache hits and no local prefill, both directions matched exactly (0.0
 nat) with all 5×8 and 5×64 reference checks passing, and shutdown, memory
-bounds and flag-off rollback passed. Mini (#122), lifecycle/failure coverage
-(#123) and performance qualification (#105/ADR 0002) remain open; no
-performance claim is made here.
+bounds and flag-off rollback passed.
+
+The [lifecycle/failure qualification](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md)
+exercised the opt-in `verify_checksum` guard (default off; five 64-byte
+SHA-256 sidecars per five-key, 35,844,096-byte prefix) on one and two MI210
+nodes: capacity/eviction and full-segment exhaustion, concurrent writers and
+cross-readers, stale-prefix isolation, corrupted payload rejection under
+`fail`/`recompute`, owner/master loss, restart repopulation/reload, two-node
+RDMA peer-loss behavior and flag-off rollback all passed as recorded there.
+Mini single/two-node baseline qualification is recorded under #122; Mini
+lifecycle/failure coverage remains deferred. Performance qualification
+(#105/ADR 0002) remains open; no performance claim is made here. The
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+consolidates hashes, profiles, limits, non-results and explicit non-claims.

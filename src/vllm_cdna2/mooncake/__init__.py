@@ -152,6 +152,7 @@ ALLOWED_EXTRA_CONFIG = frozenset(
         "save_decode_cache",
         "enable_lookup",
         "enable_group_semantics",
+        "verify_checksum",
     }
 )
 REJECTED_EXTRA_CONFIG = frozenset(
@@ -170,6 +171,7 @@ EXTRA_BOOL_DEFAULTS = {
     "save_decode_cache": False,
     "enable_lookup": True,
     "enable_group_semantics": False,
+    "verify_checksum": False,
 }
 NAMESPACE_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,62}[A-Za-z0-9])?$")
 MODEL_NAME_PATTERN = re.compile(r"^\S{1,128}$")
@@ -211,6 +213,7 @@ class ConnectorSettings:
     save_decode_cache: bool = False
     enable_lookup: bool = True
     enable_group_semantics: bool = False
+    verify_checksum: bool = False
 
     @property
     def extra_config(self) -> dict[str, Any]:

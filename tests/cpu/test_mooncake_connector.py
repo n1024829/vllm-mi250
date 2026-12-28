@@ -35,7 +35,11 @@ class FakeStockConnector:
         self.role = role
         self.kv_cache_config = kv_cache_config
         self.connector_scheduler = NS()
-        self.connector_worker = None
+        self.connector_worker = (
+            NS(store_service=NS(store=NS(), put=lambda *a: None, get=lambda *a: None))
+            if str(role).upper() == "WORKER"
+            else None
+        )
         self.lookup_result = (0, False)
         self.lookup_error = None
         self.on_new_request_calls = 0
@@ -476,3 +480,25 @@ def test_wrapper_missing_backend_fails_closed(tmp_path, monkeypatch):
     monkeypatch.delitem(sys.modules, "mooncake", raising=False)
     with pytest.raises(contract.MooncakeContractError, match="not importable"):
         module.CDNA2MooncakeStoreConnector(config, "WORKER", kv_cache_config)
+
+
+def test_wrapper_checksum_flag_wraps_worker_store_service_only_when_enabled(tmp_path, monkeypatch):
+    module = importlib.import_module("vllm_cdna2.mooncake.connector")
+    config, kv_cache_config, env, layout = fake_config(tmp_path)
+    backend = ModuleType("mooncake.store")
+    backend.MooncakeDistributedStore = object
+    backend.ReplicateConfig = object
+    monkeypatch.setitem(sys.modules, "mooncake", NS(store=backend))
+    monkeypatch.setitem(sys.modules, "mooncake.store", backend)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(module, "_project_build_identity", lambda: "test-build")
+    default = module.CDNA2MooncakeStoreConnector(config, "WORKER", kv_cache_config)
+    assert default._integrity_service is None
+    config.kv_transfer_config.kv_connector_extra_config["verify_checksum"] = True
+    wrapped = module.CDNA2MooncakeStoreConnector(config, "WORKER", kv_cache_config)
+    assert wrapped._integrity_service is not None
+    assert wrapped.connector_worker.store_service.put.__self__ is wrapped._integrity_service
+    assert wrapped.connector_worker.store_service.get.__self__ is wrapped._integrity_service
+    wrapped.register_kv_caches({})
+    assert wrapped._integrity_service.regions == ()
