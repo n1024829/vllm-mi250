@@ -100,11 +100,20 @@ class Run:
         self.y = torch.empty_like(self.q)
         self.trace = self.operands = None
 
-    def reset(self):
-        self.parts.zero_()
+    def reset(self, arm="control"):
+        obj = None
+        if arm.endswith("+suffix"):
+            from scripts.mini_reader_clear import clear
+
+            obj = clear(self.parts, self.cu, self.seq)
+        else:
+            self.parts.zero_()
         self.mass.fill_(-torch.inf)
+        return obj
 
     def read(self, arm, offset, capture=False):
+        splits = self.splits * (2 if arm.endswith("+split") else 1)
+        arm = arm.partition("+")[0]
         h, t = self.h, self.nt
         k = self.kv[:, offset:]
         heads = slice(3 * offset, 3 * offset + h)
@@ -115,7 +124,7 @@ class Run:
             self.operands = self.parts.new_full((t * h * 128 + self.n * 3 * 4 * 64 * 256,), torch.nan)
             extra = (self.trace, self.operands)
         name = ("_trace_" if capture else "_reader_") + arm
-        return self.ns[name][(self.splits, h // 3, self.n)](
+        return self.ns[name][(splits, h // 3, self.n)](
             *extra,
             self.q[:, heads],
             k[:, :, :, :128],
@@ -127,7 +136,7 @@ class Run:
             self.seq,
             self.cu,
             float(128**-0.5 * np.log2(np.e)),
-            self.splits,
+            splits,
             t,
             3072,
             128,
@@ -208,7 +217,7 @@ class Run:
 
     def invoke(self, arm):
         for offset in range(0, 8, self.h // 3):
-            self.reset()
+            self.reset(arm)
             self.read(arm, offset)
             self.merge(offset, self.h == 12)
         if self.h == 12:
@@ -452,6 +461,26 @@ def graph_checks(run, arm, case):
         run.invoke(arm)
         require(torch.equal(actual, run.y.view(torch.int16)), "Stale replay")
     run.table[0, 1] = original
+    if "+" in arm:
+        # Keep the buffers and graph, shrink to one query and leave all other lanes empty.
+        # The previous full batch would hide stale slots unless we inspect scratch.
+        cu, seq = run.cu.clone(), run.seq.clone()
+        run.cu[1:].fill_(1)
+        run.seq.fill_(1)
+        run.seq[0] = 65
+        shrunk = replay().clone()
+        require(
+            not shrunk[1:].any()
+            and not run.parts[2:].any()
+            and not run.parts[:2, 1:].any()
+            and torch.isneginf(run.mass[:, 2:]).all()
+            and torch.isneginf(run.mass[:, :2, 1:]).all(),
+            "Stale scratch after shrink",
+        )
+        run.invoke("control")
+        require(torch.equal(run.y.view(torch.int16), shrunk), "Shrunk replay drift")
+        run.cu.copy_(cu)
+        run.seq.copy_(seq)
     require(torch.equal(frozen, replay()), "Rollback")
     return graph, expected
 
@@ -468,8 +497,11 @@ def check_case(ns, out, name, case, arms):
     tail = max(0, (min(p + m for p, m in case) - 1280) // 64)
     for offset in (0, 4) if split else (0,):
         for arm in arms:
-            run.reset()
-            info = record(out, run.read(arm, offset), "_reader_" + arm)
+            run.parts.fill_(torch.nan)
+            clear_obj = run.reset(arm)
+            if clear_obj is not None:
+                record(out, clear_obj, "_clear_suffix")
+            info = record(out, run.read(arm, offset), "_reader_" + arm.partition("+")[0])
             record(out, run.merge(offset, True), "_split_combine_kernel")
             if not split:
                 record(out, run.merge(offset, False), "_split_combine_kernel")
@@ -543,7 +575,7 @@ def check_case(ns, out, name, case, arms):
     emit(
         "checked",
         case=name,
-        splits=run.splits,
+        splits={a: run.splits * (2 if a.endswith("+split") else 1) for a in arms},
         heads=run.h,
         peak=torch.cuda.max_memory_allocated(),
         scratch=run.nt * run.h * 129 * 4 * run.tiles,
@@ -572,6 +604,10 @@ def measure(name, run, total, expected):
         for offset in offsets:
             run.read(arm, offset)
 
+    # A single scalar fill graph bounds timer and replay overhead. Do not subtract it.
+    marker = run.y.new_empty(1)
+    ping = capture(lambda: marker.zero_())
+    emit("launch", case=name, ms=[elapsed(ping) for _ in range(PAIRS)])
     # The merger is common. Feed it the corresponding control partials,
     # one slice at a time, keeping the 1 GiB working scratch bound.
     for offset in offsets:
@@ -582,7 +618,10 @@ def measure(name, run, total, expected):
     if run.h == 12:
         graph = capture(run.finish)
         emit("gate", case=name, ms=[elapsed(graph) for _ in range(PAIRS)])
-    require(torch.equal(run.y.view(torch.int16), expected["control"].view(torch.int16)), "Isolated merge")
+    require(
+        torch.equal(run.y.view(torch.int16), next(iter(expected.values())).view(torch.int16)),
+        "Isolated merge",
+    )
 
     reader = {arm: capture(lambda arm=arm: readers(arm)) for arm in total}
     for phase, graphs in (("reader", reader), ("total", total)):
@@ -597,6 +636,11 @@ def measure(name, run, total, expected):
     for arm in reversed(total):
         total[arm].replay()
         require(torch.equal(run.y.view(torch.int16), expected[arm].view(torch.int16)), "Timed replay")
+    run.invoke("control")
+    require(
+        torch.equal(run.y.view(torch.int16), next(iter(expected.values())).view(torch.int16)),
+        "Post-timing rollback",
+    )
     emit(
         "memory", case=name, peak=torch.cuda.max_memory_allocated(), reserved=torch.cuda.max_memory_reserved()
     )
@@ -607,10 +651,15 @@ def main():
     parser.add_argument("inputs", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--stage", choices=("small", "check", "diagnostic"), default="small")
+    parser.add_argument(
+        "--schedule", choices=("q8", "kq16_fma"), help="Compare exact scheduling variants against this reader"
+    )
     parser.add_argument("--arms", nargs="+", choices=ARMS, default=ARMS)
     args = parser.parse_args()
     require(args.arms[0] == "control" and len(set(args.arms)) == len(args.arms), "Control first")
     require("kq16" not in args.arms or "kq16_fma" in args.arms, "Require intervention")
+    if args.schedule:
+        args.arms = ["control", args.schedule]
     identity()
     build, replay, kernels = load(args.inputs)
     ns = compile_lab(build, kernels, args.arms)
@@ -619,11 +668,23 @@ def main():
         small(ns, replay, args.arms, args.out)
         if args.stage != "small":
             cases = {**CHECKS, "private4": CHECKS["burst"] * 2, "shared4": CHECKS["burst"] * 2}
-            for name, case in cases.items():
-                check_case(ns, args.out, name, case, args.arms)
+
+            def checked(name):
+                arms = list(args.arms)
+                if args.schedule:
+                    arms.append(args.schedule + "+suffix")
+                    if len(cases[name]) < 4:
+                        arms.append(args.schedule + "+split")
+                run, graphs, expected = check_case(ns, args.out, name, cases[name], arms)
+                if args.schedule:
+                    del graphs["control"], expected["control"]
+                return run, graphs, expected
+
+            for name in cases:
+                checked(name)
             if args.stage == "diagnostic":
-                for name in ("solo", "burst", "private4", "shared4"):
-                    measure(name, *check_case(ns, args.out, name, cases[name], args.arms))
+                for name in cases if args.schedule else ("solo", "burst", "private4", "shared4"):
+                    measure(name, *checked(name))
     torch.cuda.synchronize()
     emit("complete", stage=args.stage)
 
