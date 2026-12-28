@@ -5,7 +5,7 @@ about: Create one independently reviewable issue for a roadmap milestone
 
 ## Milestone
 
-Assign one milestone. Set yourself as assignee when claiming the issue, after checking current assignees, branches and open PRs. Follow the [roadmap](../../ROADMAP.md#milestones) and [contributing rules](../../CONTRIBUTING.md#milestones-issues-and-prs). If the outcome needs several increments, create separately claimable sub-issues under a parent or tracking issue.
+Select the relevant [milestone](../../ROADMAP.md#milestones) and leave Assignees empty. Split larger outcomes into independently reviewable child issues. [Claim only the issue you start](../../CONTRIBUTING.md#starting-and-pausing-work) when work begins. Leave the parent and later steps unassigned.
 
 ## Scope and non-goals
 

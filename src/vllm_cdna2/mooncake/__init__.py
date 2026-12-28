@@ -1318,8 +1318,17 @@ def _mini_draft_config(spec: Any, *, target_parallel: Any, max_model_len: int) -
     return draft
 
 
-def validate_mini_model_config(config: Any) -> ConnectorSettings:
-    """Strict model-side admission for opt-in Mini Mooncake offload."""
+def validate_mini_model_config(config: Any, *, scheduler_block_size: int | None = None) -> ConnectorSettings:
+    """Strict model-side admission for opt-in Mini Mooncake offload.
+
+    Model construction runs before vLLM's hybrid layout resolution, so the
+    default requires the official 32-token base block size. Connector admission
+    runs after EngineCore resolves the hybrid groups and rewrites
+    ``cache_config.block_size`` to the minimum participating group size (8 for
+    Mini's convolution groups). Passing the resolved scheduler block size
+    accepts that post-resolution pair only when it is still 32 and the actual
+    cache layout is validated separately.
+    """
     model_config = getattr(config, "model_config", None)
     if model_config is None:
         raise MooncakeContractError("Mini Mooncake requires a model config")
@@ -1347,7 +1356,13 @@ def validate_mini_model_config(config: Any) -> ConnectorSettings:
         raise MooncakeContractError("Mini Mooncake requires a cache config")
     if getattr(cache, "cache_dtype", None) not in ("auto", "bfloat16"):
         raise MooncakeContractError("Mini Mooncake requires BF16 KV cache")
-    if getattr(cache, "block_size", None) != MINI_ATTENTION_BLOCK_SIZE:
+    cache_block_size = getattr(cache, "block_size", None)
+    if scheduler_block_size is None:
+        if cache_block_size != MINI_ATTENTION_BLOCK_SIZE:
+            raise MooncakeContractError("Mini Mooncake requires base block_size=32")
+    elif type(scheduler_block_size) is not int or scheduler_block_size != MINI_ATTENTION_BLOCK_SIZE:
+        raise MooncakeContractError("Mini Mooncake requires base block_size=32")
+    elif cache_block_size not in (MINI_ATTENTION_BLOCK_SIZE, MINI_CONV_BLOCK_SIZE):
         raise MooncakeContractError("Mini Mooncake requires base block_size=32")
     if getattr(cache, "use_replayssm", False):
         raise MooncakeContractError("Mini Mooncake does not support ReplaySSM")

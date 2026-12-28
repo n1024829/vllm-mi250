@@ -91,7 +91,6 @@ def test_c1_admission_before_bank_and_graph_off(monkeypatch):
         ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_MXFP4_STREAM": "1"}, 0, "#68"),
         ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_STACK_GDP": "1"}, 0, "#64"),
         ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_FUSED_ROUTER": "1"}, 0, "#64|GRAPH_4K"),
-        ({"VLLM_CDNA2_NANO_FINALIST": "c1", "VLLM_CDNA2_NANO_C4_EAGER": "1"}, 0, "#69"),
         ({"VLLM_CDNA2_NANO_FINALIST": "c1"}, 1, "speculation off"),
     ],
 )
@@ -103,6 +102,19 @@ def test_incompatible_flags_fail_before_bank(monkeypatch, flags, depth, match):
         monkeypatch.setenv(key, value)
     with pytest.raises(ValueError, match=match):
         integration.CDNA2NanoForCausalLM(vllm_config=config(depth))
+
+
+@pytest.mark.parametrize("slots, match", [(2, "C4 isolation"), (4, "four-request admission")])
+def test_c1_finalist_rejects_c4_before_bank(monkeypatch, slots, match):
+    integration = patch_runtime(
+        monkeypatch, bank=lambda *args, **kwargs: pytest.fail("Bank allocated before validation")
+    )
+    monkeypatch.setenv("VLLM_CDNA2_NANO_FINALIST", "c1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+    cfg = config()
+    cfg.scheduler_config.max_num_seqs = slots
+    with pytest.raises(ValueError, match=match):
+        integration.CDNA2NanoForCausalLM(vllm_config=cfg)
 
 
 def test_metadata_eligibility_uses_real_layers_and_decode_batch():
