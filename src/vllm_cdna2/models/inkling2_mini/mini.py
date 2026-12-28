@@ -49,6 +49,7 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         validate_loop_config(vllm_config.model_config.hf_config.text_config)
         from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
+        joint.validate_offload(vllm_config)
         direct = joint.direct(vllm_config.speculative_config)
         if direct or joint.ARM is not None:
             joint.validate_target(vllm_config)

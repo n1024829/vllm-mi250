@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import inspect
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 from vllm.distributed.kv_transfer.kv_connector.v1.mooncake_store.connector import (
@@ -121,7 +121,7 @@ def _resolved_layout_name(cache_config: Any) -> str:
     return name
 
 
-def _attention_signature(spec: Any) -> str:
+def _attention_signature(spec: Any, *, role: str | None = None) -> str:
     content = getattr(spec, "state_content_bytes", None)
     if content is None:
         content = spec.state_content_size_bytes
@@ -133,6 +133,23 @@ def _attention_signature(spec: Any) -> str:
         head_size=int(spec.head_size),
         max_tp_shards=(None if getattr(spec, "max_tp_shards", None) is None else int(spec.max_tp_shards)),
         tokens_per_state=str(spec.tokens_per_state),
+        role=role,
+    )
+
+
+def _conv_signature(spec: Any, *, role: str | None = None) -> str:
+    content = getattr(spec, "state_content_bytes", None)
+    if content is None:
+        content = spec.state_content_size_bytes
+    return contract.conv_signature(
+        content_bytes=int(content),
+        page_bytes=int(spec.page_size_bytes),
+        dtype=str(spec.dtype).removeprefix("torch."),
+        num_heads=int(spec.num_heads),
+        head_size=int(spec.head_size),
+        max_tp_shards=(None if getattr(spec, "max_tp_shards", None) is None else int(spec.max_tp_shards)),
+        tokens_per_state=str(spec.tokens_per_state),
+        role=role,
     )
 
 
@@ -150,14 +167,43 @@ def _mamba_signature(spec: Any) -> str:
     )
 
 
-def _extract_state(layer: str, role: str, spec: Any) -> contract.StateSpec:
+def _manager_options(params: Any) -> tuple[tuple[str, Any], ...]:
+    if params is None:
+        raise contract.MooncakeContractError("KV cache group manager Params unavailable")
+    try:
+        param_fields = fields(params)
+    except TypeError as exc:
+        raise contract.MooncakeContractError("KV cache group manager Params is not a dataclass") from exc
+    options = []
+    for field_info in param_fields:
+        value = getattr(params, field_info.name)
+        if type(value) not in (bool, int, str):
+            raise contract.MooncakeContractError(
+                f"Unsupported KV cache manager option type for {field_info.name}"
+            )
+        options.append((field_info.name, value))
+    return tuple(options)
+
+
+def _extract_state(
+    layer: str,
+    role: str,
+    spec: Any,
+    *,
+    include_role_signature: bool = False,
+) -> contract.StateSpec:
     cls_name = type(spec).__name__
-    if cls_name == "MambaSpec" or (hasattr(spec, "shapes") and hasattr(spec, "dtypes")):
+    if ".conv_state" in layer:
+        kind = "conv"
+        if not (cls_name.endswith("AttentionSpec") or hasattr(spec, "num_kv_heads")):
+            raise contract.MooncakeContractError(f"Unsupported conv KV cache spec for layer {layer}")
+        signature = _conv_signature(spec, role=role if include_role_signature else None)
+    elif cls_name == "MambaSpec" or (hasattr(spec, "shapes") and hasattr(spec, "dtypes")):
         kind = "mamba"
         signature = _mamba_signature(spec)
     elif cls_name.endswith("AttentionSpec") or hasattr(spec, "num_kv_heads"):
         kind = "attention"
-        signature = _attention_signature(spec)
+        signature = _attention_signature(spec, role=role if include_role_signature else None)
     else:
         raise contract.MooncakeContractError(f"Unsupported KV cache spec for layer {layer}")
     return contract.StateSpec(
@@ -170,7 +216,12 @@ def _extract_state(layer: str, role: str, spec: Any) -> contract.StateSpec:
 
 
 def extract_groups(
-    kv_cache_config: Any, *, draft_layer: str = contract.NANO_DRAFT_LAYER
+    kv_cache_config: Any,
+    *,
+    draft_layer: str = contract.NANO_DRAFT_LAYER,
+    draft_layers: tuple[str, ...] | None = None,
+    include_manager_options: bool = False,
+    include_role_signature: bool = False,
 ) -> tuple[contract.GroupSpec, ...]:
     """Convert a real vLLM KVCacheConfig into pure contract descriptors."""
     if kv_cache_config is None:
@@ -178,6 +229,7 @@ def extract_groups(
     raw_groups = getattr(kv_cache_config, "kv_cache_groups", None)
     if not raw_groups:
         raise contract.MooncakeContractError("KV cache has no cache groups")
+    draft_set = {draft_layer} if draft_layers is None else set(draft_layers)
     actual: list[contract.GroupSpec] = []
     for group in raw_groups:
         specs_map = getattr(group, "kv_cache_specs", None)
@@ -191,8 +243,15 @@ def extract_groups(
             raise contract.MooncakeContractError("KV cache group layer order is inconsistent")
         states = []
         for layer in names:
-            role = "draft" if layer == draft_layer else "target"
-            states.append(_extract_state(layer, role, specs_map[layer]))
+            role = "draft" if layer in draft_set else "target"
+            states.append(
+                _extract_state(
+                    layer,
+                    role,
+                    specs_map[layer],
+                    include_role_signature=include_role_signature,
+                )
+            )
         states_tuple = tuple(states)
         kinds = {state.kind for state in states_tuple}
         roles = {state.role for state in states_tuple}
@@ -200,8 +259,8 @@ def extract_groups(
         manager = getattr(manager_cls, "__name__", None)
         if not isinstance(manager, str):
             raise contract.MooncakeContractError("KV cache group has no manager class")
+        params = getattr(getattr(group, "manager_config", None), "params", None)
         if manager == "MambaManager":
-            params = getattr(getattr(group, "manager_config", None), "params", None)
             if getattr(params, "enable_prefix_caching", None) is not True:
                 raise contract.MooncakeContractError(
                     "Mooncake Store requires Mamba group prefix caching enabled"
@@ -216,6 +275,7 @@ def extract_groups(
         declared_page = getattr(group, "page_size_bytes", None)
         if declared_page is not None and declared_page != page_bytes:
             raise contract.MooncakeContractError("KV cache group page size is inconsistent")
+        options = _manager_options(params) if include_manager_options else ()
         actual.append(
             contract.GroupSpec(
                 role=roles.pop() if len(roles) == 1 else "mixed",
@@ -226,6 +286,7 @@ def extract_groups(
                 manager=manager,
                 prefix_cacheable=prefix_cacheable,
                 states=states_tuple,
+                options=options,
             )
         )
     return tuple(actual)
@@ -238,15 +299,32 @@ def _validate_cache_config(
 ) -> None:
     cache_config = vllm_config.cache_config
     layout_name = _resolved_layout_name(cache_config)
-    if layout_name != "BLHNC":
-        raise contract.MooncakeContractError(f"Nano Mooncake requires BLHNC layout, got {layout_name}")
-    actual = extract_groups(kv_cache_config)
+    expected_layout = layout.kv_cache_layout or "BLHNC"
+    if layout_name != expected_layout:
+        raise contract.MooncakeContractError(
+            f"Mooncake {layout.family} contract requires {expected_layout} layout, got {layout_name}"
+        )
+    family_mini = layout.family == "mini"
+    draft_layers = (
+        tuple(state.layer for state in layout.states if state.role == "draft") if family_mini else None
+    )
+    actual = extract_groups(
+        kv_cache_config,
+        draft_layers=draft_layers,
+        include_manager_options=family_mini,
+        include_role_signature=family_mini,
+    )
     contract.validate_layout(layout, actual)
     if getattr(kv_cache_config, "num_blocks", None) is not None and kv_cache_config.num_blocks <= 0:
         raise contract.MooncakeContractError("KV cache has no usable blocks")
+    expected_alignment = (
+        layout.cache_hit_alignment_tokens
+        if layout.cache_hit_alignment_tokens is not None
+        else layout.hash_block_size
+    )
     for field_name, expected in (
         ("hash_block_size", layout.hash_block_size),
-        ("cache_hit_alignment_tokens", layout.hash_block_size),
+        ("cache_hit_alignment_tokens", expected_alignment),
     ):
         value = getattr(kv_cache_config, field_name, None)
         if value is not None and value != expected:
@@ -256,8 +334,8 @@ def _validate_cache_config(
     cfg_layout = getattr(kv_cache_config, "kv_cache_layout", None)
     if cfg_layout is not None:
         name = getattr(cfg_layout, "name", cfg_layout)
-        if name != "BLHNC":
-            raise contract.MooncakeContractError("kv_cache_config layout does not match BLHNC")
+        if name != expected_layout:
+            raise contract.MooncakeContractError(f"kv_cache_config layout does not match {expected_layout}")
     expected_ids = tuple(range(len(actual)))
     for field_name in ("prefix_cacheable_group_ids", "transfer_group_ids"):
         ids = getattr(kv_cache_config, field_name, None)
@@ -282,27 +360,52 @@ def admit_connector(
             f"{contract.ENV_FLAG}=1 is required to construct {contract.CONNECTOR_NAME}"
         )
     _role_name(role)
-    settings = contract.validate_nano_model_config(vllm_config)
     model_config = vllm_config.model_config
     hf_config = getattr(model_config, "hf_config", None)
-    if getattr(hf_config, "model_type", None) != "cdna2_nano":
-        raise contract.MooncakeContractError("Project Mooncake connector requires the Nano model")
+    model_type = getattr(hf_config, "model_type", None)
     architectures = tuple(getattr(hf_config, "architectures", None) or ())
-    if contract.NANO_TARGET not in architectures:
-        raise contract.MooncakeContractError("Project Mooncake connector requires Nano target architecture")
     cache_config = vllm_config.cache_config
     parallel = vllm_config.parallel_config
-    depth = vllm_config.num_speculative_tokens
     identity = _project_build_identity() if build_identity is None else build_identity
-    layout = contract.nano_contract(
-        depth=depth,
-        block_size=cache_config.block_size,
-        tp_size=parallel.tensor_parallel_size,
-        model_name=_model_name(model_config),
-        model_identity=_model_identity(model_config),
-        build_identity=identity,
-        hash_algo=cache_config.prefix_caching_hash_algo,
-    )
+    if model_type == "cdna2_nano":
+        settings = contract.validate_nano_model_config(vllm_config)
+        if contract.NANO_TARGET not in architectures:
+            raise contract.MooncakeContractError(
+                "Project Mooncake connector requires Nano target architecture"
+            )
+        depth = vllm_config.num_speculative_tokens
+        layout = contract.nano_contract(
+            depth=depth,
+            block_size=cache_config.block_size,
+            tp_size=parallel.tensor_parallel_size,
+            model_name=_model_name(model_config),
+            model_identity=_model_identity(model_config),
+            build_identity=identity,
+            hash_algo=cache_config.prefix_caching_hash_algo,
+        )
+    elif model_type == "inkling2_loop":
+        settings = contract.validate_mini_model_config(vllm_config)
+        if contract.MINI_TARGET not in architectures:
+            raise contract.MooncakeContractError(
+                "Project Mooncake connector requires Mini target architecture"
+            )
+        depth = (
+            contract.MINI_DRAFT_TOKENS if getattr(vllm_config, "speculative_config", None) is not None else 0
+        )
+        layout = contract.mini_contract(
+            depth=depth,
+            max_model_len=model_config.max_model_len,
+            block_size=cache_config.block_size,
+            tp_size=parallel.tensor_parallel_size,
+            model_name=_model_name(model_config),
+            model_identity=_model_identity(model_config),
+            build_identity=identity,
+            hash_algo=cache_config.prefix_caching_hash_algo,
+        )
+    else:
+        raise contract.MooncakeContractError(
+            "Project Mooncake connector requires the Nano model or contracted Mini model"
+        )
     _validate_cache_config(vllm_config, kv_cache_config, layout)
     contract.validate_store_config_path(env=env)
     contract.require_backend(loader=backend_loader)
@@ -350,17 +453,20 @@ class CDNA2MooncakeStoreConnector(_StockMooncakeStoreConnector):
             )
 
     def _validate_request(self, request: Any) -> int:
+        family = self._contract.family.capitalize()
         for name in ("lora_request", "prompt_embeds"):
             if getattr(request, name, None) is not None:
                 raise contract.MooncakeContractError(
-                    f"Nano Mooncake contract does not support request {name}"
+                    f"{family} Mooncake contract does not support request {name}"
                 )
         if getattr(request, "mm_features", None):
             raise contract.MooncakeContractError(
-                "Nano Mooncake contract does not support multimodal request features"
+                f"{family} Mooncake contract does not support multimodal request features"
             )
         if getattr(request, "cache_salt", None):
-            raise contract.MooncakeContractError("Nano Mooncake contract does not support request cache_salt")
+            raise contract.MooncakeContractError(
+                f"{family} Mooncake contract does not support request cache_salt"
+            )
         tokens = getattr(request, "all_token_ids", None)
         if tokens is None:
             raise contract.MooncakeContractError("Request has no token IDs for hash validation")
