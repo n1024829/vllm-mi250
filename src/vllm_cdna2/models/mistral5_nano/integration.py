@@ -200,6 +200,21 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        four = os.getenv("VLLM_CDNA2_NANO_C4_EAGER", "0")
+        replay_four = os.getenv("VLLM_CDNA2_NANO_C4_GRAPH", "0")
+        if replay_four not in ("0", "1") or (replay_four == "1" and four != "1"):
+            raise ValueError("Nano C4 graph requires four-slot admission")
+        if four not in ("0", "1") or (
+            four == "1"
+            and (
+                not self.candidate
+                or cfg.num_speculative_tokens
+                or cfg.scheduler_config.max_num_seqs != 4
+                or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0") != replay_four
+                or os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") != "0"
+            )
+        ):
+            raise ValueError("Nano C4 isolation requires four eager ordered target slots")
         ordered = os.getenv("VLLM_CDNA2_NANO_TP2_ORDERED", "0")
         if ordered not in ("0", "1") or (
             ordered == "1"
@@ -223,10 +238,10 @@ class Nano(nn.Module):
             or cfg.model_config.max_model_len > 4096
             or (cfg.num_speculative_tokens > 1 and deep is None)
             or cfg.scheduler_config.max_num_batched_tokens > 512
-            or cfg.scheduler_config.max_num_seqs > 2
+            or cfg.scheduler_config.max_num_seqs > (4 if four == "1" else 2)
         ):
             raise ValueError(
-                "Nano 4K requires TP1, <=512 rows, <=2 requests and explicit opt-in above depth one"
+                "Nano 4K requires TP1, <=512 rows, valid slot count and explicit opt-in above depth one"
             )
         self.decode_graph = None
         self.zero_graph = None
@@ -251,7 +266,9 @@ class Nano(nn.Module):
                 raise ValueError("Nano graph replay requires VLLM_CDNA2_NANO_4K=1 and target only")
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
-            self.decode_graph = DecodeGraph(medium=medium == "1", batch_reads=reads == "1")
+            self.decode_graph = DecodeGraph(
+                medium=medium == "1", batch_reads=reads == "1", four=replay_four == "1"
+            )
         if verify_graph not in ("0", "1") or (
             verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))
         ):

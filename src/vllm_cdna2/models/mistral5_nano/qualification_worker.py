@@ -75,7 +75,7 @@ def simultaneous(engine, prompts, expected, tag, *, limit_case=None):
     overlap = False
     while engine.has_unfinished_requests():
         batch = engine.step()
-        overlap |= len({r.request_id for r in batch if r.outputs[0].token_ids}) == 2
+        overlap |= len({r.request_id for r in batch if r.outputs[0].token_ids}) == len(prompts)
         for r in batch:
             name = ids[r.request_id]
             require(list(r.prompt_token_ids) == prompts[name] and name not in seen, "Mixed requests")
