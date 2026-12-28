@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -211,8 +212,31 @@ def supervise(args):
     def interrupt(*_):
         raise InterruptedError("Controller interrupted")
 
-    signal.signal(signal.SIGTERM, interrupt)
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        return run_stages(args, campaign, start, budget)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
+
+def reap_worker(process):
+    # The HTTP server and engine may outlive their session leader. A completed
+    # wait on the worker alone does not establish that its group is empty.
+    if process.poll() is None:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=10)
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    if process.poll() is None:
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Worker could not be reaped") from exc
+
+
+def run_stages(args, campaign, start, budget):
     def left():
         return min(start + budget - time.monotonic(), args.stop_epoch - time.time() - 300)
 
@@ -244,17 +268,11 @@ def supervise(args):
                 rc = process.wait(timeout=remaining)
                 require(rc == 0, f"{name} failed ({rc}), see {stage}/stdout.log")
             finally:
-                if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGTERM)
-                    try:
-                        process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(process.pid, signal.SIGKILL)
-                        try:
-                            process.wait(timeout=10)
-                        except subprocess.TimeoutExpired as exc:
-                            raise RuntimeError("Worker could not be reaped") from exc
-        return read(stage / "result.json")
+                reap_worker(process)
+        receipt = read(stage / "result.json")
+        if campaign:
+            require(receipt.get("run_id") == args.approved_run, "Wrong campaign run")
+        return receipt
 
     if campaign:
         verify(args.kit, args.sha256)
@@ -357,7 +375,13 @@ def main():
             q.check_tokenizer(get_tokenizer(str(q.TOKENIZER), tokenizer_mode="mistral"))
             save(
                 args.out / "verify" / "result.json",
-                dict(stage="complete", arm=args.arm, identity=identity, manifest=args.sha256),
+                dict(
+                    stage="complete",
+                    run_id=args.out.name,
+                    arm=args.arm,
+                    identity=identity,
+                    manifest=args.sha256,
+                ),
             )
             return
         receipt = read(args.out / "verify" / "result.json")
@@ -371,6 +395,7 @@ def main():
                     args.kit,
                     args.out,
                     receipt["identity"],
+                    run_id=args.out.name,
                     control=f"{args.variant}-1" if args.variant else "target-1",
                     manifest=args.sha256,
                     arm=args.arm,
@@ -399,6 +424,7 @@ def main():
                 args.out / args.arm / "result.json",
                 dict(
                     stage="rejected",
+                    run_id=args.out.name,
                     arm=args.arm,
                     failure=f"{type(exc).__name__}: {exc}",
                     manifest=args.sha256,
