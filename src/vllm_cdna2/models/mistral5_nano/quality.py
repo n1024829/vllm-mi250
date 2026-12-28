@@ -104,10 +104,29 @@ def compare(case, control, trial):
     row = distributions(control["logits"], trial["logits"], case["teacher"])
     s = summary([row])
     first = differences(control, trial)
+    for arm in (control, trial):
+        require(
+            len(arm["scores"]) == len(arm["tokens"])
+            and all(math.isfinite(x) and x <= 0 for x in arm["scores"]),
+            "Invalid free scores",
+        )
+    common = len(control["tokens"]) if first is None else first - 1
+    free_max = max((abs(control["scores"][i] - trial["scores"][i]) for i in range(common)), default=0.0)
+    if case["id"][0] == "calibration":
+        import torch
+
+        require(
+            torch.equal(control["logits"], trial["logits"])
+            and first is None
+            and free_max == 0
+            and control["correct"] == trial["correct"],
+            "Unstable reference controls",
+        )
     return dict(
         **row,
         fixture=digest(case),
         first=first,
+        free_max=free_max,
         reference_correct=control["correct"],
         trial_correct=trial["correct"],
         reference_stop=control["finish"],
@@ -122,6 +141,7 @@ def compare(case, control, trial):
             and abs(s["perplexity_change"]) <= 0.005
             and not s["high"]
             and first is None
+            and free_max <= 0.10
             and control["correct"] == trial["correct"]
         ),
     )
@@ -191,6 +211,7 @@ def evaluate(cases, run_pair, *, split, expected_inventory):
             stops=stops,
             reference_correct=sum(r["reference_correct"] is True for r in rows) if name != "prose" else None,
             trial_correct=sum(r["trial_correct"] is True for r in rows) if name != "prose" else None,
+            max_common_free_score_gap=max(r["free_max"] for r in rows),
             candidate_stops=sum(r["trial_stop"] == "stop" for r in rows),
             first_changes={str(i): r["first"] for i, r in enumerate(rows) if r["first"]},
             zero_failure_upper=None if failures else 1 - (0.05 / len(SLICES)) ** (1 / n),

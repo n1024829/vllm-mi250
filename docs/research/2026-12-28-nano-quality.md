@@ -143,3 +143,10 @@ KL, overlap and the log perplexity ratio. Use the zero-failure bound
 for the statistical decision. Report worst positions as absolute value,
 zero-based prompt index and one-based token offset. The raw first
 differences stay private.
+
+Apply the existing 0.10 nat chosen-token bound on free outputs as well
+as teacher histories. Record the maximum over common prefixes even
+when a later token disagrees. For reference repeats require exact free
+scores and identical unnormalized teacher logits, including offsets that
+cancel in softmax. This check is prospective and leaves both historic
+score failures intact.

@@ -151,6 +151,7 @@ def capture(engine, target, reset, case, tag, tokenizer):
         correct=grade(tokenizer, case, free["tokens"]),
         logits=torch.cat(rows),
         tokens=free["tokens"],
+        scores=free["scores"],
         finish=free["finish"],
     )
 

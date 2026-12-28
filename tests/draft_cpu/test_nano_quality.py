@@ -75,6 +75,7 @@ def test_gates_and_negative_controls(monkeypatch):
             fixture=digest(case),
             logits=torch.zeros(32, 16),
             tokens=[3, 2],
+            scores=[-0.2, -0.01],
             finish="stop",
             correct=None if case["answer"] is None else True,
         )
@@ -117,3 +118,72 @@ def test_grade(text, expected):
             return text
 
     assert driver.grade(Stub(), {"answer": "42"}, [4, 2]) is expected
+
+
+def test_free_score_failure_precedes_token_change(monkeypatch):
+    monkeypatch.setattr(q, "VOCAB", 16)
+    case = dict(id=["heldout", "code", 0], answer="3", teacher=[3] * 32)
+    a = dict(
+        fixture=digest(case),
+        logits=torch.zeros(32, 16),
+        tokens=[3, 2],
+        scores=[-0.20, -0.01],
+        finish="stop",
+        correct=True,
+    )
+    b = dict(a, scores=[-0.31, -0.01])
+    report = q.compare(case, a, b)
+    assert report["first"] is None and not report["within"]
+    assert report["free_max"] == pytest.approx(0.11)
+    with pytest.raises(ValueError, match="free scores"):
+        q.compare(case, a, dict(b, scores=[float("nan"), -0.01]))
+    case["id"][0] = "calibration"
+    a["fixture"] = digest(case)
+    with pytest.raises(ValueError, match="Unstable"):
+        q.compare(case, a, dict(a, logits=a["logits"] + 1))
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_capture_checks_real_prefix_and_restores_sampler(monkeypatch, corrupt):
+    monkeypatch.setattr(driver, "VOCAB", 16)
+    monkeypatch.setattr(driver.qualification_worker, "sampling", lambda *a, **kw: None)
+    case = dict(prompt=[1, 3, 4], teacher=[5] * 32, answer=None)
+    resets = []
+    original = torch.arange(16, dtype=torch.float32)[None]
+
+    class Model:
+        def forward(self, input_ids, positions):
+            return input_ids
+
+        def compute_logits(self, hidden_states):
+            return original
+
+    target = Model()
+
+    def generate(engine, prompt, tag, params, cap):
+        if tag.endswith("-free"):
+            assert target.compute_logits(None) is original
+            return dict(tokens=[3, 2], scores=[-0.3, -0.05], finish="stop")
+        pos = 0
+        tokens = []
+        for i in range(cap):
+            ids = torch.tensor(prompt if i == 0 else [tokens[-1]])
+            inputs = target.forward(ids, positions=torch.arange(pos, pos + len(ids)))
+            pos += len(ids) + int(corrupt and i == 5)
+            logits = target.compute_logits(inputs)
+            tokens.append(int(logits.argmax()))
+        return dict(tokens=tokens, finish="length")
+
+    monkeypatch.setattr(driver.nf, "generate", generate)
+
+    def run():
+        return driver.capture(None, target, lambda: resets.append(1), case, "test", None)
+
+    if corrupt:
+        with pytest.raises(ValueError, match="Wrong teacher history"):
+            run()
+    else:
+        result = run()
+        assert torch.equal(result["logits"], original.expand(32, 16))
+        assert len(resets) == 2
+    assert target.compute_logits(None) is original
