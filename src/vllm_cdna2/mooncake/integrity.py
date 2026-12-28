@@ -126,6 +126,10 @@ class VerifiedStoreService:
 
     def __init__(self, service):
         self._service = service
+        # Capture the bound stock methods before the caller replaces the
+        # service attributes with this wrapper's methods.
+        self._orig_put = service.put
+        self._orig_get = service.get
         self._store = service.store
         self._regions: tuple = ()
 
@@ -167,7 +171,7 @@ class VerifiedStoreService:
             return False
 
     def put(self, keys, addrs, sizes, replicate_config):
-        results = list(self._service.put(keys, addrs, sizes, replicate_config))
+        results = list(self._orig_put(keys, addrs, sizes, replicate_config))
         for index, key in enumerate(keys):
             if index >= len(results) or not isinstance(results[index], int) or results[index] < 0:
                 continue
@@ -194,7 +198,7 @@ class VerifiedStoreService:
         if not valid_indices:
             return statuses
         sub_results = list(
-            self._service.get(
+            self._orig_get(
                 [keys[i] for i in valid_indices],
                 [addrs[i] for i in valid_indices],
                 [sizes[i] for i in valid_indices],

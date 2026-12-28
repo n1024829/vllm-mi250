@@ -70,6 +70,26 @@ the flag (or removing the connector/prefix-cache flags) and returning to that
 path; for a deployed image, keep the previous image from #117 as the rollback.
 No deploy or image recipe is changed by #118 or #119.
 
+### Optional payload checksums
+
+Stock vLLM 0.35 `MooncakeStoreConnector` transfers raw KV bytes without a
+content checksum. The project contract adds an **off-by-default** per-key
+integrity guard: set `kv_connector_extra_config.verify_checksum` to `true`
+(boolean, default `false`). When enabled, the worker wrapper computes a SHA-256
+over each key's ordered physical cache segments after a successful Store put
+and writes it to a fixed-length sidecar key
+`cdna2.integrity.v1.sha256.<sha256(kv_key)>`. When loading, it requires the 64
+hex character sidecar, verifies the bytes written into the destination KV
+segments, and treats a missing sidecar, wrong-size payload, or digest mismatch
+as a failed load: the destination segments are zeroed, the corrupt KV key and
+its sidecar are removed for a later fresh save, and stock
+`kv_load_failure_policy` applies (`fail` returns a failed request; `recompute`
+recomputes and repopulates). Sidecar keys are namespace-qualified through the
+KV key digest and never alter the contracted KV keys. With the default off, the
+wrapper leaves stock Store puts/gets untouched. The CPU/draft tests cover the
+option validation, fixed sidecar naming, checksum/zero helpers and
+fail-closed corruption handling.
+
 ## Shared interface for #119 and later families
 
 The pure-stdlib module `vllm_cdna2.mooncake` owns the shared contract and never
@@ -292,6 +312,7 @@ missing/evicted store entries are misses).
 | Unsupported Mini profile, geometry, draft geometry, speculative/length combination or Mini `kv_transfer_config` without opt-in | Reject before allocation/stock connector construction. |
 | Non-reproducible hash algorithm, tampered/wrong-count/wrong-length request hashes, unsupported request features | Reject requests at `on_new_request` / lookup; record error metrics. |
 | Stock lookup raises or returns malformed result | Propagate error; record `contract_lookup` error; no fallback. |
+| Corrupted, truncated or modified KV payload, or missing checksum sidecar, with `verify_checksum=true` | Failed load: zero destination segments, remove corrupt key/sidecar, then `kv_load_failure_policy` (`fail` fails request; `recompute` recomputes and repopulates). With the default `verify_checksum=false`, stock raw-byte behaviour is unchanged. |
 
 ## Evidence
 

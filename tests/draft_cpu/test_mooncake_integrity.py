@@ -102,6 +102,9 @@ def test_verified_store_service_roundtrip_detects_corruption_and_missing_sidecar
     store = FakeStore()
     service = FakeService(store)
     wrapper = integrity.VerifiedStoreService(service)
+    # Mirror the connector hook: replace the service methods with the wrapper.
+    service.put = wrapper.put
+    service.get = wrapper.get
     source = torch.arange(1024, dtype=torch.uint8)
     destination = torch.zeros(1024, dtype=torch.uint8)
     wrapper.set_regions(integrity.collect_tensor_regions({"layer": source}))
