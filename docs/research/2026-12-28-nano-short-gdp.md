@@ -240,3 +240,75 @@ requests. The full English and code controls, histories, refill and D
 rollback passed with 377 replays in total. The result supports a prompt
 benefit in the tested worker. It cannot change the failed fresh-worker
 comparison for F, or establish the 64-output-token throughput target.
+
+
+## Where the savings came from
+
+Job 12739 tested the [launch-count prediction](https://github.com/n1024829/vllm-mi250/issues/172#issuecomment-8162888969)
+on one MI210. Private revision
+`589b540666f5c6d9b04a69e22282a07d391afe26` adds the two profiling
+modules from [#91](https://github.com/n1024829/vllm-mi250/tree/8e5dfa1a48609954f32d56c987d36d7bdc0c9f1b)
+to the 12732 integration. Same runtime, model and TP1 configuration,
+wheel `0698c0d6c0d638a51be8f954ae30f55c02b13d3bda3f93437c3b84ca144d10a7`.
+
+Profile D then F, one fresh process per arm, followed by a fresh D
+rollback. Separate one-token prompt runs from decode runs with a
+16-token budget and EOS ignored. Verify warm-up, capture, a mapped
+steady replay and a following token, then abort and check cleanup.
+Attribute the new grouped operation and BF16 conversion to projections.
+Each row represents one diagnostic trace. Busy time is the union of
+kernel intervals. Gaps are uncovered time between the first and last
+kernel. Neither measures CPU work directly.
+
+| Prompt | Phase | Arm | All launches | Projection launches | Projections ms | Busy ms | Gaps ms | Kernel span ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English | prefill | D1 | 44,668 | 4,920 | 132.943 | 319.214 | 1216.656 | 1535.870 |
+| English | prefill | F1 | 42,236 | 2,680 | 105.862 | 290.134 | 950.780 | 1240.914 |
+| English | decode | D1 | 5,390 | 800 | 23.038 | 55.975 | 4.075 | 60.050 |
+| English | decode | F1 | 5,038 | 480 | 19.218 | 51.631 | 3.754 | 55.386 |
+| Code | prefill | D1 | 51,504 | 5,720 | 153.611 | 368.904 | 1385.626 | 1754.530 |
+| Code | prefill | F1 | 48,656 | 3,096 | 115.894 | 327.822 | 1118.378 | 1446.199 |
+| Code | decode | D1 | 5,390 | 800 | 23.085 | 56.371 | 4.004 | 60.374 |
+| Code | decode | F1 | 5,038 | 480 | 19.261 | 51.691 | 4.241 | 55.933 |
+
+The decode launch count fell by 352 on each prompt. Each of the 32
+recurrent layers replaced six projections and six casts with one of
+each. That accounts for the predicted 320 projection launches. Reusing
+the leading slice of the grouped output also eliminated one QKV
+concatenation per layer. For a prompt of length *n*, the corresponding
+reductions are 32 × (12 × *n* − 2) projection launches and 32 × *n*
+concatenations. The component differences exactly matched both counts.
+
+The original offline reader rejected the code receipt in D and F.
+It expected two attention widths. The worker asserted exactly two
+128s at the time of each trace, but saved a reference to the list.
+The final English control invalidated the graph and appended its own
+warm-up and capture to the last list before serialization. Replaying
+the receipt method reproduced the alias. A separate reader required
+exactly two 128s for English, four for code, and the original per-trace
+capture, replay and dispatch counts. It rejected 32 corrupted records.
+The original reader, traces and failures remain intact.
+
+The five controls, refill, graph checks and D rollback all passed.
+All three workers matched the 12732 D1 states and histories. Slurm
+showed no overlapping allocation on this host. Projection time fell
+3.820 ms on English and 3.824 ms on code in the decode profiles.
+The independent clean runs in 12732 saved 3.736–3.814 ms per step
+overall. Profiled prompt gaps alone fell about 266–267 ms, much more
+than the unprofiled TTFT savings. Do not extrapolate those gaps to
+request latency or use them to explain the worker differences.
+
+### Implications for target-only decode
+
+Projections account for 41.0–41.2% of D's profiled decode busy time.
+Apply that share to the whole clean D step as an optimistic estimate,
+holding everything else fixed. A twofold projection speedup would imply
+24.4–24.5 tokens/s. Removing all projection time would imply 32.9–33.1.
+Reaching 50 tokens/s requires cutting D's step time by over 61%. These are
+sensitivity estimates. Profiling perturbs the step, and an optimisation
+can also change the time spent in other components.
+
+In F, projections still account for 37.2–37.3% of busy time, sparse
+attention 16.6%, convolution and RMS 16.2%, experts 9.0% and routing
+7.1–7.2%. Short decode performance needs work across multiple components.
+The separate long-history and concurrent traces have different costs.
