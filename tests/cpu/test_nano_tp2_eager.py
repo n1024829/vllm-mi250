@@ -207,3 +207,78 @@ def test_holdout_requires_qualified_tp2_before_loading(monkeypatch, missing):
     else:
         with pytest.raises(ReadyToLoad):
             eager.main()
+
+
+def test_phase_events_are_separate_and_hooks_restored():
+    from scripts.nano_tp2_eager import phase_probe, phase_report
+
+    class Event:
+        def __init__(self, *, enable_timing):
+            assert enable_timing
+            self.recorded = False
+
+        def record(self):
+            self.recorded = True
+
+        def elapsed_time(self, other):
+            assert other is not self and self.recorded and other.recorded
+            return 0.25
+
+    class Tensor:
+        def __len__(self):
+            return 10
+
+        def numel(self):
+            return 20
+
+        def element_size(self):
+            return 2
+
+    def execute(tensor, *, dim=None):
+        assert dim in (None, -1)
+        return tensor
+
+    dist = SimpleNamespace(tensor_model_parallel_all_gather=execute)
+    ops = SimpleNamespace(wide_read=execute, wide_write=execute)
+    bank = SimpleNamespace(tp=2, row_w2=True, ordered=ops)
+    target = SimpleNamespace(model=bank, reduce=execute)
+    stack, events = phase_probe(target, dist, SimpleNamespace(Event=Event))
+    x = Tensor()
+    with pytest.raises(InterruptedError), stack:
+        assert dist.tensor_model_parallel_all_gather(x, dim=-1) is x
+        assert target.reduce(x) is ops.wide_read(x) is ops.wide_write(x) is x
+        raise InterruptedError
+    assert (
+        target.reduce is ops.wide_write is ops.wide_read is dist.tensor_model_parallel_all_gather is execute
+    )
+    report = phase_report(1, events)
+    assert report["rank"] == 1
+    assert report["phases"] == dict.fromkeys(
+        ("gather", "reduce", "read", "write"), dict(calls=1, rows=10, input_bytes=40, ms=0.25)
+    )
+
+
+@pytest.mark.parametrize("prompt,expert_calls", [(6, 1932), (26, 1792)])
+def test_both_ranks_require_complete_phase_evidence(prompt, expert_calls):
+    from copy import deepcopy
+
+    from scripts.nano_tp2_eager import check_phases
+
+    phases = {}
+    for key, calls, rows in [
+        ("gather", expert_calls, 280),
+        ("reduce", expert_calls, 28),
+        ("read", 6464, 101),
+        ("write", 4608, 72),
+    ]:
+        phases[key] = dict(calls=calls, rows=rows * (prompt + 63), input_bytes=4096, ms=1.0)
+    ranks = [dict(rank=i, phases=deepcopy(phases)) for i in range(2)]
+    check_phases(ranks, prompt, 64)
+    with pytest.raises(ValueError):
+        check_phases(ranks[:1], prompt, 64)
+    for name in phases:
+        for key, bad in (("calls", 1), ("rows", 0), ("ms", float("nan")), ("input_bytes", 1)):
+            broken = deepcopy(ranks)
+            broken[1]["phases"][name][key] = bad
+            with pytest.raises(ValueError):
+                check_phases(broken, prompt, 64)
