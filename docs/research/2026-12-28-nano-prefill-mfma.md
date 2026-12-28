@@ -2,8 +2,9 @@
 
 **Diagnostic only.** Both matrix paths cleared the [#110 component screen](https://github.com/n1024829/vllm-mi250/issues/110).
 Neither reproduced the ordered BF16 result on general inputs. The
-fastest 504 and 512 row implementation was Triton. Use it for an
-isolated downstream diagnostic before considering any model timing.
+fastest 504 and 512 row implementation was Triton. Direct substitution
+failed at 17 tokens. A separate selective correction passed the
+component screen and still needs full-model checks.
 
 ## Reproduction and dispatch
 
@@ -173,3 +174,64 @@ Reject the direct substitution. The changed expert order and free
 completion stop the study before the longer cases, held-out tests and
 model timing. No model switch was installed. Both original component
 failures and the failed 12647 dispatch check remain above.
+
+## Selective ordered recomputation
+
+[Declared screen](https://github.com/n1024829/vllm-mi250/issues/110#issuecomment-8147928284)
+on one MI210, job 12664 at `c4570682bee20ba746c0ac0eeb9a68af3b2e60ec`.
+Same runtime as 12623, wheel
+`98028085a5ab92928a3aeed9b8d61f1df007e0d60e83b7d8ee2a88aefdaa1ca7`.
+Three focused runtime tests passed. No model was loaded.
+
+1. For the matrix sum z also accumulate the absolute product sum M
+   by BF16 MFMA with FP32 accumulators. Set r = max(M/2097152, |z|/32768).
+   Select dots where z−r and z+r round to different BF16 bit patterns.
+   Compact the indices with `nonzero`, recompute those sums in the
+   original order and cast to BF16. **This empirical radius can miss
+   disagreements.** It supplies no worst-case guarantee.
+2. Repeat the integer and Gaussian inputs above. Then reset the seed to
+   110 for a second Gaussian pair. Draw the next Gaussian pair and copy
+   each left half over its right half, negating the copied weights only,
+   to stress cancellation at 17 rows. Check both operand hashes, finite
+   results, sorted unique indices, every BF16 word including signed zero
+   and FP32 bits for the selected dots. Verify scalar and tiled FP32 agree.
+3. At 17 rows deliberately restore one disputed Gaussian word. The
+   comparator caught exactly one difference. Repeat the ordered control
+   after every case and timing order. All rollbacks matched.
+
+| Inputs | Rows | Disagreements before correction | Selected | Misses after correction |
+| --- | ---: | ---: | ---: | ---: |
+| Integer | 17 / 504 / 512 | 0 / 0 / 0 | 32,392 / 963,220 / 978,278 | 0 |
+| Gaussian 91 | 17 / 504 / 512 | 47 / 1,385 / 1,408 | 5,270 / 155,058 / 157,550 | 0 |
+| Gaussian 110 | 17 / 504 / 512 | 57 / 1,563 / 1,587 | 5,149 / 155,427 / 157,962 | 0 |
+| Cancellation | 17 | 155,672 | 156,672 | 0 |
+
+All 161,719 disagreements among 28,717,056 dots were selected. The
+repair processed 2,766,978 dots, including every cancellation dot.
+At 512 rows on Gaussian 91 the fraction was 3.34%. The screen emitted
+`v_mfma_f32_32x32x8bf16_1k` with 85 registers and 8,192 B LDS.
+Repair used 37 registers and 256 B LDS. Both reported zero spills.
+
+### Diagnostic component time
+
+Reset the seed to 91 and reproduce the Gaussian pair. Interleave A
+(ordered tile 16 from #125) and B (screen plus repair) in the stated
+order. Use three warmups and nine measured pairs per order. Synchronized
+host clock includes allocation, selection, index compaction, repair,
+launches and final BF16 casts. Compare bits after stopping the clock.
+Times in ms show median (min–max). Memory is peak additional Torch
+allocation in bytes from the start of each operation.
+
+| Rows | Order | A | B | A/B | Bytes A / B |
+| ---: | --- | --- | --- | ---: | --- |
+| 17 | AB | 1.420 (1.384–1.468) | 0.437 (0.429–0.456) | 3.25 | 940032 / 982528 |
+| 17 | BA | 1.411 (1.372–1.462) | 0.438 (0.432–0.441) | 3.22 | 940032 / 982528 |
+| 504 | AB | 13.269 (12.409–13.671) | 2.422 (2.399–6.822) | 5.48 | 27869184 / 29515776 |
+| 504 | BA | 14.069 (12.531–14.630) | 2.443 (2.404–2.496) | 5.76 | 27869184 / 29515776 |
+| 512 | AB | 13.330 (11.227–14.233) | 2.453 (2.432–2.465) | 5.43 | 28311552 / 29884416 |
+| 512 | BA | 13.101 (12.149–14.363) | 2.434 (2.414–2.485) | 5.38 | 28311552 / 29884416 |
+
+Proceed only to instrumented model comparisons. The 512-row result
+cost an extra 1,572,864 B of peak allocation. Selection rate depends
+on the operands. Check real keys, state, sparse attention, expert order,
+gains and decisions before timing. No end-to-end speed claim follows.
