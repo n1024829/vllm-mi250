@@ -4,7 +4,9 @@
 Neither reproduced the ordered BF16 result on general inputs. The
 fastest 504 and 512 row implementation was Triton. Direct substitution
 failed at 17 tokens. A separate selective correction passed the
-component and short model screens. Long prompt checks are pending.
+component, short model and two 4K checks. It missed every disputed
+word in a separate adversarial test. Reject it as an exact replacement.
+The original ordered projection remains the reference and default.
 
 ## Reproduction and dispatch
 
@@ -96,7 +98,7 @@ three seconds if all savings reached the critical path. The earlier
 measured about 26 s to first token at 4,088 input tokens. Directly
 measure the model only if numerical checks permit.
 
-## Next diagnostic and rollback
+## Model diagnostic and rollback
 
 Use the #125 wide control with streamed experts, graph, scalar indexing
 and no speculation. Change only GDP K on prompt chunks with more than
@@ -106,7 +108,6 @@ history, recurrent state, residuals, routes, scores and decisions.
 Stop on unexplained drift or changed route order under #105. Disable
 the private probe, invalidate graphs, clear caches and rerun the ordered
 request. The runtime default and publisher arithmetic remain unchanged.
-
 
 The first integration attempt (12647 at `8a3e1e4`) passed five sealed
 controls and the 16-row fallback with exact rollback. At 17 rows the
@@ -279,3 +280,93 @@ the original 12651 failure. These finite checks permit the
 [separate 4K diagnostic](https://github.com/n1024829/vllm-mi250/issues/110#issuecomment-8149361703)
 only. A mask miss on another input remains possible. No runtime switch
 or performance claim follows.
+
+## Diagnostic 4K comparison
+
+Job 12671 tested the private integration
+`134f4c915a63a07362510c6c70264f06854f6f04` on one MI210. Reconstruct
+with main `f85d589`, #125 at `b8cc593` and #147 at `34e2f1f`. The matrix
+code is identical to `c457068`. Use the same image as 12623. Wheel SHA-256
+`d16bee5b3d13f56aff15b4c57c5eafd7a4e43585042dcc75da2b262c1f029cba`.
+
+Use the two `scripts.nano_prefill_compare` histories with 512-token
+chunks, scalar indexing, graph decode and 4,096 context. Force the
+stated lengths, with no prefix reuse, proposals or decode fusion.
+A uses `wide16_expert128`. B intercepts only the 32 GDP key projections
+above 16 rows and applies `screen`, `repair` and BF16 conversion. Leave
+the weight bank intact. Each worker first reproduced five short controls.
+
+In a separate scored worker, run A, then B, then restore A for each
+history. Invalidate the graph before each request. Check B on its actual inputs against
+the original linear operation before returning each projected tensor.
+All 256 projections per input matched bitwise, including signed zeros.
+Both B and rollback matched IDs, chosen scores, top two and stops on
+all 136 decisions. The rollback ran without the projection hook.
+
+Run fresh workers A B B A. For each history discard one cold request
+and record the next three, with no score return or event instrumentation.
+Require unchanged IDs, expected prefill counts and 7 or 127 warm graph
+replays. Decode counts only intervals after the first token. Values
+are median (min–max). Peak allocated memory was 57,899,312,640 bytes
+in every warm trial.
+
+| Input+output | Arm | TTFT s | Prompt tokens/s | Decode tokens/s | Elapsed s |
+| --- | --- | --- | --- | --- | --- |
+| 4088+8 | A1 | 25.833 (25.819–25.836) | 158.25 (158.23–158.34) | 11.201 (11.200–11.208) | 26.458 (26.443–26.461) |
+| 4088+8 | B1 | 22.882 (22.881–22.883) | 178.66 (178.65–178.66) | 11.188 (11.185–11.189) | 23.507 (23.507–23.509) |
+| 4088+8 | B2 | 22.896 (22.884–22.896) | 178.55 (178.55–178.64) | 11.163 (11.163–11.164) | 23.523 (23.511–23.523) |
+| 4088+8 | A2 | 25.791 (25.789–25.793) | 158.50 (158.49–158.52) | 11.238 (11.235–11.240) | 26.414 (26.412–26.416) |
+| 3968+128 | A1 | 25.116 (25.090–25.138) | 157.98 (157.85–158.15) | 11.150 (11.149–11.151) | 36.507 (36.479–36.528) |
+| 3968+128 | B1 | 22.250 (22.248–22.253) | 178.34 (178.31–178.35) | 11.152 (11.143–11.157) | 33.641 (33.632–33.647) |
+| 3968+128 | B2 | 22.267 (22.265–22.279) | 178.20 (178.11–178.21) | 11.130 (11.129–11.133) | 33.677 (33.675–33.690) |
+| 3968+128 | A2 | 25.087 (25.065–25.096) | 158.17 (158.11–158.31) | 11.212 (11.212–11.216) | 36.414 (36.389–36.423) |
+
+Slurm recorded completion in 34m47s. Median TTFT decreased by 11.42%
+and 11.23% at 4,088 tokens, and by 11.41% and 11.24% at 3,968 tokens.
+The TTFT ranges were disjoint in every pair. Median decode changes
+ranged from −0.73% to +0.01%. All four pairs passed the diagnostic
+criteria of at least 5% lower TTFT, at most 3% slower decode and at
+most 32 MiB extra peak allocation. These are two fixed histories.
+Independent quality evidence under #105 remains necessary. The
+short-prompt target-only throughput milestones require separate runs.
+
+## Failed exactness stress test
+
+[Predeclared construction](https://github.com/n1024829/vllm-mi250/issues/110#issuecomment-8149622588).
+Job 12673 on one MI210 at `a1151307c3673b3013e2b483c4b286f9dbb62b9f`,
+same image as 12623, wheel SHA-256
+`d5297acb61b31d4d89607ae02c0dbd3314319caa4ad4c8ef6a0a54bb3aa69d18`.
+Three runtime tests passed. The stress check **failed** with exit 1
+after 2m20s. It ran without a model or timing.
+
+Set all 17 × 3,072 input entries to BF16 one. Initialize a weight
+row with zeros. Write 1, −1, 2⁻⁴, 2⁻¹² and −2⁻¹⁷ at indices 0 to 4
+and 2⁻²⁴ at every eighth index from 8 through 3,064. Test both signs
+at scales 1/16, 1 and 16. For each of these six rows add a paired
+control swapping indices 1 and 8. Repeat the 12 rows 768 times.
+Check exact dyadic sums, scalar and tiled lane order, the actual
+`v_mfma_f32_32x32x8bf16_1k` instruction and both BF16 bit patterns.
+
+| Unit-scale positive row | Ordered FP32 | Exact sum | Matrix FP32 | Selected | Missed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Repeated ties | 0.06273651123046875 | 0.06275933980941772 | 0.06275933980941772 | 0 | 13,056 |
+| Swapped control | 0.06275933980941772 | 0.06275933980941772 | 0.06275928020477295 | 0 | 0 |
+
+In lane zero, 383 half-ULP additions round back to one before the
+final reduction cancels the leading terms. The exact dot lies on the
+other side of the BF16 midpoint. Even the exact sum with the chosen
+radius rounds to 0.06298828125 at both endpoints. The ordered result
+rounds to 0.0625. Swapping the two elements cancels the large terms
+early in the same lane. Both methods then agree in BF16.
+
+All six repeated-tie variants missed every disputed word, 78,336 in
+total. No paired control disagreed. These repetitions check device
+behavior across the tensor. They do not estimate the frequency of
+such inputs in the model. Forcing all 156,672 positions through the
+ordered repair reproduced every reference FP32 bit, with zero spills
+and unchanged operands. The final zero-miss assertion correctly failed.
+
+Reject universal equivalence. Keep the failed test, its original radius
+and the 12651 failure. Any further study of this filter is restricted to
+the opt-in arithmetic protocol under ADR 0002, subject to independent
+#105 calibration and held-out gates. There is no runtime selector.
