@@ -41,8 +41,19 @@ kernel, compared with 54, zero and 4,096 for the ordered tile.
 The library trace reported `rocblas_gemm_ex` with T,N operands,
 BF16 input and FP32 output and compute types at all three shapes.
 The 512-row device kernel contained `MT64x32x64_MI16x16x16x1`.
-This establishes library dispatch. Independent library ISA inspection
-and measured occupancy remain open.
+To check actual instructions, strip the event's `.kd` suffix and
+match the entire symbol (SHA-256
+`0410fd6be4324abbd7c93249a22330ec62acf08f34230196a9d72cf4301f5ee8`).
+Unbundle the image's gfx90a BF16 HPA Alik/Bljk contraction objects
+with LLVM and disassemble from that global function up to the next
+distinct global function address. Include the preloaded entry point.
+The generic and CU104 objects contain the same 5,888 bytes (SHA-256
+`e50d3280d91d6c9a675a1710d0a0d520fcd73f4e35d1230ac7ebc46351eae221`).
+Both contain 40 static `v_mfma_f32_16x16x16bf16_1k` instructions.
+The metadata reports wave64, 120 VGPRs, 64 SGPRs, no spills, zero
+private bytes, and 13,824 LDS bytes per workgroup. With 64 KiB of LDS
+this permits at most four resident groups per CU. Achieved occupancy
+was not measured.
 
 ## Numerical differences
 
@@ -94,3 +105,14 @@ history, recurrent state, residuals, routes, scores and decisions.
 Stop on unexplained drift or changed route order under #105. Disable
 the private probe, invalidate graphs, clear caches and rerun the ordered
 request. The runtime default and publisher arithmetic remain unchanged.
+
+
+The first integration attempt (12647 at `8a3e1e4`) passed five sealed
+controls and the 16-row fallback with exact rollback. At 17 rows the
+control failed the probe's dispatch-count assertion before any matrix
+candidate ran. The standard profile workloads only use initial
+optimised chunks with at least 33 rows. A 17-row **first** chunk
+runs 32 recurrent prefill kernels and routes the eight attention
+layers through the small-context fallback. The probe must verify
+each attention call separately and require 32 total prefill dispatches
+there. The 504- and 512-row first chunks still require 40.
