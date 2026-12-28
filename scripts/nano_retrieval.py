@@ -57,9 +57,17 @@ def fixtures(tokenizer):
             low = n
         else:
             high = n - 1
-    # Tekken encodes decimal digits individually, including leading zeroes.
-    padding = LENGTH - len(encode(low)) + 1
-    if not 1 <= padding <= 64:
+    # The locked Tekken vocabulary can encode three zeroes in one token.
+    # Measure the complete chat template, including both padding boundaries.
+    left, right = 1, 192
+    while left < right:
+        middle = (left + right) // 2
+        if len(encode(low, padding=middle)) < LENGTH:
+            left = middle + 1
+        else:
+            right = middle
+    padding = left
+    if len(encode(low, padding=padding)) != LENGTH:
         raise ValueError("Unexpected register padding")
     cases = {}
     for name, depth, answer in CASES:

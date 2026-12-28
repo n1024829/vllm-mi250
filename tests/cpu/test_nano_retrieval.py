@@ -31,6 +31,22 @@ class TestRetrieval(TestCase):
         middle, swap = [tokenizer.decode(cases[key]["prompt"][1:]) for key in ("middle", "swap")]
         self.assertEqual(middle.replace("843725", "975342"), swap)
 
+    def test_grouped_decimal_padding(self):
+        class Triples(Tokenizer):
+            def apply_chat_template(self, messages, *, add_generation_prompt):
+                import re
+
+                # Stand in for a vocabulary with a token for each decimal triple.
+                text = messages[0]["content"]
+                grouped = re.sub(r"[0-9]{3}", lambda m: chr(1000 + int(m[0])), text)
+                return [1, *map(ord, grouped)]
+
+        cases = study.fixtures(Triples())
+        for row in cases.values():
+            self.assertEqual(len(row["prompt"]), 8064)
+        control, alternate = cases["middle"]["prompt"], cases["swap"]["prompt"]
+        self.assertEqual(sum(a != b for a, b in zip(control, alternate, strict=True)), 2)
+
     def test_corruption(self):
         class Broken(Tokenizer):
             def apply_chat_template(self, *args, **kwargs):
