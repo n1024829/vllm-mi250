@@ -104,7 +104,7 @@ The final job (`qual-ee1afb5-6`, `12591`) moved the Apptainer sandbox and scratc
 | After rollback worker stop `MemAvailable` (GiB) | 491.73 | 243.33 |
 | HBM peak used / total (GiB) | 60.55 / 63.98 (94.63%) | 60.55 / 63.98 (94.63%) |
 
-The configured pool plus owner/requester local buffers (399,197,077,504 bytes on A and 182,619,996,160 bytes on B) stayed within the computed 80%-minus-reserves budgets; host `MemAvailable` stayed above 69 GiB on node B and 114 GiB on node A; HBM peak stayed below 97% of the 68,702,699,520-byte VRAM on both nodes with no memory failure. Baseline `MemAvailable` recovered to within ~1.5 GiB of pre-run values on both nodes after Store and rollback shutdown.
+The configured pool plus owner/requester local buffers (399,197,077,504 bytes on A and 182,619,996,160 bytes on B) stayed within the computed 80%-minus-reserves budgets; host `MemAvailable` stayed above 69 GiB on node B and 114 GiB on node A; HBM peak stayed below 97% of the 68,702,699,520-byte VRAM on both nodes with no memory failure. Baseline `MemAvailable` recovered to within ~2 GiB of pre-run values after Store shutdown and ~1 GiB after rollback worker shutdown on both nodes.
 
 ## Clean shutdown, rollback and cleanup
 
@@ -126,7 +126,7 @@ These are not throughput or serving-performance claims. No latency, throughput o
 
 ## Preserved non-results
 
-All failed attempts are retained privately and excluded from qualification: `12568` host probe failed because the shared queue helper passed `--ntasks=1` and Slurm reduced a two-node request to one node (helper corrected to `--ntasks={nodes} --ntasks-per-node=1`; original/diff retained); `12585` failed before Store start on JSON serialization of the block-hash bytes; `12586` failed at producer A startup timeout while a tmpfs Apptainer sandbox and huge owner segments left too little RAM and cold NFS model loading exceeded 600 s; `12588` failed immediately on an unbound local-variable in the harness entry script; `12589` completed producer A PUT and independent Store query but failed on `/query_key` URL encoding of contract keys (master admin query parsing does not URL-decode; keys use query-safe characters). The final `12591` run used the same artifacts from `ee1afb5` and the fixed harness in fresh directories. None of the failed attempts is used as qualification evidence.
+All failed attempts are retained privately and excluded from qualification: `12568` host probe failed because the shared queue helper passed `--ntasks=1` and Slurm reduced a two-node request to one node (helper corrected to `--ntasks={nodes} --ntasks-per-node=1`; original/diff retained; dependent `12570`/`12571` cancelled); `12580` probe harness failed on a missing `NodeState.free_port` helper (dependent `12581` cancelled); `12585` failed before Store start on JSON serialization of the block-hash bytes; `12586` failed at producer A startup timeout while a tmpfs Apptainer sandbox and huge owner segments left too little RAM and cold NFS model loading exceeded 600 s; `12588` failed immediately on an unbound local-variable in the harness entry script; `12589` completed producer A PUT and independent Store query but failed on `/query_key` URL encoding of contract keys (master admin query parsing does not URL-decode; keys use query-safe characters). The final `12591` run used the same artifacts from `ee1afb5` and the fixed harness in fresh directories. None of the failed attempts is used as qualification evidence.
 
 ## Limits and non-claims
 
