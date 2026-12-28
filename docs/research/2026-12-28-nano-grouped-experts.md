@@ -93,9 +93,10 @@ the restored eight-decision generation passed, including scores.
 
 ### End-to-end question
 
-In the separate 4,088-token profile in job `12699`, the 448 streamed
-expert kernels took 6.831 s of 22.181 s GPU busy time. The uninstrumented
-first-token medians were 22.10–22.11 s. That job used the same runtime,
+For 4,088 tokens the [uninstrumented baseline](https://github.com/n1024829/vllm-mi250/blob/1c636a3/docs/research/2026-12-28-nano-qkv-prefill.md)
+in job `12683` gave first-token medians of 22.10–22.11 s. In the
+separate profile in job `12699`, the 448 streamed expert kernels
+took 6.831 s of 22.181 s GPU busy time. The profiler used the same runtime,
 private `97b24649a018da7cc70f6522ef3f8bb8228c1594`, wheel SHA-256
 `429ccbe18738f1fb35de5ada24dda4e3c3619428fd7bc87ab81c2772e145f7e5`
 and `wide16_expert128_qkv`. If all eight chunks and 28 expert layers
