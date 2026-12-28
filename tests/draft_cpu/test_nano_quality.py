@@ -224,3 +224,36 @@ def test_real_dispatch_uses_unbiased_gains_and_identifies_first_layer():
     report = q.route_comparison(left, right, 3)
     assert report["ids"] == dict(rows=3, first=(1, 7, 0.0, 0.0))
     assert report["gains"]["rows"] == 3 and report["mixed"]["rows"] == 0
+
+
+def test_dispatch_audits_teacher_and_free_histories_separately():
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    case = dict(prompt=[1, 8])
+
+    def history(n):
+        def layer():
+            return {
+                "ids": torch.zeros(n, 10, dtype=torch.int32),
+                "gains": torch.ones(n, 10),
+                "mixed": torch.ones(n, 768, dtype=torch.bfloat16),
+                "gap": torch.zeros(n),
+            }
+
+        return {i: layer() for i, _, moe in layers() if moe}
+
+    def arm(tokens):
+        trace = dict(teacher=history(33), free=history(len(tokens) + 1))
+        return dict(tokens=tokens, finish="stop", fixture=digest(case), trace=trace)
+
+    a, b = arm([3, 2]), arm([4, 5, 2])
+    b["trace"]["free"][5]["ids"][2, 0] = 9
+    b["trace"]["teacher"][7]["mixed"][-1, 0] = 0
+    report = driver.check_dispatch(case, a, b)
+    assert report["free"]["ids"]["rows"] == 0
+    assert report["teacher"]["mixed"]["first"] == (33, 7, 0.0, 0.0)
+    b["trace"]["free"][5]["ids"][1, 0] = 9
+    assert driver.check_dispatch(case, a, b)["free"]["ids"]["first"] == (2, 5, 0.0, 0.0)
+    b["trace"]["free"][5]["ids"] = b["trace"]["free"][5]["ids"][:2]
+    with pytest.raises(ValueError, match="Incomplete expert"):
+        driver.check_dispatch(case, a, b)

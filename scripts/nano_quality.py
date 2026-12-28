@@ -101,7 +101,7 @@ def fixtures(tokenizer):
     return cases
 
 
-def capture(engine, target, reset, case, tag, tokenizer):
+def capture(engine, target, reset, case, tag, tokenizer, *, audit=False):
     """Observe original logits and force only the sampler copy. Never time this request."""
     import torch
 
@@ -130,11 +130,21 @@ def capture(engine, target, reset, case, tag, tokenizer):
         forced[0, teacher[len(rows) - 1]] = 0
         return forced
 
+    traces = {}
+
+    def request(name, ids, cap, **sampling):
+        def generate():
+            params = qualification_worker.sampling(cap, **sampling)
+            return nf.generate(engine, ids, tag + "-" + name, params, cap=cap)
+
+        if not audit:
+            return generate()
+        result, traces[name] = audited_request(target.model, generate)
+        return result
+
     reset()
     with patch.object(target, "forward", record), patch.object(target, "compute_logits", force):
-        row = nf.generate(
-            engine, prompt, tag + "-teacher", qualification_worker.sampling(STEPS, ignore_eos=True), cap=STEPS
-        )
+        row = request("teacher", prompt, STEPS, ignore_eos=True)
     history = prompt + teacher[:-1]
     nf.require(
         row["tokens"] == teacher
@@ -145,8 +155,9 @@ def capture(engine, target, reset, case, tag, tokenizer):
         "Wrong teacher history",
     )
     reset()
-    free = nf.generate(engine, prompt, tag + "-free", qualification_worker.sampling(CAP), cap=CAP)
+    free = request("free", prompt, CAP)
     return dict(
+        trace=traces,
         fixture=digest(case),
         correct=grade(tokenizer, case, free["tokens"]),
         logits=torch.cat(rows),
@@ -205,3 +216,32 @@ def audited_request(bank, generate):
         trace[int(prefix.split(".")[1])] = quality.dispatch(logits, bias, ids, gains, mixed)
         samples.clear()
     return result, trace
+
+
+def check_dispatch(case, control, trial):
+    """Report each trajectory separately. Free comparisons end at the first differing input."""
+    from vllm_cdna2.models.mistral5_nano import quality
+
+    first = quality.differences(control, trial)
+    report = {}
+    for name in ("teacher", "free"):
+        traces = []
+        prefix = len(case["prompt"])
+        common = STEPS if name == "teacher" else first or len(control["tokens"])
+        count = prefix + common - 1
+        for arm in (control, trial):
+            expected = prefix + (STEPS if name == "teacher" else len(arm["tokens"])) - 1
+            nf.require(
+                set(arm["trace"]) == {"teacher", "free"} and arm["fixture"] == digest(case),
+                "Missing or unrelated expert trace",
+            )
+            trace = arm["trace"][name]
+            for fields in trace.values():
+                nf.require(
+                    set(fields) == {"ids", "gains", "mixed", "gap"}
+                    and all(len(v) == expected for v in fields.values()),
+                    "Incomplete expert trace",
+                )
+            traces.append({i: {k: v[:count] for k, v in fields.items()} for i, fields in trace.items()})
+        report[name] = quality.route_comparison(*traces, count)
+    return report

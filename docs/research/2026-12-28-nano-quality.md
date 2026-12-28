@@ -167,3 +167,11 @@ expert order, gains and output. A routing change blocks the candidate.
 Trace earlier arithmetic for changes in gains or output. For A/A repeats
 require all three counts to be zero. Do not retain traces across pairs.
 Graph replay requires separate device-side evidence.
+
+For a complete eager pair call `capture(..., audit=True)` in both arms
+and retain the `check_dispatch(case, control, trial)` summary before
+discarding the captures. Require complete traces through the end of
+each request. For free answers, attribute differences only through the
+last identical input, including the input that produced the first
+different decision. A later change may simply reflect different text.
+A distribution and generation pass alone cannot qualify dispatch.
