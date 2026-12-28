@@ -42,7 +42,7 @@ Use scalar indexing. Keep speculation, prefix caching and fused prefill off.
 
 The reset exercises scheduler recovery. Spontaneous preemption under
 memory pressure remains unverified. Keep the integrated four-user
-3,968 + 128 repeat in job 12523 separate from the
+3,968 + 128 repeat in job 12555 separate from the
 [earlier capacity runs](2026-12-26-nano-full-capacity.md) and
 [matched timing and rollback checks](2026-12-26-nano-matched-concurrency.md).
 Restore two slots, clear both C4 flags and `VLLM_CDNA2_NANO_GRAPH_4K`,
@@ -63,3 +63,43 @@ CPU and 431 runtime CPU tests.
 | 12466 wheel | `05b982a3d62b132631d1aaba054fd93378d1147f619c6443da7e977dceb1030b` |
 | 12502 wheel | `0d3b0fedb295830c6da97fb57e2d8af72434832fae342e6728f15258ecb02256` |
 | Mixed controls from 12208 | `3fba9e341ff3ec014051bca0eb8a988800828036a9f6555eb9d921f91531c8d3` |
+
+## Receipt check and follow-up, 28 December 2026
+
+The 12502 worker recorded only calls where the body replay count increased
+and four rows were active. The recorded split is the length of the list at
+reset. Each row below gives the number of lower-width replays followed by
+the number at the higher width before and after the reset.
+
+| Order | Lower width | Before reset (low + high) | After reset (high) | Total recorded |
+| --- | ---: | ---: | ---: | ---: |
+| Forward | 128 | 11 + 2 | 16 | 29 |
+| Reverse | 128 | 11 + 2 | 16 | 29 |
+| Forward | 2,048 | 10 + 2 | 16 | 28 |
+| Reverse | 2,048 | 11 + 2 | 8 | 21 |
+
+All four receipts list the four completed requests. The two 128 receipts
+have identical contents because they store sorted completion names and
+widths. The launcher reversed request names, generated the site number
+from insertion order and regenerated solo controls for each order.
+These are recovery checks. The eight replays in the last row count
+four-row replays only and cannot measure individual request progress.
+
+[Job 12555](https://github.com/n1024829/vllm-mi250/blob/955aaa7/docs/research/2026-12-28-nano-four-request-mi210.md)
+completed after 12523 was interrupted. Each order matched the four solo
+3,968 + 128 completions with 102 four-row and seven one-row replays.
+Peak allocation was 58,130,514,944 bytes in both orders. The last first
+token arrived at 295.01 s forward and 290.19 s reverse. These were single
+capacity observations. The worker used the runtime above plus profiling
+helpers from `27d3e5a`, wheel SHA-256
+`1b19e776e2546a2b2b1d275343d54c860140587dc92da3a096aaf462233114ff`.
+
+After an interrupted 12604, MI210 job 12614 restarted the same
+`f13e56c` target with the three graph and C4 switches cleared. The
+two-slot eager 4K profile passed the five locked controls. English and
+code progressed together for eight decisions in both request orders,
+matching IDs and stops within the 0.10 nat chosen-score limit.
+Peak allocation was 58,154,992,128 bytes. Rollback wheel SHA-256
+`c5bb061c166d54600e583bc50521fc27c9f5b0af82b4ae3aa6a772627fcd1a23`.
+Both jobs exited 0:0 with the runtime image above. Combining four slots
+with cache offload or the cached vocabulary head remains unqualified.

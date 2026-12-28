@@ -148,5 +148,7 @@ eager/graph launch orders. For four-slot eager rollback keep
 and `VLLM_CDNA2_NANO_GRAPH_4K`, then restart. For two-slot eager also
 clear `VLLM_CDNA2_NANO_C4_EAGER` and restart with two sequences.
 
-Four-slot graph transitions across 128/129 and 2,048/2,049 positions
-and forced eviction stress remain unverified.
+The [preemption study](2026-12-27-nano-preemption.md) later verified
+four-slot graph transitions across 128/129 and 2,048/2,049 positions
+in both orders with forced scheduler reset. Spontaneous preemption
+under memory pressure remains unverified.
