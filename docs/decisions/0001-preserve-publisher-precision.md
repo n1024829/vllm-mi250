@@ -8,6 +8,8 @@ Applies to checkpoint weights across all model families.
 
 Use the publisher's weights, scales and specified rounding rules as the reference for each checkpoint. Preserve mixed precision when the publisher assigns different formats to different layers. Keep checkpoint loading, weight layout and kernel execution separate so future formats can reuse the same execution paths.
 
+[ADR 0002](0002-numerical-qualification.md) separates checkpoint fidelity from the order in which a kernel sums products. Reference and opt-in performance experiments use the same publisher weights and scales. Both preserve specified rounding. A CPU library's incidental reduction order is a reference control unless the publisher requires it.
+
 ## Why
 
 We need a stable reference to distinguish implementation errors from changes in model behaviour. The [Nano MI210 study](../research/2026-12-19-nano-ordered-mi210.md) matched all 40 greedy decisions, but the independent reference covered only eight decisions per prompt. A new weight representation that changes the values would need a separate assessment of model quality, in addition to the existing parity and performance checks.

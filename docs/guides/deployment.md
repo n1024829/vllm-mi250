@@ -1,6 +1,6 @@
 # Deployment on gfx90a
 
-Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.lock.json). Run the [build helper](../../scripts/build-container.sh) from a checkout. It builds the project wheel inside the container from source, then installs only that wheel in the runtime stage. The Docker and Apptainer recipes use the same pinned digest, version, environment, configs, smoke helper and installed paths; [hygiene](../../.github/hygiene.py) keeps them in sync. No weights or private run files enter the build context.
+Use Linux with the pinned [upstream image](../../src/vllm_cdna2/data/runtime.lock.json). Run the [build helper](../../scripts/build-container.sh) from a checkout. It builds the project wheel inside the container from source, then installs that wheel and the pinned Mooncake ROCm wheel in the runtime stage. The [Mooncake lock](../../src/vllm_cdna2/data/mooncake.lock.json) pins `mooncake-transfer-engine-rocm` version, filename, URL, SHA-256 and tested vLLM/Python/ROCm combination. The Docker and Apptainer recipes use the same pinned digest, version, environment, configs, Mooncake lock, smoke helpers and installed paths; [hygiene](../../.github/hygiene.py) keeps them in sync. No weights or private run files enter the build context.
 
 ~~~sh
 bash scripts/build-container.sh              # Docker
@@ -8,7 +8,7 @@ bash scripts/build-container.sh --apptainer  # Apptainer SIF
 bash scripts/build-container.sh --all        # both
 ~~~
 
-Both recipes build the wheel from source offline using the setuptools already in the pinned base image; no package index is queried. See [deploy](../../deploy/README.md) for direct recipe builds and temporary storage options.
+Both recipes build the project wheel from source offline using the setuptools already in the pinned base image; no package index is queried. The Mooncake wheel is fetched from its locked HTTPS URL on `files.pythonhosted.org`, verified against the locked SHA-256 and installed with `--no-deps --no-index`; the pinned base image provides its locked dependencies. See [deploy](../../deploy/README.md) for direct recipe builds and temporary storage options.
 
 ## CPU smoke checks
 
@@ -22,6 +22,19 @@ apptainer exec --cleanenv --env VLLM_TARGET_DEVICE=cpu,VLLM_CDNA2_ENABLE=0 vllm-
 ~~~
 
 See the [runtime test command](testing.md#pinned-runtime) and [CPU validation results](../research/2026-12-20-container-validation.md). Omit the CPU override for GPU serving.
+
+## Mooncake runtime smoke checks
+
+Both recipes install the pinned Mooncake ROCm wheel and run `/opt/cdna2/mooncake_smoke.py` during the build. Re-run the CPU-side linkage check in a fresh image:
+
+~~~sh
+docker run --rm --network none --entrypoint python vllm-cdna2:0.2.0 \
+  /opt/cdna2/mooncake_smoke.py /opt/cdna2/mooncake.lock.json
+apptainer exec --cleanenv vllm-cdna2-0.2.0.sif \
+  python /opt/cdna2/mooncake_smoke.py /opt/cdna2/mooncake.lock.json
+~~~
+
+The check verifies Store and Transfer Engine imports and construction, `mooncake_master --help`, HIP runtime loading and shared-library resolution. It does not require a GPU, RDMA device, model or network. The [Mooncake runtime note](../research/2026-12-28-mooncake-runtime-image.md) records the tested combination, hashes and remaining limits.
 
 ## GPU access
 
