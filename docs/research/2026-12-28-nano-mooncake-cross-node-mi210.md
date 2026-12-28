@@ -16,7 +16,7 @@ Mooncake remains opt-in and off by default. Nano remains experimental. This qual
 
 ## Early RDMA/IB hardware and Store gate
 
-Job `12579` (`m7-121-ibhost2`, two exclusive MI210 nodes, exit `0:0`) probed both hosts before any qualification. Job `12584` (`m7-121-probe2`, two nodes, exit `0:0`, 4m05s) then verified that `mooncake_master` and standalone Store owners actually use RDMA across the fabric.
+Job `12579` (`m7-121-ibhost2`, two exclusive MI210 nodes, exit `0:0`) probed both hosts before any qualification. Job `12584` (`m7-121-probe3`, two nodes, exit `0:0`, 4m05s) then verified that `mooncake_master` and standalone Store owners actually use RDMA across the fabric.
 
 | Property | Node A | Node B |
 |---|---|---|
@@ -104,7 +104,7 @@ The final job (`qual-ee1afb5-6`, `12591`) moved the Apptainer sandbox and scratc
 | After rollback worker stop `MemAvailable` (GiB) | 491.73 | 243.33 |
 | HBM peak used / total (GiB) | 60.55 / 63.98 (94.63%) | 60.55 / 63.98 (94.63%) |
 
-The configured pool plus owner/requester local buffers (399,197,077,504 bytes on A and 182,619,996,160 bytes on B) stayed within the computed 80%-minus-reserves budgets; host `MemAvailable` stayed above 69 GiB on node B and 114 GiB on node A; HBM peak stayed below 97% of the 68,702,699,520-byte VRAM on both nodes with no memory failure. Baseline `MemAvailable` recovered to within ~2 GiB of pre-run values after Store shutdown and ~1 GiB after rollback worker shutdown on both nodes.
+The configured pool alone fits the post-reserve node budgets (A 395,975,852,032 B ≤ 395,982,766,080 B; B 179,398,770,688 B ≤ 179,411,333,939 B). Adding owner/requester local buffers (A 399,197,077,504 B; B 182,619,996,160 B) exceeds the post-reserve budget because the 3 GiB Mooncake local buffers are part of the 34 GiB reserves; pool + buffers + the remaining 31 GiB reserves are A 432,483,074,048 B and B 215,905,992,704 B, within the 80% gross budgets of A 432,489,988,096 B and B 215,918,555,955 B. Host `MemAvailable` stayed above 69 GiB on node B and 114 GiB on node A; HBM peak stayed below 97% of the 68,702,699,520-byte VRAM on both nodes with no memory failure. Baseline `MemAvailable` recovered to within ~2 GiB of pre-run values after Store shutdown and ~1 GiB after rollback worker shutdown on both nodes.
 
 ## Clean shutdown, rollback and cleanup
 
