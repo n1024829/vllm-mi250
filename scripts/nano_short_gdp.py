@@ -13,18 +13,23 @@ def _project(X, Q, Key, V, Beta, Decay, Gate, Y, T, K: tl.constexpr, M: tl.const
     # All six output widths are multiples of eight. Each wave stays inside
     # one weight allocation and reads each weight for all active tokens.
     first = tl.program_id(0) * 8
-    if first < 3072:
+    key_start: tl.constexpr = 3072
+    v_start: tl.constexpr = key_start + 9216
+    beta_start: tl.constexpr = v_start + 4608
+    decay_start: tl.constexpr = beta_start + 72
+    gate_start: tl.constexpr = decay_start + 24
+    if first < key_start:
         base = Q + first * K
-    elif first < 12288:
-        base = Key + (first - 3072) * K
-    elif first < 16896:
-        base = V + (first - 12288) * K
-    elif first < 16968:
-        base = Beta + (first - 16896) * K
-    elif first < 16992:
-        base = Decay + (first - 16992) * K
+    elif first < v_start:
+        base = Key + (first - key_start) * K
+    elif first < beta_start:
+        base = V + (first - v_start) * K
+    elif first < decay_start:
+        base = Beta + (first - beta_start) * K
+    elif first < gate_start:
+        base = Decay + (first - decay_start) * K
     else:
-        base = Gate + (first - 16992) * K
+        base = Gate + (first - gate_start) * K
 
     tokens = tl.arange(0, TILE)
     rows = tl.arange(0, 8)
