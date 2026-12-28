@@ -4,7 +4,7 @@
 Neither reproduced the ordered BF16 result on general inputs. The
 fastest 504 and 512 row implementation was Triton. Direct substitution
 failed at 17 tokens. A separate selective correction passed the
-component screen and still needs full-model checks.
+component and short model screens. Long prompt checks are pending.
 
 ## Reproduction and dispatch
 
@@ -235,3 +235,47 @@ Proceed only to instrumented model comparisons. The 512-row result
 cost an extra 1,572,864 B of peak allocation. Selection rate depends
 on the operands. Check real keys, state, sparse attention, expert order,
 gains and decisions before timing. No end-to-end speed claim follows.
+
+## Corrected model projections
+
+MI210 job 12667 finished in 6m43s. Local integration
+`5e60c04e08c3bf6cffe0905fb3ab41ae4b4c2cab` used `406af9b`,
+#125 at `b8cc593` and #147 at `c457068`. Same runtime as 12623, wheel
+`7ec536474b3a2eca3f8953c5af78ba50017a0551e94dd782febd41a110cf618c`.
+Repeat the ordered TP1 model experiment above, including the five
+short controls and graph invalidation before each request. On each
+active key projection compute the ordered and matrix paths on the
+same layer input, then use the corrected BF16 word for the trial.
+Count misses before comparing to the independent ordered trajectory.
+
+| Prompt rows | Key calls | BF16 words | Raw disagreements | Recomputed | Remaining |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 0 | 0 | 0 | 0 | 0 |
+| 17 | 32 | 5,013,504 | 1,128 | 121,060 | 0 |
+| 504 | 32 | 148,635,648 | 30,401 | 3,453,433 | 0 |
+| 512 | 32 | 150,994,944 | 30,877 | 3,507,922 | 0 |
+
+All 62,406 disputed words were in the mask. Recomputing 7,082,415 of
+304,644,096 dots (2.32%) sufficed on these inputs. At 17 rows, job
+12651 compared local sums along a diverging trajectory. Job 12667
+feeds corrections into each successive layer. Different inputs later
+in the network make the two raw disagreement counts incomparable.
+
+On each of the three active prompts, exact matches included the 32 key
+inputs and outputs, final three convolution history rows, final recurrent
+state and GDP output, eight sparse index arrays and attention outputs,
+44 block outputs and 28 sets of ordered expert IDs, gains and boundary
+margins. Independently reconstruct the bias-adjusted ranking with a
+stable descending sort and check the gains from the selected sigmoid
+scores. The 17-row case used the eight fallback attention calls and
+32 GDP calls. Both larger cases recorded 40 prefill calls. The driver
+reported a ceiling of five resident groups per CU for the loaded screen
+function. It used the same BF16 MFMA instruction and compiler resources
+as in 12664. The ordered repair had zero spills.
+
+At all four sizes the trial and the restored control reproduced all
+eight greedy IDs, selected scores, top-two records and stops. Preserve
+the original 12651 failure. These finite checks permit the
+[separate 4K diagnostic](https://github.com/n1024829/vllm-mi250/issues/110#issuecomment-8149361703)
+only. A mask miss on another input remains possible. No runtime switch
+or performance claim follows.
