@@ -1,0 +1,84 @@
+# Nano target-only memory on MI210, 28 December 2026
+
+**Keep the 1,408-token pages.** Even perfect packing would leave four
+262,144-token requests 713,424,896 bytes over the mapped pool in the
+four-slot graph experiment. One such request fits the cache budget. See
+[#62](https://github.com/n1024829/vllm-mi250/issues/62) for the separate
+question of retrieval quality and the supported limit.
+
+## Per-rank accounting
+
+The [packing rule](../../src/vllm_cdna2/models/mistral5_nano/integration.py)
+groups eight sparse layers. Per token they store 8 × (128 index + 4 scale
++ 512 KV + 16 scales) = 5,280 bytes. Each of 32 GDP layers uses three
+16,896-element BF16 history rows and 24 × 64 × 128 FP32 state values,
+or 887,808 bytes. A slot therefore needs 28,409,856 recurrent bytes.
+Eight layers require 7,102,464 bytes, just above the 7,096,320 bytes
+provided by 1,344 tokens. Rounding up to the next multiple of 64 yields
+a 7,434,240-byte block. All counts below exclude MTP. TP2 replicates the
+cache per rank, so do not divide these estimates by two.
+
+Charge a null block once, then four recurrent blocks and the rounded-up
+number of sparse blocks per slot. The [budget study](https://github.com/n1024829/vllm-mi250/pull/92)
+models one packed segment rounded up to 2 MiB. This reproduces the four
+observed mappings. Recheck the segment count and granule on runtime changes.
+
+| Resident tokens per slot | Slots | Useful KV | Useful recurrent | Sparse tail | State padding | Blocks incl. null | Minimum mapped bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,096 | 4 | 86,507,520 | 113,639,424 | 2,703,360 | 5,308,416 | 29 | 216,006,656 |
+| 262,144 | 1 | 1,384,120,320 | 28,409,856 | 6,082,560 | 1,327,104 | 192 | 1,428,160,512 |
+| 262,144 | 4 | 5,536,481,280 | 113,639,424 | 24,330,240 | 5,308,416 | 765 | 5,687,476,224 |
+
+In the same four-state-block layout, increasing the page to 1,536
+tokens saves zero mapped bytes for a single 256K slot, saves 2 MiB
+for four 256K slots, and **adds** 20 MiB for four 4K slots. At 1,600,
+neither 256K case saves mapped memory. Larger pages cost at least
+4 × (1,664 − 1,408) × 5,280 extra recurrent bytes per slot even before
+paying for the larger null block. Eliminating **all** overhead at four
+256K slots could save only 37,355,520 bytes. Changing the page contract
+for this purpose does not justify the added risk to state addressing.
+
+## Physical commitments and live allocation
+
+| Job and mode | Committed blocks | Packed bytes | Mapped bytes | Peak allocated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 12297, four-slot eager | 700 | 5,203,968,000 | 5,205,131,264 | — |
+| 12297 and 12555, four-slot graph | 664 | 4,936,335,360 | 4,936,695,808 | 58,130,514,944 (12555) |
+| 12524, single eager, chunk 512 | 710 | 5,278,310,400 | 5,278,531,584 | 57,869,930,496 |
+| 12524, single eager, chunk 256 | 837 | 6,222,458,880 | 6,224,347,136 | 57,482,100,736 |
+
+The 12555 receipts agree in both orders for 3,968 + 128 tokens per
+request. The 23,800,479,744 bytes in logical layer views span a virtual
+reservation. Only 4,936,695,808 bytes were physically mapped. Of the 664
+committed blocks, at most 29 were needed at those lengths.
+
+- After the timed requests the allocator held 57,335,163,904 live bytes
+  and 179,229,696 bytes of slack. Live allocation peaked 795,351,040
+  bytes above the final reading. The separate reserved peak was
+  58,651,049,984 bytes. Peak readings need not be simultaneous.
+- Device free memory was 4,966,055,936 of 68,702,699,520 bytes.
+  Subtracting final allocator reservation and mapped cache leaves
+  1,285,554,176 bytes unattributed. The receipts do not isolate graph
+  pools. The 36-block difference between eager and graph commitments
+  in 12297 measures the change in cache budget.
+- In 12524 both workers saw identical 262,016-token input and 128 forced
+  outputs. Halving the chunk lowered peak live allocation by 387,829,760
+  bytes but **increased** mapped memory by 945,815,552 bytes. Final free
+  memory fell from 4,636,803,072 to 3,992,977,408 bytes. Compare live
+  peaks at fixed chunk and pool size before crediting buffer reuse.
+
+## Provenance
+
+All measurements are TP1, one MI210, with runtime SHA-256
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`.
+No change to the original layout, admission or serving configuration.
+
+- [12297 budget](https://github.com/n1024829/vllm-mi250/blob/e335814/docs/research/2026-12-26-nano-cache-budget.md)
+  at `59faeff`, wheel `3953c9facbc5e07494fb5285daba62a696c42d1a065b52b8efee456e712607e5`.
+- [12555 graph](https://github.com/n1024829/vllm-mi250/blob/955aaa7/docs/research/2026-12-28-nano-four-request-mi210.md)
+  at `f13e56c` with `27d3e5a` profiling helpers, wheel
+  `1b19e776e2546a2b2b1d275343d54c860140587dc92da3a096aaf462233114ff`.
+- 12524 at `e335814`, wheel
+  `93dee31d58c313825c5c687c87053a052ed49d89ce2d54aad413b9b15942dc56`
+  for 512 and `e00b79c1e0b6cf9c5dbf484b31ed0757abf00ab6b580166e6fb1d91cfefbc556`
+  for 256. The synthetic chunk comparison only establishes consistency.
