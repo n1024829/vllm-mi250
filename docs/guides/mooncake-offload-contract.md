@@ -1,13 +1,14 @@
 # Mooncake KV offload contract
 
-**CPU contract and MI210 evidence · 28 December 2026 · #118–#123 and #175**
+**CPU contract and MI210 evidence · 28 December 2026 · #118–#123, #175 and #176**
 
 This guide defines the opt-in project integration around vLLM 0.35.0
 `MooncakeStoreConnector`, direct `MooncakeConnector` P/D and `MultiConnector`
 combined P/D+Store transfer, and the shared cache-layout interface used by
 Nano and Mini. It changes no serving default and makes no performance claim.
-The #175 P/D/MultiConnector gate is CPU-only; device qualification remains
-#177/#178. Real host-DRAM offload on MI210 is covered for one MI210 node by the
+The #175 Nano and #176 Mini P/D/MultiConnector gates are CPU-only; device
+qualification remains #177/#178 for Nano and #179 for Mini. Real host-DRAM
+offload on MI210 is covered for one MI210 node by the
 [single-node Nano qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
 the two-node InfiniBand host-DRAM pool by the
 [cross-node Nano qualification report](../research/2026-12-28-nano-mooncake-cross-node-mi210.md),
@@ -73,11 +74,15 @@ vllm serve /model --config configs/mini-shared-256k.yaml \
 Without the opt-in, Nano keeps its existing prefix-cache and
 `kv_transfer_config` rejection, Mini keeps its existing `kv_transfer_config`
 rejection in `mini_kv`, `mini_kv_dspark` and model admission, and both runnable
-reference paths are unchanged. Mini validation reads the official DSpark and
-publisher precision configuration without changing it. Rollback is disabling
-the flag (or removing the connector/prefix-cache flags) and returning to that
-path; for a deployed image, keep the previous image from #117 as the rollback.
-No deploy or image recipe is changed by #118 or #119.
+reference paths are unchanged. The direct P/D and combined MultiConnector modes
+documented below use the same opt-in flag and add `mooncake.engine` (and for
+combined mode `MOONCAKE_CONFIG_PATH` plus `mooncake.store`). Mini P and D must
+run the same official profile and, for DSpark profiles, the same DSpark
+configuration. Mini validation reads the official DSpark and publisher
+precision configuration without changing it. Rollback is disabling the flag
+(or removing the connector/prefix-cache flags) and returning to that path; for
+a deployed image, keep the previous image from #117 as the rollback. No deploy
+or image recipe is changed by #118, #119 or #176.
 
 ### Optional payload checksums
 
@@ -214,10 +219,92 @@ Evidence from the pinned source and CPU probe:
    continuation parity against the non-disaggregated reference, and must not
    claim MTP device qualification from this CPU gate.
 
-**Deferred family:** Mini P/D/MultiConnector admission fails closed in #175
-with an explicit Nano-only gate; #176 extends the shared contract and guarded
-admission to Mini's convolution/local/full and DSpark draft groups after
-inspecting the pinned path against those states.
+### Mini early-gate verdict for pinned upstream (#176)
+
+Issue #176 extends the same `TransferSettings`/`PDTransportSettings` validation
+and guarded `CDNA2MooncakeConnector`/`CDNA2MultiConnector` admission wrappers to
+the official Mini profiles, including hybrid convolution/local/full attention
+groups and DSpark draft history. It remains CPU/source contract evidence only;
+no GPU, RDMA, proxy-network, numerical-parity or performance claim is made here.
+
+**Verdict:** the pinned upstream path supports the contracted Mini hybrid and
+DSpark states at the layout, registration, transfer-planning and context-KV
+requirement level, with the explicit upstream behavior limits recorded below.
+A CPU probe using the pinned vLLM planner, CPU KV allocation and
+`MooncakeConnectorWorker.register_kv_caches`/transfer planning for the exact
+contracted Mini layout verified:
+
+- real `get_kv_cache_groups` and `contract.mini_contract` agree group-for-group
+  at target-only depth 0 (12 groups, 96 cache layers) and official DSpark depth
+  7 (13 groups, 99 cache layers), including the mixed full-attention group
+  carrying the ninth draft full-attention state and the separate
+  `DFlashSlidingWindowManager` draft-local group with its exact manager
+  options;
+- `MooncakeConnectorWorker` registers one region per cache layer (96 target
+  layers; 99 with DSpark), expands a single block into 96 or 99 transfer
+  descriptors covering every contracted state byte (12,582,912 bytes for
+  target-only; 12,976,128 bytes with DSpark; including the mixed 9-state group
+  and draft-local 2-state group) with no missing or overlapping state and no
+  prepare error;
+- `DFlashSpeculatorConfig` (inherited by `DSparkSpeculatorConfig` and
+  `Inkling2DSparkSpeculatorConfig`) declares `projects_context_kv=True`, so
+  `MooncakeConnectorWorker.projects_draft_context_kv` is true for official
+  Mini DSpark and the pull metadata carries `requires_draft_context_kv=True`.
+  The peer check accepts Mini DSpark only when both sides configure the same
+  drafter (`projects_draft_context_kv=True`); otherwise it returns the fail-
+  closed error `Missing draft context KV. Configure the same drafter on
+  prefill.` Target-only and DSpark endpoints also differ in their registered
+  draft layers and fail transfer alignment. The project contract rejects
+  `prefill_context_kv_only` and thus requires the same full official DSpark
+  configuration on P and D, not an asymmetric prefill-only drafter;
+- DSpark exposes `num_lookahead_tokens=8` for seven fill-in proposals,
+  `num_prefill_lookahead_tokens=1` and `num_hash_lookahead_tokens=0`
+  (`draft_kv_depends_on_lookahead=False`). These values, the
+  `speculator_config.projects_context_kv` interface and the
+  `DFlashSlidingWindowManager` options (`sliding_window=1024`,
+  `num_speculative_tokens=7`, `max_in_flight_steps=2`,
+  `num_lookahead_tokens=8`) are gated at Mini admission and fail closed if
+  missing or changed;
+- the pinned Mini attention backends declare no KV cache layout preference, so
+  upstream `MooncakeConnector.get_required_kvcache_layout` would resolve its
+  general `LBHNC` preference instead of the contracted Mini `LBNHC` layout.
+  The project wrapper overrides the layout preference to `LBNHC` only for
+  `inkling2_loop`/Mini (`CDNA2MooncakeConnector` and `CDNA2MultiConnector`);
+  Nano keeps the upstream preference and its backend-resolved `BLHNC`, and
+  other layouts fail closed at Mini admission.
+
+**Recorded Mini upstream behavior limits (not silent scope reductions):**
+
+1. Mini convolution, local sliding-window and DSpark draft-local groups use
+   leading null blocks for out-of-window positions. `MooncakeConnectorScheduler`
+   clips sliding-window groups to `cdiv(window, block_size)+1` blocks and
+   `_get_request_block_runs` explicitly skips null blocks only for
+   `MambaManager`; for Mini the clipped suffix alignment drops leading nulls in
+   the normal scheduler path, and the CPU gate validates the options and
+   transfer plan rather than the device bytes. #179 must verify long-prompt and
+   boundary-length byte accounting, no null-block writes, and continuation/
+   teacher parity for both 4K and 256K profiles before any device claim.
+2. Mini DSpark context KV is produced on P from target hidden states and then
+   transferred with the mixed full-attention and draft-local groups. D still
+   recomputes the final prompt token after loading external KV (the scheduler
+   decrements `num_computed_tokens` by one when a full prompt is loaded), which
+   overwrites the final token's target/conv/DSpark-context state locally. The
+   CPU gate does not claim that P and D hidden states are numerically identical
+   at every earlier position or that MTP/DSpark acceptance is device-qualified;
+   #179 must compare official Mini DSpark P/D outputs and teacher references
+   against the unchanged reference and record the result. No upstream blocker
+   was found for the contracted DSpark states at the CPU state/layout level.
+3. `MooncakeConnectorScheduler` applies its Mamba/DeepSeek-V4.1 `N-1` prefill
+   truncation only to Mamba or bounded-replay groups, not Mini's
+   convolution/sliding groups; Mini therefore uses the standard full-prompt
+   transfer plus D's one-token recomputation above. This is recorded as a
+   qualification requirement, not a reason to narrow Mini profiles.
+4. Mini 4K target-only/DSpark and 256K DSpark profiles are contract-admitted;
+   #122/Milestone 7 device-qualified only the 4K greedy DSpark Store path.
+   Direct P/D and combined MultiConnector device qualification for Mini is
+   #179; 256K probabilistic profiles remain contract-only until qualified.
+   Mini lifecycle/failure coverage remains deferred and no performance claim is
+   made.
 
 ### Roles, configuration and validation
 
@@ -228,7 +315,10 @@ Nano/Mini defaults and the non-disaggregated reference path are untouched.
 `CDNA2MooncakeStoreConnector` remains registered by the plugin as the
 project-admitted Store wrapper. Direct P/D needs `mooncake.engine`; combined
 mode also needs `MOONCAKE_CONFIG_PATH` and the `mooncake.store` backend because
-its second child is the project Store wrapper.
+its second child is the project Store wrapper. The same roles, child order,
+extras, engine-id and timeout/lease/lookup policies apply to both Nano and
+Mini; Mini additionally validates the official Mini geometry/DSpark state and
+derives the `LBNHC` layout preference (see Mini sections below).
 
 Supported modes are mutually exclusive and strictly validated:
 
@@ -332,6 +422,53 @@ VLLM_CDNA2_ENABLE=1 VLLM_CDNA2_NANO=1 VLLM_CDNA2_MOONCAKE=1 MOONCAKE_CONFIG_PATH
   }'
 ~~~
 
+Mini direct P/D uses the same direct `MooncakeConnector` config and the unchanged
+Mini profile/DSpark config on P and D (P shown; D uses `kv_role: kv_consumer`):
+
+~~~sh
+VLLM_CDNA2_ENABLE=1 VLLM_CDNA2_MOONCAKE=1 VLLM_MOONCAKE_BOOTSTRAP_PORT=8998 \
+vllm serve /model --config configs/mini-4k.yaml \
+  --kv-transfer-config '{
+    "kv_connector": "MooncakeConnector",
+    "kv_role": "kv_producer",
+    "kv_load_failure_policy": "fail",
+    "kv_connector_extra_config": {"kv_lease_duration": 120}
+  }'
+# The official DSpark speculative config is added as usual; P and D must match.
+~~~
+
+Mini combined P/D + Store (P shown; D uses top-level `kv_consumer`, child 0
+`kv_consumer`, child 1 `kv_consumer` with the same namespace and optional
+`save_decode_cache: true`):
+
+~~~sh
+VLLM_CDNA2_ENABLE=1 VLLM_CDNA2_MOONCAKE=1 \
+MOONCAKE_CONFIG_PATH=/run/mooncake/store.json \
+vllm serve /model --config configs/mini-4k.yaml \
+  --kv-transfer-config '{
+    "kv_connector": "MultiConnector",
+    "kv_role": "kv_producer",
+    "kv_load_failure_policy": "fail",
+    "kv_connector_extra_config": {
+      "connectors": [
+        {
+          "kv_connector": "MooncakeConnector",
+          "kv_role": "kv_producer",
+          "kv_connector_extra_config": {"kv_lease_duration": 120}
+        },
+        {
+          "kv_connector": "CDNA2MooncakeStoreConnector",
+          "kv_role": "kv_both",
+          "kv_connector_extra_config": {
+            "namespace": "team-a-mini-pd",
+            "reuse_pd_transfer_engine": true
+          }
+        }
+      ]
+    }
+  }'
+~~~
+
 Rollback remains disabling the opt-in flags/connector/prefix-cache flags and
 returning to the unchanged non-disaggregated reference path; for combined
 deployments, removing the Store child or using direct P/D or Store-only mode
@@ -339,25 +476,44 @@ provides P/D-only or offload-only rollback. `mooncake_protocol` accepts `rdma`
 or `tcp` in the contract, but only RDMA is in scope for cross-node
 qualification; TCP is diagnostic only and no TCP qualification is claimed.
 
-### What #176 must extend for Mini
+### Mini direct P/D and combined MultiConnector contract (#176)
 
-`#176` must reuse the same `TransferSettings`/`PDTransportSettings`, child
-order, role, bootstrap/timeout/lease/lookup and proxy-hook validators and the
-same guarded `MooncakeConnector`/`MultiConnector` admission path, then add
-Mini-specific admission rather than weakening Nano checks:
+The #176 extension reuses the same `TransferSettings`/`PDTransportSettings`,
+role/config/bootstrap/timeout/lease/lookup/proxy validators, child ordering
+rules, first-positive-child load and both-children-save semantics and guarded
+`CDNA2MooncakeConnector`/`CDNA2MultiConnector` admission path as #175. It adds
+Mini-specific layout/state admission without weakening Nano checks:
 
-- extend `validate_nano_model_config`/`validate_transfer_config` family
-  dispatch to recognize the official contracted Mini profile and call
-  `mini_contract` for layout validation in direct and combined modes, while
-  keeping Mini Store-only behavior unchanged;
-- inspect and gate DSpark draft history against the pinned upstream path,
-  including the mixed full-attention group, DSpark local draft group,
-  `projects_context_kv`/`requires_draft_context_kv`, DSpark lookahead and
-  `DFlashSlidingWindowManager` options before device qualification;
-- add Mini CPU tests for default-off rollback, direct P/D, combined
-  first-child load plus both-children-save behavior, exact child ordering,
-  missing/unsupported upstream interfaces and fail-closed unsupported Mini
-  profiles. Currently #175 fails closed for Mini P/D and combined configs.
+- `validate_mini_model_config` validates the official Mini geometry, profile,
+  DSpark configuration/precision and upstream DSpark context-KV/lookahead
+  interface, then dispatches the transfer config through the shared
+  `validate_transfer_config` for Store-only, direct P/D or combined mode; its
+  returned `TransferSettings` gives `mode`, `role`, `pd`/`store`, `children`
+  and `store_role`. Mini Store-only behavior and its #119 layout fingerprint
+  are unchanged;
+- direct `MooncakeConnector` P/D and combined `MultiConnector` (strictly
+  `[MooncakeConnector, CDNA2MooncakeStoreConnector]`) admit the same official
+  Mini 4K target-only/DSpark and 256K DSpark profiles as Store-only, with the
+  same role, engine-id, timeout, lease, lookup-breaker, cache-prefix and
+  `reuse_pd_transfer_engine` context rules; unsupported Mini profiles,
+  geometry, draft/length/speculation combinations, layouts, manager options,
+  draft-state layer order, missing DSpark `speculator_config`/lookahead
+  interfaces, missing backends/engine or malformed children fail closed before
+  upstream construction;
+- the project layout preference override returns `LBNHC` for contracted Mini
+  in direct and combined modes. Store-only Mini remains `LBNHC`; a resolved
+  `LBHNC` or any other layout fails admission. `VLLM_CDNA2_MOONCAKE` remains
+  off by default and disabling it restores Mini's prior `kv_transfer_config`
+  rejection and non-disaggregated reference path;
+- target/draft separation remains exact: the mixed full-attention group
+  carries the eight target full states plus the ninth `role=draft` full state
+  at the end with a distinct signature; the two local DSpark draft states own
+  a separate `DFlashSlidingWindowManager` group/key; target-only vs DSpark and
+  4K vs 256K layouts have distinct fingerprints and namespaces. Mini P and D
+  must run the same profile and DSpark configuration because
+  `requires_draft_context_kv` is sent by DSpark workers; mismatched endpoints
+  fail transfer preparation/alignment. No Mini state or DSpark draft layer is
+  silently dropped or narrowed.
 
 ## Shared interface for #119 and later families
 
@@ -378,7 +534,7 @@ imports Torch or vLLM. `vllm_cdna2.mooncake.connector` is the lazy vLLM adapter;
 | `validate_request_hashes` | Recomputes and compares the request's chained block hashes under the contract. |
 | `ContractStats` | Stock-compatible per-operation metrics records and reduced fields for CPU contract tests and the wrapper's producer/admission hooks. |
 | `TransferSettings` / `PDTransportSettings` | Pure validation result for Store-only, direct P/D or combined Multi mode: mode, roles, engine id, child order, Store settings, validated bootstrap/timeout/lease/proxy fields. |
-| `validate_transfer_config`, `validate_pd_transfer_config`, `validate_multi_transfer_config` | Fail-closed family-mode config validators used by `validate_nano_model_config` and guarded runtime admission; enforce roles, exact child order, extras, engine-id and Store child rules. |
+| `validate_transfer_config`, `validate_pd_transfer_config`, `validate_multi_transfer_config` | Fail-closed family-mode config validators used by `validate_nano_model_config`, `validate_mini_model_config` and guarded runtime admission; enforce roles, exact child order, extras, engine-id and Store child rules. |
 | `validate_mooncake_env`, `validate_pd_extra_config`, `validate_bootstrap_address`, `validate_engine_id`, `store_lookup_policy`, `require_engine` | Validate timeout/bootstrap/lease/engine/backend contracts and the fixed 3-failure/30 s Store lookup circuit-breaker policy. |
 | `proxy_request_kv_transfer_params`, `validate_proxy_kv_transfer_params` | Exact upstream disaggregation proxy P/D `kv_transfer_params` hook contract. |
 | `register_pd_connectors` and `vllm_cdna2.mooncake.pd` | Opt-in-only factory redirection to project admission wrappers around pinned upstream `MooncakeConnector`/`MultiConnector`; unchanged upstream registry when opt-in is off. |
@@ -422,8 +578,12 @@ attention layers: local `model.layers.0.self_attn.attn`,
 
 Pinned vLLM 0.35 resolves Mini's default `LBNHC` layer-compact block-compact
 layout (the Mini attention backend declares no layout preference); the
-contract fails closed on any other layout. Page unification scales the 4-token
-convolution pages to 8-token blocks so every state page is 131072 bytes:
+contract fails closed on any other layout. Upstream `MooncakeConnector` asks
+for `LBHNC` (its heterogeneous-TP preference); because Mini is contracted and
+qualified at TP1 on `LBNHC`, the project P/D and MultiConnector wrappers return
+`LBNHC` for Mini only, preserving the #119 layout and Store-only behavior.
+Page unification scales the 4-token convolution pages to 8-token blocks so
+every state page is 131072 bytes:
 
 - target conv: `AttentionSpec` BF16, 8 KV heads, packed head size 1024
   (content 2048 bytes per token, 16384 bytes per token of state), 8-token
@@ -450,7 +610,12 @@ signatures include the state role, so the draft full state in the mixed group
 cannot be mistaken for a target state even though both share the group key.
 The draft local group has its own group ID and therefore its own key; the
 layout fingerprint, namespace and hash block sizes isolate target-only, DSpark,
-4K and 256K entries.
+4K and 256K entries. Direct P/D transfers the same 12/13 groups (96/99 cache
+layers) by layer/group page identity and does not use Store keys; combined
+MultiConnector gives the Store child the namespace-derived `cache_prefix` for
+the same layout fingerprint. DSpark P/D requires the same drafter on P and D
+because the mixed full group and draft-local group participate in the
+`requires_draft_context_kv` handshake described above.
 
 ### Mini admission rules
 
@@ -483,7 +648,18 @@ fails closed before stock connector construction otherwise:
   Markov rank 256 (`rnn_hidden`), maximum positions 1048576, target captures
   `[5, 23, 41, 48]`, no biases and no unsupported options or precision
   overrides. The validator only reads this configuration; official DSpark
-  defaults and publisher precision are preserved.
+  defaults and publisher precision are preserved;
+- DSpark upstream interface gate: `speculator_config.projects_context_kv=True`,
+  `num_lookahead_tokens=8`, `num_prefill_lookahead_tokens=1`,
+  `num_hash_lookahead_tokens=0`, `draft_kv_depends_on_lookahead=False` and
+  `num_scheduled_spec_tokens=7`; model config
+  `num_lookahead_tokens`/`num_prefill_lookahead_tokens` must match, and
+  missing/changed interfaces or options fail closed. `prefill_context_kv_only`,
+  adaptive verification, local argmax reduction, custom loaders/options and
+  precision overrides remain rejected; and
+- direct P/D and combined MultiConnector accept only the shared roles/child
+  order/extras/engine-id rules in the table above, with both P and D using the
+  same profile and DSpark configuration, and the same `LBNHC` layout.
 
 ### State keys and namespace
 
@@ -583,11 +759,12 @@ missing/evicted store entries are misses).
 | Missing `mooncake.store` backend or symbols | Reject before store setup. |
 | Missing/unsafe/`auto` namespace or unknown/rejected connector options | Reject before stock connector construction. |
 | Wrong model/architecture, layout, group count/order, layer, spec/page bytes, manager, manager options, prefix caching or hybrid manager | Reject before stock connector construction. |
-| Unsupported Mini profile, geometry, draft geometry, speculative/length combination or Mini `kv_transfer_config` without opt-in | Reject before allocation/stock connector construction. |
+| Unsupported Mini profile, geometry, draft geometry, speculative/length combination, DSpark context-KV/lookahead interface, Mini layout/hybrid/DSpark state or Mini `kv_transfer_config` without opt-in | Reject before allocation/stock connector construction. |
 | Non-reproducible hash algorithm, tampered/wrong-count/wrong-length request hashes, unsupported request features | Reject requests at `on_new_request` / lookup; record error metrics. |
 | Stock lookup raises or returns malformed result | Propagate error; record `contract_lookup` error; no fallback. |
 | Corrupted, truncated or modified KV payload, or missing checksum sidecar, with `verify_checksum=true` | Failed load: zero destination segments, remove corrupt key/sidecar, then `kv_load_failure_policy` (`fail` fails request; `recompute` recomputes and repopulates). With the default `verify_checksum=false`, stock raw-byte behaviour is unchanged. |
-| Direct P/D or MultiConnector config with unsupported role, extra, child order/name, child `engine_id`, Store option or unsupported model family (`Mini` before #176) | Reject at model/connector admission before upstream construction; missing `mooncake.engine`, `mooncake.store`, `MOONCAKE_CONFIG_PATH` or upstream interface fails closed. |
+| Direct P/D or MultiConnector config with unsupported role, extra, child order/name, child `engine_id`, Store option, unsupported Mini profile/state or malformed model family | Reject at model/connector admission before upstream construction; missing `mooncake.engine`, `mooncake.store`, `MOONCAKE_CONFIG_PATH`, DSpark `speculator_config`/lookahead interface or upstream interface fails closed. |
+| Mini P and D with different profile/DSpark drafter or target-only vs DSpark mismatch | Reject at transfer preparation/alignment (`requires_draft_context_kv`/layer mismatch); no silent fallback to a mismatched layout. |
 | Invalid timeout/bootstrap/lease/engine-id/lookup-timeout value or standalone Store `reuse_pd_transfer_engine` | Reject before construction; fixed lookup circuit breaker thresholds cannot be overridden. |
 | Missing upstream `MooncakeConnector`/`MultiConnector` registry entries or required API | Opt-in plugin registration fails closed; default-off leaves upstream registry untouched. |
 
@@ -596,6 +773,7 @@ missing/evicted store entries are misses).
 Focused CPU tests are in `tests/cpu/test_mooncake_contract.py`,
 `tests/cpu/test_mooncake_connector.py`, `tests/cpu/test_mini_mooncake_contract.py`,
 `tests/cpu/test_mini_mooncake_connector.py`,
+`tests/cpu/test_mini_mooncake_disaggregation.py`,
 `tests/cpu/test_mooncake_disaggregation.py`,
 `tests/draft_cpu/test_nano_mooncake.py`, `tests/draft_cpu/test_mini_mooncake.py`
 and `tests/draft_cpu/test_mooncake_integrity.py`. They cover default-off/rollback,
@@ -609,7 +787,13 @@ Mini geometry/profile/speculation rejection, metrics reduction/merging, missing
 store/backend/stock interfaces and lookup failures using only CPU stand-ins.
 They also cover deferring the resolved hybrid block/mamba layout check from
 Nano model construction to connector admission, which runs after vLLM aligns
-the packed block size.
+the packed block size. The Mini disaggregation tests cover direct and combined
+Mini admission across 4K/256K profiles, same role/child-order/timeout/lease/
+lookup-breaker/wrapper guards, Mini `LBNHC` layout preference preservation,
+first-child load plus both-children-save semantics, DSpark interface/lookahead
+gating, target/draft state and manager-option rejection, missing upstream
+interfaces and default-off rollback; the CPU source/planner probe described in
+the Mini early-gate verdict is retained outside Git with the #176 evidence.
 
 The [single-node Nano MI210 qualification](../research/2026-12-28-nano-mooncake-single-node-mi210.md)
 exercised the opt-in Nano connector with a real Mooncake Store host-DRAM owner:

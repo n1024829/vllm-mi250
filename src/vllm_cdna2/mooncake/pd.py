@@ -18,6 +18,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.multi_connector import (
     MultiConnector as _UpstreamMultiConnector,
 )
 
+from vllm_cdna2 import mooncake as _contract
 from vllm_cdna2.mooncake import connector as _admission
 
 REQUIRED_PD_METHODS = (
@@ -96,6 +97,17 @@ require_pd_interfaces()
 class CDNA2MooncakeConnector(_UpstreamMooncakeConnector):
     """Project-admitted wrapper around pinned upstream MooncakeConnector."""
 
+    @classmethod
+    def get_required_kvcache_layout(cls, vllm_config: Any):
+        # Pinned MooncakeConnector prefers LBHNC for heterogeneous-TP transfer.
+        # Mini is contracted at TP1 and was qualified on the LBNHC layout, and
+        # its attention backends declare no layout preference, so without this
+        # override vLLM would resolve LBHNC and fail closed at Mini admission.
+        # Nano and other models keep the unchanged upstream preference.
+        if _admission.is_mini_model_config(vllm_config):
+            return _contract.MINI_LAYOUT
+        return super().get_required_kvcache_layout(vllm_config)
+
     def __init__(self, vllm_config: Any, role: Any, kv_cache_config: Any = None):
         _admission.admit_pd_connector(vllm_config, role, kv_cache_config)
         super().__init__(vllm_config, role, kv_cache_config)
@@ -103,6 +115,12 @@ class CDNA2MooncakeConnector(_UpstreamMooncakeConnector):
 
 class CDNA2MultiConnector(_UpstreamMultiConnector):
     """Project-admitted wrapper around pinned upstream MultiConnector."""
+
+    @classmethod
+    def get_required_kvcache_layout(cls, vllm_config: Any):
+        if _admission.is_mini_model_config(vllm_config):
+            return _contract.MINI_LAYOUT
+        return super().get_required_kvcache_layout(vllm_config)
 
     def __init__(self, vllm_config: Any, role: Any, kv_cache_config: Any = None):
         _admission.admit_multi_connector(vllm_config, role, kv_cache_config)

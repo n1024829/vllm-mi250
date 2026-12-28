@@ -2,8 +2,8 @@
 
 This module is imported lazily by vLLM only after the plugin registers the
 project connector. It fails closed when the pinned stock connector interface,
-the project plugin, the Nano layout, the hash contract, namespace or backend
-is missing or incompatible.
+the project plugin, the contracted Nano or Mini layout/state, the hash
+contract, namespace or backend is missing or incompatible.
 """
 
 from __future__ import annotations
@@ -446,6 +446,90 @@ def _nano_model_layout(
     return layout, transfer_settings
 
 
+def is_mini_model_config(vllm_config: Any) -> bool:
+    """Return whether vllm_config targets the contracted Inkling 2 Mini model."""
+    model_config = getattr(vllm_config, "model_config", None)
+    hf_config = getattr(model_config, "hf_config", None)
+    return getattr(hf_config, "model_type", None) == "inkling2_loop"
+
+
+def _mini_model_layout(
+    vllm_config: Any,
+    kv_cache_config: Any,
+    *,
+    identity: Any,
+    env: Any = None,
+    allow_reuse_pd_transfer_engine: bool = False,
+    required_mode: str | None = None,
+) -> tuple[contract.LayoutContract, contract.TransferSettings]:
+    model_config = getattr(vllm_config, "model_config", None)
+    cache_config = vllm_config.cache_config
+    parallel = vllm_config.parallel_config
+    scheduler_block_size = _resolved_scheduler_block_size(kv_cache_config)
+    transfer_settings = contract.validate_mini_model_config(
+        vllm_config,
+        scheduler_block_size=scheduler_block_size,
+        allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine,
+        env=env,
+    )
+    if required_mode is not None and transfer_settings.mode != required_mode:
+        raise contract.MooncakeContractError(
+            f"Expected {required_mode} Mini Mooncake transfer mode, got {transfer_settings.mode}"
+        )
+    hf_config = getattr(model_config, "hf_config", None)
+    architectures = tuple(getattr(hf_config, "architectures", None) or ())
+    if contract.MINI_TARGET not in architectures:
+        raise contract.MooncakeContractError("Project Mooncake connector requires Mini target architecture")
+    depth = contract.MINI_DRAFT_TOKENS if getattr(vllm_config, "speculative_config", None) is not None else 0
+    layout = contract.mini_contract(
+        depth=depth,
+        max_model_len=model_config.max_model_len,
+        block_size=scheduler_block_size if scheduler_block_size is not None else cache_config.block_size,
+        tp_size=parallel.tensor_parallel_size,
+        model_name=_model_name(model_config),
+        model_identity=_model_identity(model_config),
+        build_identity=identity,
+        hash_algo=cache_config.prefix_caching_hash_algo,
+    )
+    _validate_cache_config(vllm_config, kv_cache_config, layout)
+    return layout, transfer_settings
+
+
+def _model_layout(
+    vllm_config: Any,
+    kv_cache_config: Any,
+    *,
+    identity: Any,
+    env: Any = None,
+    allow_reuse_pd_transfer_engine: bool = False,
+    required_mode: str | None = None,
+) -> tuple[contract.LayoutContract, contract.TransferSettings]:
+    model_config = getattr(vllm_config, "model_config", None)
+    hf_config = getattr(model_config, "hf_config", None)
+    model_type = getattr(hf_config, "model_type", None)
+    if model_type == "cdna2_nano":
+        return _nano_model_layout(
+            vllm_config,
+            kv_cache_config,
+            identity=identity,
+            env=env,
+            allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine,
+            required_mode=required_mode,
+        )
+    if model_type == "inkling2_loop":
+        return _mini_model_layout(
+            vllm_config,
+            kv_cache_config,
+            identity=identity,
+            env=env,
+            allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine,
+            required_mode=required_mode,
+        )
+    raise contract.MooncakeContractError(
+        "Project Mooncake connector requires the Nano model or contracted Mini model"
+    )
+
+
 def _admit_store_connector(
     vllm_config: Any,
     kv_cache_config: Any,
@@ -454,51 +538,17 @@ def _admit_store_connector(
     backend_loader: Any,
     identity: Any,
 ) -> Admission:
-    model_config = vllm_config.model_config
-    hf_config = getattr(model_config, "hf_config", None)
-    model_type = getattr(hf_config, "model_type", None)
-    architectures = tuple(getattr(hf_config, "architectures", None) or ())
-    cache_config = vllm_config.cache_config
-    parallel = vllm_config.parallel_config
-    if model_type == "cdna2_nano":
-        layout, transfer_settings = _nano_model_layout(
-            vllm_config,
-            kv_cache_config,
-            identity=identity,
-            env=env,
-            allow_reuse_pd_transfer_engine=store_child_context_active(),
-            required_mode="store",
-        )
-        settings = transfer_settings.store
-        if settings is None:
-            raise contract.MooncakeContractError("Store connector settings are missing")
-    elif model_type == "inkling2_loop":
-        scheduler_block_size = _resolved_scheduler_block_size(kv_cache_config)
-        settings = contract.validate_mini_model_config(vllm_config, scheduler_block_size=scheduler_block_size)
-        if contract.MINI_TARGET not in architectures:
-            raise contract.MooncakeContractError(
-                "Project Mooncake connector requires Mini target architecture"
-            )
-        depth = (
-            contract.MINI_DRAFT_TOKENS if getattr(vllm_config, "speculative_config", None) is not None else 0
-        )
-        layout = contract.mini_contract(
-            depth=depth,
-            max_model_len=model_config.max_model_len,
-            block_size=(
-                scheduler_block_size if scheduler_block_size is not None else cache_config.block_size
-            ),
-            tp_size=parallel.tensor_parallel_size,
-            model_name=_model_name(model_config),
-            model_identity=_model_identity(model_config),
-            build_identity=identity,
-            hash_algo=cache_config.prefix_caching_hash_algo,
-        )
-        _validate_cache_config(vllm_config, kv_cache_config, layout)
-    else:
-        raise contract.MooncakeContractError(
-            "Project Mooncake connector requires the Nano model or contracted Mini model"
-        )
+    layout, transfer_settings = _model_layout(
+        vllm_config,
+        kv_cache_config,
+        identity=identity,
+        env=env,
+        allow_reuse_pd_transfer_engine=store_child_context_active(),
+        required_mode="store",
+    )
+    settings = transfer_settings.store
+    if settings is None:
+        raise contract.MooncakeContractError("Store connector settings are missing")
     contract.validate_store_config_path(env=env)
     contract.require_backend(loader=backend_loader)
     effective = contract.effective_namespace(layout, settings.namespace)
@@ -547,7 +597,7 @@ def admit_pd_connector(
     _require_opt_in(env, contract.PD_CONNECTOR_NAME)
     _role_name(role)
     identity = _project_build_identity() if build_identity is None else build_identity
-    layout, transfer_settings = _nano_model_layout(
+    layout, transfer_settings = _model_layout(
         vllm_config,
         kv_cache_config,
         identity=identity,
@@ -575,7 +625,7 @@ def admit_multi_connector(
     _require_opt_in(env, contract.MULTI_CONNECTOR_NAME)
     _role_name(role)
     identity = _project_build_identity() if build_identity is None else build_identity
-    layout, transfer_settings = _nano_model_layout(
+    layout, transfer_settings = _model_layout(
         vllm_config,
         kv_cache_config,
         identity=identity,
