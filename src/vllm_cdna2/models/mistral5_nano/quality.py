@@ -1,0 +1,186 @@
+"""Offline Nano arithmetic comparisons. Never used by inference or the reference gate."""
+
+import math
+from statistics import mean
+
+from vllm_cdna2.io import digest
+from vllm_cdna2.models.mistral5_nano.nano_full import require
+
+SLICES = ("prose", "code", "reasoning", "retrieval")
+SIZES = {"calibration": 4, "heldout": 88}
+STEPS = 32
+CAP = 64
+VOCAB = 262144
+MARGIN = 0.05
+
+
+def distributions(reference, candidate, labels):
+    """Compare one paired teacher history. Input rows are full, unmasked logits."""
+    import torch
+
+    require(
+        reference.ndim == 2
+        and reference.shape == candidate.shape
+        and reference.shape[0] == len(labels) > 0
+        and reference.shape[1] >= 10
+        and reference.dtype == candidate.dtype == torch.float32
+        and reference.device == candidate.device
+        and all(type(t) is int and 0 <= t < reference.shape[1] for t in labels),
+        "Incomplete teacher rows",
+    )
+    ref, alt = [v.detach().double().log_softmax(-1) for v in (reference, candidate)]
+    require(torch.isfinite(ref).all() and torch.isfinite(alt).all(), "Nonfinite log distribution")
+    kl = (ref.exp() * (ref - alt)).sum(-1)
+    require(kl.min() >= -1e-12, "Invalid KL")
+    # Resolve ties by vocabulary ID, including ties at the top-ten boundary.
+    a, b = [torch.argsort(v, descending=True, stable=True)[:, :10] for v in (ref, alt)]
+    overlap = (a[:, :, None] == b[:, None, :]).any(-1).sum(-1)
+    margin = ref.gather(1, a[:, :1])[:, 0] - ref.gather(1, a[:, 1:2])[:, 0]
+    flipped = a[:, 0] != b[:, 0]
+    index = torch.tensor(labels, device=ref.device)[:, None]
+    nll = (ref - alt).gather(1, index).flatten()
+    winners = (ref - alt).gather(1, a[:, :1]).abs().flatten()
+    return dict(
+        kl=kl.clamp_min(0).tolist(),
+        overlap=overlap.tolist(),
+        delta_nll=nll.tolist(),
+        winner_error=winners.tolist(),
+        near=int((flipped & (margin < MARGIN)).sum()),
+        high=int((flipped & (margin >= MARGIN)).sum()),
+    )
+
+
+def summary(rows):
+    """Token statistics for equally sized histories. Keep every worst case visible."""
+
+    def collect(key):
+        return [v for row in rows for v in row[key]]
+
+    errors = sorted(map(abs, collect("delta_nll")))
+    return dict(
+        mean_kl=mean(collect("kl")),
+        max_kl=max(collect("kl")),
+        top10=mean(collect("overlap")) / 10,
+        min_hits=min(collect("overlap")),
+        p99=errors[math.ceil(0.99 * len(errors)) - 1],
+        maximum=errors[-1],
+        winner_max=max(collect("winner_error")),
+        perplexity_change=math.expm1(mean(collect("delta_nll"))),
+        near=sum(r["near"] for r in rows),
+        high=sum(r["high"] for r in rows),
+    )
+
+
+def differences(a, b):
+    """Return one-based first disagreement, including a different stop or length."""
+    for row in (a, b):
+        ids = row["tokens"]
+        require(
+            0 < len(ids) <= CAP
+            and all(type(t) is int and 0 <= t < VOCAB for t in ids)
+            and 2 not in ids[:-1]
+            and row["finish"] == ("stop" if ids[-1] == 2 else "length")
+            and (ids[-1] == 2 or len(ids) == CAP),
+            "Invalid natural completion",
+        )
+    for pos, (x, y) in enumerate(zip(a["tokens"], b["tokens"]), 1):
+        if x != y:
+            return pos
+    return None
+
+
+def compare(case, control, trial):
+    """Consume both captures together, before discarding private logits."""
+    for arm in (control, trial):
+        require(
+            arm["fixture"] == digest(case) and arm["logits"].shape == (STEPS, VOCAB),
+            "Fixture or vocabulary mismatch",
+        )
+        require(
+            (arm["correct"] is None if case["answer"] is None else type(arm["correct"]) is bool),
+            "Missing answer grade",
+        )
+    row = distributions(control["logits"], trial["logits"], case["teacher"])
+    s = summary([row])
+    first = differences(control, trial)
+    return dict(
+        **row,
+        fixture=digest(case),
+        first=first,
+        reference_correct=control["correct"],
+        trial_correct=trial["correct"],
+        reference_stop=control["finish"],
+        trial_stop=trial["finish"],
+        within=(
+            s["mean_kl"] <= 1e-4
+            and s["max_kl"] <= 1e-3
+            and s["top10"] >= 0.98
+            and s["min_hits"] >= 8
+            and s["maximum"] <= 0.10
+            and s["winner_max"] <= 0.10
+            and abs(s["perplexity_change"]) <= 0.005
+            and not s["high"]
+            and first is None
+            and control["correct"] == trial["correct"]
+        ),
+    )
+
+
+def evaluate(cases, run_pair, *, split):
+    """No pooling or resampling positions. A single failed prompt blocks the slice."""
+    n = SIZES[split]
+    result = {}
+    seen = set()
+    for name in SLICES:
+        rows = []
+        for i in range(n):
+            case = cases[name, i]
+            prompt = digest(case["prompt"])
+            require(prompt not in seen and case["id"] == [split, name, i], "Repeated or wrong fixture")
+            seen.add(prompt)
+            rows.append(compare(case, *run_pair(case)))
+        stats = summary(rows)
+        failures = [i for i, row in enumerate(rows) if not row["within"]]
+        stops = sum(r["reference_stop"] == "stop" for r in rows)
+        result[name] = dict(
+            **stats,
+            fixtures=digest([r["fixture"] for r in rows]),
+            positions=n * STEPS,
+            failures=failures,
+            stops=stops,
+            reference_correct=sum(r["reference_correct"] is True for r in rows) if name != "prose" else None,
+            trial_correct=sum(r["trial_correct"] is True for r in rows) if name != "prose" else None,
+            candidate_stops=sum(r["trial_stop"] == "stop" for r in rows),
+            first_changes={str(i): r["first"] for i, r in enumerate(rows) if r["first"]},
+            zero_failure_upper=None if failures else 1 - (0.05 / len(SLICES)) ** (1 / n),
+            within=not failures and stats["p99"] <= 0.05 and stats["near"] <= n * STEPS * 0.001,
+        )
+    return dict(
+        split=split,
+        slices=result,
+        distribution_and_generation_pass=(
+            split == "heldout"
+            and all(r["within"] for r in result.values())
+            and sum(r["stops"] for r in result.values()) > 0
+        ),
+    )
+
+
+def route_check(scores, ids):
+    """Check one router dispatch given post-sigmoid, bias-adjusted scores."""
+    import torch
+
+    require(
+        scores.ndim == 2
+        and scores.shape[1] == 512
+        and len(scores) > 0
+        and scores.dtype == torch.float32
+        and torch.isfinite(scores).all()
+        and ids.shape == (len(scores), 10)
+        and ids.dtype in (torch.int32, torch.int64),
+        "Malformed router dispatch",
+    )
+    order = scores.argsort(dim=1, descending=True, stable=True)
+    require(torch.equal(ids, order[:, :10]), "Incorrect expert dispatch or tie order")
+    boundary = scores.gather(1, order[:, 9:11])
+    return boundary[:, 0] - boundary[:, 1]
