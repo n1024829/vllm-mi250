@@ -80,7 +80,8 @@ def test_gates_and_negative_controls(monkeypatch):
         )
         return a, a.copy()
 
-    result = q.evaluate(cases, pair, split="heldout")
+    inventory = q.inventory(cases, "heldout")
+    result = q.evaluate(cases, pair, split="heldout", expected_inventory=inventory)
     assert result["distribution_and_generation_pass"]
     assert result["slices"]["code"]["zero_failure_upper"] < 0.05
 
@@ -91,12 +92,19 @@ def test_gates_and_negative_controls(monkeypatch):
             b["logits"][-1, 4] = 2
         return a, b
 
-    result = q.evaluate(cases, bad, split="heldout")
+    result = q.evaluate(cases, bad, split="heldout", expected_inventory=inventory)
     assert not result["distribution_and_generation_pass"]
     assert result["slices"]["retrieval"]["failures"] == [87]
+    assert result["slices"]["retrieval"]["worst_positions"]["kl"][1:] == (87, 32)
+    assert result["slices"]["retrieval"]["prompt_standard_errors"]["mean_kl"] > 0
+    cases["code", 0]["teacher"] = [4] * 32
+    with pytest.raises(ValueError, match="inventory drift"):
+        q.evaluate(
+            cases, lambda _: pytest.fail("candidate accessed"), split="heldout", expected_inventory=inventory
+        )
     cases["code", 0]["prompt"] = cases["prose", 0]["prompt"]
     with pytest.raises(ValueError, match="Repeated"):
-        q.evaluate(cases, pair, split="heldout")
+        q.evaluate(cases, pair, split="heldout", expected_inventory=inventory)
 
 
 @pytest.mark.parametrize(

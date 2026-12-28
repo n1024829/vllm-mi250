@@ -104,3 +104,42 @@ Only the paired protocol transfers to other models. Their vocabularies,
 fixtures, reference tolerances, state probes and performance budgets
 require separate decisions. Omit the offline probes and restore the
 unmodified ordered reference to roll back.
+
+## Independent regeneration fails before the greedy divergence
+
+On 28 December I rechecked the [12209 capture](2026-12-25-nano-timings.md)
+at `40c0dd73df595ba916f52a77a373145f5c54c954` against the
+[sealed reference](../../tests/fixtures/nano-4k/reference.json). The
+checkpoint, generator hash, input identities, Torch version and worker
+count match. Compare scores only through the longest common token prefix.
+The first mismatching token already picks a different event, and all later
+positions use different histories. Decision numbers are one-based.
+
+| Task | Common decisions | First score difference | Largest common gap (nat) | Decision | First wrong ID |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| English | 61 | 39 | 0.291323 | 47 | 62 |
+| French | 33 | 20 | 0.108488 | 33 | 34 |
+| JSON | 46 | 7 | 0.057480 | 8 | 47 |
+| Code | 64 | 37 | 0.094511 | 53 | None |
+| Maths | 64 | 2 | 0.056040 | 12 | None |
+
+English and French each violate 0.10 nat **before** the wrong token.
+Investigate English 39–47 and French 20–33 on identical histories before
+attributing the later disagreements to near ties. Neither the FP64 head
+agreement nor the top-two margin explains these earlier errors. The
+capture has no layer tensors, so it cannot identify the first changed
+decay or router score. Do not treat it as a new passing control.
+
+SHA-256 for the private CPU receipt is
+`4961f1a838a7a12e13cf3a9e58b21a467de4e8fbac59f355370fc68056a8fe6f`.
+The sealed receipt is
+`da55a41563f9adb768714798f1aee46f91d88668985743f827cc311f51055317`.
+
+Before a paired run, save `quality.inventory(cases, split)` with the
+build receipt. Supply that digest as `expected_inventory` to
+`quality.evaluate`. The reviewer checks the complete manifest before
+calling the first worker. Report the standard error of prompt means for
+KL, overlap and the log perplexity ratio. Use the zero-failure bound
+for the statistical decision. Report worst positions as absolute value,
+zero-based prompt index and one-based token offset. The raw first
+differences stay private.

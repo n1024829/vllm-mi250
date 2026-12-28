@@ -1,7 +1,7 @@
 """Offline Nano arithmetic comparisons. Never used by inference or the reference gate."""
 
 import math
-from statistics import mean
+from statistics import mean, stdev
 
 from vllm_cdna2.io import digest
 from vllm_cdna2.models.mistral5_nano.nano_full import require
@@ -47,6 +47,7 @@ def distributions(reference, candidate, labels):
         winner_error=winners.tolist(),
         near=int((flipped & (margin < MARGIN)).sum()),
         high=int((flipped & (margin >= MARGIN)).sum()),
+        flips={int(i) + 1: float(margin[i]) for i in flipped.nonzero().flatten().tolist()},
     )
 
 
@@ -126,24 +127,64 @@ def compare(case, control, trial):
     )
 
 
-def evaluate(cases, run_pair, *, split):
+def inventory(cases, split):
+    """Check all prompt IDs before exposing any candidate results."""
+    expected = {(name, i) for name in SLICES for i in range(SIZES[split])}
+    require(cases.keys() == expected, "Incomplete Nano fixture inventory")
+    seen = set()
+    hashes = []
+    for name, i in sorted(expected):
+        case = cases[name, i]
+        prompt = digest(case["prompt"])
+        require(prompt not in seen and case["id"] == [split, name, i], "Repeated or wrong fixture")
+        seen.add(prompt)
+        require(
+            len(case["teacher"]) == STEPS and all(type(t) is int and 0 <= t < VOCAB for t in case["teacher"]),
+            "Invalid teacher labels",
+        )
+        hashes.append(digest(case))
+    return digest(hashes)
+
+
+def prompt_errors(rows):
+    """Standard errors across whole prompts. No within-history independence assumption."""
+
+    def se(values):
+        return stdev(values) / math.sqrt(len(rows))
+
+    return dict(
+        mean_kl=se(mean(r["kl"]) for r in rows),
+        top10=se(mean(r["overlap"]) / 10 for r in rows),
+        log_perplexity_ratio=se(mean(r["delta_nll"]) for r in rows),
+    )
+
+
+def evaluate(cases, run_pair, *, split, expected_inventory):
     """No pooling or resampling positions. A single failed prompt blocks the slice."""
     n = SIZES[split]
     result = {}
-    seen = set()
+    require(inventory(cases, split) == expected_inventory, "Fixture inventory drift")
     for name in SLICES:
         rows = []
         for i in range(n):
             case = cases[name, i]
-            prompt = digest(case["prompt"])
-            require(prompt not in seen and case["id"] == [split, name, i], "Repeated or wrong fixture")
-            seen.add(prompt)
-            rows.append(compare(case, *run_pair(case)))
+            identity = digest(case)
+            arms = run_pair(case)
+            require(digest(case) == identity, "Fixture mutated during comparison")
+            rows.append(compare(case, *arms))
         stats = summary(rows)
         failures = [i for i, row in enumerate(rows) if not row["within"]]
         stops = sum(r["reference_stop"] == "stop" for r in rows)
         result[name] = dict(
             **stats,
+            prompt_standard_errors=prompt_errors(rows),
+            teacher_flip_margins={str(i): r["flips"] for i, r in enumerate(rows) if r["flips"]},
+            worst_positions={
+                metric: max(
+                    (abs(value), i, j) for i, r in enumerate(rows) for j, value in enumerate(r[metric], 1)
+                )
+                for metric in ("kl", "delta_nll", "winner_error")
+            },
             fixtures=digest([r["fixture"] for r in rows]),
             positions=n * STEPS,
             failures=failures,
@@ -157,6 +198,7 @@ def evaluate(cases, run_pair, *, split):
         )
     return dict(
         split=split,
+        inventory=expected_inventory,
         slices=result,
         distribution_and_generation_pass=(
             split == "heldout"
