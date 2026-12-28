@@ -1,0 +1,97 @@
+"""Frozen, untimed retrieval cases for the ordered Nano 8K worker."""
+
+from vllm_cdna2.io import digest
+
+VERSION = "nano-register-v1"
+LIMIT = 8192
+CAP = 128
+LENGTH = LIMIT - CAP
+CASES = (("early", 10, "756210"), ("middle", 50, "843725"), ("late", 90, "318069"), ("swap", 50, "975342"))
+KEY = "Unit 427, bay 55"
+
+
+def _record(key, code):
+    return f"{key} | parcel code {code}\n"
+
+
+def _register(count, depth, answer, padding):
+    """Match one key in a register with many same-unit and same-bay decoys."""
+    lines = []
+    for i in range(count):
+        # Visit each unit and bay pair at most once. The permutation
+        # keeps similar keys distributed across the register.
+        unit, bay = divmod((i * 137 + 13) % 1000, 100)
+        key = f"Unit {420 + unit}, bay {bay:02}"
+        if key != KEY:
+            code = 100000 + int(digest([VERSION, i]), 16) % 900000
+            lines.append(_record(key, code))
+    lines.insert(len(lines) * depth // 100, _record(KEY, answer))
+    text = (
+        "Parcel register. Each unit and bay pair has exactly one entry.\n"
+        + "".join(lines)
+        + "End of register.\n"
+        + "Page mark "
+        + "0" * padding
+        + "\n"
+        + f"What is the parcel code for {KEY}? Reply with only the six digits."
+    )
+    if text.count(KEY) != 2 or text.count(answer) != 1 or len(lines) < 100:
+        raise ValueError("Ambiguous or incomplete parcel register")
+    return text
+
+
+def _prompt(tokenizer, text):
+    return tokenizer.apply_chat_template([{"role": "user", "content": text}], add_generation_prompt=True)
+
+
+def fixtures(tokenizer):
+    """Fit whole records inside a single user message. Never truncate chat tokens."""
+
+    def encode(count, depth=50, answer="843725", padding=1):
+        return _prompt(tokenizer, _register(count, depth, answer, padding))
+
+    low, high = 100, 999
+    while low < high:
+        n = (low + high + 1) // 2
+        if len(encode(n)) <= LENGTH:
+            low = n
+        else:
+            high = n - 1
+    # Tekken encodes decimal digits individually, including leading zeroes.
+    padding = LENGTH - len(encode(low)) + 1
+    if not 1 <= padding <= 64:
+        raise ValueError("Unexpected register padding")
+    cases = {}
+    for name, depth, answer in CASES:
+        prompt = encode(low, depth, answer, padding)
+        if (
+            len(prompt) != LENGTH
+            or prompt[0] != 1
+            or 1 in prompt[1:]
+            or 2 in prompt
+            or any(type(t) is not int or not 0 <= t < 262144 for t in prompt)
+        ):
+            raise ValueError("Invalid 8K chat prompt")
+        # A local edit must affect just the answer digits at the intended depth.
+        other = "975342" if name != "swap" else "843725"
+        alternate = encode(low, depth, other, padding)
+        diff = [i for i, (a, b) in enumerate(zip(prompt, alternate, strict=True)) if a != b]
+        if not diff or diff[-1] - diff[0] > 5 or abs(diff[0] / LENGTH - depth / 100) > 0.02:
+            raise ValueError("Wrong target location")
+        cases[name] = dict(prompt=prompt, answer=answer, offset=diff[0], sha256=digest(prompt))
+    if len({case["sha256"] for case in cases.values()}) != len(CASES):
+        raise ValueError("Duplicate prompt")
+    return cases
+
+
+def correct(tokenizer, row, answer):
+    """Require the full answer and a natural EOS, with no trailing alternative."""
+    ids = row["tokens"]
+    return (
+        row["finish"] == "stop"
+        and 1 < len(ids) <= CAP
+        and type(ids[-1]) is int
+        and ids[-1] == 2
+        and all(type(t) is int and 2 < t < 262144 for t in ids[:-1])
+        and tokenizer.decode(ids[:-1], skip_special_tokens=False).strip() == answer
+    )
