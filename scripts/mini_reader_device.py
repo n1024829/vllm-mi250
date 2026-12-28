@@ -79,6 +79,11 @@ def record(out, obj, name):
     return info
 
 
+def dispatch(arm):
+    base, _, variant = arm.partition("+")
+    return base + "_near" if variant == "near" else base
+
+
 class Run:
     """One reusable scratch slice. C4 writes through two views into full-width raw output."""
 
@@ -113,7 +118,7 @@ class Run:
 
     def read(self, arm, offset, capture=False):
         splits = self.splits * (2 if arm.endswith("+split") else 1)
-        arm = arm.partition("+")[0]
+        arm = dispatch(arm)
         h, t = self.h, self.nt
         k = self.kv[:, offset:]
         heads = slice(3 * offset, 3 * offset + h)
@@ -124,7 +129,10 @@ class Run:
             self.operands = self.parts.new_full((t * h * 128 + self.n * 3 * 4 * 64 * 256,), torch.nan)
             extra = (self.trace, self.operands)
         name = ("_trace_" if capture else "_reader_") + arm
-        return self.ns[name][(splits, h // 3, self.n)](
+        grid = (splits, h // 3, self.n)
+        if arm.endswith("_near"):
+            grid = grid[::-1]
+        return self.ns[name][grid](
             *extra,
             self.q[:, heads],
             k[:, :, :, :128],
@@ -501,7 +509,7 @@ def check_case(ns, out, name, case, arms):
             clear_obj = run.reset(arm)
             if clear_obj is not None:
                 record(out, clear_obj, "_clear_suffix")
-            info = record(out, run.read(arm, offset), "_reader_" + arm.partition("+")[0])
+            info = record(out, run.read(arm, offset), "_reader_" + dispatch(arm))
             record(out, run.merge(offset, True), "_split_combine_kernel")
             if not split:
                 record(out, run.merge(offset, False), "_split_combine_kernel")
@@ -662,7 +670,7 @@ def main():
         args.arms = ["control", args.schedule]
     identity()
     build, replay, kernels = load(args.inputs)
-    ns = compile_lab(build, kernels, args.arms)
+    ns = compile_lab(build, kernels, args.arms, args.schedule)
     args.out.mkdir()
     with torch.cuda.stream(torch.cuda.Stream()):
         small(ns, replay, args.arms, args.out)
@@ -675,6 +683,8 @@ def main():
                     arms.append(args.schedule + "+suffix")
                     if len(cases[name]) < 4:
                         arms.append(args.schedule + "+split")
+                    else:
+                        arms.append(args.schedule + "+near")
                 run, graphs, expected = check_case(ns, args.out, name, cases[name], arms)
                 if args.schedule:
                     del graphs["control"], expected["control"]

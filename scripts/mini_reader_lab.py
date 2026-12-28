@@ -96,7 +96,16 @@ def reader(build, source, arm, capture=False):
     return replace(code, "index = n_first + i * step", "index = n_first + i * step" + stores)
 
 
-def compile_lab(build, kernels, arms):
+def adjacent(code, arm):
+    """Only for the separate C4 locality experiment. Swap request and split grid axes."""
+    code = replace(code, f"_reader_{arm}(", f"_reader_{arm}_near(")
+    code = replace(code, "req = tl.program_id(2)", "req = tl.program_id(0)")
+    for op in ("%", "//"):
+        code = replace(code, f"tl.program_id(0) {op} step", f"tl.program_id(2) {op} step")
+    return code
+
+
+def compile_lab(build, kernels, arms, schedule=None):
     import linecache
 
     import triton
@@ -109,6 +118,8 @@ def compile_lab(build, kernels, arms):
         [s for name, s in kernels.items() if name != "_rel_attention_kernel"]
         + [reader(build, source, arm, capture) for arm in arms for capture in (False, True)]
     )
+    if schedule:
+        code += "\n" + adjacent(reader(build, source, schedule), schedule)
     path = f"<mini-{hashlib.sha256(code.encode()).hexdigest()}>"
     linecache.cache[path] = (len(code), None, code.splitlines(True), path)
     ns = dict(triton=triton, tl=tl, __name__="mini_reader_lab")

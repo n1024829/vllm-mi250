@@ -101,3 +101,34 @@ def test_wrong_mfma_fails_before_reporting(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="Unexpected MFMA"):
         device.record(tmp_path, None, "_reader_q8")
     assert not list(tmp_path.iterdir())
+
+
+def test_grid_and_splits_do_not_change_logical_ownership():
+    import torch
+
+    from scripts.mini_reader_device import Run
+
+    class Launch:
+        def __getitem__(self, grid):
+            def owners(*args, **kwargs):
+                n = args[10]
+                adjacent = grid[0] == 4
+                order = []
+                for z in range(grid[2]):
+                    for y in range(grid[1]):
+                        for x in range(grid[0]):
+                            request, first = (x, z) if adjacent else (z, x)
+                            order.extend((request, y, i) for i in range(first, 4109, n))
+                return order
+
+            return owners
+
+    ns = dict(_reader_q8=Launch(), _reader_q8_near=Launch())
+    unused = torch.empty((1, 1, 1, 1))
+    data = (unused, unused, unused, unused, unused, torch.empty(4, 6), unused, torch.empty(4))
+    run = Run(ns, data, 12, 128)
+    original = run.read("q8", 0)
+    near = run.read("q8+near", 0)
+    assert near != original
+    assert len(set(near)) == 4 * 4 * 4109
+    assert sorted(near) == sorted(original) == sorted(run.read("q8+split", 0))
