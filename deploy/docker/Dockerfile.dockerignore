@@ -10,3 +10,5 @@
 !configs/*.yaml
 !scripts/
 !scripts/smoke.py
+!scripts/install_mooncake.py
+!scripts/mooncake_smoke.py

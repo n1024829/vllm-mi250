@@ -27,7 +27,8 @@ if [[ $mode == docker || $mode == all ]]; then
   # Archive only tracked recipe inputs, plus the Dockerfile resolved by -f.
   inputs=(
     pyproject.toml README.md LICENSE NOTICE THIRD_PARTY.md
-    src configs scripts/smoke.py deploy/docker/Dockerfile
+    src configs scripts/smoke.py scripts/install_mooncake.py scripts/mooncake_smoke.py
+    deploy/docker/Dockerfile
   )
   git ls-files -z -- "${inputs[@]}" |
     tar --null -T - -cf - |

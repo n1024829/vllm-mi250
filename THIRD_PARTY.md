@@ -33,3 +33,16 @@ SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
 FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+## Mooncake ROCm runtime
+
+The maintained images install the pinned `mooncake-transfer-engine-rocm` 0.3.14
+wheel recorded in [mooncake.lock.json](src/vllm_cdna2/data/mooncake.lock.json).
+Mooncake is Copyright Mooncake Authors and redistributed under the Apache
+License 2.0; the licence text is in [LICENSE](LICENSE). Source:
+https://github.com/kvcache-ai/Mooncake. The wheel's
+`mooncake_transfer_engine_rocm-0.3.14.dist-info/sboms/auditwheel.cdx.json` SBOM
+records the bundled shared-library components (libgflags, libgoogle-glog,
+libjsoncpp, libssl/libcrypto, libunwind, liburing, libxxhash and libyaml-cpp)
+and their package versions. Those libraries retain their own notices and
+licences.

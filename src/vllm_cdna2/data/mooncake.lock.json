@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "package": "mooncake-transfer-engine-rocm",
+  "version": "0.3.14",
+  "filename": "mooncake_transfer_engine_rocm-0.3.14-cp314-cp314-manylinux_2_35_x86_64.whl",
+  "url": "https://files.pythonhosted.org/packages/f5/7c/e9ddfc54ace2864fe45baa89c53d042e9c962d476ddcb803eb52bf310b3d/mooncake_transfer_engine_rocm-0.3.14-cp314-cp314-manylinux_2_35_x86_64.whl",
+  "sha256": "090eca35ae244000f45dcd064c1790c24cc67b95bbc21c25024be6199c6fd0fc",
+  "requires_python": ">=3.10",
+  "python_tag": "cp314",
+  "abi_tag": "cp314",
+  "platform_tag": "manylinux_2_35_x86_64",
+  "license": "Apache-2.0",
+  "source": "https://github.com/kvcache-ai/Mooncake",
+  "runtime": {
+    "vllm": "0.35.0",
+    "vllm_build": "0.35.0+rocm101",
+    "vllm_commit": "4cc0dd4cb95e7cbe783e2532778520cfda95b914",
+    "rocm": "10.1",
+    "stock_image": "docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7",
+    "python": "3.14.10",
+    "glibc": "2.35",
+    "torch": "2.13.0+rocm10.1.0",
+    "hip": "7.16.26385"
+  },
+  "dependencies": {
+    "aiohttp": "3.14.5",
+    "requests": "2.34.2",
+    "msgpack": "1.2.3"
+  },
+  "tested": "2026-12-28"
+}

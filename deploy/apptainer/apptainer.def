@@ -9,6 +9,8 @@ From: docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b0
     THIRD_PARTY.md /opt/build/THIRD_PARTY.md
     src /opt/build/src
     configs /opt/build/configs
+    scripts/install_mooncake.py /opt/build/install_mooncake.py
+    scripts/mooncake_smoke.py /opt/build/mooncake_smoke.py
     scripts/smoke.py /opt/build/smoke.py
 
 %post
@@ -18,10 +20,14 @@ From: docker.io/vllm/vllm@sha256:6735b43d690efc66934ccd55485913b68350de626b832b0
     set -- /opt/wheels/vllm_cdna2-"$VERSION"-*.whl
     test -f "$1" && test "$#" -eq 1
     python -m pip install --no-deps --no-cache-dir "$1"
+    python /opt/build/install_mooncake.py /opt/build/src/vllm_cdna2/data/mooncake.lock.json
     mkdir -p /opt/cdna2/configs /models /scratch
     cp /opt/build/configs/*.yaml /opt/cdna2/configs/
     cp /opt/build/smoke.py /opt/cdna2/smoke.py
-    chmod 644 /opt/cdna2/smoke.py /opt/cdna2/configs/*.yaml
+    cp /opt/build/mooncake_smoke.py /opt/cdna2/mooncake_smoke.py
+    cp /opt/build/src/vllm_cdna2/data/mooncake.lock.json /opt/cdna2/mooncake.lock.json
+    chmod 644 /opt/cdna2/smoke.py /opt/cdna2/mooncake_smoke.py /opt/cdna2/mooncake.lock.json /opt/cdna2/configs/*.yaml
+    python /opt/cdna2/mooncake_smoke.py /opt/cdna2/mooncake.lock.json
     rm -rf /opt/wheels /opt/build
 
 %environment
