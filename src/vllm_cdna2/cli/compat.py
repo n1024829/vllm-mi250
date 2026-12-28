@@ -144,7 +144,6 @@ def check_source(upstream, site=None, *, drift=False):
 
     required = {
         "vllm.models.inkling2.speculator": ("model.attach_target(", "self.model.compute_f_rnn("),
-        "vllm.models.inkling2.speculator_config": ("class Inkling2DSparkSpeculatorConfig",),
         "vllm.config.speculative": (
             "Inkling2DSparkConfig.from_target(hf_config)",
             "config_cls.apply_options(self)",
@@ -160,6 +159,7 @@ def check_source(upstream, site=None, *, drift=False):
         ),
         "vllm.model_executor.model_loader.default_loader": ("if allow_patterns_overrides is not None:",),
         "vllm.v1.worker.gpu.spec_decode.speculator_config": ("def register_speculative_method(",),
+        "vllm.models.inkling2.speculator_config": ("class Inkling2DSparkSpeculatorConfig",),
         "vllm.v1.worker.gpu.spec_decode.dflash.speculator": ("def load_draft_model(",),
         "vllm.v1.worker.gpu.spec_decode.dflash2.speculator": (
             "self._score_candidates(",
@@ -200,10 +200,17 @@ def check_source(upstream, site=None, *, drift=False):
             "SupportsHMA",
             "def _truncate_mamba_request_for_prefill",
             "def request_finished_all_groups",
+            "def get_required_kvcache_layout",
             "bootstrap_server_address",
             "kv_lease_duration",
+            "projects_draft_context_kv",
             "requires_draft_context_kv",
         ),
+        "vllm.v1.worker.gpu.spec_decode.dflash.config": (
+            "class DFlashSpeculatorConfig",
+            "projects_context_kv = True",
+        ),
+        "vllm.v1.worker.gpu.spec_decode.dspark.config": ("class DSparkSpeculatorConfig",),
         "vllm.distributed.kv_transfer.kv_connector.v1.multi_connector": (
             "class MultiConnector(",
             "def all_children_support_hma",
@@ -256,6 +263,7 @@ def check_source(upstream, site=None, *, drift=False):
             "class SlidingWindowManager(",
             "class FullAttentionManager(",
             "class DFlashSlidingWindowManager(",
+            "DFlashSlidingWindowManager.Params",
             "def layer_config(",
         ),
         "vllm.v1.kv_cache_interface": (

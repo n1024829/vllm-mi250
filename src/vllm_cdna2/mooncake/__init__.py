@@ -699,12 +699,12 @@ def validate_transfer_config(
     env: Mapping[str, str] | None = None,
     allow_reuse_pd_transfer_engine: bool = False,
 ) -> TransferSettings:
-    """Validate Store-only, direct P/D or combined Multi mode for Nano."""
+    """Validate Store-only, direct P/D or combined Multi mode for Nano or Mini."""
     name = getattr(transfer, "kv_connector", None)
     if name == CONNECTOR_NAME:
         role = getattr(transfer, "kv_role", None)
         if role not in ("kv_producer", "kv_consumer", "kv_both"):
-            raise MooncakeContractError("Nano Mooncake offload requires a valid kv_role")
+            raise MooncakeContractError("Mooncake Store offload requires a valid kv_role")
         module_path = getattr(transfer, "kv_connector_module_path", None)
         if module_path not in (None, CONNECTOR_MODULE):
             raise MooncakeContractError("Unexpected kv_connector_module_path for project Mooncake connector")
@@ -1880,8 +1880,64 @@ def _mini_draft_config(spec: Any, *, target_parallel: Any, max_model_len: int) -
     return draft
 
 
-def validate_mini_model_config(config: Any, *, scheduler_block_size: int | None = None) -> ConnectorSettings:
-    """Strict model-side admission for opt-in Mini Mooncake offload.
+def _validate_mini_dspark_interface(config: Any, spec: Any, *, depth: int) -> None:
+    """Fail closed unless the pinned DSpark context-KV/lookahead interface is intact.
+
+    vLLM 0.35's DFlash/DSpark speculator config sets
+    ``projects_context_kv=True``. MooncakeConnectorWorker uses that value for
+    ``projects_draft_context_kv`` and sends ``requires_draft_context_kv`` on
+    the wire, so both P and D must configure the same DSpark drafter and must
+    not lose the context-KV projection interface. DSpark drafts seven tokens in
+    fill-in layout (anchor plus seven queries): ``num_lookahead_tokens`` is 8,
+    ``num_prefill_lookahead_tokens`` is 1, and ``num_hash_lookahead_tokens`` is
+    0 because DFlash/DSpark does not depend on lookahead hashes.
+    """
+    expected_lookahead = MINI_DFLASH_LOOKAHEAD if depth else 0
+    if getattr(config, "num_lookahead_tokens", None) != expected_lookahead:
+        raise MooncakeContractError(
+            f"Mini Mooncake DSpark requires num_lookahead_tokens={expected_lookahead}"
+        )
+    expected_prefill_lookahead = 1 if depth else 0
+    if getattr(config, "num_prefill_lookahead_tokens", None) != expected_prefill_lookahead:
+        raise MooncakeContractError(
+            f"Mini Mooncake DSpark requires num_prefill_lookahead_tokens={expected_prefill_lookahead}"
+        )
+    if not depth:
+        return
+    try:
+        speculator = getattr(spec, "speculator_config", None)
+    except Exception as exc:
+        raise MooncakeContractError(
+            "Mini Mooncake DSpark requires the pinned speculator_config interface"
+        ) from exc
+    if speculator is None:
+        raise MooncakeContractError("Mini Mooncake DSpark requires the pinned speculator_config interface")
+    if getattr(speculator, "projects_context_kv", None) is not True:
+        raise MooncakeContractError(
+            "Mini Mooncake DSpark requires projects_context_kv=True for transferred draft context KV"
+        )
+    if getattr(speculator, "num_lookahead_tokens", None) != MINI_DFLASH_LOOKAHEAD:
+        raise MooncakeContractError(f"Mini Mooncake DSpark lookahead must be {MINI_DFLASH_LOOKAHEAD}")
+    if getattr(speculator, "num_scheduled_spec_tokens", None) != MINI_DRAFT_TOKENS:
+        raise MooncakeContractError(
+            f"Mini Mooncake DSpark requires num_scheduled_spec_tokens={MINI_DRAFT_TOKENS}"
+        )
+    if getattr(speculator, "num_hash_lookahead_tokens", None) != 0:
+        raise MooncakeContractError("Mini Mooncake DSpark requires num_hash_lookahead_tokens=0")
+    if getattr(speculator, "num_prefill_lookahead_tokens", None) != 1:
+        raise MooncakeContractError("Mini Mooncake DSpark prefill lookahead must be 1")
+    if getattr(speculator, "draft_kv_depends_on_lookahead", None) is not False:
+        raise MooncakeContractError("Mini Mooncake DSpark requires draft_kv_depends_on_lookahead=False")
+
+
+def validate_mini_model_config(
+    config: Any,
+    *,
+    scheduler_block_size: int | None = None,
+    allow_reuse_pd_transfer_engine: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> TransferSettings:
+    """Strict model-side admission for opt-in Mini Mooncake offload/P-D.
 
     Model construction runs before vLLM's hybrid layout resolution, so the
     default requires the official 32-token base block size. Connector admission
@@ -1890,6 +1946,11 @@ def validate_mini_model_config(config: Any, *, scheduler_block_size: int | None 
     Mini's convolution groups). Passing the resolved scheduler block size
     accepts that post-resolution pair only when it is still 32 and the actual
     cache layout is validated separately.
+
+    The validated transfer config may be Store-only, direct MooncakeConnector
+    P/D or combined MultiConnector (MooncakeConnector first, project Store
+    wrapper second). DSpark configuration and publisher precision are only
+    read; they are never modified.
     """
     model_config = getattr(config, "model_config", None)
     if model_config is None:
@@ -1971,6 +2032,7 @@ def validate_mini_model_config(config: Any, *, scheduler_block_size: int | None 
         draft = _mini_draft_config(spec, target_parallel=parallel, max_model_len=max_model_len)
         if getattr(spec, "num_speculative_tokens", None) != MINI_DRAFT_TOKENS:
             raise MooncakeContractError("Mini Mooncake DSpark requires seven speculative tokens")
+    _validate_mini_dspark_interface(config, spec, depth=MINI_DRAFT_TOKENS if draft is not None else 0)
 
     if max_model_len == MINI_MAX_MODEL_LEN_4K:
         if enable_prefix is not False:
@@ -2013,17 +2075,11 @@ def validate_mini_model_config(config: Any, *, scheduler_block_size: int | None 
     transfer = getattr(config, "kv_transfer_config", None)
     if transfer is None:
         raise MooncakeContractError("Mini Mooncake offload requires kv_transfer_config")
-    if getattr(transfer, "kv_connector", None) != CONNECTOR_NAME:
-        raise MooncakeContractError(f"Mini Mooncake offload requires kv_connector={CONNECTOR_NAME}")
-    if getattr(transfer, "kv_role", None) not in ("kv_producer", "kv_consumer", "kv_both"):
-        raise MooncakeContractError("Mini Mooncake offload requires a valid kv_role")
-    module_path = getattr(transfer, "kv_connector_module_path", None)
-    if module_path not in (None, CONNECTOR_MODULE):
-        raise MooncakeContractError("Unexpected kv_connector_module_path for project Mooncake connector")
-    policy = getattr(transfer, "kv_load_failure_policy", None)
-    if policy not in ("fail", "recompute"):
-        raise MooncakeContractError("Mooncake kv_load_failure_policy must be 'fail' or 'recompute'")
-    return validate_extra_config(getattr(transfer, "kv_connector_extra_config", None))
+    return validate_transfer_config(
+        transfer,
+        env=env,
+        allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine,
+    )
 
 
 # ---------------------------------------------------------------------------
