@@ -299,16 +299,10 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
     if name == "off":
         return name
     if name is None:
-        # Keep unrelated layouts and experimental comparisons on their own controls.
         if (
             not prefill
             or os.getenv("VLLM_CDNA2_NANO_4K") != "1"
             or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1"
-            or os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
-            or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
-            or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
-            or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
-            or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
         ):
             return "off"
     elif name not in (*MV_TILES, "panel2", "expert128"):
@@ -322,7 +316,12 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
     from vllm_cdna2.models.mistral5_nano import arithmetic
 
     if (
-        arithmetic.selected()
+        os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+        or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
+        or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
+        or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
+        or arithmetic.selected()
         or mxfp4_options()
         or any(experiment_options())
         or any(fusion_options())

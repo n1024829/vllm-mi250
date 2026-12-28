@@ -92,6 +92,11 @@ def test_prefill_required_and_layout_conflicts(monkeypatch):
 @pytest.mark.parametrize(
     "flag",
     [
+        "VLLM_CDNA2_MOONCAKE",
+        "VLLM_CDNA2_NANO_INDEX",
+        "VLLM_CDNA2_NANO_VOCAB_HEAD",
+        "VLLM_CDNA2_NANO_GRAPH_512",
+        "VLLM_CDNA2_NANO_BATCH_READS",
         "VLLM_CDNA2_NANO_FINALIST",
         "VLLM_CDNA2_NANO_MXFP4_FP16",
         candidate.MXFP4_STREAM,
@@ -101,9 +106,11 @@ def test_prefill_required_and_layout_conflicts(monkeypatch):
 )
 def test_isolated(monkeypatch, flag):
     monkeypatch.setenv(candidate.PREFILL_KERNEL, "mv2")
-    monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv(flag, "mfma" if flag == "VLLM_CDNA2_NANO_INDEX" else "1")
     with pytest.raises(ValueError, match="isolated"):
         candidate.prefill_kernel(True, (0, 0), None, 16, False)
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "off")
+    assert candidate.prefill_kernel(True, (0, 0), None, 16, False) == "off"
 
 
 @pytest.mark.parametrize(

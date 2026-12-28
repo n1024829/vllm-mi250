@@ -3,14 +3,15 @@
 [Job 12422](https://github.com/n1024829/vllm-mi250/pull/91#issuecomment-8115270352)
 put three kernels at 88.56–88.79% of summed GPU kernel time across eight
 long prefill traces. Decode attribution failed review on that run. Use the
-prefill ranking to choose tests only. The [isolated MI210 results](2026-12-27-nano-tile-results.md) cover individual kernels. Full-model speed remains unknown.
+prefill ranking to choose tests only. The [isolated MI210 results](2026-12-27-nano-tile-results.md) cover individual kernels. See the [later integrated comparison](2026-12-28-nano-prefill-integrated.md) for full-model results.
 
 ## Independent candidates
 
 Set `VLLM_CDNA2_NANO_4K=1` and `VLLM_CDNA2_NANO_PREFILL_4K=1` for the
 ordered TP1 target with speculation off. Select a single value of
-`VLLM_CDNA2_NANO_PREFILL_KERNEL` per fresh worker. Unset it or use `off`
-for the control and rollback. Keep the default expert layout and disable
+`VLLM_CDNA2_NANO_PREFILL_KERNEL` per fresh worker. Set it to `off` for
+the original control and rollback. Leaving it unset now selects
+`wide16_expert128` on the eligible 4K graph profile. Keep the default expert layout and disable
 independent fusion, arithmetic, router and finalist switches. Decode,
 verification and chunks of at most 16 rows retain the original launches.
 

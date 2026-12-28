@@ -17,9 +17,10 @@ on GPU 1 of job 12505. The profiler ran independently on GPU 0.
   truncation case slowed down. The current broad panel switch is
   unsuitable for promotion.
 
-These tests use generated inputs. Full-model dispatch, real routing and
-end-to-end parity and latency still require qualification. Leave the selector
-unset or set it to `off` for rollback. Serving defaults are unchanged.
+These tests use generated inputs. The [later full-model comparison](2026-12-28-nano-prefill-integrated.md)
+checked real dispatch, routing, parity and latency. Set
+`VLLM_CDNA2_NANO_PREFILL_KERNEL=off` before restarting for rollback.
+An unset selector now enables the pair on the eligible 4K graph profile.
 
 ## Procedure
 

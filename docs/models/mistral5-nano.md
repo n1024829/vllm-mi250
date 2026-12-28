@@ -44,6 +44,10 @@ or fewer and decode keep their original implementations.
 Set `VLLM_CDNA2_NANO_PREFILL_KERNEL=off` before starting a fresh process
 to restore the previous kernels. Alternative expert layouts, arithmetic,
 fusion, index and Mooncake offload experiments keep their existing controls.
+Explicit kernel names also require isolation. The selector applies to the
+entire eligible 4K worker, including a two-slot worker. The measurements
+below cover one active request. Simultaneous two-request prefill remains
+unqualified. Use `off` to retain the previous kernels for that workload.
 This change leaves the model registration, eager profile and speculation settings alone.
 The [integrated default and rollback comparison](../research/2026-12-28-nano-prefill-integrated.md)
 reduced median time to first token at 4,088 tokens from about 48 seconds
