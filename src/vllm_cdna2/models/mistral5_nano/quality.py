@@ -1,6 +1,7 @@
 """Offline Nano arithmetic comparisons. Never used by inference or the reference gate."""
 
 import math
+import re
 from statistics import mean, stdev
 
 from vllm_cdna2.io import digest
@@ -171,15 +172,31 @@ def within_limits(row):
     )
 
 
+def check_candidate(revision):
+    require(
+        isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision) is not None,
+        "Expected full candidate revision",
+    )
+
+
 def inventory(cases, split):
     """Check all prompt IDs before exposing any candidate results."""
     expected = {(name, i) for name in SLICES for i in range(SIZES[split])}
     require(cases.keys() == expected, "Incomplete Nano fixture inventory")
     require(len({c.get("protocol") for c in cases.values()}) == 1, "Mixed quality protocols")
+    first = cases[SLICES[0], 0]
+    if "candidate" in first:
+        require(first.get("protocol") == ANSWER_PROTOCOL, "Candidate draw requires answer protocol")
+        check_candidate(first["candidate"])
     seen = set()
     hashes = []
     for name, i in sorted(expected):
         case = cases[name, i]
+        require(
+            ("candidate" in case) == ("candidate" in first)
+            and case.get("candidate") == first.get("candidate"),
+            "Mixed candidate draws",
+        )
         prompt = digest(case["prompt"])
         require(prompt not in seen and case["id"] == [split, name, i], "Repeated or wrong fixture")
         seen.add(prompt)

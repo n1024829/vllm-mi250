@@ -190,3 +190,38 @@ def test_terminal_forward_is_only_eos_at_next_position():
     for row in (dict(tokens=[8, 3], finish="length"), dict(tokens=[8, 3], finish="stop")):
         with pytest.raises(ValueError, match="Wrong free history"):
             free_history(case, row, history + [2], list(range(5)))
+
+
+def test_revision_draws_keep_control_seeds_and_bind_receipts(monkeypatch):
+    from scripts import nano_quality
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, *, add_generation_prompt, **kwargs):
+            return self.encode(messages[0]["content"])
+
+        def encode(self, text):
+            return [1] + [2048 + ord(c) for c in text]
+
+    monkeypatch.setattr(nano_quality.qualification, "check_tokenizer", lambda _: None)
+    monkeypatch.setattr(nano_quality, "SIZES", {"calibration": 4})
+    tok = Tokenizer()
+
+    def draw(revision=None):
+        return nano_quality.fixtures(tok, answers=True, candidate=revision)["calibration"]
+
+    control, left, right = draw(), draw("a" * 40), draw("b" * 40)
+    assert all("candidate" not in case for case in control.values())
+    assert left == draw("a" * 40)
+    assert len({digest(c["prompt"]) for d in (control, left, right) for c in d.values()}) == 48
+    assert len({q.inventory(d, "calibration") for d in (control, left, right)}) == 3
+    for other in (control, right):
+        mixed = left | {("code", 1): other["code", 1]}
+        with pytest.raises(ValueError, match="Mixed candidate"):
+            q.inventory(mixed, "calibration")
+    with pytest.raises(ValueError, match="answer protocol"):
+        nano_quality.fixtures(tok, candidate="a" * 40)
+    for invalid in ("", "b" * 7, "z" * 40, 4):
+        with pytest.raises(ValueError, match="full candidate"):
+            draw(invalid)
+        with pytest.raises(ValueError, match="full candidate"):
+            q.inventory({k: dict(c, candidate=invalid) for k, c in left.items()}, "calibration")

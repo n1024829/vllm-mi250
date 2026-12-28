@@ -14,17 +14,21 @@ from vllm_cdna2.models.mistral5_nano.quality import (
     SLICES,
     STEPS,
     VOCAB,
+    check_candidate,
     free_cap,
 )
 
 
-def fixture(tokenizer, split, name, i, *, answers=False):
+def fixture(tokenizer, split, name, i, *, answers=False, candidate=None):
     """Public synthetic tasks, with disjoint versioned calibration and holdout seeds."""
     nf.require(name in SLICES and type(i) is int and 0 <= i < SIZES[split], "Invalid quality case")
     key = [split, name, i]
     nf.require(type(answers) is bool, "Expected explicit answer protocol selection")
     version = ANSWER_PROTOCOL if answers else "nano-quality-v1"
-    seed = int(digest([version, key]), 16)
+    if candidate is not None:
+        nf.require(answers, "Candidate draw requires answer protocol")
+        check_candidate(candidate)
+    seed = int(digest([version, key] if candidate is None else [version, candidate, key]), 16)
     a, b, c = 10 + seed % 89, 2 + (seed >> 16) % 18, 1 + (seed >> 32) % 9
     code = 10000 + (seed >> 48) % 90000
     answer = None
@@ -100,10 +104,12 @@ def fixture(tokenizer, split, name, i, *, answers=False):
     case = dict(id=key, prompt=prompt, teacher=target, answer=answer)
     if answers:
         case["protocol"] = ANSWER_PROTOCOL
+    if candidate is not None:
+        case["candidate"] = candidate
     return case
 
 
-def fixtures(tokenizer, *, answers=False):
+def fixtures(tokenizer, *, answers=False, candidate=None):
     qualification.check_tokenizer(tokenizer)
     cases = {}
     seen = set()
@@ -111,7 +117,7 @@ def fixtures(tokenizer, *, answers=False):
         cases[split] = {}
         for name in SLICES:
             for i in range(n):
-                case = fixture(tokenizer, split, name, i, answers=answers)
+                case = fixture(tokenizer, split, name, i, answers=answers, candidate=candidate)
                 h = digest(case["prompt"])
                 nf.require(h not in seen, "Duplicate prompt across quality fixtures")
                 seen.add(h)

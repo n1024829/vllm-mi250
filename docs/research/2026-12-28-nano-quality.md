@@ -376,3 +376,21 @@ row including that terminal input on both arms. Never count that
 forward as another output decision. Reject a missing, repeated, wrong
 or mispositioned input, an unexplained trace length or a changed
 dispatch. The input inventories and all numerical limits stay frozen.
+
+### Fresh inputs for a new arithmetic candidate
+
+Reserve the original v2 draw for the #125 positive control. For each
+subsequent arithmetic trial, freeze the full lowercase Git revision that
+introduced the candidate before looking at responses. Pass it to
+`fixtures(tokenizer, answers=True, candidate=revision)`. The seed hashes
+the ordered list of protocol, revision and case key. Both split inventories
+bind the revision. Omitting it preserves the original control seeds and
+receipt format.
+
+Reproduce the prior inventory hashes and check prompt hashes across all
+draws and both splits before evaluating any prompt. Stop on a duplicate.
+Publish the candidate, integration commit and both new inventory hashes
+before collecting calibration results. Repeat the reference, fault and
+rollback controls on the new calibration set. Keep the same v2 thresholds
+and sample sizes. Do not select among seeds based on outcomes. A failed
+draw remains evidence even if implementation changes justify a new trial.
