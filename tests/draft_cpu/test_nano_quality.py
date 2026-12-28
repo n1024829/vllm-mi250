@@ -144,7 +144,8 @@ def test_free_score_failure_precedes_token_change(monkeypatch):
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
-def test_capture_checks_real_prefix_and_restores_sampler(monkeypatch, corrupt):
+@pytest.mark.parametrize("chunks", ["whole", "discard", "no_logits"])
+def test_capture_checks_real_prefix_and_restores_sampler(monkeypatch, corrupt, chunks):
     monkeypatch.setattr(driver, "VOCAB", 16)
     monkeypatch.setattr(driver.qualification_worker, "sampling", lambda *a, **kw: None)
     case = dict(prompt=[1, 3, 4], teacher=[5] * 32, answer=None)
@@ -165,9 +166,14 @@ def test_capture_checks_real_prefix_and_restores_sampler(monkeypatch, corrupt):
             assert target.compute_logits(None) is original
             return dict(tokens=[3, 2], scores=[-0.3, -0.05], finish="stop")
         pos = 0
+        if chunks != "whole":
+            for pos in (1, 2):
+                inputs = target.forward(torch.tensor([prompt[pos - 1]]), positions=torch.tensor([pos - 1]))
+                if chunks == "discard":
+                    assert target.compute_logits(inputs) is original
         tokens = []
         for i in range(cap):
-            ids = torch.tensor(prompt if i == 0 else [tokens[-1]])
+            ids = torch.tensor(prompt[pos:] if i == 0 else [tokens[-1]])
             inputs = target.forward(ids, positions=torch.arange(pos, pos + len(ids)))
             pos += len(ids) + int(corrupt and i == 5)
             logits = target.compute_logits(inputs)

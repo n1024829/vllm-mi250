@@ -112,8 +112,11 @@ def capture(engine, target, reset, case, tag, tokenizer, *, audit=False):
     rows = []
     inputs = []
     positions = []
+    consumed = 0
 
     def record(input_ids, positions_arg=None, *args, **kwargs):
+        nonlocal consumed
+        consumed += len(input_ids)
         pos = kwargs.pop("positions", positions_arg)
         inputs.append(input_ids.detach().clone())
         positions.append(pos.detach().clone())
@@ -121,8 +124,15 @@ def capture(engine, target, reset, case, tag, tokenizer, *, audit=False):
 
     def force(hidden_states):
         logits = original(hidden_states)
+        # vLLM can project a provisional row for an unfinished prompt chunk.
+        # Its sampler discards that token. Keep the unmodified logits there.
+        if consumed < len(prompt):
+            return logits
         nf.require(
-            logits.shape == (1, VOCAB) and logits.dtype == torch.float32 and len(rows) < STEPS,
+            consumed == len(prompt) + len(rows)
+            and logits.shape == (1, VOCAB)
+            and logits.dtype == torch.float32
+            and len(rows) < STEPS,
             "Expected a single full logit row",
         )
         rows.append(logits.detach().clone())
