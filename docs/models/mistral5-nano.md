@@ -57,5 +57,8 @@ Set `VLLM_CDNA2_NANO_PREFILL_KERNEL=off` before starting a fresh process
 to restore the previous kernels. Alternative expert layouts, arithmetic,
 fusion and index experiments keep their existing controls. This change
 leaves the model registration, eager profile and speculation settings alone.
-See the [full-model comparison](../research/2026-12-28-nano-prefill-comparison.md)
-for measurements, including small decode regressions.
+The [default and rollback comparison](../research/2026-12-28-nano-prefill-default.md)
+reduced median time to first token at 4,088 tokens from about 48 seconds
+to 26 seconds on MI210. Decode throughput was effectively unchanged.
+The [earlier explicit comparison](../research/2026-12-28-nano-prefill-comparison.md)
+includes small decode regressions.

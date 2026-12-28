@@ -8,7 +8,9 @@ At 4,088 tokens, wide projections reduced time to first token from about
 orders. The two comparisons ran on different MI210s. Each has its own
 matched control. There was no expert-only full-model arm.
 
-**Keep both configurations opt-in.** Both offline reviews passed
+**Initial decision for job 12516** · Keep both configurations opt-in.
+The [subsequent default test](2026-12-28-nano-prefill-default.md) passed
+with the combined configuration. Both original offline reviews passed
 correctness and returned `retain-default` because the reviewer flags any
 decrease in median decode speed. Only the combined configuration had
 lower decode medians in both orders on the same inputs (2,048 and 2,049).
