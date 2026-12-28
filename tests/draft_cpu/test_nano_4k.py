@@ -115,7 +115,10 @@ def test_ordered_path_is_per_bank(monkeypatch):
 
 def test_long_context_is_independent_and_fail_closed(monkeypatch):
     cfg = NS(
-        model_config=NS(max_model_len=8192), scheduler_config=NS(max_num_seqs=1), num_speculative_tokens=0
+        model_config=NS(max_model_len=8192),
+        cache_config=NS(enable_prefix_caching=False),
+        scheduler_config=NS(max_num_seqs=1, max_num_batched_tokens=512),
+        num_speculative_tokens=0,
     )
     key = "VLLM_CDNA2_NANO_LONG_CONTEXT"
     monkeypatch.delenv(key, raising=False)
@@ -124,15 +127,44 @@ def test_long_context_is_independent_and_fail_closed(monkeypatch):
         monkeypatch.setenv(key, str(limit))
         cfg.model_config.max_model_len = limit
         assert candidate.context_limit(cfg, candidate=True) == limit
-    for invalid in ("", "262145", "1048576", "8192"):
+    # The selector itself is valid but must match the configured model limit.
+    monkeypatch.setenv(key, "8192")
+    with pytest.raises(ValueError, match="single-request"):
+        candidate.context_limit(cfg, candidate=True)
+    for invalid in ("", "262145", "1048576"):
         monkeypatch.setenv(key, invalid)
         with pytest.raises(ValueError):
             candidate.context_limit(cfg, candidate=True)
     monkeypatch.setenv(key, "262144")
+    cfg.scheduler_config.max_num_batched_tokens = 256
+    assert candidate.context_limit(cfg, candidate=True) == 262144
+    for setting, value in (
+        ("VLLM_CDNA2_NANO_FINALIST", "enabled"),
+        ("VLLM_CDNA2_NANO_PREFILL_4K", "1"),
+        ("VLLM_CDNA2_MOONCAKE", "1"),
+    ):
+        with monkeypatch.context() as isolated:
+            isolated.setenv(setting, value)
+            with pytest.raises(ValueError, match="single-request"):
+                candidate.context_limit(cfg, candidate=True)
+    for obj, field, value in (
+        (cfg.cache_config, "enable_prefix_caching", True),
+        (cfg, "kv_transfer_config", NS()),
+        (cfg.scheduler_config, "max_num_batched_tokens", 128),
+        (cfg.scheduler_config, "max_num_batched_tokens", 511),
+    ):
+        with monkeypatch.context() as isolated:
+            isolated.setattr(obj, field, value, raising=False)
+            with pytest.raises(ValueError, match="single-request"):
+                candidate.context_limit(cfg, candidate=True)
     with monkeypatch.context() as isolated:
-        isolated.setenv("VLLM_CDNA2_NANO_FINALIST", "enabled")
+        isolated.setenv("VLLM_CDNA2_MOONCAKE", "1")
+        isolated.setattr(cfg.cache_config, "enable_prefix_caching", True)
+        isolated.setattr(cfg, "kv_transfer_config", NS(), raising=False)
         with pytest.raises(ValueError, match="single-request"):
             candidate.context_limit(cfg, candidate=True)
+        isolated.delenv(key)
+        assert candidate.context_limit(cfg, candidate=True) == 4096
     for active, slots, depth, graph in [
         (False, 1, 0, "0"),
         (True, 2, 0, "0"),

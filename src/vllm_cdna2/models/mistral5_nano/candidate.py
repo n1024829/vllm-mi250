@@ -21,6 +21,10 @@ def context_limit(cfg, *, candidate):
         or cfg.model_config.max_model_len != int(value)
         or cfg.num_speculative_tokens
         or cfg.scheduler_config.max_num_seqs != 1
+        or cfg.scheduler_config.max_num_batched_tokens not in (256, 512)
+        or cfg.cache_config.enable_prefix_caching
+        or getattr(cfg, "kv_transfer_config", None) is not None
+        or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
         or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0") != "0"
         or os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") != "0"
     ):

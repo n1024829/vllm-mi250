@@ -5,7 +5,7 @@ provided two forward-worker measurements for the packed target-only cache.
 Image `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`,
 wheel `3953c9facbc5e07494fb5285daba62a696c42d1a065b52b8efee456e712607e5`.
 
-| Worker | Committed blocks | Packed bytes | Physically mapped bytes |
+| Worker | Cache-pool capacity (blocks) | Packed bytes | Physically mapped bytes |
 | --- | ---: | ---: | ---: |
 | Four-slot eager | 700 | 5,203,968,000 | 5,205,131,264 |
 | Four-slot graph | 664 | 4,936,335,360 | 4,936,695,808 |
@@ -32,7 +32,7 @@ Wheel SHA-256: `91e3a0092b982e5ac89f0505d8b635e3129752396afd45284909b3d12eed9e7a
 The tests cover both observed allocation boundaries and a one-byte
 shortfall. Job 12317 had aborted during runtime collection on duplicate
 LLVM option registration. The retry used the Torch-first test imports
-from #51. Long-context inference remains untested.
+from #51. Job 12324 did not run long-context inference.
 
 ## Single-request consistency at 8K
 
@@ -45,7 +45,7 @@ processing the same 8,184-token synthetic survey and eight forced outputs.
 Greedy tokens and length stops matched across chunks, with chosen log
 probabilities within 0.10 nat. Speculation, graphs and fused prefill were off.
 
-| Prefill chunk | Peak allocated bytes | Mapped cache bytes | Committed blocks |
+| Prefill chunk | Peak allocated bytes | Mapped cache bytes | Cache-pool capacity (blocks) |
 | ---: | ---: | ---: | ---: |
 | 512 | 57,869,929,472 | 5,278,531,584 | 710 |
 | 256 | 57,482,099,712 | 6,224,347,136 | 837 |

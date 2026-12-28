@@ -42,8 +42,8 @@ Verify the ordered target and scheduler configuration before generating.
 
 Jobs 12462–12465 were cancelled before execution. Job 12505 ran 8K, 16K
 and 32K in sequence with 512 first, then 256. Other work shared the
-allocation. Job 12512 checked the 32K prerequisite and ran one independent
-TP1 worker per MI210 concurrently. Both allocations completed with exit
+allocation. Job 12512 checked the 32K prerequisite and ran two concurrent TP1
+workers, one per MI210 in the same single-node allocation. Both allocations completed with exit
 0:0. Each combination ran once with CPU instrumentation. These results
 support consistency only, with no speed comparison or timing qualification.
 
@@ -54,7 +54,7 @@ PyTorch allocation high-water mark after resetting statistics before the
 long request. Mapped bytes describe committed cache capacity. Free memory
 was sampled after generation.
 
-| Chunk | Peak bytes | Mapped bytes | Blocks | Free bytes |
+| Chunk | Peak bytes | Mapped bytes | Cache-pool blocks | Free bytes |
 | ---: | ---: | ---: | ---: | ---: |
 | 512 | 57,869,929,472 | 5,278,531,584 | 710 | 4,636,803,072 |
 | 256 | 57,482,099,712 | 6,224,347,136 | 837 | 4,133,486,592 |
@@ -75,3 +75,27 @@ and 428 pinned runtime CPU tests.
 Keep the extension opt-in. To roll back, unset
 `VLLM_CDNA2_NANO_LONG_CONTEXT`, restore the 4,096-position profile
 and restart the worker. The two jobs did not measure a separate rollback run.
+
+## Integration and rollback, 28 December 2026
+
+Job 12612 tested the local integration of `8aefa58` and `e317681` on
+the image above. Ruff, wheel build, 1,360 CPU, 650 draft CPU and 430
+pinned runtime CPU tests passed. Wheel SHA-256
+`71884c405bb0c803b18c57284dc89da17aa4b8f7c08d59441b40710cbd5c4652`.
+
+After an interrupted 12604, the first MI210 worker in job 12614 at
+`e335814` restarted with the long-context selector unset. Both the
+target and ordered instance reported 4,096 positions. With TP1, one
+slot, 512-token chunks and all other settings as above, all five
+short controls passed ID, stop and 0.10 nat checks. Each reset cleared
+72 caches. Peak allocation was 58,152,810,496 bytes. Same image as
+above, wheel SHA-256
+`06f76cf7eef691f36037ad7489b38699524b948598151bc186ac6e4ad651f69c`.
+
+The opt-in selector also admits 131,072 and 262,144 for separate
+[#62 experiments](https://github.com/n1024829/vllm-mi250/issues/62).
+Jobs 12522 and 12524 checked consistency on a forced survey at these
+limits. Independent retrieval and production qualification remain open.
+The guard accepts only the 256- and 512-token chunk sizes used above
+and rejects prefix caching, KV transfer and offload in long-context
+mode. This restriction leaves the default 4K profile unchanged.
