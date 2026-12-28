@@ -1,0 +1,96 @@
+# Nano BF16 key projection on MI210 · 28 December 2026
+
+**Diagnostic only.** Both matrix paths cleared the [#110 component screen](https://github.com/n1024829/vllm-mi250/issues/110).
+Neither reproduced the ordered BF16 result on general inputs. The
+fastest 504 and 512 row implementation was Triton. Use it for an
+isolated downstream diagnostic before considering any model timing.
+
+## Reproduction and dispatch
+
+MI210 job 12623 completed in 153 s at
+`51253591011a54b391a9ee988ef8cc09f7c76b21`. Two focused runtime tests
+passed. The pinned image was
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`.
+Wheel SHA-256 was
+`fce77dbccef8e4227414baf697835c93b72b9ebbaa44defa6dd58c6f8c996d1e`.
+Torch 2.13.0+rocm10.1.0, HIP 7.16.26385 and Triton 3.8.0 reported
+MI210 and gfx90a. There was no checkpoint or second weight bank.
+
+1. With Torch seed 91 draw CUDA integer input and weight tensors with
+   `torch.randint(-4, 5, shape, device="cuda")` at 512 × 3,072 and
+   9,216 × 3,072. Then draw independent standard normal tensors in the
+   same order without reseeding. Cast each to BF16. Slice the same
+   first 17, 504 and 512 rows for every arm.
+2. Run the original one-row kernel and the [16-row ordered control](https://github.com/n1024829/vllm-mi250/blob/a8fc98c/src/vllm_cdna2/models/mistral5_nano/ordered_mv.py)
+   with one wave, one stage and FP fusion disabled. Run
+   [multiply and compare](../../scripts/nano_prefill_mfma.py) on the
+   same operands. Verify FP32 accumulators and the final BF16 casts
+   before timing. Use `TORCH_BLAS_PREFER_HIPBLASLT=0`. Record a
+   rocBLAS trace with `ROCBLAS_LAYER=1` and profile the 512-row calls.
+3. Start another process with tracing off. Require identical summaries
+   on all six probes, warm both kernels, then time seven alternating
+   pairs in each order on the normal inputs. Device event times include
+   the final BF16 conversion. Reset allocator peaks before each set.
+   The 17-row case pads Triton's row tile. The 504-row case exercises
+   the tail of a 4,088-token request.
+
+The actual Triton device event was `_project.kd`. All three compiled
+variants emitted `v_mfma_f32_32x32x8bf16_1k`. Triton reported 64
+registers, zero spills and 8,192 bytes of shared memory for the matrix
+kernel, compared with 54, zero and 4,096 for the ordered tile.
+The library trace reported `rocblas_gemm_ex` with T,N operands,
+BF16 input and FP32 output and compute types at all three shapes.
+The 512-row device kernel contained `MT64x32x64_MI16x16x16x1`.
+This establishes library dispatch. Independent library ISA inspection
+and measured occupancy remain open.
+
+## Numerical differences
+
+Every small integer dot matched FP64 exactly. Both ordered implementations
+were identical on every probe. All results satisfied the stated forward
+error bound for FP32 accumulation. This loose bound catches implementation
+defects and cannot establish model quality. For each changed BF16 element
+compare the FP64 dot rounded through FP32 with the two results.
+
+| Rows | Path | FP32 changes | BF16 changes | Ordered matches | Trial matches | Neither | Max absolute FP64 error |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 | Triton | 144,596 | 47 | 27 | 17 | 3 | 0.000313073 |
+| 17 | rocBLAS | 144,851 | 48 | 28 | 16 | 4 | 0.000262447 |
+| 504 | Triton | 4,289,980 | 1,385 | 881 | 440 | 64 | 0.000339558 |
+| 504 | rocBLAS | 4,293,048 | 1,392 | 884 | 436 | 72 | 0.00031817 |
+| 512 | Triton | 4,358,138 | 1,408 | 893 | 449 | 66 | 0.000339558 |
+| 512 | rocBLAS | 4,361,277 | 1,412 | 892 | 445 | 75 | 0.00031817 |
+
+## Component times
+
+Each value gives the median and minimum–maximum in milliseconds. A is
+the 16-row ordered tile, B is the named matrix kernel. Peak extra bytes
+are the allocator increase for the pair, excluding already live tensors.
+
+| Rows | B | A first | B second | B first | A second | Peak extra bytes |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 17 | Triton | 1.334 (1.288–1.414) | 0.173 (0.171–0.176) | 0.173 (0.171–0.188) | 1.307 (1.287–1.391) | 940,032 |
+| 17 | rocBLAS | 1.279 (1.243–1.352) | 0.138 (0.137–0.143) | 0.140 (0.136–0.140) | 1.298 (1.278–1.338) | 940,032 |
+| 504 | Triton | 13.173 (12.359–13.384) | 0.625 (0.624–0.632) | 0.627 (0.623–0.629) | 12.762 (11.200–13.927) | 27,869,184 |
+| 504 | rocBLAS | 12.843 (11.469–13.372) | 0.842 (0.834–0.845) | 0.839 (0.836–0.849) | 13.051 (12.090–14.513) | 27,869,184 |
+| 512 | Triton | 12.382 (11.546–13.273) | 0.629 (0.627–0.632) | 0.628 (0.627–0.632) | 12.528 (12.104–13.172) | 28,311,552 |
+| 512 | rocBLAS | 13.077 (12.028–14.164) | 0.848 (0.837–0.854) | 0.842 (0.830–0.847) | 13.106 (12.193–13.916) | 28,311,552 |
+
+At 512 rows the Triton median corresponds to approximately 46 TFLOP/s
+using two operations per multiply-add. The isolated delta is about
+12 ms per 512-row call. Even 256 comparable calls would save only about
+three seconds if all savings reached the critical path. The earlier
+[ordered prefill comparison](https://github.com/n1024829/vllm-mi250/blob/a8fc98c/docs/research/2026-12-28-nano-prefill-integrated.md)
+measured about 26 s to first token at 4,088 input tokens. Directly
+measure the model only if numerical checks permit.
+
+## Next diagnostic and rollback
+
+Use the #125 wide control with streamed experts, graph, scalar indexing
+and no speculation. Change only GDP K on prompt chunks with more than
+16 live tokens. Verify the 16-row fallback and 17-row tail first.
+Compare identical-operand FP64 dots on disputed outputs, convolution
+history, recurrent state, residuals, routes, scores and decisions.
+Stop on unexplained drift or changed route order under #105. Disable
+the private probe, invalidate graphs, clear caches and rerun the ordered
+request. The runtime default and publisher arithmetic remain unchanged.
