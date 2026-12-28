@@ -1,6 +1,6 @@
 # Mooncake KV offload contract
 
-**CPU contract and MI210 evidence · 28 December 2026 · #118, #119, #120, #121 and #122**
+**CPU contract and MI210 evidence · 28 December 2026 · #118, #119, #120, #121, #122 and #123**
 
 This guide defines the opt-in project integration around vLLM 0.35.0
 `MooncakeStoreConnector` and the shared cache-layout interface used by Nano and
@@ -9,9 +9,11 @@ host-DRAM offload on MI210 is covered for one MI210 node by the
 [single-node Nano qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
 the two-node InfiniBand host-DRAM pool by the
 [cross-node Nano qualification report](../research/2026-12-28-nano-mooncake-cross-node-mi210.md),
-and both single-node and two-node Mini qualification by the
-[Mini qualification report](../research/2026-12-28-mini-mooncake-mi210.md);
-lifecycle/failure coverage (#123) remains open. The pinned
+both single-node and two-node Mini qualification by the
+[Mini qualification report](../research/2026-12-28-mini-mooncake-mi210.md),
+and the Nano pool lifecycle/failure matrix by the
+[lifecycle qualification report](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md);
+Mini lifecycle/failure coverage remains deferred. The pinned
 `mooncake-transfer-engine-rocm` wheel and image packaging belong to #117 and
 must be installed from that outcome before GPU use.
 
@@ -90,7 +92,9 @@ recomputes and repopulates). Sidecar keys are namespace-qualified through the
 KV key digest and never alter the contracted KV keys. With the default off, the
 wrapper leaves stock Store puts/gets untouched. The CPU/draft tests cover the
 option validation, fixed sidecar naming, checksum/zero helpers and
-fail-closed corruption handling.
+fail-closed corruption handling; the Nano MI210 lifecycle qualification
+exercised the enabled option across capacity, exhaustion, concurrency,
+corruption, owner/master loss, restart repopulation and rollback.
 
 ## Shared interface for #119 and later families
 
@@ -321,8 +325,8 @@ missing/evicted store entries are misses).
 Focused CPU tests are in `tests/cpu/test_mooncake_contract.py`,
 `tests/cpu/test_mooncake_connector.py`, `tests/cpu/test_mini_mooncake_contract.py`,
 `tests/cpu/test_mini_mooncake_connector.py`,
-`tests/draft_cpu/test_nano_mooncake.py` and
-`tests/draft_cpu/test_mini_mooncake.py`. They cover default-off/rollback,
+`tests/draft_cpu/test_nano_mooncake.py`, `tests/draft_cpu/test_mini_mooncake.py`
+and `tests/draft_cpu/test_mooncake_integrity.py`. They cover default-off/rollback,
 valid/invalid Nano and Mini layouts, Mini hybrid conv/attention and DSpark draft
 state separation, exact group/state/options validation, deterministic
 cross-process hashes, hash mismatch, namespace and stale-prefix isolation,
@@ -356,5 +360,11 @@ continuation/rollback parity, bounded memory, clean shutdown and flag-off
 rollback; the two-node run pooled 575,374,622,720 bytes (535.86 GiB) of
 host DRAM over InfiniBand RDMA (`mlx5_0`). 256K probabilistic Mini profiles
 remain outside that qualification. Mini device qualification (#122) is now
-recorded there; lifecycle/failure coverage (#123) and performance
-qualification remain outstanding.
+recorded there. The
+[Nano pool lifecycle/failure qualification](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md)
+recorded capacity/eviction, space exhaustion, concurrent writers and readers,
+stale-prefix isolation, checksummed corruption under fail/recompute policies,
+owner/master loss, master/owner restart repopulation and flag-off rollback on
+MI210, plus two-node RDMA peer-loss behavior with fail-closed and recompute
+paths as recorded there; Mini lifecycle/failure coverage remains deferred and
+performance qualification remains outstanding.
