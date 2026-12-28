@@ -1,6 +1,7 @@
 """One MI210, synthetic target-only Mini attention. No serving dispatch or fallback."""
 
 import argparse
+import hashlib
 import json
 import os
 from importlib.metadata import version
@@ -71,6 +72,7 @@ def record(out, obj, name):
     path = out / info["sha256"]
     if not path.exists():
         path.mkdir()
+        (path / "kernel.hsaco").write_bytes(obj.asm["hsaco"])
         for fmt in ("ttgir", "llir", "amdgcn"):
             (path / fmt).write_text(obj.asm[fmt])
         emit("code", **info)
@@ -204,15 +206,12 @@ class Run:
         )
         self.y.masked_fill_((torch.arange(self.nt, device=self.y.device) >= self.cu[-1:])[:, None, None], 0)
 
-    def invoke(self, arm, phase="total"):
+    def invoke(self, arm):
         for offset in range(0, 8, self.h // 3):
-            if phase == "total":
-                self.reset()
-            if phase != "merge":
-                self.read(arm, offset)
-            if phase != "reader":
-                self.merge(offset, self.h == 12)
-        if self.h == 12 and phase != "reader":
+            self.reset()
+            self.read(arm, offset)
+            self.merge(offset, self.h == 12)
+        if self.h == 12:
             self.finish()
 
 
@@ -529,7 +528,13 @@ def check_case(ns, out, name, case, arms):
     for arm in arms:
         graphs[arm], expected[arm] = graph_checks(run, arm, case)
         diff = delta(expected["control"].float().cpu().numpy(), expected[arm].float().cpu().numpy())
-        emit("replay", case=name, arm=arm, diff=diff)
+        emit(
+            "replay",
+            case=name,
+            arm=arm,
+            diff=diff,
+            digest=hashlib.sha256(expected[arm].view(torch.int16).cpu().numpy().tobytes()).hexdigest(),
+        )
         require(not diff or arm == "kq16", "Unexplained gate")
     run.invoke("control")
     require(
@@ -543,6 +548,7 @@ def check_case(ns, out, name, case, arms):
         peak=torch.cuda.max_memory_allocated(),
         scratch=run.nt * run.h * 129 * 4 * run.tiles,
     )
+    return run, graphs, expected
 
 
 def elapsed(graph):
@@ -557,30 +563,40 @@ def elapsed(graph):
     return ms
 
 
-def measure(ns, name, case, arms):
+def measure(name, run, total, expected):
+    """Time the exact graphs that passed the page replacement and rollback tests."""
     torch.cuda.reset_peak_memory_stats()
-    split = len(case) == 4
-    run = Run(ns, fixture(case, name == "shared4"), 12 if split else 24, 128 if split else 26 // len(case))
-    for phase in ("reader", "merge", "total"):
-        # The isolated C4 merge reuses the same valid last-slice scratch as a cost proxy.
-        # The total executes each actual slice in order with both fills and final gating.
-        graphs = {}
-        expected = {}
-        for arm in arms:
-            run.invoke(arm)
-            expected[arm] = run.y.clone()
-            graphs[arm] = capture(lambda: run.invoke(arm, phase))
-            elapsed(graphs[arm])
-        for a, b in combinations(arms, 2):
+    offsets = range(0, 8, run.h // 3)
+
+    def readers(arm):
+        for offset in offsets:
+            run.read(arm, offset)
+
+    # The merger is common. Feed it the corresponding control partials,
+    # one slice at a time, keeping the 1 GiB working scratch bound.
+    for offset in offsets:
+        run.reset()
+        run.read("control", offset)
+        graph = capture(lambda: run.merge(offset, run.h == 12))
+        emit("merge", case=name, offset=offset, ms=[elapsed(graph) for _ in range(PAIRS)])
+    if run.h == 12:
+        graph = capture(run.finish)
+        emit("gate", case=name, ms=[elapsed(graph) for _ in range(PAIRS)])
+    require(torch.equal(run.y.view(torch.int16), expected["control"].view(torch.int16)), "Isolated merge")
+
+    reader = {arm: capture(lambda arm=arm: readers(arm)) for arm in total}
+    for phase, graphs in (("reader", reader), ("total", total)):
+        for graph in graphs.values():
+            elapsed(graph)
+        for a, b in combinations(graphs, 2):
             pairs = []
             for i in range(PAIRS):
                 order = (a, b) if i % 2 == 0 else (b, a)
                 pairs.append({k: elapsed(graphs[k]) for k in order})
             emit("timing", case=name, phase=phase, a=a, b=b, pairs=pairs, ratios=[p[b] / p[a] for p in pairs])
-        if phase == "total":
-            for arm in reversed(arms):
-                graphs[arm].replay()
-                require(torch.equal(run.y.view(torch.int16), expected[arm].view(torch.int16)), "Timed replay")
+    for arm in reversed(total):
+        total[arm].replay()
+        require(torch.equal(run.y.view(torch.int16), expected[arm].view(torch.int16)), "Timed replay")
     emit(
         "memory", case=name, peak=torch.cuda.max_memory_allocated(), reserved=torch.cuda.max_memory_reserved()
     )
@@ -607,7 +623,7 @@ def main():
                 check_case(ns, args.out, name, case, args.arms)
             if args.stage == "diagnostic":
                 for name in ("solo", "burst", "private4", "shared4"):
-                    measure(ns, name, cases[name], args.arms)
+                    measure(name, *check_case(ns, args.out, name, cases[name], args.arms))
     torch.cuda.synchronize()
     emit("complete", stage=args.stage)
 

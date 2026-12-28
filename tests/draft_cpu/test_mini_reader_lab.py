@@ -52,3 +52,52 @@ def test_rewrite_requires_unique_sites():
     assert "tl.fma(s, scale_log2," in forced and "Trace" not in forced
     with pytest.raises(ValueError):
         reader(fake, source + source, "kq16_fma")
+
+
+def test_replay_rejects_stale_and_leaked_results(monkeypatch):
+    import torch
+
+    from scripts import mini_reader_device as device
+
+    def fake_capture(call):
+        call()
+        return SimpleNamespace(replay=call)
+
+    monkeypatch.setattr(device, "capture", fake_capture)
+    for mode in ("ok", "stale", "leak"):
+
+        def invoke(arm):
+            run.y.zero_()
+            run.y[:8] = 1 if mode == "stale" else run.table[0, 1]
+            run.y[8:16] = run.table[0, 1] if mode == "leak" else 3
+
+        run = SimpleNamespace(
+            table=torch.tensor([[2, 1], [4, 3]]),
+            kv=range(6),
+            y=torch.empty(16, dtype=torch.bfloat16),
+            mass=torch.empty(1),
+            parts=torch.empty(1),
+            invoke=invoke,
+        )
+        if mode == "ok":
+            _, y = device.graph_checks(run, "control", ((129, 8), (2017, 8)))
+            assert torch.equal(run.y, y) and run.table[0, 1] == 1
+        else:
+            with pytest.raises(ValueError, match="Missed page change"):
+                device.graph_checks(run, "control", ((129, 8), (2017, 8)))
+
+
+def test_wrong_mfma_fails_before_reporting(monkeypatch, tmp_path):
+    from scripts import mini_reader_device as device
+
+    monkeypatch.setattr(
+        device, "metadata", lambda obj: dict(name="_reader_control", ops={"v_mfma_f32_32x32x8bf16_1k": 48})
+    )
+    with pytest.raises(ValueError, match="Wrong dispatch"):
+        device.record(tmp_path, None, "_reader_q8")
+    monkeypatch.setattr(
+        device, "metadata", lambda obj: dict(name="_reader_q8", ops={"v_mfma_f32_32x32x8bf16_1k": 48})
+    )
+    with pytest.raises(ValueError, match="Unexpected MFMA"):
+        device.record(tmp_path, None, "_reader_q8")
+    assert not list(tmp_path.iterdir())
