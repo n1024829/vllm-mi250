@@ -87,6 +87,13 @@ class NanoProbe:
         bank = self.get_model().model
         bank.tp2_study = Study(bank, mode, torch.cuda)
 
+    def nano_begin_stop(self):
+        target = self.get_model()
+        target.model.tp2_study.begin_stop(target)
+
+    def nano_end_stop(self, prompt):
+        return self.get_model().model.tp2_study.end_stop(prompt)
+
     def nano_finish_study(self):
         bank = self.get_model().model
         study = bank.tp2_study
@@ -569,7 +576,7 @@ def main():
         q.check_tokenizer(llm.get_tokenizer())
         params = SamplingParams(temperature=0.0, max_tokens=nf.CAP, logprobs=2, stop_token_ids=[2])
         if args.study:
-            from scripts.nano_tp2_study import count, verify
+            from scripts.nano_tp2_study import count, verify, verify_stop
 
             llm.collective_rpc("nano_start_study", args=(args.study,))
         errors = replay(llm, params, baseline, depth=args.depth, traces=traces)
@@ -617,16 +624,22 @@ def main():
                 nf.require(
                     [len(prompts[k]) for k in ("code", "edit")] == [26, 63], "Holdout tokenization changed"
                 )
+                prose = prompts.pop("prose")
                 if args.study:
-                    calls = count(args.study, len(prompts["prose"]), len(held["prose"]["tokens"]))
+                    nf.require(held["prose"]["tokens"] == [2], "Expected immediate EOS")
+                    llm.collective_rpc("nano_begin_stop")
                 early = nf.generate(
-                    llm.llm_engine, prompts.pop("prose"), "held-stop", sampling(q.DECISIONS), cap=q.DECISIONS
+                    llm.llm_engine, prose, "held-stop", sampling(q.DECISIONS), cap=q.DECISIONS
                 )
                 nf.compare_case("prose", early, held["prose"], cap=q.DECISIONS)
+                if args.study:
+                    consumed = verify_stop(llm.collective_rpc("nano_end_stop", args=(prose,)))
+                    print("TP2 trial EOS consumed", args.study, consumed, flush=True)
                 results = benchmark(llm, sampling(q.DECISIONS), held, prompts=prompts, phases=args.phases)
                 if args.study:
                     # Each prompt has one warmup, two orders of scored trials
                     # and one extra instrumented request for the first prompt.
+                    calls = 0
                     for i, (name, prompt) in enumerate(prompts.items()):
                         calls += (1 + 2 * q.REPEATS + int(i == 0)) * count(
                             args.study, len(prompt), len(held[name]["tokens"])

@@ -99,3 +99,60 @@ def test_study_cli_rejects_untraced_or_speculative_runs(monkeypatch):
         monkeypatch.setattr(sys, "argv", ["probe", "input", "digest", "--study", "post", *other])
         with pytest.raises(ValueError, match="Study requires"):
             nano_tp2_eager.main()
+
+
+@pytest.mark.parametrize("consumed", [0, 1])
+@pytest.mark.parametrize("mode", ["overlap", "post"])
+def test_stop_counts_only_proven_eos(mode, consumed):
+    from scripts.nano_tp2_study import verify_stop
+
+    class Row(list):
+        def detach(self):
+            return self
+
+        def clone(self):
+            return Row(self)
+
+        def tolist(self):
+            return list(self)
+
+    prompt = list(range(10, 35))
+    pos = list(range(len(prompt)))
+    target = SimpleNamespace(forward=lambda input_ids, positions: len(input_ids))
+    original = target.forward
+    bank = SimpleNamespace(tp=2, row_w2=True, ordered=object(), serial_projections=True, rank=1)
+
+    def run(rows, calls):
+        study = Study(bank, mode, SimpleNamespace(Stream=object))
+        study.begin_stop(target)
+        with pytest.raises(ValueError):
+            study.begin_stop(target)
+        for ids, positions in rows:
+            assert target.forward(input_ids=Row(ids), positions=Row(positions)) == len(ids)
+        study.count = calls
+        try:
+            result = study.end_stop(prompt)
+        finally:
+            assert target.forward is original
+        assert study.count == 0
+        return result
+
+    base = [(prompt, pos)]
+    eos = [([2], [len(pos)])]
+    row = run(base + eos * consumed, 28 * consumed)
+    assert verify_stop([row, (0, consumed)]) == consumed
+    for invalid in [[row], [row, row], [row, (0, 1 - consumed)]]:
+        with pytest.raises(ValueError):
+            verify_stop(invalid)
+    for history, calls in [
+        ([], 0),
+        (base, 28),
+        (base + eos, 0),
+        (base + eos * 2, 56),
+        (base + [([3], [len(pos)])], 28),
+        (base + [([2], [0])], 28),
+        ([(prompt[1:], pos[1:])], 0),
+        ([(prompt[::-1], pos)], 0),
+    ]:
+        with pytest.raises(ValueError):
+            run(history, calls)
