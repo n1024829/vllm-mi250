@@ -481,3 +481,41 @@ disabled passed the sealed controls. The paired receipt digest was
 This establishes calibration only. A later tokenizer-only process
 for a separate candidate aborted at LLVM startup before drawing any
 new inputs. It produced no candidate measurements.
+
+### Checking the number of positive-control launches
+
+Two receipts can agree while omitting the same projections. For the
+locked v2 comparison above, derive counts from the
+[layer layout](../../src/vllm_cdna2/models/mistral5_nano/layout.py)
+and each prompt's length. Apply this check only to the ordered
+positive control. Keep the one-row comparison and all quality gates.
+
+| Ordered BF16 products per forward | Total | Eligible for the 16-row tile |
+| --- | ---: | ---: |
+| 32 recurrent layers, seven matrices each | 224 | 160 |
+| Eight sparse layers, two index matrices each | 16 | 8 |
+| 28 routed layers, down and up | 56 | 56 |
+| Total | 296 | 224 |
+
+Beta, decay and sparse index weighting have fewer than 128 outputs and
+stay on the ordinary path. The MXFP4 banks have separate counters.
+Count each prompt twice, once per teacher and free request. A chunk
+longer than 16 contributes 296 ordinary launches in the control arm,
+or 72 ordinary and 224 tiled launches in the other arm. Multiply 224
+by the actual chunk length for eligible rows per arm. Expect 28 W1 and
+28 W2 streamed calls per such chunk.
+
+A tail of at most 16 rows costs 296 ordinary launches per row in both
+arms. Add 31 post-prompt teacher rows and the free token count minus one,
+plus one only for an observed terminal EOS forward. For example, the
+55-token code calibration prompt in job 12688 produced 120 decisions
+with the terminal forward. Its two requests used 45,288 ordinary
+launches in one arm and 44,840 ordinary plus 448 tiled launches in the
+other. Both arms covered 24,640 eligible rows.
+
+The independent count check reproduced all four 12688 calibration
+receipts and rejected each of 88 single-counter changes by one.
+Both the original checker and this stricter audit accepted the
+consecutive 40 positive-control pairs in 12690 and 12693. This is a
+dispatch check. The complete held-out inventory remains required
+before computing a quality result.

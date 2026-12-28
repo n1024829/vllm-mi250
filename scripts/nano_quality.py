@@ -389,19 +389,29 @@ def check_prefill_control(case, row):
         and (not row["terminal_eos"] or (stopped and count < cap)),
         "Invalid terminal step",
     )
-    # Each prompt runs once for teacher forcing and once for free generation.
-    full, tail = divmod(len(case["prompt"]), 512)
-    chunks = full + int(tail > 16)
+    # Locked TP1 control. Each GDP layer has seven dense products (five
+    # wide), each sparse layer two index products (one wide), and each
+    # MoE layer two wide routed projections. Exclude the MXFP4 banks.
+    projections = 32 * 7 + 8 * 2 + 28 * 2
+    wide = 32 * 5 + 8 + 28 * 2
+    length = len(case["prompt"])
+    full, tail = divmod(length, 512)
+    # Both teacher and free requests process the entire prompt. Short
+    # tails and post-prompt rows always use the one-row implementation.
+    chunks = 2 * (full + int(tail > 16))
+    serial_tail = tail if tail <= 16 else 0
+    rows = 2 * (length - serial_tail) * wide
+    serial = 2 * serial_tail + (STEPS - 1) + (count - 1) + int(row["terminal_eos"])
+    calls = (chunks + serial) * projections
+    shared = dict(w1=28 * chunks, w2=28 * chunks, stream=56 * chunks)
     ordinary, tiled = row["launches"]
     nf.require(
-        all(type(n) is int and n >= 0 for arm in (ordinary, tiled) for n in arm.values())
+        chunks > 0
+        and all(type(n) is int and n >= 0 for arm in (ordinary, tiled) for n in arm.values())
         and all(type(n) is int for n in row["order"])
         and row["order"] == ([16, 1] if case["id"][2] % 2 else [1, 16])
-        and not ordinary.get("tile", 0)
-        and not tiled.get("ordinary-rows", 0)
-        and ordinary["ordinary-rows"] == tiled["tiled-rows"] > 0
-        and tiled["tile"] > 0
-        and all(c["single"] > 0 and c["w1"] == c["w2"] == 2 * 28 * chunks > 0 for c in (ordinary, tiled)),
+        and ordinary == {**shared, "single": calls, "ordinary-rows": rows}
+        and tiled == {**shared, "single": calls - chunks * wide, "tile": chunks * wide, "tiled-rows": rows},
         "Wrong prefill control dispatch",
     )
     empty = {k: dict(rows=0, first=None) for k in ("ids", "gains", "mixed")}

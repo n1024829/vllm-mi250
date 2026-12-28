@@ -227,15 +227,29 @@ def test_revision_draws_keep_control_seeds_and_bind_receipts(monkeypatch):
             q.inventory({k: dict(c, candidate=invalid) for k, c in left.items()}, "calibration")
 
 
-@pytest.mark.parametrize("name,index,length,chunks", [("code", 0, 55, 1), ("retrieval", 1, 3584, 7)])
-def test_exact_ordered_control_is_stricter_than_an_arithmetic_trial(name, index, length, chunks):
+@pytest.mark.parametrize(
+    "name,index,length,chunks,serial_tail,eos",
+    [
+        ("code", 0, 55, 1, 0, True),
+        ("retrieval", 1, 3584, 7, 0, True),
+        ("prose", 2, 512, 1, 0, False),
+        ("prose", 3, 513, 1, 1, True),
+        ("reasoning", 4, 528, 1, 16, False),
+        ("reasoning", 5, 529, 2, 0, True),
+    ],
+)
+def test_exact_ordered_control_is_stricter_than_an_arithmetic_trial(
+    name, index, length, chunks, serial_tail, eos
+):
     from copy import deepcopy
 
     from scripts.nano_quality import check_prefill_control
 
     case, row = witness()
     case.update(protocol=q.ANSWER_PROTOCOL, prompt=[3] * length, id=["heldout", name, index])
-    calls = dict(single=64, w1=56 * chunks, w2=56 * chunks)
+    shared = dict(stream=112 * chunks, w1=56 * chunks, w2=56 * chunks)
+    serial = 296 * (31 + 63 + int(eos) + 2 * serial_tail)
+    projected = (length - serial_tail) * 448
     unchanged = {key: dict(rows=0, first=None) for key in ("ids", "gains", "mixed")}
     row.update(
         fixture=digest(case),
@@ -244,9 +258,12 @@ def test_exact_ordered_control_is_stricter_than_an_arithmetic_trial(name, index,
         exact_logits=True,
         exact_free=True,
         free_count=64,
-        terminal_eos=True,
-        order=[16, 1] if index else [1, 16],
-        launches=[calls | {"ordinary-rows": length}, calls | {"tile": 1, "tiled-rows": length}],
+        terminal_eos=eos,
+        order=[16, 1] if index % 2 else [1, 16],
+        launches=[
+            shared | {"single": serial + 592 * chunks, "ordinary-rows": projected},
+            shared | {"single": serial + 144 * chunks, "tile": 448 * chunks, "tiled-rows": projected},
+        ],
         dispatch=dict(teacher=unchanged, free=deepcopy(unchanged)),
     )
     check_prefill_control(case, json.loads(json.dumps(row)))
@@ -263,11 +280,23 @@ def test_exact_ordered_control_is_stricter_than_an_arithmetic_trial(name, index,
         q.check_record(case, row | change)
         with pytest.raises(ValueError):
             check_prefill_control(case, row | change)
-    for arm, key in ((0, "w1"), (1, "w2"), (0, "single"), (1, "tile"), (1, "tiled-rows")):
+    # A missing call or an equal omission in both arms must fail even
+    # when the counts still agree and are nonzero.
+    for arm, key in ((0, "w1"), (1, "w2"), (1, "stream"), (0, "single"), (1, "single"), (1, "tile")):
         bad = deepcopy(row)
+        bad["launches"][arm][key] -= 1
+        with pytest.raises(ValueError, match="dispatch"):
+            check_prefill_control(case, bad)
         bad["launches"][arm][key] = 0
         with pytest.raises(ValueError, match="dispatch"):
             check_prefill_control(case, bad)
+    bad = deepcopy(row)
+    bad["launches"][0]["ordinary-rows"] -= 1
+    bad["launches"][1]["tiled-rows"] -= 1
+    with pytest.raises(ValueError, match="dispatch"):
+        check_prefill_control(case, bad)
+    with pytest.raises(ValueError, match="dispatch"):
+        check_prefill_control(case, row | {"terminal_eos": not eos})
     bad = deepcopy(row)
     bad["launches"][1]["tile"] = True
     with pytest.raises(ValueError, match="dispatch"):
