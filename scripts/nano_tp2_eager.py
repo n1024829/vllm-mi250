@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import os
 import re
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from vllm_cdna2.io import read, save, sha
@@ -78,6 +78,23 @@ class NanoProbe:
 
     def nano_memory(self):
         return memory(self.get_model())
+
+    def nano_start_phases(self):
+        import torch
+        import vllm.distributed as dist
+
+        target = self.get_model()
+        nf.require(not hasattr(self, "_nano_probe"), "Nested TP2 instrumentation")
+        self._nano_probe = phase_probe(target, dist, torch.cuda)
+
+    def nano_finish_phases(self):
+        import torch
+
+        stack, events = self._nano_probe
+        del self._nano_probe
+        stack.close()
+        torch.cuda.synchronize()
+        return phase_report(self.get_model().model.rank, events)
 
     def nano_start_collectives(self):
         start_collectives(self.get_model())
@@ -255,6 +272,78 @@ def replay(llm, params, baseline, *, depth=0, traces=None):
     return errors
 
 
+def phase_probe(target, dist, cuda):
+    """Time one isolated request. The gather symbol is imported inside each W1 call."""
+    from unittest.mock import patch
+
+    bank = target.model
+    nf.require(bank.tp == 2 and bank.row_w2 and bank.ordered is not None, "Need ordered row W2")
+    events = {}
+
+    def observe(owner, attr, label):
+        original = getattr(owner, attr)
+        records = events[label] = []
+
+        def measured(tensor, *args, **kwargs):
+            begin = cuda.Event(enable_timing=True)
+            end = cuda.Event(enable_timing=True)
+            begin.record()
+            result = original(tensor, *args, **kwargs)
+            end.record()
+            records.append((begin, end, len(tensor), tensor.numel() * tensor.element_size()))
+            return result
+
+        return patch.object(owner, attr, measured)
+
+    with ExitStack() as stack:
+        stack.enter_context(observe(dist, "tensor_model_parallel_all_gather", "gather"))
+        stack.enter_context(observe(target, "reduce", "reduce"))
+        stack.enter_context(observe(bank.ordered, "wide_read", "read"))
+        stack.enter_context(observe(bank.ordered, "wide_write", "write"))
+        return stack.pop_all(), events
+
+
+def phase_report(rank, events):
+    report = {}
+    for label, records in events.items():
+        report[label] = dict(
+            calls=len(records),
+            rows=sum(n for _, _, n, _ in records),
+            input_bytes=sum(size for _, _, _, size in records),
+            ms=sum(begin.elapsed_time(end) for begin, end, _, _ in records),
+        )
+    return dict(rank=rank, phases=report)
+
+
+def check_phases(ranks, prompt, outputs):
+    """A forward visits 72 writers, 28 additional shortcut readers and the final readout."""
+    import math
+
+    nf.require(sorted(row["rank"] for row in ranks) == [0, 1], "Missing TP2 rank")
+    rows = prompt + outputs - 1
+    # Short prefills are routed one token at a time. Long ones use one batched W1.
+    routed = (prompt if prompt <= 16 else 1) + outputs - 1
+    # Per invocation of an expert layer each row gathers ten 2048-wide BF16
+    # shards and reduces ten 768-wide FP32 slots. Residuals have three BF16 streams.
+    layout = dict(
+        gather=(28 * routed, 280 * rows, 2048 * 2),
+        reduce=(28 * routed, 28 * rows, 10 * 768 * 4),
+        read=(101 * outputs, 101 * rows, 3 * 3072 * 2),
+        write=(72 * outputs, 72 * rows, 3 * 3072 * 2),
+    )
+    for rank in ranks:
+        phases = rank["phases"]
+        nf.require(phases.keys() == layout.keys(), "Unexpected TP2 phase inventory")
+        for label, (calls, count, size) in layout.items():
+            record = phases[label]
+            nf.require(
+                (record["calls"], record["rows"], record["input_bytes"]) == (calls, count, count * size)
+                and math.isfinite(record["ms"])
+                and record["ms"] > 0,
+                f"Incomplete TP2 {label}",
+            )
+
+
 def start_collectives(target):
     import torch
 
@@ -300,7 +389,7 @@ def memory(target):
     )
 
 
-def benchmark(llm, params, expected, *, prompts=None):
+def benchmark(llm, params, expected, *, prompts=None, phases=False):
     """Measure scored requests after parity. Keep event instrumentation out of latency samples."""
     from statistics import median
 
@@ -340,6 +429,14 @@ def benchmark(llm, params, expected, *, prompts=None):
             report[key][metric] = dict(median=median(values), low=min(values), high=max(values))
     ranks = llm.collective_rpc("nano_memory")
     nf.require(sorted(row["rank"] for row in ranks) == [0, 1], "Missing memory sample")
+    if phases:
+        llm.collective_rpc("nano_start_phases")
+        try:
+            request(names[0], "phases")
+        finally:
+            measured = llm.collective_rpc("nano_finish_phases")
+        check_phases(measured, len(prompts[names[0]]), len(expected[names[0]]["tokens"]))
+        return dict(scored=report, memory=ranks, instrumented=measured)
     llm.collective_rpc("nano_start_collectives")
     try:
         request(names[0], "collectives")
@@ -389,7 +486,16 @@ def main():
     parser.add_argument(
         "--batch-verify", action="store_true", help="Batch depth-one GDP verification projections"
     )
+    parser.add_argument(
+        "--phases",
+        action="store_true",
+        help="Separate TP2 gather, reduction and residual events after timing",
+    )
     args = parser.parse_args()
+    if args.phases:
+        nf.require(
+            args.benchmark and args.row_w2 and not args.depth, "Phases require target-only row W2 benchmark"
+        )
     opts = settings(os.environ, args.depth)
     held = None
     if args.holdout:
@@ -467,7 +573,7 @@ def main():
             from vllm_cdna2.models.mistral5_nano.qualification_worker import sampling
 
             if held is None:
-                results = benchmark(llm, sampling(q.DECISIONS), extended)
+                results = benchmark(llm, sampling(q.DECISIONS), extended, phases=args.phases)
             else:
                 texts = dict(
                     prose="A beekeeper is moving three hives to an orchard in early spring. Explain how she can help the bees find their way back to their new home and why it matters.",
@@ -482,7 +588,7 @@ def main():
                     llm.llm_engine, prompts.pop("prose"), "held-stop", sampling(q.DECISIONS), cap=q.DECISIONS
                 )
                 nf.compare_case("prose", early, held["prose"], cap=q.DECISIONS)
-                results = benchmark(llm, sampling(q.DECISIONS), held, prompts=prompts)
+                results = benchmark(llm, sampling(q.DECISIONS), held, prompts=prompts, phases=args.phases)
             q.worker_inputs(KIT, MODEL, identity)
             after = check_windows(llm.collective_rpc("nano_batched_windows"), args.batch_verify)
             if args.batch_verify:

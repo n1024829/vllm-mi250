@@ -4,7 +4,7 @@
 
 For Nano, use the checkpoint’s native MTP head. For Inkling, use only the matching publisher DSpark. Optimisations may change execution cost or supported draft depth while preserving the official proposal computation and target verification. Exclude third-party draft models, custom heads and heuristic token proposals.
 
-**Tracking.** Active objectives are GitHub milestones with no due dates. Each milestone description holds its objective and exit criteria. Each issue is the smallest independently reviewable deliverable in at most one milestone; split multi-step outcomes into separately claimable sub-issues under a parent or tracking issue. Each pull request closes exactly one issue with `Closes #N`; `Refs #N` is only for related context or a parent tracking issue, never instead of the closing link. Claim an issue by assigning yourself and work on it until complete. Live status lives on GitHub rather than in this file. Update this roadmap only when milestones change. The [historical roadmap and superseded checklists](docs/research/2026-12-27-roadmap-archive.md) are retained as evidence only.
+**Tracking.** Active objectives are GitHub milestones with no due dates. Each milestone description holds its objective and exit criteria. Each issue is the smallest independently reviewable deliverable in at most one milestone; split multi-step outcomes into separately claimable sub-issues under a parent or tracking issue. Each pull request closes exactly one issue with `Closes #N`; `Refs #N` is only for related context or a parent tracking issue, never instead of the closing link. Leave the backlog unassigned. [Assign yourself when starting work](CONTRIBUTING.md#starting-and-pausing-work) and release the issue if you park it. Live status lives on GitHub rather than in this file. Update this roadmap only when milestones change. The [historical roadmap and superseded checklists](docs/research/2026-12-27-roadmap-archive.md) are retained as evidence only.
 
 ## Numerical qualification
 
@@ -26,6 +26,21 @@ Use [ADR 0002](docs/decisions/0002-numerical-qualification.md) alongside [publis
 - [Mooncake — GPU-direct RDMA KV transfer](https://github.com/n1024829/vllm-mi250/milestone/9)
 
 Each milestone description holds its objective and exit criteria. No milestone has a due date. Close a milestone only when every exit criterion is met and evidenced; move incomplete scope to an explicit follow-up milestone at review.
+
+### Mistral 5 Flash
+
+The [Flash work queue](https://github.com/n1024829/vllm-mi250/issues/185) targets fully GPU-resident inference with stock vLLM and the CDNA2 plugin. Start with one tensor-parallel replica across eight GCDs on four MI250s. Use captured graphs for chunked prefill, target decode, distributed reductions and official MTP verification. Keep the CPU and streamed references for diagnosis and rollback. Exclude host expert caching and eager throughput tuning from the production plan.
+
+| Platform | Work that advances qualification | Evidence |
+|---|---|---|
+| One MI210 | Load each production rank in turn. Replay resident experts, attention, recurrent state and vocabulary at production shapes. Check eight logical contributions against unsharded controls. | Exact weight bytes, peak HBM, numerical differences, replay latency and state after rejection or slot reuse |
+| Two MI210s on one node | Capture a complete two-rank layer with RCCL. Exercise real reductions, changing routes, worker recovery and reduced-scale vLLM scheduling. | Outputs against the same control, collective time, exposed latency, graph pool size and isolation |
+| Authorised MI250 deployment | Qualify all eight ranks together before enabling serving or scaling replicas. | Live output, stopping, sampling, cache recovery, worst-rank capacity, sustained concurrency, two clean passes and rollback |
+
+Warm up before capture. Keep buffer addresses stable and vary inputs, routes, lengths and page ownership across replays. Prove that the requested graph ran and reject silent fallback. Check the first decode after chunked prefill and the next request after cancellation. Compare target-only graphs with official MTP on the same target.
+
+Profile verified graphs as each component lands. Compare one opt-in change at a time against the same graph workload under [ADR 0002](docs/decisions/0002-numerical-qualification.md). Separate capture cost, prefill, first-token latency and steady decode. Keep MI210 component timings diagnostic. Set [production performance targets](https://github.com/n1024829/vllm-mi250/issues/108) from measured resident replica results in both launch orders with medians, ranges and peak memory. Current [Slurm submissions](CONTRIBUTING.md#gpu-access) remain MI210-only.
+
 
 ## Retired objectives
 

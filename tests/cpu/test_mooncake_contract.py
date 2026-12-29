@@ -431,11 +431,17 @@ def test_extra_store_and_backend_admission_fail_closed(tmp_path, monkeypatch):
     settings = contract.validate_extra_config({"namespace": "tenant-a"})
     assert settings.namespace == "tenant-a" and settings.load_async is True
     assert settings.extra_config["namespace"] == "tenant-a"
+    assert settings.verify_checksum is False
+    assert (
+        contract.validate_extra_config({"namespace": "tenant-a", "verify_checksum": True}).verify_checksum
+        is True
+    )
     for extra, error in (
         ({}, "namespace is required"),
         ({"namespace": "auto"}, "explicit"),
         ({"namespace": "x@y"}, "namespace"),
         ({"namespace": "ok", "load_async": 1}, "boolean"),
+        ({"namespace": "ok", "verify_checksum": 1}, "boolean"),
         ({"namespace": "ok", "cache_prefix": 1}, "cache_prefix"),
         ({"namespace": "ok", "store_tp_size": 2}, "Unsupported"),
         ({"namespace": "ok", "custom_mem_pool": "NVLINK"}, "Unsupported"),

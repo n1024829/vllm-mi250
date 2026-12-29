@@ -62,3 +62,19 @@ def test_multirow_kernel_interpreter():
     subprocess.run(
         [sys.executable, str(path)], env={**os.environ, "TRITON_INTERPRET": "1"}, timeout=120, check=True
     )
+
+
+def test_ordered_attention_checks_bound_limit_before_page_write():
+    from types import SimpleNamespace as NS
+
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano.candidate import Ordered
+
+    # Exercise the instance limit without allocating any cache or starting a kernel.
+    pages = NS(draft=False, write=lambda *args: pytest.fail("Wrote past context limit"))
+    q = torch.empty(1, 16, 256)
+    for limit in (4096, 8192, 65536, 262144):
+        batch = NS(maximum=limit + 1, slots=[0])
+        with pytest.raises(ValueError, match=f"within {limit} positions"):
+            Ordered.attend(NS(context_limit=limit), pages, batch, q, None, None, None, None)

@@ -263,3 +263,66 @@ def test_mtp_lookahead_and_rollback(binding, monkeypatch):
     monkeypatch.delenv(contract.ENV_FLAG)
     with pytest.raises(ValueError, match="no prefix cache"):
         binding.CDNA2NanoForCausalLM(vllm_config=cfg(1, block=1152, prefix_cache=True, offload=True))
+
+
+def _pd_transfer(role):
+    return NS(
+        kv_connector="MooncakeConnector",
+        kv_role=role,
+        kv_connector_module_path=None,
+        kv_load_failure_policy="fail",
+        kv_connector_extra_config={},
+    )
+
+
+def _multi_transfer(role):
+    store_role = "kv_both" if role == "kv_producer" else "kv_consumer"
+    return NS(
+        kv_connector="MultiConnector",
+        kv_role=role,
+        kv_connector_module_path=None,
+        kv_load_failure_policy="fail",
+        kv_connector_extra_config={
+            "connectors": [
+                {
+                    "kv_connector": "MooncakeConnector",
+                    "kv_role": role,
+                    "kv_connector_extra_config": {},
+                },
+                {
+                    "kv_connector": contract.CONNECTOR_NAME,
+                    "kv_role": store_role,
+                    "kv_connector_extra_config": {
+                        "namespace": "tenant-a",
+                        "reuse_pd_transfer_engine": True,
+                    },
+                },
+            ]
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "depth,transfer",
+    [
+        (0, _pd_transfer("kv_producer")),
+        (1, _pd_transfer("kv_consumer")),
+        (2, _multi_transfer("kv_producer")),
+        (1, _multi_transfer("kv_consumer")),
+    ],
+)
+def test_direct_and_combined_opt_in_and_rollback(binding, monkeypatch, depth, transfer):
+    block = contract.nano_packed_block_size(depth)
+    monkeypatch.setenv(contract.ENV_FLAG, "1")
+    cfg_on = cfg(depth, block=block, prefix_cache=True, offload=False)
+    cfg_on.kv_transfer_config = transfer
+    target = binding.CDNA2NanoForCausalLM(vllm_config=cfg_on)
+    assert target.model.tiles == (0, 0)
+    monkeypatch.delenv(contract.ENV_FLAG)
+    cfg_off = cfg(depth, block=block, prefix_cache=True, offload=False)
+    cfg_off.kv_transfer_config = transfer
+    with pytest.raises(ValueError, match="no prefix cache"):
+        binding.CDNA2NanoForCausalLM(vllm_config=cfg_off)
+    monkeypatch.setenv(contract.ENV_FLAG, "yes")
+    with pytest.raises(contract.MooncakeContractError, match="must be 0 or 1"):
+        binding.CDNA2NanoForCausalLM(vllm_config=cfg_on)

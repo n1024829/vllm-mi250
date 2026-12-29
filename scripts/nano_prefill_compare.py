@@ -886,6 +886,8 @@ def arm_environment(source, arm, candidate_index="scalar", graph=1):
     )
     env.update(flags)
     env.pop(REMOVED_TILE_FLAG, None)
+    # Keep the original prefill implementation fixed across this experiment.
+    env["VLLM_CDNA2_NANO_PREFILL_KERNEL"] = "off"
     return env
 
 

@@ -75,7 +75,7 @@ def simultaneous(engine, prompts, expected, tag, *, limit_case=None):
     overlap = False
     while engine.has_unfinished_requests():
         batch = engine.step()
-        overlap |= len({r.request_id for r in batch if r.outputs[0].token_ids}) == 2
+        overlap |= len({r.request_id for r in batch if r.outputs[0].token_ids}) == len(prompts)
         for r in batch:
             name = ids[r.request_id]
             require(list(r.prompt_token_ids) == prompts[name] and name not in seen, "Mixed requests")
@@ -150,6 +150,7 @@ def trial(engine, name, tag, ref, *, suffix=False):
         finish=finish,
         ttft=times[0],
         prompt_tps=len(prompt) / times[0],
+        last_token_seconds=times[-1],
         elapsed=elapsed,
         decode_tps=(len(tokens) - 1) / (times[-1] - times[0]),
     )
@@ -236,6 +237,7 @@ def run(model, kit, root, arm, identity, *, mode=None, level=None, manifest=None
             flags=performance.flags(mode),
             full=not screen,
             manifest=manifest,
+            run_id=root.name,
             capture_seconds=captures,
             dispatch={},
         )

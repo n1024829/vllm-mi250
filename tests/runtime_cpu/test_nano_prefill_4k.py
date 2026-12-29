@@ -11,19 +11,20 @@ import pytest
 
 
 @pytest.mark.parametrize(
-    "flag,base,depth,draft,valid",
+    "flag,base,depth,draft,valid,limit",
     [
-        (None, "1", 0, False, True),
-        ("0", "1", 1, False, True),
-        ("1", "1", 0, False, True),
-        ("1", "0", 0, False, False),
-        ("true", "0", 0, False, False),
-        ("", "1", 0, False, False),
-        ("1", "1", 1, False, False),
-        ("1", "1", 0, True, False),
+        (None, "1", 0, False, True, 4096),
+        ("0", "1", 1, False, True, 4096),
+        ("1", "1", 0, False, True, 4096),
+        ("1", "0", 0, False, False, 4096),
+        ("true", "0", 0, False, False, 4096),
+        ("", "1", 0, False, False, 4096),
+        ("1", "1", 1, False, False, 4096),
+        ("1", "1", 0, True, False, 4096),
+        ("0", "1", 0, False, True, 8192),
     ],
 )
-def test_prefill_model_contract(monkeypatch, flag, base, depth, draft, valid):
+def test_prefill_model_contract(monkeypatch, flag, base, depth, draft, valid, limit):
     import torch
 
     from vllm_cdna2.models.mistral5_nano import candidate
@@ -51,6 +52,12 @@ def test_prefill_model_contract(monkeypatch, flag, base, depth, draft, valid):
         device_config=NS(device="cuda"),
         compilation_config=NS(static_forward_context={}),
     )
+    long_context = "VLLM_CDNA2_NANO_LONG_CONTEXT"
+    monkeypatch.delenv(long_context, raising=False)
+    if limit > 4096:
+        cfg.model_config.max_model_len = limit
+        cfg.scheduler_config.max_num_seqs = 1
+        monkeypatch.setenv(long_context, str(limit))
     if not valid:
         model = api.CDNA2NanoMTP if draft else api.CDNA2NanoForCausalLM
         monkeypatch.setattr(api, "Bank", lambda *args: pytest.fail("Allocated before validation"))
@@ -70,7 +77,9 @@ def test_prefill_model_contract(monkeypatch, flag, base, depth, draft, valid):
     target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
     # Weight loading must use the validated setting, even after an environment change.
     monkeypatch.setenv(key, "0" if flag == "1" else "1")
+    monkeypatch.delenv(long_context, raising=False)
     target.load_weights([])
+    assert target.model.ordered.context_limit == target.context_limit == limit
     assert target.model.ordered.prefill is (flag == "1")
 
 
