@@ -1,10 +1,10 @@
 # Nano residual reads and writes in a fused graph
 
-**Advance the combined write and read to the next diagnostic.** On one MI210, short single-request decode improved 4.25–4.49% across English and code and both launch orders. Reading and normalizing alone gained 2.36–2.43%. Absolute peak allocation was identical. Both paths saved time, but only the combined change passed the [predeclared screen for #78](https://github.com/n1024829/vllm-mi250/issues/78). The [earlier writer-only rejection](2026-12-25-nano-decode-fusion-round-1.md) stands.
+**Retain the combined write and first normalized read.** On one MI210, short single-request decode improved 4.25–4.49% across English and code and both launch orders. Reading and normalizing alone gained 2.36–2.43%. Absolute peak allocation was identical. Both paths saved time, but only the combined change passed the [predeclared screen for #78](https://github.com/n1024829/vllm-mi250/issues/78). The [earlier writer-only rejection](2026-12-25-nano-decode-fusion-round-1.md) stands.
 
 ## Scope
 
-Job 12644 ran on 29 December 2026 at [3dae29b](https://github.com/n1024829/vllm-mi250/commit/3dae29ba6281d898aea1e5d85b0c29946e05fa13). All arms used an ordered TP1 target graph with convolution/SiLU and gated RMS enabled, the original router, a 4,096 context and 512-token budget. No speculative decoding, cached FP32 vocabulary head or optimized 4K prefill. The timings are specific to this control. Measure the combined change directly before estimating any benefit for the faster short graph.
+Job 12644 ran on 29 December 2026 at [3dae29b](https://github.com/n1024829/vllm-mi250/commit/3dae29ba6281d898aea1e5d85b0c29946e05fa13). All arms used an ordered TP1 target graph with convolution/SiLU and gated RMS enabled, the original router, a 4,096 context and 512-token budget. No speculative decoding, cached FP32 vocabulary head or optimized 4K prefill. The timings are specific to this control. The separate combined short graph test below measures the incremental benefit on a faster baseline.
 
 ### Residual work per token
 
@@ -52,4 +52,29 @@ The gate required at least 3% higher median decode for each prompt in each order
 - Wheel SHA256 `3d1f99e1f8e69bfb2e20ad55d22e1384690691cece19b937f3781ee3d1a5f2cb`.
 - Matched trace digest `7001bc0ea6082e55782bdd725fdb64905b27eca40296794588deabefa46b6f74`.
 
-Rollback restored the original reader and writer, checked the five short controls and reran both 64-output requests with the original fusion pair. No runtime switch or default changed. The next revision adds row guards for the four-slot study. Long-context timing, simultaneous requests, slot isolation and the current combined short profile still require device verification.
+Rollback restored the original reader and writer, checked the five short controls and reran both 64-output requests with the original fusion pair. No runtime switch or default changed. The next test included the four-slot guards.
+
+## Combined short graph
+
+**26.285–26.324 tokens/s on one MI210.** Job 12893 on 29 December 2026 UTC measured the same write/read change on top of the [installed fused graph](https://github.com/n1024829/vllm-mi250/pull/268) and [parallel ordered panels](https://github.com/n1024829/vllm-mi250/pull/286). Both arms used the cached FP32 vocabulary head, convolution/SiLU, gated RMS, fused routing, grouped projections, ordered softmax, cleared prompt reuse and the same 80 signed projection sites. G keeps the original residual operations and H substitutes the combined pair. This comparison stands on its own. Its gain cannot be added to that of job 12644.
+
+Run the [#104 target-only workload](https://github.com/n1024829/vllm-mi250/pull/284) with fixed thread placement, a fresh process for G1 H1 H2 G2, one excluded scored warm-up per prompt and three unscored trials. Decode measures 63 intervals between 64 outputs. The table gives medians and ranges with peak allocation and reservation in MiB.
+
+| Prompt | Arm | Decode (tokens/s) | First (ms) | Elapsed (s) | Peak | Reserved |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| english | G1 | 24.241 (24.240–24.245) | 231.965 (231.727–231.971) | 2.831 (2.830–2.831) | 57668.05 | 57816.00 |
+| english | H1 | 26.320 (26.318–26.323) | 212.084 (212.082–212.231) | 2.606 (2.605–2.606) | 57668.05 | 57816.00 |
+| english | H2 | 26.286 (26.283–26.287) | 212.288 (212.036–212.380) | 2.609 (2.609–2.609) | 57668.05 | 57816.00 |
+| english | G2 | 24.237 (24.235–24.238) | 231.430 (231.311–231.654) | 2.831 (2.831–2.831) | 57668.05 | 57816.00 |
+| code | G1 | 24.253 (24.253–24.254) | 268.793 (268.750–269.213) | 2.866 (2.866–2.867) | 57668.06 | 57816.00 |
+| code | H1 | 26.324 (26.323–26.328) | 245.961 (245.897–246.347) | 2.639 (2.639–2.640) | 57668.06 | 57816.00 |
+| code | H2 | 26.285 (26.283–26.285) | 245.805 (245.751–246.042) | 2.643 (2.643–2.643) | 57668.06 | 57816.00 |
+| code | G2 | 24.237 (24.235–24.240) | 268.627 (268.483–268.822) | 2.868 (2.868–2.868) | 57668.06 | 57816.00 |
+
+In both orders on both prompts, H's slowest decode trial exceeded G's fastest. Median decode improved 8.45–8.58%, TTFT fell 8.27–8.57% and elapsed fell 7.83–7.95%. Peak and reservation were unchanged. All four passed the comparison requiring higher median decode and separated ranges, no elapsed regression, at most 5% TTFT regression and at most 4 MiB additional peak allocation.
+
+Compare all 101 normalized read outputs and 72 written BF16 streams at each prompt and decode step. The two stale-state runs produced matching sequences of 139 records each across the four workers. Each candidate body consumed all 72 writes and left 29 standalone reads. Scored tokens, chosen scores, top two, routes, attention and recurrent histories matched the frozen control. Check kernel identity, graph replays and unchanged weights, remove the substitutions and repeat the five controls. G2 independently restores the matched graph.
+
+- [fd46ce4](https://github.com/n1024829/vllm-mi250/commit/fd46ce4) integrated at `71c533b7c71f1e66ddc28670faa7a29441e9595c`. The worker used the image above and wheel SHA256 `bddfa114ff09d98350b4a8757fb688e594d673a88a5df9c291e8e3c1a4cc1e3c`.
+- Combined residual digest `1f76561b0576f5960779242e957a4132e34a3be907e629ff92ceee7ac09965c9`. Slurm recorded 0:0 in 19m15s with no visible overlapping allocations.
+- Diagnostic only. Four concurrent requests and the packed 4K graph require separate tests.
