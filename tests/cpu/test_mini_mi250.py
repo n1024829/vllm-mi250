@@ -2119,3 +2119,12 @@ def test_worker_failure_path_emits_rank_identity_fields(tmp_path, monkeypatch):
     assert identity["allocation"]["gpu_mask"] == "0,1,2,3"
     assert inv.validate_manifest(rank_dir, "tp4") > 0
     assert inv.validate_events(rank_dir, "failed")
+
+
+def test_wrapper_heredoc_pipeline_stays_on_opener_line():
+    lines = (ROOT / "scripts" / "mini-mi250.sh").read_text(encoding="utf-8").splitlines()
+    openers = [line for line in lines if "<<'INNER'" in line]
+    assert len(openers) == 1
+    opener = openers[0]
+    assert opener.endswith("<<'INNER' 2>&1 | tee -a \"$log\"")
+    assert lines[lines.index(opener) + 1] == "gate=$1"

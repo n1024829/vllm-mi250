@@ -210,8 +210,7 @@ for key in SLURM_JOB_ID SLURM_JOB_PARTITION SLURM_JOB_NUM_NODES SLURM_NNODES SLU
 done
 
 set +e
-apptainer exec "${opts[@]}" "$sif" bash -seu -o pipefail -- "$gate" "$wheel_name" "$WHEEL_SHA256" <<'INNER' 2>&1 |
-    tee -a "$log"
+apptainer exec "${opts[@]}" "$sif" bash -seu -o pipefail -- "$gate" "$wheel_name" "$WHEEL_SHA256" <<'INNER' 2>&1 | tee -a "$log"
 gate=$1
 wheel_name=$2
 wheel_sha=$3
