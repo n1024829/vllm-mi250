@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scripts.mini_reader_lab import delta, load, reader, rounding
+from scripts.mini_reader_lab import delta, load, reader, reader_layouts, rounding
 
 
 def test_both_roundings():
@@ -132,3 +132,20 @@ def test_grid_and_splits_do_not_change_logical_ownership():
     assert near != original
     assert len(set(near)) == 4 * 4 * 4109
     assert sorted(near) == sorted(original) == sorted(run.read("q8+split", 0))
+
+
+def test_layouts_resolve_score_and_pv_independently():
+    def ir(first, second, score, pv):
+        return f"""#mma = #ttg.amd_mfma<{{warpsPerCTA = [{first}]}}>
+#mma1 = #ttg.amd_mfma<{{warpsPerCTA = [{second}]}}>
+  %s = tt.dot %q, %k, %zero : tensor<32x128xbf16> -> tensor<32x64xf32, {score}>
+  %acc = tt.dot %p, %v, %zero : tensor<32x64xbf16> -> tensor<32x128xf32, {pv}>"""
+
+    normal = ir("2, 2", "4, 1", "#mma1", "#mma")
+    trace = ir("4, 1", "2, 2", "#mma", "#mma1")
+    assert reader_layouts(normal) == reader_layouts(trace)
+    # Comparing a sorted set of declarations would miss this actual change.
+    assert reader_layouts(normal) != reader_layouts(ir("2, 2", "4, 1", "#mma", "#mma1"))
+    for bad in ("", normal.replace("#mma1>", "#unknown>"), normal + "\n" + normal.splitlines()[0]):
+        with pytest.raises(ValueError):
+            reader_layouts(bad)

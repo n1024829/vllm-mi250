@@ -125,6 +125,22 @@ def compile_lab(build, kernels, arms, schedule=None):
     return ns
 
 
+def reader_layouts(ttgir):
+    """Resolve the score and PV layouts in dot order. Triton assigns aliases per compilation."""
+    declarations = re.findall(r"^\s*(#mma\w*) = (#ttg\.amd_mfma<[^\n]+>)$", ttgir, re.M)
+    aliases = dict(declarations)
+    dots = [line for line in ttgir.splitlines() if " = tt.dot " in line]
+    if len(dots) != 2 or len(aliases) != len(declarations):
+        raise ValueError("Expected two reader dots and unique MFMA declarations")
+    result = []
+    for line in dots:
+        match = re.search(r"-> tensor<(\d+x\d+xf32), (#mma\w*)>", line)
+        if not match or match[2] not in aliases:
+            raise ValueError("Unresolved reader MFMA layout")
+        result.append((match[1], aliases[match[2]]))
+    return result
+
+
 def metadata(obj):
     asm = obj.asm["amdgcn"]
     fields = (
@@ -146,7 +162,9 @@ def metadata(obj):
         name=obj.metadata.name,
         lds=obj.metadata.shared,
         ops=ops,
-        layouts=re.findall(r"^#mma.*", obj.asm["ttgir"], re.M),
+        layouts=reader_layouts(obj.asm["ttgir"])
+        if obj.metadata.name.startswith(("_reader_", "_trace_"))
+        else [],
         config={
             k: getattr(obj.metadata, k)
             for k in ("num_warps", "num_stages", "enable_fp_fusion", "matrix_instr_nonkdim", "waves_per_eu")

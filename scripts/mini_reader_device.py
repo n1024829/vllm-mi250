@@ -55,6 +55,7 @@ def identity():
         hip=torch.version.hip,
         torch=version("torch"),
         triton=version("triton"),
+        amd_buffer_ops=triton.knobs.amd.use_buffer_ops,
         vllm=check_version(),
         site=site_hash(),
     )
