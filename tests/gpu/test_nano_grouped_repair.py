@@ -4,7 +4,7 @@
 def test_repeated_tie_and_nearby_control():
     import torch
 
-    from scripts.nano_grouped_repair import estimate, repair
+    from scripts.nano_grouped_repair import compact, estimate, repair, repair_packed
     from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_stream
 
     # x=1 is exactly representable after MX preparation. Each group uses
@@ -43,3 +43,59 @@ def test_repeated_tie_and_nearby_control():
     out[:, 0] = torch.nan
     repair[(t, n // 8)](x, w, s, ids, out, flag, k, n, 1, num_warps=1, **opts)
     assert torch.equal(out.view(torch.int16), ref.view(torch.int16))
+    out[:, 0] = torch.nan
+    compact[(t, 1)](flag, n, num_warps=1, **opts)
+    assert (flag[:, 0] == 0).all() and (flag[:, 1:] == 255).all()
+    repair_packed[(t, n // 8)](x, w, s, ids, out, flag, k, n, 1, num_warps=1, **opts)
+    assert torch.equal(out.view(torch.int16), ref.view(torch.int16))
+
+
+def test_compact_slots_and_tails():
+    import torch
+
+    from scripts.nano_grouped_repair import compact
+
+    for n in (32, 128, 160, 768, 4096):
+        cols = torch.arange(n, device="cuda")
+        flags = torch.stack(
+            [
+                cols < 0,
+                cols >= 0,
+                cols % 2 == 0,
+                cols % 13 == 3,
+                cols % 128 == 127,
+                cols % 128 == 0,
+            ]
+        ).to(torch.uint8)
+        width = (n + 127) // 128
+        keys = torch.where(flags.bool(), (cols % 128).to(flags.dtype), 255)
+        compact[(len(flags), width)](flags, n, num_warps=1, num_stages=1, enable_fp_fusion=False)
+        for start in range(0, n, 128):
+            expected = keys[:, start : start + 128].sort(dim=-1).values
+            assert torch.equal(flags[:, start : start + 128], expected)
+
+
+def test_scatter_repairs_only_selected_words():
+    import torch
+
+    from scripts.nano_grouped_repair import compact, repair_packed
+
+    slots, n, k = 2, 160, 128
+    x = torch.ones(slots, k, device="cuda", dtype=torch.bfloat16)
+    x[1].fill_(2)
+    ids = torch.tensor([1, 0], device=x.device, dtype=torch.int32)
+    w = torch.zeros(2, n, k // 2, device=x.device, dtype=torch.uint8)
+    w[0, :, 0] = 2
+    w[1, :, 0] = 10
+    s = torch.full((2, n, k // 32), 127, device=x.device, dtype=torch.uint8)
+    cols = torch.arange(n, device=x.device)
+    s[:, :, 0] += (cols % 8).to(s.dtype)
+    flag = torch.stack([cols % 11 == 6, cols % 9 == 1]).to(torch.uint8)
+    flag[0, [0, 127, 128, 159]] = 1
+    value = torch.stack([-(2 ** (cols % 8)), 2 ** (1 + cols % 8)])
+    expected = torch.where(flag.bool(), value, -336).to(x.dtype)
+    out = torch.full_like(expected, -336)
+    opts = dict(num_warps=1, num_stages=1, enable_fp_fusion=False)
+    compact[(slots, 2)](flag, n, **opts)
+    repair_packed[(slots, n // 8)](x, w, s, ids, out, flag, k, n, 1, **opts)
+    assert torch.equal(out.view(torch.int16), expected.view(torch.int16))

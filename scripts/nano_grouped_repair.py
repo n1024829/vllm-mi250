@@ -9,7 +9,7 @@ import triton
 import triton.language as tl
 
 from vllm_cdna2.kernels.common.mxfp4.weights import _weights
-from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_stream
+from vllm_cdna2.models.mistral5_nano.ordered_mx import _accumulate, _expert_stream, _finish
 
 
 @triton.jit
@@ -79,3 +79,51 @@ def repair(X, W, S, Ids, Out, Flag, K: tl.constexpr, N: tl.constexpr, REPEAT: tl
         return
     # Match the ordered prefill loads while retaining the eight-column mask.
     _expert_stream(X, W, S, Ids, Out, K, N, REPEAT, 8)
+
+
+@triton.jit
+def compact(Flag, N: tl.constexpr):
+    """Stable partition in place within one 128-column tile of one slot."""
+    col = tl.arange(0, 128)
+    start = tl.program_id(1) * 128
+    flag = Flag + tl.program_id(0).to(tl.int64) * N + start
+    live = start + col < N
+    selected = tl.load(flag + col, live, other=0).to(tl.int32)
+    count = tl.sum(selected, 0)
+    rank = tl.cumsum(selected, 0)
+    # Both populations get unique destinations. All offsets fit in seven bits.
+    dst = tl.where(selected != 0, rank - 1, count + col - rank)
+    tl.store(flag + dst, tl.where(selected != 0, col, 255).to(tl.uint8), live)
+
+
+@triton.jit
+def repair_packed(X, W, S, Ids, Out, Flag, K: tl.constexpr, N: tl.constexpr, REPEAT: tl.constexpr):
+    """Stream groups of eight flagged columns using the ordered K sequence."""
+    tl.static_assert(N % 8 == 0)
+    B: tl.constexpr = 8
+    token = tl.program_id(0).to(tl.int64)
+    start_col = tl.program_id(1) * B
+    offsets = tl.load(Flag + token * N + start_col + tl.arange(0, B)).to(tl.int32)
+    valid = offsets < 128
+    if tl.max(valid.to(tl.int32), 0) == 0:
+        return
+    rows = (start_col // 128) * 128 + tl.where(valid, offsets, 0)
+    # Match _expert_stream, including the four partial sums and BF16 store.
+    expert = tl.load(Ids + token).to(tl.int64)
+    names = expert * N + rows[:, None]
+    base = token // REPEAT * K
+    sums = tl.full((B, 4), 0.0, tl.float32)
+    for start in range(0, K, 128):
+        w = _weights(W, S, names, start, K, B, 128, "packed")
+        a = tl.load(X + base + start + tl.arange(0, 128))
+        w_lo, w_hi = tl.split(tl.permute(tl.reshape(w, (B, 2, 64)), (0, 2, 1)))
+        a_lo, a_hi = tl.split(tl.permute(tl.reshape(a, (2, 64)), (1, 0)))
+        w0, w1 = tl.split(tl.permute(tl.reshape(w_lo, (B, 2, 32)), (0, 2, 1)))
+        a0, a1 = tl.split(tl.permute(tl.reshape(a_lo, (2, 32)), (1, 0)))
+        sums = _accumulate(sums, w0, a0, B)
+        sums = _accumulate(sums, w1, a1, B)
+        w2, w3 = tl.split(tl.permute(tl.reshape(w_hi, (B, 2, 32)), (0, 2, 1)))
+        a2, a3 = tl.split(tl.permute(tl.reshape(a_hi, (2, 32)), (1, 0)))
+        sums = _accumulate(sums, w2, a2, B)
+        sums = _accumulate(sums, w3, a3, B)
+    tl.store(Out + token * N + rows, _finish(sums, B), valid)
