@@ -122,6 +122,10 @@ def _run(graph, ordered, x, plan, observe):
         output = graph.body.run(refuse_capture, row)
         if graph.body.calls != before + 1:
             raise RuntimeError("Missing body replay")
+        # Match the ordinary single-row path's completion boundary. Without
+        # a sampler, the next row would immediately reuse the graph inputs.
+        # Include the wait in the timed path, even without an observer.
+        graph.owner.synchronize()
         graph.replay_count += 1
         ordered.fusion.note_replays(1)
         ordered.experiments.note_replays(1)

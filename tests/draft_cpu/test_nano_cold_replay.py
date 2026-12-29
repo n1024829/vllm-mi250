@@ -53,11 +53,13 @@ def fixtures(n):
     return buffers, pools, recurrent, sparse
 
 
+@pytest.mark.parametrize("observe", [False, True])
 @pytest.mark.parametrize("n", [6, 7])
-def test_one_live_slot_and_ordinary_prompt_head(n):
+def test_one_live_slot_and_ordinary_prompt_head(n, observe):
     b, pools, _, _ = fixtures(n)
     plan = trial._prepare(b, pools.__getitem__, n)
     recorded = []
+    completed = []
     state, pages = plan
     assert len(state) == 32 and len(pages) == 1
 
@@ -66,6 +68,7 @@ def test_one_live_slot_and_ordinary_prompt_head(n):
 
         def run(self, fn, x):
             j = self.calls
+            assert len(completed) == j
             self.calls += 1
             for conv, memory, slot, dst in state:
                 if dst is not None:
@@ -78,13 +81,22 @@ def test_one_live_slot_and_ordinary_prompt_head(n):
             assert dst.requests.item() == 0 and dst.table.item() == 3
             return x * 2
 
-    graph = Box(body=Body(), failed=False, replay_count=17, pending_head=False)
+    body = Body()
+    owner = Box(synchronize=lambda: completed.append(body.calls))
+    graph = Box(body=body, owner=owner, failed=False, replay_count=17, pending_head=False)
     dispatch = Box(note_replays=recorded.append)
     ordered = Box(fusion=dispatch, experiments=dispatch)
     x = torch.arange(n)[:, None]
     audited = []
-    out = trial._run(graph, ordered, x, plan, lambda j, y: audited.append((j, y.item())))
-    assert torch.equal(out, x * 2) and audited == [(i, 2 * i) for i in range(n)]
+
+    def record(j, y):
+        assert completed[-1] == j + 1
+        audited.append((j, y.item()))
+
+    out = trial._run(graph, ordered, x, plan, record if observe else None)
+    assert torch.equal(out, x * 2)
+    assert completed == list(range(1, n + 1))
+    assert audited == ([(i, 2 * i) for i in range(n)] if observe else [])
     assert graph.replay_count == 17 + n and graph.body.calls == n and recorded == [1] * (2 * n)
     assert not graph.failed and not graph.pending_head
     for conv, memory, _, _ in state:
@@ -171,7 +183,7 @@ def test_reject_before_cache_writes(fault):
             assert all((t == 1).all() for t in store)
 
 
-@pytest.mark.parametrize("fault", ["copy", "capture", "missing"])
+@pytest.mark.parametrize("fault", ["copy", "capture", "missing", "completion"])
 def test_failed_replay_is_terminal(fault):
     b, pools, _, _ = fixtures(6)
     plan = trial._prepare(b, pools.__getitem__, 6)
@@ -180,7 +192,7 @@ def test_failed_replay_is_terminal(fault):
         calls = 0
 
         def run(self, fn, x):
-            if self.calls == 1:
+            if self.calls == 1 and fault != "completion":
                 if fault == "copy":
                     raise RuntimeError("Copy failed")
                 if fault == "capture":
@@ -189,7 +201,12 @@ def test_failed_replay_is_terminal(fault):
             self.calls += 1
             return x
 
-    g = Box(body=Body(), failed=False, replay_count=0)
+    def synchronize():
+        if fault == "completion" and body.calls == 2:
+            raise RuntimeError("Completion failed")
+
+    body = Body()
+    g = Box(body=body, owner=Box(synchronize=synchronize), failed=False, replay_count=0)
     dispatch = Box(note_replays=lambda count: None)
     with pytest.raises(RuntimeError):
         trial._run(g, Box(fusion=dispatch, experiments=dispatch), torch.ones(6, 1), plan, None)
