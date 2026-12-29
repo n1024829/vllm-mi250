@@ -133,8 +133,10 @@ class DecodeGraph:
     def __call__(self, target, x):
         if self.failed:
             raise RuntimeError("Nano graph failed, restart the engine")
+        pending = self.pending_head
         self.pending_head = False
         bank = target.model
+        short = getattr(target, "short_graph", None)
 
         def eager():
             return model.target(bank, x, target.lookup, target.reduce)
@@ -152,6 +154,10 @@ class DecodeGraph:
         if self.owner is not None and self.owner != stream:
             self.invalidate()
         if not eligible:
+            if short is not None and not pending:
+                result = short.prompt(self, target, x)
+                if result is not None:
+                    return result
             return eager()
         if not (
             target.candidate
@@ -195,6 +201,11 @@ class DecodeGraph:
         fusion = getattr(bank.ordered, "fusion", None)
         experiments = getattr(bank.ordered, "experiments", None)
         selected = len(x) == 1 and (fusion is not None or experiments is not None)
+        grouped = short is not None and selected and limit == 128
+        if grouped:
+            if getattr(bank.ordered, "short_graph", None) is not short or not (experiments and fusion):
+                raise RuntimeError("Missing Nano short graph bindings")
+            forward = short.bind(forward)
         if selected:
             if experiments is not None:
                 forward = experiments.bind(forward)
@@ -207,6 +218,8 @@ class DecodeGraph:
         output = self.body.run(forward, x)
         delta = self.body.calls - before
         self.replay_count += delta
+        if grouped:
+            short.replays += delta
         if selected:
             if fusion is not None:
                 fusion.note_replays(delta)
