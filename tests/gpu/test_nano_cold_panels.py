@@ -3,15 +3,14 @@
 import pytest
 
 
-@pytest.mark.parametrize("k", [3072, 4096, 12288])
-def test_ordered_cold_panels(k):
+@pytest.mark.parametrize("n,k", [(4096, 3072), (3072, 4096), (12288, 3072), (3072, 12288)])
+def test_ordered_cold_panels(n, k):
     import torch
 
     from scripts.nano_cold_panels import PLANS, launch
     from vllm_cdna2.models.mistral5_nano.ordered_panel import project
 
     rng = torch.Generator(device="cuda").manual_seed(169)
-    n = 4096 if k == 3072 else 3072
     t = 385
 
     def bytes_(rows, width, lo, hi):
@@ -31,7 +30,7 @@ def test_ordered_cold_panels(k):
         for plan in PLANS:
             guard = torch.full((t + 2, n), -1, device=x.device, dtype=word)
             launch(x, w, codes, guard[1:-1].view(dtype), plan)
-            assert torch.equal(guard[1:-1], expected.view(word)), (k, dtype, plan)
+            assert torch.equal(guard[1:-1], expected.view(word)), (n, k, dtype, plan)
             assert (guard[0] == -1).all() and (guard[-1] == -1).all()
         with pytest.raises(ValueError):
             launch(x[:383], w, codes, expected[:383], PLANS[0])

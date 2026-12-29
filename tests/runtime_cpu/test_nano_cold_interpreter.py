@@ -7,9 +7,11 @@ from pathlib import Path
 
 
 def test_cold_panels_interpreter():
+    root = Path(__file__).resolve().parents[2]
+    pythonpath = os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))
     subprocess.run(
         [sys.executable, str(Path(__file__).resolve())],
-        env={**os.environ, "TRITON_INTERPRET": "1"},
+        env={**os.environ, "TRITON_INTERPRET": "1", "PYTHONPATH": pythonpath},
         check=True,
         timeout=120,
     )
