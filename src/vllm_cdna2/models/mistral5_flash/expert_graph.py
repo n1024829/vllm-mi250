@@ -12,6 +12,16 @@ SLOTS = 10
 RANKS = 8
 
 
+def fp32(x, w):
+    from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+
+    n, k = w.shape
+    params = model.schedule(n, k, "bf16", 1)
+    out = x.new_empty((1, n), dtype=torch.float32)
+    launch.ops.gemv[(1, n // params["BN"])](x, w, x, x, out, FP32_PARTIAL=True, **params, **launch.OPTIONS)
+    return out
+
+
 def rank_pair(raw, scales, rank, part):
     """Select whole W1 rows or matching W2 groups before stacking the expert bank."""
     if type(rank) is not int or rank not in range(RANKS) or part not in (1, 2):
