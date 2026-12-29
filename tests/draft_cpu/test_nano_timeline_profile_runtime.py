@@ -1068,3 +1068,54 @@ def test_profile_decode_fails_closed_on_kernel_sequence_mismatch(monkeypatch):
     assert replay["top_kernels"][0] == {"kernel": "_expert_four", "summed_us": 20, "launches": 1}
     assert "Kernel sequence mismatch" in summary["reason"]
     assert engine.aborts and not engine.active
+
+
+def test_profiling_prefill_selector():
+    import os
+    from unittest.mock import patch
+
+    from scripts import nano_profiling as profiling
+    from vllm_cdna2.models.mistral5_nano import candidate
+
+    for source in ({}, {candidate.PREFILL_KERNEL: "off"}, {candidate.PREFILL_KERNEL: "wide16_expert128"}):
+        resolved = {}
+        for arm in profiling.ARMS:
+            env = profiling.arm_environment(source, arm)
+            with patch.dict(os.environ, env, clear=True):
+                resolved[arm] = candidate.prefill_kernel(True, (0, 0), None, 16, False)
+        assert resolved == dict.fromkeys(profiling.ARMS, "off")
+
+
+def test_profiling_prefill_selector_checks_constructed_target():
+    import os
+    from unittest.mock import patch
+
+    import pytest
+
+    from scripts import nano_profiling as profiling
+    from vllm_cdna2.models.mistral5_nano import candidate
+    from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
+
+    arm = "control-1"
+    config = profiling.arm_config(arm)
+    ops = candidate.Ordered.__new__(candidate.Ordered)
+    ops.prefill, ops.prefill_kernel, ops.mv_tile = True, "off", 1
+    bank = NS(ordered=ops, observer=None, serial_projections=True, prefill_kernel="off")
+    target = NS(
+        candidate=True,
+        tp=1,
+        draft=False,
+        model=bank,
+        prefill=True,
+        decode_graph=DecodeGraph(),
+        vocab_head_mode="off",
+    )
+    with patch.dict(os.environ, profiling.arm_environment({}, arm), clear=True):
+        profiling._check_target(target, arm, config)
+        for obj, attr, wrong in (
+            (ops, "mv_tile", 16),
+            (ops, "prefill_kernel", "expert128"),
+            (bank, "prefill_kernel", "wide16_expert128"),
+        ):
+            with patch.object(obj, attr, wrong), pytest.raises(ValueError, match="untiled ordered prefill"):
+                profiling._check_target(target, arm, config)

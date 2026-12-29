@@ -641,6 +641,26 @@ def test_review_rejects_identity_hardware_and_build_mismatch(tmp_path, field, va
         np.review(tmp_path)
 
 
+def test_only_pinned_offline_arms_can_omit_prefill_kernel(tmp_path, monkeypatch):
+    campaign(tmp_path)
+    rows = []
+    for arm in np.ARMS:
+        path = tmp_path / f"{arm}.json"
+        row = json.loads(path.read_text())
+        assert row["flags"].pop(np.PREFILL_KERNEL) == "off"
+        rows.append(row)
+        save(path, row)
+    with pytest.raises(ValueError, match="Wrong flags"):
+        np.review(tmp_path)
+
+    monkeypatch.setattr(np, "ARMS_12505", digest(rows))
+    assert np.review(tmp_path)["action"] == "report-only"
+    rows[-1]["flags"][np.PREFILL_KERNEL] = "off"
+    save(path, rows[-1])
+    with pytest.raises(ValueError, match="Wrong flags"):
+        np.review(tmp_path)
+
+
 def test_review_rejects_wrong_flags_and_settings(tmp_path):
     campaign(tmp_path)
     row = json.loads((tmp_path / "control-1.json").read_text())

@@ -36,7 +36,11 @@ FIXTURE_INFO = {
     "natural-3968": {"length": 3968, "cap": 128, "ignore_eos": True},
 }
 FUSION_FLAGS = ("VLLM_CDNA2_NANO_CONV_SILU", "VLLM_CDNA2_NANO_GATED_RMS")
+PREFILL_KERNEL = "VLLM_CDNA2_NANO_PREFILL_KERNEL"
+# Canonical digest of the four original arm receipts in ARMS order, before #125.
+ARMS_12505 = "067fc62f4d5ae584c9979d90c1e2eefa1bf927be3b9872d33eb70831c87de487"
 BASE_FLAGS = {
+    PREFILL_KERNEL: "off",
     "VLLM_CDNA2_NANO_4K": "1",
     "VLLM_CDNA2_NANO_GRAPH_4K": "1",
     "VLLM_CDNA2_NANO_PREFILL_4K": "1",
@@ -982,11 +986,14 @@ def validate_profiles(row, arm, fixtures):
             )
 
 
-def validate_arm(row, arm, fixtures):
+def validate_arm(row, arm, fixtures, *, original_12505=False):
     require(row.get("arm") == arm, f"Wrong arm identity: {arm}")
     require(row.get("stage") == "complete" and row.get("status") == "complete", f"Incomplete arm: {arm}")
     require(row.get("config") == arm_config(arm), f"Wrong arm config: {arm}")
-    require(row.get("flags") == expected_flags(arm), f"Wrong flags: {arm}")
+    flags = expected_flags(arm)
+    if original_12505:
+        del flags[PREFILL_KERNEL]
+    require(row.get("flags") == flags, f"Wrong flags: {arm}")
     require(row.get("settings") == settings_for_validation(row), f"Wrong frozen settings: {arm}")
     require(isinstance(row.get("manifest"), str) and hex_digest(row["manifest"]), f"Missing manifest: {arm}")
     require(isinstance(row.get("identity"), str) and hex_digest(row["identity"]), f"Missing identity: {arm}")
@@ -1132,8 +1139,11 @@ def review(outdir):
     rows = [by_arm[arm] for arm in ARMS]
     fixtures = rows[0].get("fixtures")
     require_fixture_defs(fixtures, "fixtures")
+    # Only the intact offline archive may omit the selector. New launches
+    # and their controller always require the explicit prefill setting.
+    original_12505 = digest(rows) == ARMS_12505
     for arm in ARMS:
-        validate_arm(by_arm[arm], arm, fixtures)
+        validate_arm(by_arm[arm], arm, fixtures, original_12505=original_12505)
         row = by_arm[arm]
         require(row["identity"] == identity_digest, f"Arm identity mismatch: {arm}")
         checkpoint = row["checkpoint"]
@@ -1573,6 +1583,14 @@ def _check_target(target, arm, config):
     require(target.vocab_head_mode == "off", "Vocabulary head selector must be off")
     require(getattr(target, "finalist_plan", None) is None, "Finalist plan must be off")
     ordered = target.model.ordered
+    require(
+        candidate.prefill_kernel(True, (0, 0), None, 16, False)
+        == target.model.prefill_kernel
+        == ordered.prefill_kernel
+        == "off"
+        and ordered.mv_tile == 1,
+        f"Expected untiled ordered prefill in {arm}",
+    )
     require(getattr(ordered, "finalist", None) is None, "Finalist dispatch must be off")
     fusion = getattr(ordered, "fusion", None)
     if config["conv"] or config["rms"]:
