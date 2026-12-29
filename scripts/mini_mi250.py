@@ -1102,6 +1102,25 @@ def parse_kfd(raw_dir):
     return nodes, links
 
 
+def _is_amd_gpu_card(card):
+    attrs = card.get("attrs") if isinstance(card.get("attrs"), dict) else {}
+    vendor = meaningful(attrs.get("vendor"))
+    uevent = attrs.get("uevent") if isinstance(attrs.get("uevent"), str) else ""
+    driver = re.search(r"(?m)^DRIVER=([^\s]+)", uevent)
+    if driver is not None and driver.group(1).lower() != "amdgpu":
+        return False
+    if vendor is not None:
+        value = _as_int(vendor)
+        if value is not None:
+            return value == 0x1002
+        return False
+    pci_id = re.search(r"(?m)^PCI_ID=([0-9A-Fa-f]{4}):", uevent)
+    if pci_id is not None:
+        return pci_id.group(1).lower() == "1002"
+    # Minimal snapshots may omit vendor/uevent; the BDF join below still fails closed.
+    return True
+
+
 def parse_drm(raw_dir):
     cards_path = Path(raw_dir) / "drm" / "cards.json"
     if not cards_path.is_file():
@@ -1110,6 +1129,9 @@ def parse_drm(raw_dir):
     cards = doc.get("cards") if isinstance(doc, dict) else doc
     if not isinstance(cards, list):
         raise ValueError("Malformed DRM card snapshot")
+    if any(not isinstance(card, dict) for card in cards):
+        raise ValueError("Malformed DRM card record")
+    cards = [card for card in cards if _is_amd_gpu_card(card)]
     renders = {}
     renders_path = Path(raw_dir) / "drm" / "renders.json"
     if renders_path.is_file():
@@ -1124,8 +1146,6 @@ def parse_drm(raw_dir):
                 }
     by_bdf = {}
     for card in cards:
-        if not isinstance(card, dict):
-            raise ValueError("Malformed DRM card record")
         bdf = normalize_bdf(card.get("bdf"))
         if bdf:
             by_bdf[bdf] = card

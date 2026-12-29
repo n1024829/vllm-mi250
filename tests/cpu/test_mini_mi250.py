@@ -2134,3 +2134,32 @@ def test_wrapper_apptainer_temp_uses_attempt_scratch():
     text = (ROOT / "scripts" / "mini-mi250.sh").read_text(encoding="utf-8")
     assert 'export TMPDIR="$scratch" APPTAINER_TMPDIR="$scratch"' in text
     assert "\nexport TMPDIR=/tmp APPTAINER_TMPDIR=/tmp\n" not in text
+
+
+def test_build_topology_ignores_non_amd_drm_display_card(tmp_path):
+    raw = tmp_path / "raw"
+    fake_raw_evidence(raw)
+    cards_path = raw / "drm" / "cards.json"
+    cards = json.loads(cards_path.read_text(encoding="utf-8"))["cards"]
+    cards.insert(
+        0,
+        {
+            "card": "card0",
+            "device_link": "/sys/devices/pci0000:00/0000:6b:00.0",
+            "bdf": "0000:6b:00.0",
+            "attrs": {
+                "class": "0x030000",
+                "device": "0x2000",
+                "uevent": "DRIVER=ast\nPCI_CLASS=30000\nPCI_ID=1A03:2000\n",
+                "vendor": "0x1a03",
+            },
+            "attrs_missing": [],
+            "xgmi_hive_info": {},
+        },
+    )
+    save(cards_path, {"cards": cards})
+    parsed, by_bdf, _ = inv.parse_drm(raw)
+    assert len(parsed) == 8 and "0000:6b:00.0" not in by_bdf
+    topology = inv.build_topology(raw, valid_devices())
+    assert topology["packages"][0]["bdfs"] == [bdf(0), bdf(4)]
+    assert sorted(die["bdf"] for die in topology["dies"]) == [bdf(index) for index in range(8)]
