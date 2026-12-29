@@ -257,3 +257,146 @@ single-request target in #104.
 The [8K protocol](https://github.com/n1024829/vllm-mi250/issues/169#issuecomment-8167480156)
 compares the full prefill package against the original eager survey
 worker. Keep the 4K panel result separate from the 8K package comparison.
+
+## Verifying the prefill package at 8K
+
+The 29 December 2026 UTC runs used the 12742 runtime image and
+private integration `6fb387387ecfb6d9c6333c4f85c901b8e028de6f`.
+This extends the 4K experimental worker with the
+[#150 fixtures](https://github.com/n1024829/vllm-mi250/blob/cfadabd/scripts/nano_retrieval.py).
+The underlying [long-context control](https://github.com/n1024829/vllm-mi250/pull/92)
+runs one eager TP1 request on one MI210. Set the limit to 8,192 and
+the chunk budget to 512. Use scalar indexing with graph replay, prefix
+reuse, C4 and MTP off.
+
+For the isolated B worker, enable `wide16_expert128_qkv` only with
+this exact configuration. In the private worker the prefill predicate
+accepts this configuration as a separate case, and the QKV profile check
+accepts only that same exception outside 4K. Keep the 4K prefill flag
+off. Apply the same signed panel override as in the 4K experiment.
+Remove both overrides for A. These are experimental workers. Serving
+limits and the production profile checks stay unchanged.
+
+### Surveys and interrupted retrieval check
+
+Job 12745, wheel SHA-256
+`02d45fadd207739e0356ec10eda823e4fb38c53344ba9012aab55f63e57344d5`,
+failed with exit 1 after 16m52s. Both arms had already verified the
+8,184-token input and eight fixed decisions from job 12411. They
+matched tokens, scores, top two and stop reason. Both survey records
+had the same result digest
+`eb45dac1e8d269fdf2a3082a6f2ae166a542e7217e3035ed6ab5e27e8d52f554`.
+
+Across 15 full chunks and a 504-token tail, the traces agreed on 704
+residuals, 448 sets of expert IDs, gains and routing margins, 512 sets
+of recurrent outputs, memory and convolution history, and 128 sparse
+selections and attention outputs. They covered 80 signed projections
+per chunk, with 1,280 panel inputs and outputs. All signed projections
+matched at FP32 and stored BF16. The B audit verified
+1,536 QKV and 896 streamed expert projections. The baseline had
+zero of either dispatch. All 16 combinations of four signed shapes,
+two chunk lengths and two output types had zero reported spills.
+
+A Boolean test value in the private grading loop overwrote the panel
+lookup before the first retrieval request. No retrieval or timing
+result came from 12745. The fresh 4K rollback passed. The retry changed
+the loop binding, verified the original panel map and checked both
+survey receipts by hash before continuing.
+
+### Independent retrieval checks
+
+Job 12753 used the same revision and image, wheel SHA-256
+`71663bd606bc5f386ea9132b6e8378731d26b8d7fb5ff6ac2866f505a210f67c`.
+The worker repeated all four 8,064-token v2 histories from 12703.0 on B with a
+128-token cap and natural EOS. Each run dispatched the QKV, streamed
+expert and signed projections across 15 full chunks and a 384-token
+tail. All tokens, scores, top two and stop reasons matched the stored
+reference. An independent CPU grader reproduced both grades.
+
+| Placement | Generated tokens including EOS | Visible grade | Raw grade | Max sampled absolute error |
+| --- | ---: | --- | --- | ---: |
+| Early | 72 | Pass | Fail | 0.001953125 |
+| Middle | 100 | Pass | Fail | 0.00390625 |
+| Late | 92 | Pass | Fail | 0.00390625 |
+| Swapped | 85 | Pass | Fail | 0.0078125 |
+
+The visible grade requires the exact answer after one reasoning span.
+The raw grade requires the whole response before EOS to match the
+answer. All earlier v1 and v2 failures stand. The final column compares the first decode step
+across eight attention layers per history against the CPU reference. Selected index
+sets agreed exactly and outputs passed the original absolute 0.002
+and relative 0.01 tolerances. The retrieval peak was 57,730,468,864
+bytes with 726 committed blocks and 5,398,069,248 mapped cache bytes.
+The first fresh stock 4K rollback passed before timing.
+
+### 8K decision
+
+**Retain the opt-in package for the next single-request experiment.**
+Job 12753 completed 0:0 in 55m47s. Neither 12745 nor 12753 had another
+visible allocation on its node. Use four fresh workers in A/B/B/A order
+with the 8,184 + 8 survey. Clear state between requests. Each trial
+must reproduce the original decisions, scores, top two and stop. Require
+640 prefill calls in B (512 recurrent and 128 attention) and zero
+in A. Exclude one warmup, then measure
+three requests without event hooks per arm. Report each median with its
+range when it varies at the displayed precision.
+
+| Arm | TTFT s | Prompt tok/s | Decode tok/s | Elapsed s | Peak MiB | Mapped MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 146.529 (145.956–147.937) | 55.85 (55.32–56.07) | 6.578 (6.572–6.578) | 147.593 (147.020–149.002) | 55189.07 | 5034.00 |
+| B1 | 35.441 (35.436–35.443) | 230.92 (230.91–230.95) | 6.537 (6.519–6.554) | 36.514 (36.504–36.515) | 55056.07 | 5148.00 |
+| B2 | 35.522 (35.510–35.526) | 230.40 (230.36–230.47) | 6.566 (6.565–6.567) | 36.588 (36.577–36.592) | 55056.07 | 5148.00 |
+| A2 | 146.379 (146.311–146.569) | 55.91 (55.84–55.94) | 6.468 (6.467–6.483) | 147.461 (147.390–147.651) | 55189.07 | 5034.00 |
+
+Median TTFT fell 75.81% and 75.73% in the two orders. The ranges
+separate and both reductions exceed the registered 3% threshold.
+Prompt rate rose to 4.13× and 4.12× the original rate. Total time fell
+both ways. Decode changed by −0.62% and +1.51%, within the 5% loss
+limit. The seven post-first-token intervals measure this eager survey
+only. They cannot establish short graph decode performance for #104.
+
+Peak allocated memory fell 133 MiB against a 96 MiB maximum permitted
+increase. The cache mapping grew by 114 MiB, from 710 to 726 committed
+blocks. The two counters measure different allocations. Do not treat
+the difference in peak allocation as additional usable cache space.
+The final fresh stock 4K rollback passed.
+
+These are new requests in warmed workers. The excluded first requests
+took 150.974, 62.534, 62.301 and 147.752 seconds to first token in
+launch order. Budget for that extra time and for model loading when
+planning a new allocation.
+
+### Planning one step to 16K
+
+Two separate B requests measured forward calls with device events.
+They reproduced the same survey. Durations below are seconds. The
+first and last chunks have distinct roles. Compare full chunks 2–5
+and 12–15 to estimate increasing work with longer history.
+
+| Run | First | Median 2–5 | Median 12–15 | Tail (504) | Sum of 16 | Backtest error | Flat 16K | Linear 16K | Scenario range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| B1 | 1.956 | 2.145 | 2.264 | 2.252 | 35.121 | 3.63% | 71.67 | 73.13 | 69.62–75.56 |
+| B2 | 1.960 | 2.149 | 2.269 | 2.256 | 35.197 | 4.08% | 71.83 | 73.30 | 69.59–75.93 |
+
+For the flat estimate add 16 times the late median to measured TTFT.
+For the linear estimate fit the median pairwise slope and median
+intercept on chunks 2–15. The slopes were 8.55 and 8.59 ms per
+additional full chunk. Insert 16 full chunks before the tail and
+increase the tail cost by 16 slopes scaled by 504/512. The backtest
+uses chunks 2–8 to predict the sum of chunks 9–15 before refitting.
+
+For a low scenario take the smaller of the linear extension and 16
+copies of the fastest late chunk. For a high scenario use at least
+the linear extension, projecting from the slowest late chunk with
+the steeper of the fitted slope and the early-to-late median slope.
+Allow the full tail shift on the high side. Add slack on both sides
+for the relative backtest error on the linear extension and the
+largest gap between summed events and wall TTFT (under 0.33 s).
+Use the observed wall extremes as the starting points.
+
+The resulting 69.59–75.93 s interval is a scheduling scenario for
+16,376 + 8. A warmup and three repeats at its upper edge would need
+about 5.1 minutes for prefill plus first-use overhead. Allow separately
+for loading, decode, retrieval, auditing and rollback. Validate actual
+dispatch and costs at that length before going further. No 16K result
+or confidence interval follows from this extrapolation.
