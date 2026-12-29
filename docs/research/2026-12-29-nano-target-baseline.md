@@ -1,6 +1,8 @@
 # Nano short target-only benchmark on one MI210
 
-**First pass only.** Job 12885 reached 22.667–22.701 tokens/s across four candidate medians against 19.643–19.692 for the matched fused control. Steady decode improved 15.26–15.40%. Median TTFT fell 63.42–63.86% and peak allocation fell by about 2 MiB. Both use the cached FP32 vocabulary head. The change is enabling the short graph. A second clean pass and the dependency checks remain open.
+**The target-only benchmark cleared 20 tokens/s in both passes.** The eight candidate medians reached 22.667–22.707 tokens/s against 19.632–19.692 for the matched fused control. Enabling the short graph increased steady decode by 15.26–15.64%. Median TTFT fell 63.42–64.08%, and peak allocation fell by about 2 MiB. Both arms use the cached FP32 vocabulary head.
+
+This result applies to the combined runtime below. The [faster one-row projections](https://github.com/n1024829/vllm-mi250/pull/286) ran in a separate experiment. Neither those projections nor speculative decoding contributed to these rates. The benchmark does not qualify serving or the 50 tokens/s goal.
 
 ## Workload and references
 
@@ -27,11 +29,14 @@ The corrected reader rejected 68 constant offsets to the initial counts in addit
 
 ## Measurements
 
-Job 12885 completed in 22m29s with exit code zero. The accounting check found no overlapping visible allocations on the node. The four physical CPU cores granted to the job used the same placement rule at startup and inference. Thread masks were checked and restored.
+Job 12885 completed in 22m29s and job 12892 in 22m40s. Both exited cleanly with no overlapping visible allocations on the node. Each job used the same four-core placement rule at startup and inference. Thread masks were checked and restored. The second pass reproduced the exact counter sequence above.
 
-Qualification incomplete.
+The cached router guard merged in 24a3914. Locally integrating #268 into 1eb5765 reproduced the full tested source tree. Rechecking on 8c7edd7 found only a new standalone quality module in the Nano package. All inference files and the benchmark script matched byte for byte. All 56 focused CPU checks passed on that integration. Check the installed dependency again before merge.
+
+Two clean passes met the 20 tokens/s threshold.
 
 - Pass 1 used job 12885 and wheel `9569b08fb4bf7b3a4f1ceaef725813cbff4e7eb722370418f19bfb2fe86a3b26`.
+- Pass 2 used job 12892 and wheel `d892a5083af2ff6115536c9943ab231f7b144c069b87f24d05859fda1224f723`.
 
 G is the installed control and H enables the short graph. Each row gives a median and range from three trials. The threshold uses the unrounded candidate median. Memory columns give maxima in MiB.
 
@@ -45,6 +50,14 @@ G is the installed control and H enables the short graph. Each row gives a media
 | 1 | code | H1 | 22.671 (22.665–22.674) | 288.798 (288.790–288.839) | 3.068 (3.067–3.068) | 3.068 (3.067–3.069) | 57667.99 | 57816.00 | pass |
 | 1 | code | H2 | 22.701 (22.696–22.704) | 288.173 (288.173–288.640) | 3.063 (3.063–3.064) | 3.063 (3.063–3.064) | 57667.99 | 57816.00 | pass |
 | 1 | code | G2 | 19.690 (19.688–19.692) | 787.695 (786.803–788.766) | 3.987 (3.987–3.988) | 3.987 (3.987–3.988) | 57669.98 | 57820.00 | — |
+| 2 | english | G1 | 19.637 (19.636–19.642) | 691.262 (690.260–691.790) | 3.899 (3.899–3.900) | 3.899 (3.899–3.900) | 57669.93 | 57820.00 | — |
+| 2 | english | H1 | 22.707 (22.704–22.707) | 248.288 (248.161–248.862) | 3.023 (3.023–3.023) | 3.023 (3.023–3.023) | 57667.99 | 57816.00 | pass |
+| 2 | english | H2 | 22.691 (22.691–22.696) | 248.723 (248.607–248.830) | 3.025 (3.025–3.025) | 3.025 (3.025–3.025) | 57667.99 | 57816.00 | pass |
+| 2 | english | G2 | 19.665 (19.662–19.666) | 690.336 (690.254–690.405) | 3.894 (3.894–3.894) | 3.894 (3.894–3.895) | 57669.93 | 57820.00 | — |
+| 2 | code | G1 | 19.632 (19.626–19.639) | 795.990 (795.687–797.574) | 4.005 (4.005–4.006) | 4.006 (4.005–4.006) | 57669.98 | 57820.00 | — |
+| 2 | code | H1 | 22.702 (22.700–22.706) | 288.236 (288.209–288.517) | 3.063 (3.063–3.064) | 3.063 (3.063–3.064) | 57667.99 | 57816.00 | pass |
+| 2 | code | H2 | 22.694 (22.691–22.694) | 288.834 (288.440–289.154) | 3.065 (3.065–3.065) | 3.065 (3.065–3.065) | 57667.99 | 57816.00 | pass |
+| 2 | code | G2 | 19.660 (19.658–19.665) | 795.703 (792.100–796.429) | 4.000 (3.997–4.001) | 4.000 (3.997–4.001) | 57669.98 | 57820.00 | — |
 
 Candidate relative to control, separately by launch order.
 
@@ -54,6 +67,10 @@ Candidate relative to control, separately by launch order.
 | 1 | english | H → G | +15.262% | -63.661% | -22.117% | -22.117% | -1.95 |
 | 1 | code | G → H | +15.395% | -63.606% | -23.318% | -23.318% | -1.98 |
 | 1 | code | H → G | +15.294% | -63.416% | -23.172% | -23.172% | -1.98 |
+| 2 | english | G → H | +15.631% | -64.082% | -22.460% | -22.459% | -1.95 |
+| 2 | english | H → G | +15.385% | -63.971% | -22.314% | -22.313% | -1.95 |
+| 2 | code | G → H | +15.639% | -63.789% | -23.522% | -23.522% | -1.98 |
+| 2 | code | H → G | +15.434% | -63.701% | -23.379% | -23.378% | -1.98 |
 
 The separate depth-one native MTP check counts accepted tokens only at reached verification positions. No speculative tokens contribute to the target-only timings.
 
@@ -61,3 +78,5 @@ The separate depth-one native MTP check counts accepted tokens only at reached v
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | english | 39 | 40 | 24/38 | 63.16% | 0.00024724007 |
 | 1 | code | 38 | 39 | 25/36 | 69.44% | 0.00021848083 |
+| 2 | english | 39 | 40 | 24/38 | 63.16% | 0.00024724007 |
+| 2 | code | 38 | 39 | 25/36 | 69.44% | 0.00021848083 |
