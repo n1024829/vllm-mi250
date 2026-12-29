@@ -47,3 +47,24 @@ def test_local_history_preserves_independent_head_offsets():
     assert tp.check_slice(current, ref, 3)["changed"] == 0
     with pytest.raises(ValueError):
         tp.check_slice(current, ref, 4)
+
+
+def test_local_fusion_covers_all_channels():
+    from vllm_cdna2.models.mistral5_flash.gdp_local import dimensions
+
+    _, lock = tp.model.fixture("flash")
+    layer = {
+        k.removeprefix("layers.0."): torch.empty(m["shape"], device="meta", dtype=torch.bfloat16)
+        for k, m in lock["ranges"].items()
+        if k.startswith("layers.0.")
+    }
+    assert dimensions(layer) == (5, 3520)
+    assert sum(tp.Sharded.parts) == 55 * 64
+    key = "attention.wq.weight"
+    with pytest.raises(ValueError):
+        dimensions(layer | {key: layer[key][:-1]})
+    with pytest.raises(ValueError):
+        dimensions(layer | {key: layer[key].float()})
+    del layer[key]
+    with pytest.raises(ValueError):
+        dimensions(layer)

@@ -119,7 +119,7 @@ class LayerZero:
         x = cpu.rms(read, self.norm)
         window = torch.cat((self.conv.index_select(0, self.src)[0], linear(x, self.qkv)))
         if self.fused:
-            mixed = fusion.conv_silu(window, self.kernel, flash=True)
+            mixed = fusion.conv_silu(window, self.kernel, flash=True, flash_tp8=self.heads == 5)
         else:
             mixed = F.silu((window.float().T * self.kernel.float()).sum(-1)).bfloat16()[None]
         q, k, v = mixed.split(self.parts, -1)
@@ -145,7 +145,7 @@ class LayerZero:
         gate = linear(x, t["wo_gate.weight"])
         weight = t["o_norm.weight"].view(self.heads, 64)
         if self.fused:
-            y = fusion.gated_rms(out, gate, self.table, weight, flash=True)
+            y = fusion.gated_rms(out, gate, self.table, weight, flash=True, flash_tp8=self.heads == 5)
         else:
             y = cpu.rms(out.float() * F.silu(gate.float()).view_as(out), weight)
         update = self.readout(y.flatten(1), t["wo.weight"])
