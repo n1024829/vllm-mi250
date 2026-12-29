@@ -561,3 +561,53 @@ For 4,088 + 8, dividing the paired TTFT savings by 224 gives
 estimate. This division averages the full request change. It cannot
 separate individual layers. The independent v2 retrieval inputs in
 #105 cover 512-row chunks. Keep the 504-row result diagnostic.
+
+## Held-out quality of packed repair at 512 rows, 29 December 2026
+
+### What the draw tests
+
+Only the retrieval slice reaches the new arithmetic. Each of its 88 trial prompts evaluates seven 512-row chunks at 28 layers, once under teacher forcing and again in free generation. That gives 392 grouped blocks per prompt. The 264 shorter prompts test fallback and cannot increase the effective sample size for the new arithmetic. The 504-row tail stays outside this claim.
+
+Use candidate `6213a64cc4001ec19e6b77c175eab3cc41f02607` in private integration `c6164d5e558c19cd75d22edce8e71e2427508797` with the [fixed v2 checks](https://github.com/n1024829/vllm-mi250/blob/47e6cce/docs/research/2026-12-28-nano-quality.md#fresh-inputs-for-a-new-arithmetic-candidate). Both arms use the ordered wide16_expert128 profile without the independent signed-panel study. Alternate launch order by prompt. The trial groups only 512 rows. Require exact W1 and W2 recovery after packed repair, including comparison to the ordered implementation on the same live operands. Record differences before correction and reject missed flags, incorrect offset order, writes to unmarked words, score or decision differences and failed dispatch or rollback.
+
+Job 12767 checked tokenizer identities and disjointness before collecting responses. All 1,472 prompts across four draws and the two splits were distinct. The calibration digest is `22d26a0d28712fe70891837f9ab89d1748f50ac58478749e1cc73873fd836c6d`. The held-out digest is `8bf23218354e4ee5713c79882e49fb056b9735393e298f4f66c05dc27b9d70c2`. Require 55 covered natural answers in each slice of 88. For prose count natural stops. For the other slices count correct answers with a natural stop. Shared misses count against coverage even when the candidate exactly matches the reference.
+
+[Ordered calibration 12771](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8176473170) had a shared retrieval miss. Keep job 12774 as interrupted by signal 9. [Recovery 12824](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8182154324) reproduced the saved anchors, completed the 16-pair draw and restored the stock worker. Both arms answered three of four retrieval cases correctly. All 512 teacher positions matched. Repair corrected 2,600 W1 and 160,224 W2 differences. The [separate positive control](https://github.com/n1024829/vllm-mi250/issues/105#issuecomment-8188944812) covered 352 pairs before admitting the held-out comparison.
+
+### Full inventory
+
+**Pass for this draw.** The 352 pairs matched exactly across 11,264 teacher positions and 57,853 free decisions. Both arms stopped naturally on all 352. Both answered the same 83 of 88 retrieval prompts correctly. All five shared errors remain in the denominator. The held-out check passed in each slice.
+
+| Workload | Paired prompts | Teacher rows | Perplexity on both arms | Free decisions | Stops | Caps | Covered | Shared misses | Grouped blocks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prose | 88 | 2,816 | 19.7931 | 28,527 | 88 | 0 | 88 | — | 0 |
+| Code | 88 | 2,816 | 31.7955 | 10,532 | 88 | 0 | 88 | 0 | 0 |
+| Reasoning | 88 | 2,816 | 43.6669 | 6,922 | 88 | 0 | 88 | 0 | 0 |
+| Retrieval | 88 | 2,816 | 18.7789 | 11,872 | 88 | 0 | 83 | 5 | 34,496 |
+
+| Projection | Words | Before repair | Flagged | Revisited | Packed | Escaped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| W1 | 723,433,553,920 | 58,238 | 20,066,316,644 | 145,486,745,040 | 44,322,828,464 | 0 |
+| W2 | 135,643,791,360 | 3,519,416 | 7,568,767,362 | 49,924,596,464 | 10,919,631,344 | 0 |
+
+All four slices had zero mean and maximum KL, full top-ten overlap, zero median and tail error in the recorded log probabilities, zero perplexity change, zero high- or low-margin flips and no free-score differences. Prompt-level standard errors for mean KL, top-ten overlap and log perplexity ratio were zero within this draw. For zero paired failures among 88 independent prompts, the one-sided upper bound per workload is 4.86% at 95% simultaneous confidence over the four slices, using `1 − (0.05 / 4)^(1 / 88)`. This bound concerns prompt differences under the sampling assumptions. It does not bound individual dot errors or the model’s absolute error rate. A shared wrong answer is still wrong.
+
+Each projection count covers all ten expert slots. Revisited counts eight-column groups before compaction. Packed counts the issued groups after compaction, including padding. All 3,577,654 observed pre-repair deviations were corrected. The audit found zero missed flags, escaped errors or changes to unmarked words. There was one compiled code record for each of the six kernels across all retrieval histories. The empirical mask still has no general error guarantee. Preserve the earlier counterexamples and the original ordered fallback.
+
+### Hardware and rollback
+
+Use one allocation of two MI210s per batch, with two exclusive TP1 steps, four CPUs per step. The parent, batch and both steps completed with exit code zero in all six allocations. Each step checked the same anchor and restored a fresh ordered worker. All 12 peak allocations were 58,152,810,496 bytes, with the same peak on rollback. Check the complete inventory before scoring. The quality code and driver match the versions merged at 8c7edd7.
+
+| Allocation | Paired prompts | Step wheel SHA-256 |
+| --- | ---: | --- |
+| 12868 | 1–64 | `7f76d14c6f58fb088b25ec2c5d658567a0c65c2160597efb32bbb580387ad1a0` |
+| 12870 | 65–128 | `bb56de3e3215b954671a5365e2781a31851d671bc2eb28c2d06e0a7000643b85` and `7ce1ce6cc1a523298d2bab96d413f1cf24c08048ae3a4405359421954712d600` |
+| 12880 | 129–192 | `6082da902b0bf96608ceefb3860eec354a0b7056c0d36cf13fe65e59f77ff612` and `5847223271839bdcde7586305048cef63d3eafdfd3ee2147fee096e923863b8b` |
+| 12884 | 193–256 | `8daee9a61569c8952494139e8fdcbbd95f29872293401af07fabb4e7cca920ba` and `4e592eb911bc4da49610d4710571a5c077b7826d121ff8ff50beee7f75319722` |
+| 12887 | 257–320 | `490983d7650a3786adb5284f0c7ad94aeeb6f7d2f690a25873253ca1857a94a5` |
+| 12891 | 321–352 | `ec9f519ba2722ebaf46ec7fc5a8ddd12294d6cc820da6c7dbe36e0f11c04de63` |
+
+- Runtime image SHA256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`.
+- Aggregate quality and correction digest `9f7bc8566f027be0abb8444986c42bbd1f9aa34f4b4e989484f38ca4588d8820`.
+
+The earlier first-token measurements included a 504-row optimization on one prompt. Keep those timings diagnostic. The [registered follow-up](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8200103233) tests the 512-row substitution alone on the matched 4K graph.
