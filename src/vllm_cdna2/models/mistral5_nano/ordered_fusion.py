@@ -48,8 +48,11 @@ def _conv_silu(
     tl.store(Y + pos, (z.to(tl.float64) / denom.to(tl.float64)).to(tl.float32))
 
 
-def conv_silu(history, kernel, *, flash=False):
-    channels = 28160 if flash else 16896
+def conv_silu(history, kernel, *, flash=False, flash_tp8=False):
+    if flash_tp8 and not flash:
+        raise ValueError("Five-head layout is Flash only")
+    channels = 3520 if flash_tp8 else 28160 if flash else 16896
+    block = 64 if flash_tp8 else 128
     rows = len(history) - 3
     if not (
         1 <= rows <= 512
@@ -62,7 +65,7 @@ def conv_silu(history, kernel, *, flash=False):
     ):
         raise ValueError("Expected contiguous Mistral BF16 history and four taps")
     y = history.new_empty((rows, channels))
-    _conv_silu[(channels // 128, rows)](history, kernel, y, channels, 128, _HIGH, _LOW, _POLY, **OPTS)
+    _conv_silu[(channels // block, rows)](history, kernel, y, channels, block, _HIGH, _LOW, _POLY, **OPTS)
     return y
 
 
@@ -88,8 +91,10 @@ def _gated_rms(X, G, Table, W, Y, H: tl.constexpr):
     tl.store(Y + pos + 32, b * scale * tl.load(W + w + 32).to(tl.float32))
 
 
-def gated_rms(x, logits, table, weight, *, flash=False):
-    heads = 40 if flash else 24
+def gated_rms(x, logits, table, weight, *, flash=False, flash_tp8=False):
+    if flash_tp8 and not flash:
+        raise ValueError("Five-head layout is Flash only")
+    heads = 5 if flash_tp8 else 40 if flash else 24
     if not (
         1 <= len(x) <= 512
         and x.shape == (len(x), heads, 64)

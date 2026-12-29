@@ -45,8 +45,8 @@ class Sharded(gdp.LayerZero):
     heads = gdp.HEADS // RANKS
     parts = tuple(n // RANKS for n in gdp.PARTS)
 
-    def __init__(self, t, cfg, rank, *, capture=True):
-        super().__init__(split(t, rank), cfg, fused=False, capture=capture)
+    def __init__(self, t, cfg, rank, *, capture=True, fused=False):
+        super().__init__(split(t, rank), cfg, fused=fused, capture=capture)
 
     @staticmethod
     def readout(x, weight):
@@ -74,11 +74,11 @@ def check_slice(actual, control, rank):
     return error
 
 
-def worker(rank, checkpoint, samples, output, uri):
+def worker(rank, checkpoint, samples, output, uri, fusion=False):
     torch.cuda.set_device(rank)
     if "MI250" not in torch.cuda.get_device_name():
         raise RuntimeError("Expected MI250")
-    cfg, t = gdp.load_layer(checkpoint)
+    cfg, t = checkpoint if fusion else gdp.load_layer(checkpoint)
     dist.init_process_group(
         "nccl", init_method=uri, rank=rank, world_size=RANKS, timeout=timedelta(minutes=10)
     )
@@ -86,13 +86,14 @@ def worker(rank, checkpoint, samples, output, uri):
     try:
         stats = dict(rank=rank, memory=[], checks=[], diagnostic=[])
         runs = []
-        for sharded in (False, True):
+        for candidate in (False, True):
+            sharded = fusion or candidate
             dist.barrier()
             before = torch.cuda.memory_allocated()
             torch.cuda.reset_peak_memory_stats()
             if sharded:
                 cases = [[(x, local_state(ref, rank)) for x, ref in rows] for rows in samples]
-                graph = Sharded(t, cfg, rank)
+                graph = Sharded(t, cfg, rank, fused=fusion and candidate)
             else:
                 cases = samples
                 graph = gdp.LayerZero(t, cfg, fused=False)
@@ -108,7 +109,10 @@ def worker(rank, checkpoint, samples, output, uri):
             stats["checks"].append(gdp.verify(graph, cases, saved=saved))
             runs.append(saved)
         control, trial = runs
-        stats["slices"] = [check_slice(trial[key], ref, rank) for key, ref in control.items()]
+        if fusion:
+            stats["between"] = [gdp.compare(trial[key], ref) for key, ref in control.items()]
+        else:
+            stats["slices"] = [check_slice(trial[key], ref, rank) for key, ref in control.items()]
         actual = torch.stack([r[0] for r in trial.values()])
         first = actual.cuda()
         dist.broadcast(first, src=0)
@@ -120,7 +124,9 @@ def worker(rank, checkpoint, samples, output, uri):
             graph.dst.fill_(1)
             graph.streams.copy_(samples[1][0][0])
             dist.barrier()
-            stats["diagnostic"].append(dict(sharded=bool(i), **diagnostic(graph.graph)))
+            stats["diagnostic"].append(
+                dict(sharded=fusion or bool(i), fused=fusion and bool(i), **diagnostic(graph.graph))
+            )
         save(output / f"rank-{rank}.json", stats)
         dist.barrier()
     finally:

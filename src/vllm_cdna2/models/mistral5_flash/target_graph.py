@@ -4,7 +4,6 @@ import torch
 import torch.distributed as dist
 
 from vllm_cdna2.models.inkling2.draft_cpu import local_pair
-from vllm_cdna2.models.mistral5 import mistral5 as model
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5 import mistral5_fast as fast
 from vllm_cdna2.models.mistral5 import mistral5_target as target
@@ -12,21 +11,11 @@ from vllm_cdna2.models.mistral5.mistral5_probe import sub
 from vllm_cdna2.models.mistral5_flash import attention_graph as attention
 from vllm_cdna2.models.mistral5_flash import gdp_graph as gdp
 from vllm_cdna2.models.mistral5_flash import gdp_tp8, router_graph
-from vllm_cdna2.models.mistral5_flash.expert_graph import LATENT, RANKS, SLOTS, WIDTH, partial
+from vllm_cdna2.models.mistral5_flash.expert_graph import LATENT, RANKS, SLOTS, WIDTH, fp32, partial
 from vllm_cdna2.models.mistral5_flash.mi250 import contribution
 from vllm_cdna2.models.mistral5_flash.rank_graphs import DIM
 from vllm_cdna2.models.mistral5_flash.vocab_graph import ROWS, VOCAB, winner
 from vllm_cdna2.models.mistral5_nano import ordered_fp32, vocab_head
-
-
-def fp32(x, w):
-    from vllm_cdna2.models.mistral5 import mistral5_launch as launch
-
-    n, k = w.shape
-    params = model.schedule(n, k, "bf16", 1)
-    out = x.new_empty((1, n), dtype=torch.float32)
-    launch.ops.gemv[(1, n // params["BN"])](x, w, x, x, out, FP32_PARTIAL=True, **params, **launch.OPTIONS)
-    return out
 
 
 class FFN:
