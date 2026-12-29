@@ -67,17 +67,7 @@ def inputs(args):
                 streams, states[i] = target.block(
                     streams, layer, cfg, cfg["hybrid_layer_pattern"][i], False, states[i]
                 )
-            x = cpu.wide_read(streams, t[KEY + ".reader.read_logit"], t["attention_norm.weight"])
-            q = cpu.linear(x, t, "attention.wq").view(32, 256)
-            kv = torch.cat([cpu.linear(x, t, "attention." + p) for p in ("wk", "wv")], -1)
-            key = norm(cpu.linear(x, t, "attention.indexer.wk"), t)
-            cache.append(cpu.fp8_rows(kv))
-            y = cpu.sparse_mqa(q, torch.cat(cache), torch.arange(len(cache)), len(cache))
-            update = cpu.linear(y.reshape(1, -1), t, "attention.wo")
-            out = cpu.wide_write(
-                streams, update, t, KEY, cfg["residual"]["wide_residual"]["retention"]["max_forget"]
-            )
-            rows.append((streams, (q, kv, key, y, out)))
+            rows.append((streams, reference(streams, t, cfg, cache)))
         samples.append(rows)
     if len(samples) != 2 or not all(2 <= len(rows) <= PAGE for rows in samples):
         raise ValueError("Expected two bounded histories")
@@ -87,6 +77,18 @@ def inputs(args):
         samples,
         cfg["residual"]["wide_residual"]["retention"]["max_forget"],
     )
+
+
+def reference(streams, t, cfg, cache):
+    x = cpu.wide_read(streams, t[KEY + ".reader.read_logit"], t["attention_norm.weight"], cfg["norm_eps"])
+    q = cpu.linear(x, t, "attention.wq").view(32, 256)
+    kv = torch.cat([cpu.linear(x, t, "attention." + p) for p in ("wk", "wv")], -1)
+    key = norm(cpu.linear(x, t, "attention.indexer.wk"), t)
+    cache.append(cpu.fp8_rows(kv))
+    y = cpu.sparse_mqa(q, torch.cat(cache), torch.arange(len(cache)), len(cache))
+    update = cpu.linear(y.reshape(1, -1), t, "attention.wo")
+    out = cpu.wide_write(streams, update, t, KEY, cfg["residual"]["wide_residual"]["retention"]["max_forget"])
+    return q, kv, key, y, out
 
 
 def norm(y, t):
