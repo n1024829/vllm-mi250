@@ -45,7 +45,7 @@ def test_deep_mtp_requires_exact_opt_in(monkeypatch, flag, depth):
         check_binding(monkeypatch, "0", "1", depth, True, "0")
 
 
-def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=False, tp=1, slots=2):
+def binding_config(monkeypatch, flag, base, depth, prefill, *, tp=1, slots=2):
     from vllm_cdna2.models.mistral5_nano import integration as api
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_4K", base)
@@ -76,6 +76,13 @@ def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=Fals
     if tp == 2:
         cfg.model_config.max_model_len = 256
         cfg.scheduler_config = NS(max_num_batched_tokens=64, max_num_seqs=1)
+    return cfg
+
+
+def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=False, tp=1, slots=2):
+    from vllm_cdna2.models.mistral5_nano import integration as api
+
+    cfg = binding_config(monkeypatch, flag, base, depth, prefill, tp=tp, slots=slots)
     if not valid:
         with pytest.raises(ValueError, match="Nano graph|NANO_GRAPH|Nano prefill|NANO_PREFILL"):
             api.CDNA2NanoForCausalLM(vllm_config=cfg)
@@ -236,3 +243,56 @@ def test_cached_head_requires_target_only_tp1(monkeypatch, tp, depth):
     monkeypatch.setenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "cached_fp32")
     with pytest.raises(ValueError, match="TP1 without speculation"):
         check_binding(monkeypatch, "0", "0", depth, True, "0", tp=tp)
+
+
+def cached_router_config(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import candidate, vocab_head
+
+    for flag in (*candidate.FUSION_FLAGS, *candidate.EXPERIMENT_FLAGS):
+        monkeypatch.setenv(flag, "1")
+    monkeypatch.delenv(candidate.PREFILL_KERNEL, raising=False)
+    monkeypatch.setenv(vocab_head.FLAG, vocab_head.CACHED_FP32)
+    return binding_config(monkeypatch, "1", "1", 0, "1")
+
+
+def test_cached_router_graph_and_rollback(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import integration, vocab_head
+
+    for cached in (True, False):
+        cfg = cached_router_config(monkeypatch)
+        if not cached:
+            monkeypatch.delenv(vocab_head.FLAG)
+        target = integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+        assert target.vocab_head_mode == (vocab_head.CACHED_FP32 if cached else vocab_head.OFF)
+        assert target.prefill and target.model.prefill_kernel == "off"
+        assert target.decode_graph.rows == 1 and not target.decode_graph.four
+
+
+@pytest.mark.parametrize(
+    "section,key,value,reason",
+    [
+        ("model_config", "max_model_len", 2048, "cached head"),
+        ("scheduler_config", "max_num_batched_tokens", 256, "cached head"),
+        ("scheduler_config", "max_num_seqs", 1, "cached head"),
+        ("scheduler_config", "max_num_seqs", 4, "valid slot count"),
+        ("cache_config", "enable_prefix_caching", True, "no prefix cache"),
+        (None, "kv_transfer_config", NS(), "no prefix cache"),
+        (None, "num_speculative_tokens", 1, "TP1 without speculation"),
+    ],
+)
+def test_cached_router_rejects_other_profiles(monkeypatch, section, key, value, reason):
+    from vllm_cdna2.models.mistral5_nano import integration
+
+    cfg = cached_router_config(monkeypatch)
+    setattr(getattr(cfg, section) if section else cfg, key, value)
+    with pytest.raises(ValueError, match=reason):
+        integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+def test_cached_router_keeps_isolated_prefill_disabled(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import candidate, integration
+
+    cfg = cached_router_config(monkeypatch)
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128_qkv")
+    with pytest.raises(ValueError, match="isolated ordered baseline"):
+        integration.CDNA2NanoForCausalLM(vllm_config=cfg)

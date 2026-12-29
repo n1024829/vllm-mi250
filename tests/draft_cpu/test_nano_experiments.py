@@ -702,7 +702,10 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
     assert not engine.has_unfinished_requests()
 
 
-def test_router_composes_with_complete_baseline_only(monkeypatch):
+@pytest.mark.parametrize("head", ["off", "cached_fp32"])
+def test_router_composes_with_complete_baseline_only(monkeypatch, head):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_VOCAB_HEAD", head)
+
     def validate(fusion=(True, True)):
         candidate.experiment_layout((True,), (0, 0), None, 16, False, fusion)
 
