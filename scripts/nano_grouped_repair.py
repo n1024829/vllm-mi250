@@ -9,7 +9,7 @@ import triton
 import triton.language as tl
 
 from vllm_cdna2.kernels.common.mxfp4.weights import _weights
-from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_sums, _finish
+from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_stream
 
 
 @triton.jit
@@ -77,5 +77,5 @@ def repair(X, W, S, Ids, Out, Flag, K: tl.constexpr, N: tl.constexpr, REPEAT: tl
     pos = slot * N + tl.program_id(1) * 8 + tl.arange(0, 8)
     if tl.max(tl.load(Flag + pos).to(tl.int32), 0) == 0:
         return
-    sums = _expert_sums(X, W, S, Ids, K, N, REPEAT, 8, False)
-    tl.store(Out + pos, _finish(sums, 8))
+    # Match the ordered prefill loads while retaining the eight-column mask.
+    _expert_stream(X, W, S, Ids, Out, K, N, REPEAT, 8)
