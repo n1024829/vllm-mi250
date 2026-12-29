@@ -1,0 +1,61 @@
+import pytest
+import torch
+
+from vllm_cdna2.io import digest
+from vllm_cdna2.models.mistral5 import mistral5 as model
+from vllm_cdna2.models.mistral5_flash.attention_graph import PAGE
+from vllm_cdna2.models.mistral5_flash.check_target_graph import compare
+from vllm_cdna2.models.mistral5_flash.target_graph import Target, validate
+
+
+def test_target_layout():
+    cfg = model.fixture("flash")[0]["config"]
+    plan = validate(cfg)
+    assert len(plan) == 56
+    assert sum(moe for _, _, moe in plan) == 36
+    for change in (
+        dict(n_heads=16),
+        dict(moe=cfg["moe"] | {"router_bias_space": "score"}),
+        dict(dsa=cfg["dsa"] | {"topk": PAGE - 1}),
+    ):
+        with pytest.raises(ValueError):
+            validate(cfg | change)
+
+
+def test_target_stopping_and_request_bounds():
+    graph = Target.__new__(Target)
+    graph.layers = []
+    graph.clear()
+    with pytest.raises(ValueError):
+        graph.commit(0, 2)
+    graph.ends = [1, PAGE]
+    graph.commit(0, 2)
+    assert graph.stopped == [True, False]
+    for slot in (0, 1, -1, 2, True):
+        with pytest.raises(ValueError):
+            graph.decode(4, slot)
+    graph.clear()
+    assert graph.ends == [0, 0] and graph.stopped == [False, False]
+    for token in (-1, 262144, True):
+        with pytest.raises(ValueError):
+            graph.decode(token, 0)
+
+
+def test_target_comparison_keeps_all_controls():
+    routes = {"5": [9, 7]}
+    h = torch.ones(1, 4).bfloat16()
+    logits = torch.tensor([1.0, 2.0, 3.0])
+    row = dict(position=0, routes=digest(routes), token=2, reference=logits.log_softmax(0)[2].item())
+    args = dict(row=row, expected=h, hidden=h, routes=routes, logits=logits, control=logits, token=2)
+    assert compare(**args)["passed"]
+    for change in (
+        dict(routes={"5": [7, 9]}),
+        dict(hidden=h * 2),
+        dict(token=1),
+        dict(row=row | {"reference": -5.0}),
+        dict(control=logits * 1.001),
+        dict(row=row | {"token": 0}),
+    ):
+        assert not compare(**(args | change))["passed"]
+    with pytest.raises(ValueError):
+        compare(**(args | dict(logits=logits * float("nan"))))

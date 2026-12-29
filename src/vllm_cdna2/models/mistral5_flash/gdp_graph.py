@@ -67,14 +67,14 @@ class LayerZero:
     parts = PARTS
     readout = staticmethod(linear)
 
-    def __init__(self, t, cfg, *, fused):
+    def __init__(self, t, cfg, *, fused, capture=True):
         validate(cfg)
         self.fused = fused
-        self.factors = t["attention_connection.reader.read_logit"].float().sigmoid().bfloat16().cuda()
+        self.factors = t["attention_connection.reader.read_logit"].cpu().float().sigmoid().bfloat16().cuda()
         self.norm = t["attention_norm.weight"].cuda()
         self.coeffs = ordered_fp32.coefficients(
-            t["attention_connection.writer.write_logit"],
-            t["attention_connection.writer.discount.retention_logit"],
+            t["attention_connection.writer.write_logit"].cpu(),
+            t["attention_connection.writer.discount.retention_logit"].cpu(),
             cfg["residual"]["wide_residual"]["retention"]["max_forget"],
         ).cuda()
         a = sub(t, "attention.")
@@ -92,6 +92,8 @@ class LayerZero:
         self.dst = torch.zeros_like(self.src)
         self.conv = torch.zeros((2, 3, sum(self.parts)), device="cuda", dtype=cpu.BF)
         self.state = torch.zeros((2, self.heads, 64, 128), device="cuda", dtype=torch.float32)
+        if not capture:
+            return
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):

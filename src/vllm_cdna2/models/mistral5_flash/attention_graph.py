@@ -97,11 +97,11 @@ def norm(y, t):
 
 
 class Attention:
-    def __init__(self, t, limit):
+    def __init__(self, t, limit, *, capture=True):
         self.t = {k: v.cuda() for k, v in t.items()}
-        self.factors = t[KEY + ".reader.read_logit"].float().sigmoid().bfloat16().cuda()
+        self.factors = t[KEY + ".reader.read_logit"].cpu().float().sigmoid().bfloat16().cuda()
         self.gains = ordered_fp32.coefficients(
-            t[KEY + ".writer.write_logit"], t[KEY + ".writer.discount.retention_logit"], limit
+            t[KEY + ".writer.write_logit"].cpu(), t[KEY + ".writer.discount.retention_logit"].cpu(), limit
         ).cuda()
         self.streams = torch.zeros((1, 3, DIM), device="cuda", dtype=cpu.BF)
         self.pages = sparse.Paged(
@@ -115,6 +115,8 @@ class Attention:
             PAGE,
         )
         self.ids = torch.arange(PAGE, dtype=torch.int32, device="cuda")
+        if not capture:
+            return
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
