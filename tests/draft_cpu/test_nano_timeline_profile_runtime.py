@@ -757,6 +757,7 @@ def test_check_target_requires_explicit_off_selectors(monkeypatch):
     from vllm_cdna2.models.mistral5_nano import candidate, layout
     from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "off")
     monkeypatch.setattr(candidate, "prefill_enabled", lambda: True)
     monkeypatch.setattr(layout, "petit_tiles", lambda *, candidate, draft: (0, 0))
     monkeypatch.setattr(layout, "single_widths", lambda tiles: None)
@@ -765,7 +766,7 @@ def test_check_target_requires_explicit_off_selectors(monkeypatch):
     monkeypatch.setattr(candidate, "experiment_options", lambda: (False,))
     monkeypatch.setattr(candidate, "mxfp4_options", lambda: False)
     ordered = object.__new__(candidate.Ordered)
-    ordered.prefill = True
+    ordered.prefill, ordered.prefill_kernel, ordered.mv_tile = True, "off", 1
     ordered.experiments = None
     target = NS(
         candidate=True,
@@ -774,7 +775,7 @@ def test_check_target_requires_explicit_off_selectors(monkeypatch):
         prefill=True,
         vocab_head_mode="off",
         decode_graph=DecodeGraph(),
-        model=NS(ordered=ordered, serial_projections=True, observer=None),
+        model=NS(ordered=ordered, serial_projections=True, observer=None, prefill_kernel="off"),
     )
     config = np.arm_config("control-1")
     np._check_target(target, "control-1", config)
@@ -808,6 +809,7 @@ def test_check_target_accepts_warmed_fusion_and_reset_normalizes(monkeypatch):
     from vllm_cdna2.models.mistral5_nano import candidate, layout
     from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "off")
     monkeypatch.setattr(candidate, "prefill_enabled", lambda: True)
     monkeypatch.setattr(layout, "petit_tiles", lambda *, candidate, draft: (0, 0))
     monkeypatch.setattr(layout, "single_widths", lambda tiles: None)
@@ -818,7 +820,7 @@ def test_check_target_accepts_warmed_fusion_and_reset_normalizes(monkeypatch):
 
     def make_target(dispatch):
         ordered = object.__new__(candidate.Ordered)
-        ordered.prefill = True
+        ordered.prefill, ordered.prefill_kernel, ordered.mv_tile = True, "off", 1
         ordered.experiments = None
         ordered.prefill_count = 40
         ordered.fusion = dispatch
@@ -832,7 +834,7 @@ def test_check_target_accepts_warmed_fusion_and_reset_normalizes(monkeypatch):
             prefill=True,
             vocab_head_mode="off",
             decode_graph=graph,
-            model=NS(ordered=ordered, serial_projections=True, observer=None),
+            model=NS(ordered=ordered, serial_projections=True, observer=None, prefill_kernel="off"),
         )
         return target, ordered, graph
 
