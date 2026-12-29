@@ -4413,42 +4413,71 @@ def _group_pairs_for_dies(dies, field):
     return _group_pairs(values)
 
 
+ACCOUNTING_FIELDS = {
+    "job_id",
+    "jobid",
+    "job",
+    "partition",
+    "state",
+    "exitcode",
+    "exit_code",
+    "elapsed",
+    "timelimit",
+    "start",
+    "end",
+    "submit",
+    "ntasks",
+    "nodes",
+    "gres",
+    "gres_detail",
+}
+
+
+def _accounting_row(item):
+    if not isinstance(item, dict):
+        return None
+    flat = {}
+    for key, value in item.items():
+        normalized = str(key).strip().lower().replace(" ", "_").replace("-", "_")
+        if normalized not in ACCOUNTING_FIELDS:
+            continue
+        if isinstance(value, dict):
+            if normalized == "state":
+                value = value.get("current")
+            elif normalized == "nodes":
+                value = value.get("list") or value.get("range") or value.get("count")
+            elif normalized in ("exitcode", "exit_code"):
+                value = value.get("return_code")
+        if not isinstance(value, (dict, list)) and value is not None:
+            flat[normalized] = value
+    identity = flat.get("job_id", flat.get("jobid", flat.get("job")))
+    if identity is None or str(identity).strip() in ("", "0"):
+        return None
+    return dict(sorted(flat.items()))
+
+
 def _normalize_accounting(record):
-    allowed = {
-        "job_id",
-        "jobid",
-        "job",
-        "partition",
-        "state",
-        "exitcode",
-        "exit_code",
-        "elapsed",
-        "timelimit",
-        "start",
-        "end",
-        "submit",
-        "ntasks",
-        "nodes",
-        "gres",
-        "gres_detail",
-    }
     output = []
-    stack = [record]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, list):
-            stack.extend(reversed(item))
-        elif isinstance(item, dict):
-            flat = {}
-            for key, value in item.items():
-                normalized = str(key).strip().lower().replace(" ", "_").replace("-", "_")
-                if normalized in allowed and not isinstance(value, (dict, list)):
-                    flat[normalized] = value
-            if flat:
-                output.append(dict(sorted(flat.items())))
-            for key, value in item.items():
-                if isinstance(value, (dict, list)):
-                    stack.append(value)
+    if isinstance(record, dict) and isinstance(record.get("jobs"), list):
+        # Native ``sacct --json`` nests per-job fields and metadata under each
+        # top-level job record; do not descend into array/time/state sub-objects.
+        for job in record["jobs"]:
+            row = _accounting_row(job)
+            if row is not None:
+                output.append(row)
+    else:
+        stack = [record]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, list):
+                stack.extend(reversed(item))
+            elif isinstance(item, dict):
+                row = _accounting_row(item)
+                if row is not None:
+                    output.append(row)
+                for value in item.values():
+                    if isinstance(value, (dict, list)):
+                        stack.append(value)
     return sorted(output, key=lambda row: json.dumps(row, sort_keys=True))
 
 

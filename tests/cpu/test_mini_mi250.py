@@ -2163,3 +2163,31 @@ def test_build_topology_ignores_non_amd_drm_display_card(tmp_path):
     topology = inv.build_topology(raw, valid_devices())
     assert topology["packages"][0]["bdfs"] == [bdf(0), bdf(4)]
     assert sorted(die["bdf"] for die in topology["dies"]) == [bdf(index) for index in range(8)]
+
+
+def test_accounting_accepts_native_sacct_json_with_nested_objects():
+    document = {
+        "meta": {"Slurm": {"version": {"major": 23}}},
+        "jobs": [
+            {
+                "job_id": 12345,
+                "name": "pr84-mi250-inventory",
+                "partition": "MI250",
+                "state": {"current": "COMPLETED", "reason": "None"},
+                "nodes": "electra018",
+                "array": {"job_id": 0, "task": ""},
+                "time": {"elapsed": 800, "start": 1, "end": 2},
+                "exit_code": {"status": "SUCCESS", "return_code": 0},
+                "steps": [{"state": {"current": "COMPLETED"}, "nodes": {"count": 1}}],
+            }
+        ],
+    }
+    assert inv._normalize_accounting(document) == [
+        {
+            "exit_code": 0,
+            "job_id": 12345,
+            "nodes": "electra018",
+            "partition": "MI250",
+            "state": "COMPLETED",
+        }
+    ]
