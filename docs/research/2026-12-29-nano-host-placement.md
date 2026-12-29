@@ -143,3 +143,85 @@ or prove where earlier workers ran. Do not select CPUs by number on
 another host or promote a serving affinity policy. Use A for both
 arms of the predeclared [#219 diagnostic](https://github.com/n1024829/vllm-mi250/issues/219)
 subject to the same topology checks. Leave prior decisions intact.
+
+## Initialization and individual cores
+
+[Job 12785](https://github.com/n1024829/vllm-mi250/pull/223) still had
+a 10.90–10.95% reverse-order TTFT regression after pinning the inference
+thread to pair A after model initialization. To separate startup placement
+from the core used for inference, return to the original 12770 worker
+at `8d898a7`. Keep the short TP1 target graph, one sequence slot, no
+accelerated prefill, no fusion, no prefix cache and no speculation.
+
+Job 12788 failed after 4m57s before measurement. One or more threads
+had a different CPU mask after initialization. For the retry, set
+`HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0` before importing Torch, following
+[AMD's ROCr guidance](https://rocm.docs.amd.com/en/docs-7.2.2/reference/env-variables.html).
+Keep the original mask assertions. The failure alone cannot identify
+which library changed a thread's mask.
+
+Use four fresh workers L1, U1, U2, L2. L loads on pair A, U on pair B.
+Restore the full four-core grant to every thread after loading. During
+the comparison, pin only the inference thread to X or Y, the two distinct
+cores within A. Worker 1 runs X then Y, English first. Worker 2 runs Y
+then X, code first. Use one graph throughout both periods within each
+worker. Warm once, then measure three requests per input in each period.
+
+At fixed inference core, compare L and U. At fixed worker, compare X
+and Y. For each question require the same choice to reduce median
+TTFT by at least 3% with disjoint ranges on both prompts in all eight
+comparisons. Require at most 1% median decode loss, no increase in
+median elapsed time and no additional peak allocation. The table gives
+medians with min–max when distinct after rounding. CPU time measures the
+host work during each generation call.
+
+Job 12832 completed on one MI210 in 23m12s with exit 0 and no visible
+same-node overlap. Runtime `e8557794`, wheel
+`7a956411db05d1374129961b93f4d1e384a6af80c3660ce4378851616e982ab5`.
+In every worker all 37 threads inherited the requested initialization
+pair. The original four-core mask was restored after loading.
+All five controls and both 64-token requests matched 12770 on IDs,
+scores, top two and stop. Each measured request made 63 body and
+63 head replays. All four unrestricted rollbacks passed.
+
+| Init | Core | Prompt | TTFT ms | Decode tokens/s | Elapsed s | Process CPU s | Main CPU s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| L1 | X | English | 689.7 (689.3–691.0) | 13.255 (13.254–13.256) | 5.443 (5.442–5.444) | 5.548 (5.548–5.549) | 5.442 (5.442–5.443) |
+| L1 | X | Code | 791.7 (791.5–793.5) | 13.255 (13.252–13.255) | 5.546 (5.545–5.546) | 5.654 (5.652–5.655) | 5.545 (5.544–5.546) |
+| L1 | Y | English | 690.1 (689.6–692.6) | 13.253 (13.251–13.255) | 5.443 (5.443–5.447) | 5.549 (5.548–5.552) | 5.443 (5.443–5.447) |
+| L1 | Y | Code | 794.5 (793.0–795.8) | 13.250 (13.250–13.251) | 5.549 (5.548–5.550) | 5.657 (5.655–5.659) | 5.549 (5.547–5.550) |
+| U1 | X | English | 783.3 (781.7–786.7) | 13.142 (13.141–13.143) | 5.577 (5.575–5.581) | 5.763 (5.760–5.768) | 5.575 (5.573–5.578) |
+| U1 | X | Code | 907.8 (900.0–909.7) | 13.136 (13.135–13.139) | 5.704 (5.696–5.705) | 5.905 (5.896–5.906) | 5.701 (5.693–5.701) |
+| U1 | Y | English | 782.9 (781.8–791.7) | 13.139 (13.138–13.139) | 5.578 (5.577–5.587) | 5.765 (5.763–5.773) | 5.576 (5.574–5.584) |
+| U1 | Y | Code | 903.3 (903.0–908.0) | 13.136 (13.132–13.137) | 5.700 (5.699–5.704) | 5.902 (5.900–5.904) | 5.697 (5.696–5.701) |
+| U2 | Y | Code | 897.2 (894.6–897.9) | 13.074 (13.073–13.078) | 5.715 (5.713–5.717) | 5.914 (5.913–5.916) | 5.712 (5.710–5.714) |
+| U2 | Y | English | 777.3 (777.1–778.4) | 13.075 (13.075–13.076) | 5.596 (5.595–5.596) | 5.782 | 5.593 (5.593–5.594) |
+| U2 | X | Code | 897.4 (897.0–898.0) | 13.074 (13.071–13.077) | 5.716 (5.715–5.717) | 5.915 (5.914–5.915) | 5.713 (5.712–5.714) |
+| U2 | X | English | 778.0 (777.6–778.1) | 13.076 (13.074–13.077) | 5.596 (5.596–5.597) | 5.781 (5.780–5.782) | 5.593 (5.593–5.594) |
+| L2 | Y | Code | 783.9 (782.6–784.2) | 13.269 (13.268–13.274) | 5.532 (5.529–5.532) | 5.639 (5.636–5.640) | 5.531 (5.528–5.532) |
+| L2 | Y | English | 681.7 (681.7–682.0) | 13.272 (13.269–13.274) | 5.429 (5.428–5.430) | 5.533 (5.533–5.535) | 5.428 (5.428–5.429) |
+| L2 | X | Code | 783.1 (782.6–784.5) | 13.271 (13.269–13.271) | 5.531 (5.530–5.532) | 5.643 (5.640–5.644) | 5.530 (5.530–5.531) |
+| L2 | X | English | 680.5 (679.3–681.3) | 13.268 (13.267–13.271) | 5.428 (5.428–5.429) | 5.538 (5.537–5.539) | 5.428 |
+
+Peak allocation ranged from 57,296,191,488 to 57,296,197,632 bytes.
+
+**Choose L for initialization on this host.** While measuring on
+pair A, loading on A instead of B reduced median TTFT by 11.85–12.80%
+in all eight comparisons, with disjoint ranges. Median elapsed time
+fell 2.41–3.24%, process CPU time fell 3.73–4.64% and calling-thread
+CPU time fell 2.38–3.20%. Steady decode improved by 0.86–1.51%.
+
+Neither X nor Y passed the 3% threshold. Switching between them
+changed median TTFT by at most 0.50% and decode by at most 0.04%.
+Only one TTFT comparison had disjoint ranges. Within each loading
+choice, repeated workers still differed by up to 1.34% in median TTFT
+at a fixed core and prompt.
+
+This isolates an initialization effect when inference runs on A. It
+does not identify the cause, test inference on B after each loading
+choice, explain earlier rejections or establish the gain on a fused
+configuration. Preserve those rejections. For new matched short
+studies here, initialize both arms on A before Torch import, verify
+all masks, then restore the grant and use the same pair for inference.
+This is a measurement control for the observed topology. No serving
+policy or model default changes.
