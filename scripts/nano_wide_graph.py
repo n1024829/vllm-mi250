@@ -30,13 +30,15 @@ def next_readers():
 
 
 class WideGraph:
-    """Bind via DecodeGraph's isolated experiments hook with the fusion pair held fixed."""
+    """Wrap one decode body with the convolution and gated RMS pair held fixed."""
 
     active = False
     router = False
 
-    def __init__(self, bank, mode):
-        require(mode in ("original", "read", "write-read"), "Unexpected wide experiment")
+    def __init__(self, bank, mode, *, rows=1):
+        require(type(rows) is int and rows in (1, 4), "Expected one or four graph rows")
+        self.rows = rows
+        require(mode in ("original", "write-read"), "Unexpected wide experiment")
         require(bank.tp == 1 and len(bank.ordered.reader) == 101, "Expected the Nano TP1 reader bank")
         self.bank = bank
         self.mode = mode
@@ -57,14 +59,14 @@ class WideGraph:
         original_write = ordered.wide_write
 
         def run(buf):
-            require(buf.shape == (1, 3072), "Expected one graph row")
+            require(buf.shape == (self.rows, 3072), "Unexpected graph shape")
             capturing = torch.cuda.is_current_stream_capturing()
             pending = None
             self.counts.clear()
 
             def read(streams, logits, weight, eps):
                 nonlocal pending
-                require(eps == 1.0e-5, "Unexpected RMS epsilon")
+                require(streams.shape == (self.rows, 3, 3072) and eps == 1.0e-5, "Unexpected residual read")
                 if pending is not None:
                     written, expected, norm, normalized = pending
                     require(written is streams and logits is expected and weight is norm, "Wrong next reader")
@@ -78,7 +80,14 @@ class WideGraph:
 
             def write(streams, update, bank, key, limit):
                 nonlocal pending
-                require(bank is self.bank and pending is None and limit == 0.1, "Unexpected residual writer")
+                require(
+                    bank is self.bank
+                    and pending is None
+                    and limit == 0.1
+                    and streams.shape == (self.rows, 3, 3072)
+                    and update.shape == (self.rows, 3072),
+                    "Unexpected residual writer",
+                )
                 self.counts["write"] += 1
                 if self.mode != "write-read":
                     return original_write(streams, update, bank, key, limit)
