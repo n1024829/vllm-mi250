@@ -1,6 +1,6 @@
 # Workflow
 
-Claim a [roadmap item](../../ROADMAP.md) and follow the [branch and review rules](../../CONTRIBUTING.md). Run [tests](testing.md) before requesting device time. Record qualified results on the model page and link the dated research note. The [release matrix](../../CHANGELOG.md) tracks image compatibility.
+Choose an issue in a [roadmap milestone](../../ROADMAP.md#milestones). Leave it unassigned until you [start work](../../CONTRIBUTING.md#starting-and-pausing-work), then claim it with `python scripts/start_issue.py N` or on GitHub. Release it if you park the work. Follow the [branch and review rules](../../CONTRIBUTING.md#branches-and-review). Run [tests](testing.md) before requesting device time. Record qualified results on the model page and link the dated research note. The [release matrix](../../CHANGELOG.md) tracks image compatibility.
 
 ## Research index
 

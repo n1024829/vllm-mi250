@@ -13,6 +13,7 @@ from vllm_cdna2.models.mistral5_nano import performance as perf
 from vllm_cdna2.models.mistral5_nano import qualification as q
 from vllm_cdna2.models.mistral5_nano import qualification_worker as worker
 from vllm_cdna2.models.mistral5_nano import run_4k
+from vllm_cdna2.models.mistral5_nano.http_4k import length_rejection
 from vllm_cdna2.models.mistral5_nano.nano_full import require
 
 
@@ -245,7 +246,7 @@ def main():
             digest(result["boundary"]) == perf.BOUNDARY_OUTPUT
             and result["flags"] == perf.flags("combined")
             and perf.positive(result["seconds_4k"])
-            and any(x in result["over_limit"] for x in ("4096", "4097")),
+            and length_rejection(result["over_limit"]),
             "Bad HTTP result",
         )
         return

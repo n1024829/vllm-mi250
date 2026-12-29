@@ -72,8 +72,11 @@ def _register():
         DFLASH_METHOD, "vllm_cdna2.models.inkling2_mini.dflash_config.MiniDFlashConfig"
     )
     register_quantization_config(METHOD)(Inkling2QuantConfig)
+    from vllm_cdna2 import mooncake
     from vllm_cdna2.models.mistral5_nano import register as register_nano
 
+    mooncake.register_connector()
+    mooncake.register_pd_connectors()
     register_nano()
     for arch, module in ARCHITECTURES.items():
         ModelRegistry.register_model(arch, f"{module}:{arch}")

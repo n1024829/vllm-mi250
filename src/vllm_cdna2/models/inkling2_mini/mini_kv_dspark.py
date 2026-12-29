@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+from vllm_cdna2 import mooncake
 from vllm_cdna2.io import save
 from vllm_cdna2.models.inkling2 import dspark
 from vllm_cdna2.models.inkling2_mini import mini_kv, mini_width
@@ -224,12 +225,24 @@ def validate_chats(config):
         raise ValueError("Use the packed Mini 256K independent chat profile")
 
 
+def validate_offload(config):
+    """Admit opt-in Mini Mooncake transfer strictly; keep default rejection."""
+    offload = mooncake.opt_in()
+    if getattr(config, "kv_transfer_config", None) is not None and not offload:
+        raise ValueError("Mini kv_transfer_config requires explicit VLLM_CDNA2_MOONCAKE=1 opt-in")
+    if offload:
+        return mooncake.validate_mini_model_config(config)
+    return None
+
+
 def validate_target(config):
     from vllm_cdna2.models.inkling2_mini.dspark_config import get_eagle3_aux_layers_from_config
 
     spec = config.speculative_config
     if spec is None:
         raise ValueError("DSpark is required for this Mini KV site")
+    validate_offload(config)
+    offload = mooncake.opt_in()
     validate_draft(spec, get_eagle3_aux_layers_from_config(spec))
     # Apply the ordinary wheel's geometry and precision rules to the target
     # alone. The separate draft above never uses the target's INT8 allocator.
@@ -243,6 +256,7 @@ def validate_target(config):
             kv_transfer_config=getattr(config, "kv_transfer_config", None),
         ),
         "1",
+        allow_transfer=offload,
     )
     length = config.model_config.max_model_len
     long = length == LONG

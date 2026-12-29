@@ -31,6 +31,46 @@ The solo request took **134.89 s to first token**. Peak PyTorch allocation reach
 
 The [earlier graph study](../research/2026-12-19-nano-ordered-mi210.md) used one request and at most 128 positions. The corrected 4K target ran in eager mode throughout the December 20 tests.
 
+## Ordered 4K prefill kernel selection
+
+With the ordered target, graph replay and chunked prefill enabled
+(`VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1` and
+`VLLM_CDNA2_NANO_PREFILL_4K=1`), the scalar index and standard expert
+layout select `wide16_expert128` automatically. This combines 16-token
+tiles for BF16 projections of at least 128 outputs with streamed packed
+expert projections. Both retain ordered accumulation. Chunks of 16 rows
+or fewer and decode keep their original implementations.
+
+Set `VLLM_CDNA2_NANO_PREFILL_KERNEL=off` before starting a fresh process
+to restore the previous kernels. Alternative expert layouts, arithmetic,
+fusion, index and Mooncake offload experiments keep their existing controls.
+Explicit kernel names also require isolation. The selector applies to the
+entire eligible 4K worker, including a two-slot worker. The measurements
+below cover one active request. Simultaneous two-request prefill remains
+unqualified. Use `off` to retain the previous kernels for that workload.
+This change leaves the model registration, eager profile and speculation settings alone.
+The [integrated default and rollback comparison](../research/2026-12-28-nano-prefill-integrated.md)
+reduced median time to first token at 4,088 tokens from about 48 seconds
+to 26 seconds on MI210. Decode throughput was effectively unchanged.
+The [earlier explicit comparison](../research/2026-12-28-nano-prefill-comparison.md)
+includes small decode regressions.
+
+### Opt-in ordered QKV prefill
+
+On the standard 4K graph above, set
+`VLLM_CDNA2_NANO_PREFILL_KERNEL=wide16_expert128_qkv` before startup
+to load 32 columns together for the recurrent query, key and value
+projections. Chunks above 16 rows keep the original FP32 accumulation
+order and BF16 output rounding. Short chunks and decode keep their
+existing kernels. Only one active request has been qualified. Leave
+the variable unset for other configurations.
+
+The [paired MI210 measurements](../research/2026-12-28-nano-qkv-prefill.md)
+cover both 4,088 prompt tokens with eight generated tokens and 3,968
+with 128. Median time to first token fell by about 14% in each order
+with no increase in peak allocation. To restore the standard 16-token prefill, unset the variable
+and start a new worker. Explicit `off` also disables the 16-token path.
+
 ## Optimisation work
 
 The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results.md) measured 11.105 tokens/s warm decode and 48.070 seconds to first token for the combined path at 4,088 + 8. The [follow-up](../research/2026-12-21-mi210-followup-results.md) isolated graph replay at 11.008 tokens/s versus 2.830 eager. Graph replay alone did not reduce time to first token. These are integrated results with two launches per mode and seven decode intervals per warm request.
@@ -42,3 +82,42 @@ The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results
 | [M2.6 · Performance runner](../research/2026-12-20-nano-performance-runner.md) | Check standalone fault handling and retain the integrated rollback evidence. |
 
 The [qualification report](../research/2026-12-20-nano-4k-mi210.md#target-result) records the combined experiment as incomplete because there was insufficient time for both multi-token prediction (MTP) launch orders. Before production use, validate natural stopping and long answers, agree latency and load limits, run a sustained workload and rehearse deployment rollback.
+
+## Mooncake offload (opt-in, single-node and cross-node MI210 qualified)
+
+Off default. [The shared Mooncake contract](../guides/mooncake-offload-contract.md)
+adds an explicit opt-in `CDNA2MooncakeStoreConnector` admission around stock
+vLLM 0.35 `MooncakeStoreConnector` with reproducible Nano KV/MTP block hashes,
+layout-bound namespaces, metrics and fail-closed checks. It preserves the
+existing prefix-cache rejection and reference path when disabled. The pinned
+Mooncake ROCm wheel/image comes from #117.
+
+The [single-node MI210 qualification](../research/2026-12-28-nano-mooncake-single-node-mi210.md)
+passed on one MI210 node: a producer stored a 1,408-token Nano KV prefix to a
+host-DRAM Store owner (35,844,096 PUT bytes, five keys), a fresh worker loaded
+it from the Store (35,844,096 GET bytes, 1,408 cached tokens, zero local
+prefix-cache hits) without local prefill, and outputs matched exactly within the
+Nano reference limits. Shutdown, memory bounds and the Mooncake-disabled
+rollback path passed.
+
+The [cross-node MI210 qualification](../research/2026-12-28-nano-mooncake-cross-node-mi210.md)
+passed on two MI210 nodes over InfiniBand RDMA (`mlx5_0`, protocol `rdma`): each
+node contributed its configured host-DRAM share to one 535.86 GiB Mooncake
+Store pool, fresh workers on each node loaded a 1,408-token prefix written by
+the other node with 35,844,096 PUT/GET bytes, 1,408 cached tokens, zero local
+prefix-cache hits and no local prefill, both directions matched exactly (0.0
+nat) with all 5×8 and 5×64 reference checks passing, and shutdown, memory
+bounds and flag-off rollback passed.
+
+The [lifecycle/failure qualification](../research/2026-12-28-nano-mooncake-lifecycle-mi210.md)
+exercised the opt-in `verify_checksum` guard (default off; five 64-byte
+SHA-256 sidecars per five-key, 35,844,096-byte prefix) on one and two MI210
+nodes: capacity/eviction and full-segment exhaustion, concurrent writers and
+cross-readers, stale-prefix isolation, corrupted payload rejection under
+`fail`/`recompute`, owner/master loss, restart repopulation/reload, two-node
+RDMA peer-loss behavior and flag-off rollback all passed as recorded there.
+Mini single/two-node baseline qualification is recorded under #122; Mini
+lifecycle/failure coverage remains deferred. Performance qualification
+(#105/ADR 0002) remains open; no performance claim is made here. The
+[Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
+consolidates hashes, profiles, limits, non-results and explicit non-claims.

@@ -51,3 +51,12 @@ launchers, parity attention and optional Mini fusion use local tuning.
 The accompanying adapted tests retain their file-level attributions.
 Nano uses SLEEF exponential coefficients, Copyright Naoki Shibata and
 contributors 2010 - 2025. See THIRD_PARTY.md for their licence.
+
+Mooncake ROCm runtime
+The maintained images install mooncake-transfer-engine-rocm 0.3.14 from its
+pinned PyPI wheel (sha256 090eca35ae244000f45dcd064c1790c24cc67b95bbc21c25024be6199c6fd0fc).
+Mooncake is Copyright Mooncake Authors and licensed under Apache-2.0; see
+LICENSE for the licence text. Source: https://github.com/kvcache-ai/Mooncake
+The wheel bundles third-party shared libraries whose versions and notices are
+recorded in its auditwheel SBOM. See THIRD_PARTY.md and
+src/vllm_cdna2/data/mooncake.lock.json.

@@ -384,6 +384,19 @@ def test_http_output_identity(monkeypatch):
 
     monkeypatch.setattr(http_4k, "post", respond)
     assert http_4k.exercise(cpu, chat, boundary)["completions"] == choices
+    rejected = False
+
+    def stale_after_rejection(path, **kwargs):
+        nonlocal rejected
+        if rejected:
+            return dict(choices=[choices[0], dict(choices[1], token_ids=[0])])
+        rejected = kwargs.get("expected_status") == 400
+        return respond(path, **kwargs)
+
+    monkeypatch.setattr(http_4k, "post", stale_after_rejection)
+    with pytest.raises(ValueError, match="completion mismatch"):
+        http_4k.exercise(cpu, chat, boundary)
+    monkeypatch.setattr(http_4k, "post", respond)
     with pytest.raises(ValueError, match="4K"):
         http_4k.exercise(cpu, chat, dict(tokens=[5] * 8, finish="length"))
     choices[1]["prompt_token_ids"] = choices[0]["prompt_token_ids"]
@@ -401,7 +414,7 @@ def test_timeout_and_expired_run(tmp_path):
     assert not (tmp_path / "expired").exists()
 
 
-def fixture():
+def fixture(schedule=None):
     # First draft rejected, then accepted, then another token consumed after acceptance.
     serial = []
     for step in range(5):
@@ -414,7 +427,7 @@ def fixture():
                 row.update(kv=value, keys=value, scales=value)
             serial.append(row)
     actual = deepcopy(serial[:44])
-    for start, used, width in [(1, 1, 2), (2, 1, 2), (4, 2, 1)]:
+    for start, used, width in schedule or [(1, 1, 2), (2, 1, 2), (4, 2, 1)]:
         for j, (i, kind, moe) in enumerate(layers()):
             group = [serial[(start + t) * 44 + j] for t in range(width)]
             row = dict(
@@ -449,3 +462,106 @@ def test_native_rollback_requires_committed_state(key):
         row[key][0] = "stale"
     with pytest.raises(ValueError):
         rollback.verify(serial, actual, 6, 5, 1)
+
+
+@pytest.mark.parametrize("depth", [2, 3])
+def test_partial_acceptance_resumes_from_last_committed_snapshot(depth):
+    serial, actual = fixture([(1, 1, depth + 1), (3, 2, 2)])
+    recurrent = next(row for row in actual[44:88] if "memory" in row)
+    recurrent["memory"][2] = "discarded"
+    windows = rollback.verify(serial, actual, 6, 5, depth)
+    assert windows[0]["committed"] == 2 and windows[0]["resumed_after_rejection"]
+    resumed = next(row for row in actual[88:] if "memory" in row)
+    resumed["memory"][0] = "discarded"
+    with pytest.raises(ValueError, match="Rollback memory"):
+        rollback.verify(serial, actual, 6, 5, depth)
+
+
+def test_terminal_lookahead_cannot_supply_a_committed_decision():
+    serial, actual = fixture()
+    expected = rollback.verify(serial, actual, 6, 5, 1)
+    extra = deepcopy(actual[-44:])
+    for row in extra:
+        if "ends" in row:
+            row["ends"] = [11]
+        if "incoming" in row:
+            row["incoming"] = 1
+        row["residual"] = ["uncommitted"]
+    assert rollback.verify(serial, actual + extra, 6, 5, 1) == expected
+    with pytest.raises(ValueError, match="terminal lookahead"):
+        rollback.verify(serial, actual + extra + extra, 6, 5, 1)
+    next(row for row in extra if "incoming" in row)["incoming"] = 2
+    with pytest.raises(ValueError, match="rollback offset"):
+        rollback.verify(serial, actual + extra, 6, 5, 1)
+
+
+def test_graph_prefixes_cover_every_scored_row_and_one_clipped_lookahead():
+    def frame(start, used):
+        return [{"ends": list(range(start + 7, start + 10))}] * 8 + [{"incoming": used}] * 32
+
+    frames = [frame(1, 1), frame(3, 2), frame(6, 3)]
+    expected = [(1, 2), (3, 3), (6, 2)]
+    assert rollback.graph_prefixes(frames, 7, 8, 2) == expected
+    assert rollback.graph_prefixes(frames + [frame(9, 3)], 7, 8, 2) == expected + [(9, 0)]
+    for bad in [
+        frames[:-1],
+        frames[1:],
+        frames + [frame(9, 2)],
+        frames + [frame(10, 4)],
+        frames + [frame(9, 3), frame(10, 1)],
+    ]:
+        with pytest.raises(ValueError):
+            rollback.graph_prefixes(bad, 7, 8, 2)
+    frames[1][0] = {"ends": [10, 11, 13]}
+    with pytest.raises(ValueError, match="KV"):
+        rollback.graph_prefixes(frames, 7, 8, 2)
+
+
+@pytest.mark.parametrize("used", [1, 2])
+def test_dynamic_graph_transition_uses_previous_width(used):
+    def frame(start, width, incoming):
+        return [{"ends": list(range(7 + start, 7 + start + width))}] * 8 + [{"incoming": incoming}] * 32
+
+    frames = [frame(1, 2, 1), frame(1 + used, 1, used), frame(2 + used, 1, 1)]
+    assert rollback.graph_prefixes(frames, 7, 3 + used, 1, fallback=True) == [
+        (1, used),
+        (1 + used, 1),
+        (2 + used, 1),
+    ]
+    with pytest.raises(ValueError):
+        rollback.graph_prefixes(frames, 7, 3 + used, 1)
+    for invalid in [frame(2 + used, 2, 1), frame(3 + used, 1, 2), frame(2 + used, 1, 2)]:
+        with pytest.raises(ValueError):
+            rollback.graph_prefixes(frames[:2] + [invalid], 7, 3 + used, 1, fallback=True)
+
+
+@pytest.mark.parametrize("failure", [503, "truncated", TimeoutError, InterruptedError])
+def test_http_closes_failed_request_before_retry(monkeypatch, failure):
+    from vllm_cdna2.models.mistral5_nano import http_4k
+
+    closed = []
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            self.status = 503 if failure == 503 else 200
+
+        def request(self, *args):
+            if failure in (TimeoutError, InterruptedError):
+                raise failure
+
+        def getresponse(self):
+            return self
+
+        def read(self):
+            return b'{"ok":' if failure == "truncated" else b'{"ok":true}'
+
+        def close(self):
+            closed.append(self.status)
+
+    monkeypatch.setattr(http_4k, "HTTPConnection", Connection)
+    with pytest.raises(failure if isinstance(failure, type) else ValueError):
+        http_4k.post("completions")
+    assert closed == [503 if failure == 503 else 200]
+    failure = None
+    assert http_4k.post("completions") == {"ok": True}
+    assert len(closed) == 2

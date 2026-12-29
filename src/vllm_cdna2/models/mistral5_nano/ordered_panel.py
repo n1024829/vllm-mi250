@@ -79,13 +79,72 @@ def _panels(
     tl.store(Y + token * N + rows, total)
 
 
-def project(x, w, s, ids, out, mode, repeat=1):
+@triton.jit
+def _panels_tiled(
+    X,
+    W,
+    S,
+    Y,
+    TOKENS,
+    K: tl.constexpr,
+    N: tl.constexpr,
+    MODE: tl.constexpr,
+    B: tl.constexpr,
+    PREFIX: tl.constexpr,
+    TAIL: tl.constexpr,
+):
+    # Reuse one decoded weight tile for two tokens. Flatten only the
+    # independent token/output axes so each row retains its own panel sum.
+    tokens = tl.program_id(0) * 2 + tl.arange(0, 2)
+    rows = tl.program_id(1) * B + tl.arange(0, B)
+    names = rows[:, None].to(tl.int64)
+    total = tl.full((2 * B,), 0.0, tl.float32)
+    part = tl.full((2 * B,), 0.0, tl.float32)
+    for start in range(0, K, 32):
+        a = tl.load(
+            X + tokens[:, None] * K + start + tl.arange(0, 32)[None, :],
+            mask=tokens[:, None] < TOKENS,
+            other=0.0,
+        )
+        w = _weights(W, S, names, start, K, B, 32, MODE)
+        products = w[None, :, :].to(tl.float32) * a[:, None, :].to(tl.float32)
+        lo, hi = tl.split(tl.permute(tl.reshape(products, (2 * B, 2, 16)), (0, 2, 1)))
+        part = _add16(part, lo, 2 * B)
+        part = _add16(part, hi, 2 * B)
+        pos = start + 32
+        flush = tl.where(pos <= PREFIX, pos % 320 == 0, (pos - PREFIX) % TAIL == 0)
+        total = tl.where(flush, total + part, total)
+        part = tl.where(flush, 0.0, part)
+    tl.store(
+        Y + tokens[:, None] * N + rows[None, :], tl.reshape(total, (2, B)), mask=tokens[:, None] < TOKENS
+    )
+
+
+def project(x, w, s, ids, out, mode, repeat=1, *, prefill_tile=False):
     k, n = x.shape[-1], out.shape[-1]
     pieces = panel_sizes(k)
     tail = pieces[-1]
     prefix = k - tail * (2 if len(pieces) > 1 and pieces[-2] == tail else 1)
     if n % 16:
         raise ValueError("Incomplete projection tile")
+    if prefill_tile and repeat == 1 and 16 < len(out) <= 512 and mode in ("bf16", "trunc_signed", "lookup"):
+        _panels_tiled[(triton.cdiv(len(out), 2), n // 16)](
+            x,
+            w,
+            s,
+            out,
+            len(out),
+            k,
+            n,
+            mode,
+            16,
+            prefix,
+            tail,
+            num_warps=1,
+            num_stages=1,
+            enable_fp_fusion=False,
+        )
+        return
     _panels[(len(out), n // 16)](
         x,
         w,

@@ -1,4 +1,4 @@
-"""Per-target ordered TP1 candidate. No global model or kernel replacements."""
+"""Per-target ordered arithmetic. No global model or kernel replacements."""
 
 import os
 from collections import Counter
@@ -8,6 +8,28 @@ import torch
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5_nano.ordered_experiment import Tables
 from vllm_cdna2.models.mistral5_nano.sparse import TOP
+
+
+def context_limit(cfg, *, candidate):
+    value = os.getenv("VLLM_CDNA2_NANO_LONG_CONTEXT")
+    if value is None:
+        return 4096
+    if (
+        value not in ("8192", "16384", "32768", "65536", "131072", "262144")
+        or not candidate
+        or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
+        or cfg.model_config.max_model_len != int(value)
+        or cfg.num_speculative_tokens
+        or cfg.scheduler_config.max_num_seqs != 1
+        or cfg.scheduler_config.max_num_batched_tokens not in (256, 512)
+        or cfg.cache_config.enable_prefix_caching
+        or getattr(cfg, "kv_transfer_config", None) is not None
+        or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") != "0"
+    ):
+        raise ValueError("Nano long context requires an exact single-request eager target profile")
+    return int(value)
 
 
 def prefill_enabled():
@@ -316,19 +338,92 @@ def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
     return stream
 
 
+PREFILL_KERNEL = "VLLM_CDNA2_NANO_PREFILL_KERNEL"
+MV_TILES = {
+    "mv2": 2,
+    "mv4": 4,
+    "mv8": 8,
+    "mv16": 16,
+    "wide16": 16,
+    "wide16_expert128": 16,
+    "wide16_expert128_qkv": 16,
+}
+
+
+def prefill_kernel(prefill, tiles, single, tile, reuse):
+    """Use the verified ordered kernels only in the matching target profile."""
+    name = os.getenv(PREFILL_KERNEL)
+    if name == "off":
+        return name
+    if name is None:
+        if (
+            not prefill
+            or os.getenv("VLLM_CDNA2_NANO_4K") != "1"
+            or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1"
+        ):
+            return "off"
+    elif name not in (*MV_TILES, "panel2", "expert128"):
+        raise ValueError(f"Unknown {PREFILL_KERNEL}: {name!r}")
+    if name == "wide16_expert128_qkv" and (
+        os.getenv("VLLM_CDNA2_NANO_4K") != "1"
+        or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1"
+        or os.getenv("VLLM_CDNA2_NANO_C4_EAGER", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_C4_GRAPH", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_LONG_CONTEXT", "0") != "0"
+    ):
+        raise ValueError(
+            "Ordered Nano QKV prefill requires the single-request 4K graph with C4 and long context off"
+        )
+    if not prefill:
+        raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill")
+    if any(tiles) or single is not None or tile != 16 or reuse:
+        if name is None:
+            return "off"
+        raise ValueError(f"{PREFILL_KERNEL} requires the default expert layout")
+    from vllm_cdna2.models.mistral5_nano import arithmetic
+
+    if (
+        os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+        or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
+        or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
+        or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
+        or arithmetic.selected()
+        or mxfp4_options()
+        or any(experiment_options())
+        or any(fusion_options())
+        or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
+    ):
+        if name is None:
+            return "off"
+        raise ValueError(f"{PREFILL_KERNEL} requires an isolated ordered baseline")
+    return name if name is not None else "wide16_expert128"
+
+
 class Ordered(Tables):
+    context_limit = 4096
     wide_read = Tables.read
     wide_write = Tables.write
 
-    def __init__(self, bank, *, prefill):
+    def __init__(self, bank, *, prefill, sharded=False):
         self.prefill = prefill
         self.prefill_count = 0
         from vllm_cdna2.models.mistral5_nano.ordered_device import rms
         from vllm_cdna2.models.mistral5_nano.ordered_mx import projector
 
-        if bank.draft or bank.tp != 1 or torch.backends.cpu.get_cpu_capability() != "AVX2":
-            raise ValueError("Expected AVX2 and one TP1 target")
+        if sharded and (prefill or any(bank.tiles)):
+            raise ValueError("Ordered TP2 cannot use fused prefill or Petit tiles")
+        if (
+            bank.draft
+            or bank.tp != (2 if sharded else 1)
+            or torch.backends.cpu.get_cpu_capability() != "AVX2"
+        ):
+            raise ValueError("Expected AVX2 and matching target topology")
         tile, self.expert_reuse, single = expert_layout(bank.tiles)
+        self.prefill_kernel = prefill_kernel(prefill, bank.tiles, single, tile, self.expert_reuse)
+        if self.prefill_kernel != getattr(bank, "prefill_kernel", self.prefill_kernel):
+            raise ValueError(f"{PREFILL_KERNEL} changed during weight loading")
+        self.mv_tile = MV_TILES.get(self.prefill_kernel, 1)
         fuse_conv, fuse_rms = fusion_options()
         fusion_layout((fuse_conv, fuse_rms), bank.tiles, single, tile, self.expert_reuse)
         stream = mxfp4_layout(bank.tiles, single, tile, self.expert_reuse, fusion=(fuse_conv, fuse_rms))
@@ -362,6 +457,8 @@ class Ordered(Tables):
             reuse=self.expert_reuse,
             expert_dispatch=self.expert_dispatch,
             stream=stream,
+            prefill_panel=self.prefill_kernel == "panel2",
+            prefill_stream=self.prefill_kernel in ("expert128", "wide16_expert128", "wide16_expert128_qkv"),
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
@@ -387,6 +484,10 @@ class Ordered(Tables):
             return super().window(w, a, x, conv, state)
         if not 1 < len(x) <= 4:
             raise ValueError("Invalid speculation width")
+        if getattr(w, "batch_mtp_gdp", False):
+            result = super().window(w, a, x, conv, state, verify=True)
+            w.mtp_batched_windows += 1
+            return result
         # Keep every accepted-prefix snapshot, even when only one row commits.
         outputs, history, states = [], [conv[1:]], []
         for row in x.split(1):
@@ -400,8 +501,12 @@ class Ordered(Tables):
     def attend(self, pages, batch, q, kv, iq, key, weights):
         from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
 
-        if pages.draft or not 0 < batch.maximum <= 4096 or q.shape != (len(batch.slots), 16, 256):
-            raise ValueError("Expected TP1 target queries within 4096 positions")
+        if (
+            pages.draft
+            or not 0 < batch.maximum <= self.context_limit
+            or q.shape != (len(batch.slots), 16, 256)
+        ):
+            raise ValueError(f"Expected TP1 target queries within {self.context_limit} positions")
         pages.write(batch, key, kv)
         ids = pages.select(batch, iq, weights)
         count = min(TOP, 1 << (max(16, batch.maximum) - 1).bit_length())
