@@ -10,7 +10,7 @@ expert kernels, speculative decoding and optional Mooncake KV cache offload.
 | Hardware | What you can try |
 |---|---|
 | AMD Instinct MI210 | Check plugin registration without weights, then run a local request with a 4K token limit on one 64 GiB GPU. See the [MI210 measurements](#performance-on-one-mi210) below. |
-| AMD Instinct MI250 / MI250X | Each module exposes two GPU dies with 64 GiB each. MI250 scaling remains unmeasured. This project has no verified MI250X serving result. |
+| AMD Instinct MI250 / MI250X | Each module exposes two 64 GiB GPU dies. [Nano 4K passed HTTP serving checks](docs/research/2026-12-22-nano-layout-qualification.md) on one die reported as MI250X / MI250. The run did not distinguish the two models or measure two-die scaling. |
 
 ## Performance on one MI210
 
