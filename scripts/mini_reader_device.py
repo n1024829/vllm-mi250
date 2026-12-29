@@ -65,9 +65,12 @@ def record(out, obj, name):
     info = metadata(obj)
     require(info["name"] == name, "Wrong dispatch")
     if name.startswith(("_reader_", "_trace_")):
-        shape, count = (
-            ("32x32x8", 48) if name.endswith("control") else ("16x16x16", 32 if "kq16" in name else 48)
-        )
+        if name.endswith("control"):
+            shape, count = "32x32x8", 48
+        elif "kq32" in name:
+            shape, count = "32x32x8", 24
+        else:
+            shape, count = "16x16x16", 32 if "kq16" in name else 48
         mfma = {op: n for op, n in info["ops"].items() if op.startswith("v_mfma")}
         require(mfma == {f"v_mfma_f32_{shape}bf16_1k": count}, "Unexpected MFMA")
     path = out / info["sha256"]
@@ -81,8 +84,28 @@ def record(out, obj, name):
 
 
 def dispatch(arm):
-    base, _, variant = arm.partition("+")
-    return base + "_near" if variant == "near" else base
+    base, *variants = arm.split("+")
+    return base + "_near" if "near" in variants else base
+
+
+def split_count(arm, splits):
+    # Four requests x four KV heads per slice x 26 splits = 416 workgroups.
+    if "+balanced" in arm:
+        require(splits == 128 and "+near" in arm, "Expected adjacent C4 grid")
+        return 26
+    return splits * (2 if "+split" in arm else 1)
+
+
+def matched_arms(study, four):
+    """Match the physical grid across orientations before changing it again."""
+    grid = "+near" if four else "+split"
+    if study == "mfma":
+        return ["control", "kq16_fma" + grid + "+suffix", "kq32_fma" + grid + "+suffix"]
+    require(study == "schedule", "Unknown comparison")
+    variants = [grid, grid + "+suffix"]
+    if four:
+        variants.append(grid + "+balanced+suffix")
+    return ["control", *(arm + v for v in variants for arm in ("q8", "kq16_fma"))]
 
 
 class Run:
@@ -118,7 +141,7 @@ class Run:
         return obj
 
     def read(self, arm, offset, capture=False):
-        splits = self.splits * (2 if arm.endswith("+split") else 1)
+        splits = split_count(arm, self.splits)
         arm = dispatch(arm)
         h, t = self.h, self.nt
         k = self.kv[:, offset:]
@@ -174,7 +197,7 @@ class Run:
             num_warps=4,
             num_stages=1,
             enable_fp_fusion=True,
-            **({} if arm == "control" else {"matrix_instr_nonkdim": 16}),
+            **({} if arm == "control" else {"matrix_instr_nonkdim": 32 if arm.startswith("kq32") else 16}),
         )
 
     def merge(self, offset, raw):
@@ -584,7 +607,7 @@ def check_case(ns, out, name, case, arms):
     emit(
         "checked",
         case=name,
-        splits={a: run.splits * (2 if a.endswith("+split") else 1) for a in arms},
+        splits={a: split_count(a, run.splits) for a in arms},
         heads=run.h,
         peak=torch.cuda.max_memory_allocated(),
         scratch=run.nt * run.h * 129 * 4 * run.tiles,
@@ -660,18 +683,27 @@ def main():
     parser.add_argument("inputs", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--stage", choices=("small", "check", "diagnostic"), default="small")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--matched", choices=("schedule", "mfma"), help="Compare exact arms on matched grids")
+    mode.add_argument(
         "--schedule", choices=("q8", "kq16_fma"), help="Compare exact scheduling variants against this reader"
     )
-    parser.add_argument("--arms", nargs="+", choices=ARMS, default=ARMS)
+    mode.add_argument("--arms", nargs="+", choices=ARMS, default=ARMS)
     args = parser.parse_args()
     require(args.arms[0] == "control" and len(set(args.arms)) == len(args.arms), "Control first")
     require("kq16" not in args.arms or "kq16_fma" in args.arms, "Require intervention")
     if args.schedule:
         args.arms = ["control", args.schedule]
+    if args.matched:
+        args.arms = (
+            ["control", "q8", "kq16_fma"]
+            if args.matched == "schedule"
+            else ["control", "kq16_fma", "kq32_fma"]
+        )
     identity()
     build, replay, kernels = load(args.inputs)
-    ns = compile_lab(build, kernels, args.arms, args.schedule)
+    adjacent = args.arms[1:] if args.schedule or args.matched else ()
+    ns = compile_lab(build, kernels, args.arms, adjacent)
     args.out.mkdir()
     with torch.cuda.stream(torch.cuda.Stream()):
         small(ns, replay, args.arms, args.out)
@@ -679,7 +711,7 @@ def main():
             cases = {**CHECKS, "private4": CHECKS["burst"] * 2, "shared4": CHECKS["burst"] * 2}
 
             def checked(name):
-                arms = list(args.arms)
+                arms = matched_arms(args.matched, len(cases[name]) == 4) if args.matched else list(args.arms)
                 if args.schedule:
                     arms.append(args.schedule + "+suffix")
                     if len(cases[name]) < 4:

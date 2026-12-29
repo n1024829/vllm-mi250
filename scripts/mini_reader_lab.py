@@ -103,7 +103,7 @@ def adjacent(code, arm):
     return code
 
 
-def compile_lab(build, kernels, arms, schedule=None):
+def compile_lab(build, kernels, arms, adjacent_arms=()):
     import linecache
 
     import triton
@@ -116,8 +116,8 @@ def compile_lab(build, kernels, arms, schedule=None):
         [s for name, s in kernels.items() if name != "_rel_attention_kernel"]
         + [reader(build, source, arm, capture) for arm in arms for capture in (False, True)]
     )
-    if schedule:
-        code += "\n" + adjacent(reader(build, source, schedule), schedule)
+    for arm in adjacent_arms:
+        code += "\n" + adjacent(reader(build, source, arm), arm)
     path = f"<mini-{hashlib.sha256(code.encode()).hexdigest()}>"
     linecache.cache[path] = (len(code), None, code.splitlines(True), path)
     ns = dict(triton=triton, tl=tl, __name__="mini_reader_lab")
