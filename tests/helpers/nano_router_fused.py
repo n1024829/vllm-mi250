@@ -57,3 +57,29 @@ sat_bias = torch.zeros(512)
 sat_bias[2] = 2.0
 sat_bias[3] = 2.0
 check(sat, sat_bias)
+
+
+def check_flash(logits, bias):
+    from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+
+    moe = dict(router_bias_space="logit", num_experts=512, num_experts_per_tok=10, routed_scale=3.16)
+    expected, ids = cpu.route(logits, bias, moe)
+    actual = torch.empty_like(expected)
+    selected = torch.empty_like(ids)
+    fused._flash_route[(1,)](
+        logits, bias, actual, selected, fused._HIGH, fused._LOW, fused._POLY, **fused.OPTIONS
+    )
+    assert torch.equal(selected, ids)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=1e-6)
+
+
+# Score-space ranking picks expert 1 first. Logit-space ranking must pick 0.
+reversal = torch.zeros(1, 512)
+reversal[0, 0] = 4
+offset = torch.zeros(512)
+offset[1] = 1
+check_flash(reversal, offset)
+check_flash(torch.zeros(1, 512), torch.zeros(512))
+check_flash(tie_logits, -tie_logits[0])
+check_flash(near, near_bias)
+check_flash(torch.randn((1, 512), generator=gen) * 4, bias)
