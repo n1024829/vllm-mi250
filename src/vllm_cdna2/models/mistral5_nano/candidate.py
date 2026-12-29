@@ -132,7 +132,22 @@ def experiment_layout(options, tiles, single, tile, reuse, fusion=(False, False)
         raise ValueError("Incomplete Nano experiment options")
     if any(options):
         if any(fusion):
-            raise ValueError("Nano experiments require fusion disabled")
+            # Only the complete convolution/RMS baseline is under comparison.
+            # Both guards bind the same single-row graph body independently.
+            if options != (True,) or fusion != (True, True):
+                raise ValueError("Nano router requires fusion disabled or both conv and RMS")
+            from vllm_cdna2.models.mistral5_nano import arithmetic
+
+            if (
+                arithmetic.selected()
+                or os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+                or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
+                or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
+                or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
+                or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
+                or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
+            ):
+                raise ValueError("Combined Nano router requires the standard ordered graph")
         if mxfp4_options():
             raise ValueError("Nano experiments conflict with Nano MXFP4 stream")
         if sum(bool(value) for value in options) != 1:
