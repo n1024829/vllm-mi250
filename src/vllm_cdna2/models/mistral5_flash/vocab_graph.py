@@ -14,12 +14,36 @@ from vllm_cdna2.models.inkling2.draft_cpu import local_pair
 from vllm_cdna2.models.mistral5 import mistral5_store as store
 from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
 from vllm_cdna2.models.mistral5_flash.check_expert_graph import diagnostic
+from vllm_cdna2.models.mistral5_flash.expert_graph import fp32
 from vllm_cdna2.models.mistral5_flash.history import SCORE_TOLERANCE
 from vllm_cdna2.models.mistral5_flash.rank_graphs import DIM, RANKS
 from vllm_cdna2.models.mistral5_nano import vocab_head as head
 
+DIRECT = "direct_bf16"
 VOCAB = 262144
 ROWS = VOCAB // RANKS
+
+
+def modes(direct):
+    a, b = (head.CACHED_FP32, DIRECT) if direct else (head.OFF, head.CACHED_FP32)
+    return a, b, b, a
+
+
+def logits_for(hidden, module, mode):
+    if mode != DIRECT:
+        return head.logits(hidden, module, mode)
+    w = module.weight
+    if (
+        hidden.shape != (1, DIM)
+        or w.shape != (ROWS, DIM)
+        or hidden.device != w.device
+        or hidden.dtype != torch.bfloat16
+        or w.dtype != torch.bfloat16
+        or not hidden.is_contiguous()
+        or not w.is_contiguous()
+    ):
+        raise ValueError("Invalid direct vocabulary projection")
+    return fp32(hidden, w)
 
 
 def winner(pairs):
@@ -41,7 +65,7 @@ class VocabularyGraph:
         self.pairs = torch.empty((RANKS, 2), dtype=torch.float32, device=module.weight.device)
 
         def project():
-            logits = head.logits(self.hidden, module, mode)
+            logits = logits_for(self.hidden, module, mode)
             score, token = local_pair(logits, rank * ROWS, ROWS)
             dist.all_gather_into_tensor(self.pairs, torch.stack((score, token.float()), dim=1))
             return logits, *winner(self.pairs)
@@ -93,7 +117,7 @@ def verify(graph, hidden, reference):
     return checks
 
 
-def worker(rank, root, hidden, reference, output, uri):
+def worker(rank, root, hidden, reference, output, uri, direct):
     torch.cuda.set_device(rank)
     if "MI250" not in torch.cuda.get_device_name():
         raise RuntimeError("Expected MI250")
@@ -105,9 +129,9 @@ def worker(rank, root, hidden, reference, output, uri):
     )
     try:
         results = []
-        for mode in (head.OFF, head.CACHED_FP32, head.CACHED_FP32, head.OFF):
+        for mode in modes(direct):
             torch.cuda.reset_peak_memory_stats()
-            head.prepare(module, mode)
+            head.prepare(module, head.OFF if mode == DIRECT else mode)
             graph = VocabularyGraph(module, mode, rank)
             try:
                 checks = verify(graph, hidden, reference)
@@ -167,7 +191,9 @@ def run(args):
     hidden, reference = references(args.history, args.root)
     with TemporaryDirectory() as tmp:
         uri = (Path(tmp) / "store").as_uri()
-        torch.multiprocessing.spawn(worker, (args.root, hidden, reference, args.output, uri), nprocs=RANKS)
+        torch.multiprocessing.spawn(
+            worker, (args.root, hidden, reference, args.output, uri, args.direct), nprocs=RANKS
+        )
 
 
 if __name__ == "__main__":
@@ -175,4 +201,5 @@ if __name__ == "__main__":
     cli.add_argument("root", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--history", nargs=2, action="append", required=True)
+    cli.add_argument("--direct", action="store_true")
     run(cli.parse_args())
