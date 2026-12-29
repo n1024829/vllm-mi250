@@ -1,11 +1,16 @@
 """Load a complete Flash TP8 rank into stable, graph-addressable storage."""
 
+import hashlib
 import json
+import mmap
+import os
+from dataclasses import dataclass
+from multiprocessing import reduction
 from pathlib import Path
+from typing import BinaryIO
 
 import torch
 
-from vllm_cdna2.io import sha
 from vllm_cdna2.models.mistral5 import mistral5 as model
 from vllm_cdna2.models.mistral5 import mistral5_store as store
 
@@ -44,16 +49,50 @@ def select(key, tensor, rank):
     return tensor.narrow(dim, rank * width, width)
 
 
-def identity(path):
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+def identity(stat):
+    # Windows stat and fstat can disagree on creation time. Only POSIX ctime tracks changes.
+    change = stat.st_ctime_ns if os.name == "posix" else None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, change
+
+
+@dataclass
+class VerifiedShard:
+    """Pin the authenticated inode for the lifetime of the read-only session."""
+
+    handle: BinaryIO
+    stamp: tuple
+    digest: str
+
+    def check(self, path):
+        if identity(os.fstat(self.handle.fileno())) != self.stamp or identity(path.stat()) != self.stamp:
+            raise ValueError(f"Changed Flash shard {path.name}")
+
+    def __reduce__(self):
+        # Linux TP8 workers share the verified file. On Windows, reauthenticate the copy.
+        if os.name == "nt":
+            return verify_file, (Path(self.handle.name), {"size": self.stamp[2], "sha256": self.digest})
+        return restore_shard, (reduction.DupFd(self.handle.fileno()), self.stamp, self.digest)
+
+
+def restore_shard(descriptor, stamp, digest):
+    return VerifiedShard(os.fdopen(descriptor.detach(), "rb"), stamp, digest)
 
 
 def verify_file(path, meta):
-    before = identity(path)
-    if before[2] != meta["size"] or sha(path) != meta["sha256"] or identity(path) != before:
-        raise ValueError(f"Changed Flash shard {path.name}")
-    return before
+    handle = path.open("rb")
+    try:
+        stat = os.fstat(handle.fileno())
+        if (
+            stat.st_size != meta["size"]
+            or hashlib.file_digest(handle, "sha256").hexdigest() != meta["sha256"]
+        ):
+            raise ValueError(f"Changed Flash shard {path.name}")
+        shard = VerifiedShard(handle, identity(stat), meta["sha256"])
+        shard.check(path)
+        return shard
+    except BaseException:
+        handle.close()
+        raise
 
 
 def inventory(root):
@@ -66,6 +105,8 @@ def inventory(root):
     files = {}
     for name, meta in lock["shards"].items():
         header = (root / (name + ".header")).read_bytes()
+        if hashlib.sha256(header).hexdigest() != meta["header_sha256"]:
+            raise ValueError(f"Header mismatch in {name}")
         entries = json.loads(header[8:])
         entries.pop("__metadata__", None)
         files[name] = (meta, entries)
@@ -73,9 +114,10 @@ def inventory(root):
 
 
 def mapped(path, meta, entries, stamp):
-    if identity(path) != stamp:
-        raise ValueError(f"Changed Flash shard {path.name}")
-    data = torch.from_file(str(path), size=meta["size"], dtype=torch.uint8)
+    stamp.check(path)
+    # Tensor views retain the private mapping, even after the generator finishes.
+    mapping = mmap.mmap(stamp.handle.fileno(), meta["size"], access=mmap.ACCESS_COPY)
+    data = torch.frombuffer(mapping, dtype=torch.uint8)
     for key, entry in sorted(entries.items(), key=lambda item: item[1]["data_offsets"][0]):
         start, end = entry["data_offsets"]
         offset = meta["header_bytes"]
@@ -84,8 +126,7 @@ def mapped(path, meta, entries, stamp):
         if raw.storage_offset() % dtype.itemsize:
             raw = raw.clone()
         yield key, raw.view(dtype).view(entry["shape"])
-    if identity(path) != stamp:
-        raise ValueError(f"Changed Flash shard {path.name}")
+    stamp.check(path)
 
 
 def stream(tensors, rank, device, *, verify=False, experts=512):
@@ -125,12 +166,22 @@ def stream(tensors, rank, device, *, verify=False, experts=512):
 
 
 class Checkpoint:
-    """Authenticate each complete shard once per read-only checkpoint session."""
+    """Keep shards read-only throughout the session. In-place writes are unsupported."""
 
     def __init__(self, root: Path):
         self.root = root
         self.files, self.count, self.expected = inventory(root)
-        self.stamps = {k: verify_file(root / k, meta) for k, (meta, _) in self.files.items()}
+        self.stamps = {}
+        try:
+            for name, (meta, _) in self.files.items():
+                self.stamps[name] = verify_file(root / name, meta)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        for shard in self.stamps.values():
+            shard.handle.close()
 
     def tensors(self):
         for name, (meta, entries) in self.files.items():

@@ -1,6 +1,16 @@
-# vLLM for AMD CDNA 2
+# vLLM on AMD Instinct MI210 and MI250 (CDNA2)
 
-Python plugin for stock vLLM 0.35.0 and ROCm 10.1 on AMD Instinct MI210 and MI250 (`gfx90a`). MI250 scaling remains unmeasured.
+**vllm-cdna2** is a Python plugin for LLM inference on AMD Instinct GPUs
+(`gfx90a`). It adds experimental support for Inkling 2 Mini and Mistral 5 Nano
+to stock vLLM 0.35.0 on ROCm 10.1. The plugin includes tuned attention and
+expert kernels, speculative decoding and optional Mooncake KV cache offload.
+
+**[HPC quick start · Slurm and Apptainer](docs/guides/hpc-quickstart.md)** · [Docker and Charliecloud](docs/guides/deployment.md) · [CPU checks](#start-on-cpu) · [Model support](#model-support)
+
+| Hardware | What you can try |
+|---|---|
+| AMD Instinct MI210 | Check plugin registration without weights, then run a local request with a 4K token limit on one 64 GiB GPU. See the [MI210 measurements](#performance-on-one-mi210) below. |
+| AMD Instinct MI250 / MI250X | Each module exposes two 64 GiB GPU dies. [Nano 4K passed HTTP serving checks](docs/research/2026-12-22-nano-layout-qualification.md) on one die reported as MI250X / MI250. The run did not distinguish the two models or measure two-die scaling. |
 
 ## Performance on one MI210
 
@@ -15,7 +25,7 @@ Mini results predate the unified wheel. Nano’s decode and prefill results come
 
 ## Model support
 
-- [Inkling 2 Mini](docs/models/inkling2-mini.md) has experimental 4K and 256K profiles with DSpark.
+- [Inkling 2 Mini](docs/models/inkling2-mini.md) has a [target-only 4K baseline](configs/mini-4k.yaml) and experimental DSpark results at 4K and 256K.
 - [Mistral 5 Nano](docs/models/mistral5-nano.md) is experimental and opt-in. It serves two concurrent requests of up to 4,096 tokens each, including output. A [single-request consistency test](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) reached 64K.
 - [Mistral 5 Flash](docs/models/mistral5-flash.md) is under evaluation. Serving is disabled.
 
@@ -34,7 +44,7 @@ python docs/research/2026-12-19-mi210-records/verify.py
 
 ## Deployment
 
-See the [deployment guide](docs/guides/deployment.md) for Docker, Apptainer and Charliecloud. To build the Docker image and check it without a GPU, run
+On a cluster, use the [HPC quick start](docs/guides/hpc-quickstart.md) to stage an image and checkpoint for offline compute nodes. See the [deployment guide](docs/guides/deployment.md) for Docker, Apptainer and Charliecloud. To build the Docker image and check it without a GPU, run
 
 ~~~sh
 bash scripts/build-container.sh

@@ -700,3 +700,50 @@ def test_capture_step_profile_request_lifecycle(monkeypatch, tmp_path):
     summary = dp.capture_step(engine, lambda: None, "profile-tag", prompt=prompt, max_tokens=16)
     assert summary["available"] is False and "before decode step" in summary["reason"]
     assert not engine.has_unfinished_requests()
+
+
+@pytest.mark.parametrize("head", ["off", "cached_fp32"])
+def test_router_composes_with_complete_baseline_only(monkeypatch, head):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_VOCAB_HEAD", head)
+
+    def validate(fusion=(True, True)):
+        candidate.experiment_layout((True,), (0, 0), None, 16, False, fusion)
+
+    validate()
+    for partial in ((True, False), (False, True)):
+        with pytest.raises(ValueError, match="both conv and RMS"):
+            validate(partial)
+    for name in ("GRAPH_512", "BATCH_READS", "VOCAB_HEAD", "FINALIST", "INDEX", "MXFP4_FP16", "MXFP4_INT8"):
+        with monkeypatch.context() as m:
+            m.setenv("VLLM_CDNA2_NANO_" + name, "1")
+            with pytest.raises(ValueError, match="standard ordered graph"):
+                validate()
+    monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
+    with pytest.raises(ValueError, match="MXFP4 stream"):
+        validate()
+
+
+@pytest.mark.parametrize("missing", [None, "router", "rms"])
+def test_nested_graph_guards_require_both_call_sets(missing):
+    fusion = candidate.FusionDispatch(conv=True, rms=True)
+    router = ExperimentDispatch(router=True)
+
+    def body(x):
+        for name in ("conv", "rms", "router"):
+            guard = router if name == "router" else fusion
+            for _ in range(guard.expected()[name] - int(name == missing)):
+                guard.note(name)
+        return x
+
+    combined = fusion.bind(router.bind(body))
+    with patch.object(torch.cuda, "is_current_stream_capturing", return_value=True):
+        if missing:
+            with pytest.raises(ValueError, match="Incomplete"):
+                combined(9)
+            assert fusion.failed
+        else:
+            assert combined(9) == 9
+            assert fusion.captures == router.captures == 1
+            assert router.calls == {"router": 28}
+            assert fusion.calls == {"conv": 32, "rms": 32}
+    assert not fusion.active and not router.active

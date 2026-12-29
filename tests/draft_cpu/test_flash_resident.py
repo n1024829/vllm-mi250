@@ -1,3 +1,6 @@
+import os
+from contextlib import closing
+
 import pytest
 import torch
 
@@ -48,18 +51,84 @@ def test_invalid_layout():
         r.stream([(key + "_scale", raw.fill_(255))], 0, "cpu")
 
 
-def test_locked_mapping_and_replacement(tmp_path):
+@pytest.fixture
+def shard(tmp_path):
     path = tmp_path / "weights"
     path.write_bytes(b"x" + bytes(range(8)))
     meta = dict(size=9, sha256=sha(path), header_bytes=1)
     entries = {"gate": dict(dtype="BF16", data_offsets=(0, 8), shape=[2, 2])}
+    return path, meta, entries
+
+
+def test_locked_mapping_and_replacement(shard):
+    path, meta, entries = shard
     stamp = r.verify_file(path, meta)
-    tensor = dict(r.mapped(path, meta, entries, stamp))["gate"]
-    assert tensor.dtype == torch.bfloat16 and tensor.shape == (2, 2)
-    assert tensor.view(torch.uint8).flatten().tolist() == list(range(8))
-    path.unlink()
-    path.write_bytes(b"x" * 9)
-    with pytest.raises(ValueError, match="Changed"):
-        r.verify_file(path, meta)
-    with pytest.raises(ValueError, match="Changed"):
-        list(r.mapped(path, meta, entries, stamp))
+    with stamp.handle:
+        tensor = dict(r.mapped(path, meta, entries, stamp))["gate"]
+        assert tensor.dtype == torch.bfloat16 and tensor.shape == (2, 2)
+        assert tensor.view(torch.uint8).flatten().tolist() == list(range(8))
+        # Create both files concurrently so inode reuse and timestamp resolution cannot affect this test.
+        replacement = path.with_name("replacement")
+        replacement.write_bytes(b"x" * 9)
+        if os.name != "nt":  # Windows disallows replacing an open file.
+            replacement = replacement.replace(path)
+        with pytest.raises(ValueError, match="Changed"):
+            r.verify_file(replacement, meta)
+        with pytest.raises(ValueError, match="Changed"):
+            list(r.mapped(replacement, meta, entries, stamp))
+
+
+def test_colliding_metadata_never_maps_replacement(shard, monkeypatch):
+    path, meta, entries = shard
+    replacement = path.with_name("replacement")
+    replacement.write_bytes(b"x" * 9)
+    stamp = r.verify_file(path, meta)
+    with stamp.handle:
+        monkeypatch.setattr(r, "identity", lambda stat: stamp.stamp)
+        tensor = dict(r.mapped(replacement, meta, entries, stamp))["gate"]
+        assert tensor.view(torch.uint8).flatten().tolist() == list(range(8))
+
+
+def test_aligned_view_keeps_private_mapping_alive(tmp_path):
+    path = tmp_path / "weights"
+    path.write_bytes(bytes(range(12)))
+    meta = dict(size=12, sha256=sha(path), header_bytes=4)
+    entries = {"gate": dict(dtype="F32", data_offsets=(0, 8), shape=[2])}
+    stamp = r.verify_file(path, meta)
+    with stamp.handle:
+        tensor = dict(r.mapped(path, meta, entries, stamp))["gate"]
+    assert tensor.view(torch.uint8).tolist() == list(range(4, 12))
+    tensor.zero_()
+    assert path.read_bytes() == bytes(range(12))
+
+
+def check_worker(rank, checkpoint):
+    with closing(checkpoint):
+        gate = checkpoint.load(rank, "cpu", verify=True)["gate"]
+        assert gate.view(torch.uint8).flatten().tolist() == list(range(8))
+
+
+def test_checkpoint_spawn_and_cleanup(shard, monkeypatch):
+    path, meta, entries = shard
+    monkeypatch.setattr(r, "inventory", lambda root: ({path.name: (meta, entries)}, 1, 8))
+    with closing(r.Checkpoint(path.parent)) as checkpoint:
+        torch.multiprocessing.spawn(check_worker, (checkpoint,), nprocs=1)
+        gate = checkpoint.load(7, "cpu", verify=True)["gate"]
+        assert gate.view(torch.uint8).flatten().tolist() == list(range(8))
+    assert checkpoint.stamps[path.name].handle.closed
+
+
+def test_inventory_rechecks_header_bytes(tmp_path, monkeypatch):
+    path = tmp_path / "weights.header"
+    path.write_bytes(bytes(8) + b"{}")
+    lock = {"shards": {"weights": {"header_sha256": sha(path)}}}
+    monkeypatch.setattr(r.model, "fixture", lambda name: ({}, lock))
+    monkeypatch.setattr(r.model, "stage", lambda *args: None)
+
+    def audit(*args):
+        path.write_bytes(bytes(8) + b"[]")
+        return dict(routed_bytes=0, vocabulary_and_ffn_bytes=0, tensor_bytes=0, tensors=0)
+
+    monkeypatch.setattr(r.model, "audit", audit)
+    with pytest.raises(ValueError, match="Header mismatch"):
+        r.inventory(tmp_path)
