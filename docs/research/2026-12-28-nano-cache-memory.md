@@ -95,3 +95,58 @@ No change to the original layout, admission or serving configuration.
   `93dee31d58c313825c5c687c87053a052ed49d89ce2d54aad413b9b15942dc56`
   for 512 and `e00b79c1e0b6cf9c5dbf484b31ed0757abf00ab6b580166e6fb1d91cfefbc556`
   for 256. The synthetic chunk comparison only establishes consistency.
+
+## Convolution scratch, 29 December 2026
+
+**Peak live allocation fell by 339 MiB on one request. The steady
+saving was zero.** A separate four-request screen saved 79.82 MiB
+at peak with the same final live allocation. Neither change increases
+the number of committed pages. The allocator can keep freed memory
+in reserve, so device free bytes need not increase.
+
+The original vector convolution materializes four FP32 products per
+element before summing the taps and applying SiLU. At 512 × 16,896,
+the product tensor alone needs 132 MiB. The fused kernel reads the
+BF16 history and taps, accumulates in order and writes BF16 results.
+It skips several intermediate allocations. The numbers below are
+measured process peaks over the whole request. One cannot infer them
+from the product tensor alone.
+
+Step 12831.1 completed in 12 min 18 s on one MI210 in allocation
+12831. Use the same image as above, private integration
+`fa1c6fb687e9ea6f89830a12fe602c9e1899fdf3` and wheel SHA-256
+`3dc31df8e74f83a027798e8dbe06c9f68b96cfded5c2cc094f111757c03f5596`.
+The worker replaced the convolution on long prefill windows only.
+Within each profile it ran original, fused, fused, original, with a
+fresh graph for each pass. A second GPU in the allocation was doing
+independent correctness checks. This screen establishes memory
+behavior and parity only.
+
+| Profile | Peak original, bytes | Peak fused, bytes | Final live in both, bytes | Mapped bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 4,088 + 8, one slot | 57,814,354,944 | 57,458,922,496 | 57,244,734,464 | 5,257,560,064 |
+| 4 × (128 + 8), four slots | 57,472,869,376 | 57,389,170,688 | 57,338,364,928 | 4,936,695,808 |
+
+Both orders gave the same peaks. Peak reserved bytes fell from
+58,344,865,792 to 58,026,098,688 in the one-slot worker. In the
+four-slot worker they fell from 58,130,956,288 and 58,189,676,544
+to 58,084,818,944 in both comparisons.
+
+- One slot used the ordered QKV and streamed expert path. Each pass
+  covered 224 windows of 512 and 32 of 504. Two extra passes checked
+  all convolution outputs, histories, window outputs, recurrent
+  states, expert IDs and gains exactly. All six passes agreed on
+  output IDs, scores, top two and stop. All 707 blocks stayed mapped.
+  Restoring the original path and the short control passed.
+- Four slots used the original ordered graph with 664 blocks. All
+  128 windows per burst had 128 rows. Each burst matched the solo
+  state controls, preserved the sentinel and replayed the four-row
+  graph six times. Both trials and the restored control matched the
+  original outputs, scores and stops. Three cancellations, refill
+  with four completions and the subsequent short burst passed after
+  restoration.
+
+The [separate timing plan](https://github.com/n1024829/vllm-mi250/issues/72#issuecomment-8183419643)
+keeps the graph warm and checks the public helper. The four short
+requests do not establish a saving on four long requests. Measure
+physical page budgeting independently.
