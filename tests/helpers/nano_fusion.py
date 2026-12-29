@@ -109,3 +109,11 @@ except ValueError as exc:
     assert "four taps" in str(exc)
 else:
     raise AssertionError("conv_silu accepted a non-contiguous Nano shape")
+
+# Flash uses 40 heads and wider channels with the same four-tap arithmetic.
+history = torch.full((4, 28160), 32, dtype=torch.bfloat16)
+kernel = torch.ones(28160, 4, dtype=torch.bfloat16)
+assert torch.equal(f.conv_silu(history, kernel, flash=True), torch.full_like(history[:1], 128))
+x = torch.ones(1, 40, 64, dtype=torch.bfloat16)
+logits = torch.full((1, 2560), 128, dtype=torch.bfloat16)
+assert torch.equal(f.gated_rms(x, logits, tables.gate, x[0], flash=True), x)
