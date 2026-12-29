@@ -59,3 +59,25 @@ def test_target_comparison_keeps_all_controls():
         assert not compare(**(args | change))["passed"]
     with pytest.raises(ValueError):
         compare(**(args | dict(logits=logits * float("nan"))))
+
+
+def test_inactive_slot_and_nonzero_attention_tail():
+    from types import SimpleNamespace
+
+    from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
+    from vllm_cdna2.models.mistral5_flash.check_target_graph import seed_unused_pages, slot_bytes
+    from vllm_cdna2.models.mistral5_nano.sparse import Paged
+
+    pages = Paged(torch.zeros((2, PAGE, 660), dtype=torch.uint8), False)
+    recurrent = SimpleNamespace(conv=torch.zeros((2, 3), dtype=torch.bfloat16), state=torch.zeros((2, 4)))
+    graph = SimpleNamespace(layers=[(None, None), (recurrent, None), (SimpleNamespace(pages=pages), None)])
+    seed_unused_pages(graph)
+    assert (cpu.unpack_rows(pages.kv[1]) == -2).all()
+    before = slot_bytes(graph, 1)
+    for x in (recurrent.conv, recurrent.state, pages.cache):
+        x[0].fill_(3)
+        assert torch.equal(slot_bytes(graph, 1), before)
+        x[1].fill_(4)
+        after = slot_bytes(graph, 1)
+        assert not torch.equal(after, before)
+        before = after

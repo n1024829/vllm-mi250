@@ -12,6 +12,7 @@ from safetensors.torch import load_file
 from vllm_cdna2.catalog import DATA
 from vllm_cdna2.io import digest, read, save, sha
 from vllm_cdna2.models.mistral5 import mistral5 as model
+from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu_ops
 from vllm_cdna2.models.mistral5.mistral5_probe import fingerprint
 from vllm_cdna2.models.mistral5_flash.attention_graph import PAGE
 from vllm_cdna2.models.mistral5_flash.history import SCORE_TOLERANCE
@@ -98,6 +99,31 @@ def gather(local):
     return result.flatten().cpu()
 
 
+def slot_bytes(graph, slot):
+    """Snapshot every byte of an inactive slot outside capture."""
+    parts = []
+    for mixer, _ in graph.layers:
+        if mixer is None:
+            continue
+        if hasattr(mixer, "pages"):
+            parts.append(mixer.pages.cache[slot].flatten())
+        else:
+            parts.extend(x[slot].view(torch.uint8).flatten() for x in (mixer.conv, mixer.state))
+    return torch.cat(parts)
+
+
+def seed_unused_pages(graph):
+    """Make accidental reads beyond the live prefix visible after reset."""
+    key = cpu_ops.fp8_rows(torch.ones(1, 128).bfloat16())[0]
+    kv = cpu_ops.fp8_rows(torch.full((1, 512), -2.0).bfloat16())[0]
+    for mixer, _ in graph.layers:
+        if hasattr(mixer, "pages"):
+            pages = mixer.pages
+            pages.keys.copy_(key[:128])
+            pages.scales.copy_(key[128:].view(torch.float32))
+            pages.kv.copy_(kv)
+
+
 def verify(graph, samples, report):
     # Independent untimed scoring on the same hidden input, using the local
     # publisher shard. No host weights or score gathering in the captured path.
@@ -106,12 +132,15 @@ def verify(graph, samples, report):
     checks = []
     for order in ((0, 1), (1, 0)):
         graph.clear()
+        if order[0] == 1:
+            seed_unused_pages(graph)
         for pos in range(max(len(rows) for rows, _ in samples)):
             for slot in order:
                 rows, hidden = samples[slot]
                 if pos >= len(rows):
                     continue
                 row = rows[pos]
+                inactive = slot_bytes(graph, 1 - slot)
                 h, ids, local, decision = graph.decode(row["input_id"], slot)
                 token = int(decision.item())
                 actual = h.cpu()
@@ -120,10 +149,13 @@ def verify(graph, samples, report):
                 cpu = torch.cat([torch.mv(tile.float(), actual[0].float()) for tile in weight.split(512)])
                 control = gather(cpu.cuda())
                 result = compare(row, hidden[pos : pos + 1], actual, routes, logits, control, token)
-                signature = (fingerprint(actual), fingerprint(logits), result["routes"], token)
+                result["isolated"] = torch.equal(inactive, slot_bytes(graph, 1 - slot))
+                result["hidden_sha256"] = fingerprint(actual)
+                result["logits_sha256"] = fingerprint(logits)
+                signature = (result["hidden_sha256"], result["logits_sha256"], result["routes"], token)
                 result["restored"] = saved.setdefault((slot, pos), signature) == signature
                 checks.append(dict(slot=slot, **result))
-                if not result["passed"] or not result["restored"]:
+                if not result["passed"] or not result["restored"] or not result["isolated"]:
                     save(report, dict(checks=checks, failed_routes=routes))
                     raise ValueError(f"Target discrepancy in slot {slot} at position {pos}")
                 if "token" in row:
@@ -149,6 +181,7 @@ def worker(rank, checkpoint, samples, output, uri, options):
         graph.capture()
         graphs.append(graph)
         report = output / f"rank-{rank}.json"
+        graph_peak = torch.cuda.max_memory_reserved()
         checks = verify(graph, samples, report)
         dist.barrier()
         save(
@@ -159,6 +192,7 @@ def worker(rank, checkpoint, samples, output, uri, options):
                 checks=checks,
                 replays=graph.replays,
                 allocated=torch.cuda.memory_allocated(),
+                capture_peak_reserved=graph_peak,
                 peak_reserved=torch.cuda.max_memory_reserved(),
                 free=torch.cuda.mem_get_info()[0],
             ),
