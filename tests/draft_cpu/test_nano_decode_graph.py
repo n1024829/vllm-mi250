@@ -692,3 +692,36 @@ def test_zero_draft_step_consumes_previous_acceptance(engine, monkeypatch):
     assert g.replay_count == 3
     t.m.num_accepted_tokens.fill_(3)
     assert torch.equal(g(t, x), x) and t.eager == 1
+
+
+def test_short_graph_only_groups_the_small_width(engine, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano.decode_experiments import ExperimentDispatch
+    from vllm_cdna2.models.mistral5_nano.short_graph import ShortGraph
+
+    graph = engine.decode_graph
+    fusion_engine(engine, monkeypatch)
+    ops = engine.model.ordered
+    ops.experiments = ExperimentDispatch(router=True)
+    ops.short_graph = engine.short_graph = short = ShortGraph()
+    fused = model.target
+    sequence = []
+
+    def forward(bank, x, lookup, reduce):
+        assert ops.experiments.active and ops.fusion.active
+        for _ in range(28):
+            ops.experiments.note("router")
+        sequence.append(short.active)
+        if short.active:
+            short.calls = 32
+        return fused(bank, x, lookup, reduce)
+
+    monkeypatch.setattr(model, "target", forward)
+    x = torch.ones(1, 1)
+    for end in (126, 127, 128, 129, 130, 131, 5, 6, 7):
+        engine.s = batch(end)
+        assert torch.equal(graph(engine, x), x)
+        graph.logits(engine, x)
+        assert not short.active
+    assert sequence == [True, True, False, False, True, True]
+    assert (short.warmups, short.captures, short.replays) == (2, 2, 4)
+    assert graph.replay_count == ops.fusion.replays == ops.experiments.replays == 6

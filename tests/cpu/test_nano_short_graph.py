@@ -1,0 +1,104 @@
+"""Profile and dispatch checks without a device or imported GPU stack."""
+
+from types import SimpleNamespace as Box
+
+import pytest
+
+from vllm_cdna2.models.mistral5_nano.short_graph import ShortGraph, configure
+
+
+def profile():
+    graph = Box(zero=False, four=False, rows=1, medium=False, batch_reads=False)
+    return dict(
+        value="1",
+        target=Box(
+            candidate=True,
+            draft=False,
+            tp=1,
+            prefill=True,
+            context_limit=4096,
+            vocab_head_mode="cached_fp32",
+            decode_graph=graph,
+        ),
+        cfg=Box(
+            num_speculative_tokens=0,
+            cache_config=Box(enable_prefix_caching=False),
+            scheduler_config=Box(max_num_seqs=2, max_num_batched_tokens=512),
+            model_config=Box(max_model_len=4096),
+        ),
+        experiments=(True,),
+        fusion=(True, True),
+        prefill_kernel="off",
+    )
+
+
+@pytest.mark.parametrize(
+    "key,bad",
+    [
+        ("value", "true"),
+        ("target.candidate", False),
+        ("target.draft", True),
+        ("target.tp", 2),
+        ("target.prefill", False),
+        ("target.context_limit", 8192),
+        ("target.vocab_head_mode", "off"),
+        ("target.decode_graph", None),
+        ("target.decode_graph.zero", True),
+        ("target.decode_graph.four", True),
+        ("target.decode_graph.rows", 2),
+        ("target.decode_graph.medium", True),
+        ("target.decode_graph.batch_reads", True),
+        ("cfg.num_speculative_tokens", 1),
+        ("cfg.cache_config.enable_prefix_caching", True),
+        ("cfg.kv_transfer_config", object()),
+        ("cfg.scheduler_config.max_num_seqs", 4),
+        ("cfg.scheduler_config.max_num_batched_tokens", 256),
+        ("cfg.model_config.max_model_len", 2048),
+        ("fusion", (True, False)),
+        ("fusion", (False, True)),
+        ("experiments", (False,)),
+        ("prefill_kernel", "wide16"),
+    ],
+)
+def test_require_cached_router_profile(key, bad):
+    options = profile()
+    assert isinstance(configure(**options), ShortGraph)
+    root, *path = key.split(".")
+    if path:
+        obj = options[root]
+        for attr in path[:-1]:
+            obj = getattr(obj, attr)
+        setattr(obj, path[-1], bad)
+    else:
+        options[root] = bad
+    with pytest.raises(ValueError, match="SHORT_GRAPH"):
+        configure(**options)
+
+
+def test_graph_dispatch_is_local_and_checked():
+    short = ShortGraph()
+    other = ShortGraph()
+    assert len(set(short.windows)) == 32
+
+    def body():
+        assert short.active and not other.active and not short.calls
+        short.calls = 32
+        return 9
+
+    for capture in (False, True):
+        assert short.forward(body, capture=capture) == 9
+        assert not short.active
+    assert (short.warmups, short.captures) == (1, 1)
+    with pytest.raises(RuntimeError, match="Nested"):
+        short.forward(lambda: short.forward(body, capture=True), capture=True)
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        short.forward(lambda: None, capture=True)
+    assert not short.active and short.captures == 1
+
+
+@pytest.mark.parametrize("prefix,rows,active", [(0, 1, False), (1, 1, True), (0, 2, True)])
+def test_wrong_window_before_kernel(prefix, rows, active):
+    short = ShortGraph()
+    short.active = active
+    with pytest.raises(RuntimeError, match="Unexpected"):
+        short.project({}, short.windows[prefix], Box(shape=(rows, 3072)))
