@@ -3,6 +3,7 @@
 import argparse
 import json
 import time
+from contextlib import closing
 from pathlib import Path
 
 import torch
@@ -41,7 +42,7 @@ if __name__ == "__main__":
     if not torch.version.hip or torch.cuda.device_count() != 1 or "MI210" not in torch.cuda.get_device_name():
         raise RuntimeError("Expected one MI210")
     start = time.monotonic()
-    checkpoint = Checkpoint(args.root)
-    print(json.dumps(dict(authentication_seconds=time.monotonic() - start)), flush=True)
-    for rank in range(RANKS) if args.rank is None else [args.rank]:
-        print(json.dumps(measure(checkpoint, rank)), flush=True)
+    with closing(Checkpoint(args.root)) as checkpoint:
+        print(json.dumps(dict(authentication_seconds=time.monotonic() - start)), flush=True)
+        for rank in range(RANKS) if args.rank is None else [args.rank]:
+            print(json.dumps(measure(checkpoint, rank)), flush=True)
