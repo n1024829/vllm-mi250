@@ -60,3 +60,40 @@ time to first token with separated ranges, at least 3% higher median
 aggregate output rate, at most 5% regression for each user's median
 first or final delivery or median worst gap, and at most 96 MiB extra
 peak allocation in every comparison. Keep all defaults unchanged.
+
+## Device parity on mixed batches
+
+**The 512-row substitution passed the correctness screen.** MI210 job
+12896 finished in 21m32s on 29 December 2026 UTC. Two independent
+TP1 steps ran on different MI210s in the same allocation. Both used
+the installed four-slot worker at 7d03ed6 and the original signed
+panel helper, integration `32482cb7a779069be149f4ace3068e10b103b1f4`.
+One step ran base forward and chunk reverse, then base rollback.
+The other ran chunk forward and base reverse, then chunk rollback.
+Each rollback used a fresh process with the substitution disabled.
+
+- The archived mixed case matched at all 80 sites in both arrival
+  orders and both recurrence settings. One full step covers
+  163,577,856 projection outputs. Both FP32 and BF16 words matched.
+  The eight compiled profiles matched the earlier evidence with
+  zero spills. The bank and input checks passed.
+- In the additional forward workload the first 512 rows split as
+  16, 17, 31 and 448 prompt tokens. The next step combined three
+  live decode rows with 509 prompt tokens from the fourth request.
+  Signed and ordered workers agreed on the batches, intermediate
+  results and delivered answers in both recurrence settings.
+- Serial and concurrent states, padding, three cancellations,
+  overlapping refill, transitions across 128, 2,048 and 4,096
+  and forced recovery passed. Each of the four enabled workers
+  peaked at 58,327,142,912 bytes. The two rollbacks matched
+  the frozen histories. The allocation, batch and both steps
+  exited cleanly.
+
+Image SHA256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`.
+Both steps built wheel SHA256 `76a15e1b69638fc8148e54644d1eae3920112d343acb77494adfd5b7d9b613b4`.
+The original [panel helper](../../scripts/nano_cold_panels.py) now
+on main matches the tested version byte for byte.
+
+No timing claim follows from this screen. The installed control and
+chunk recurrence decision must pass through the shared #208 and
+#270 comparison before the long timing run.
