@@ -55,6 +55,22 @@ to 26 seconds on MI210. Decode throughput was effectively unchanged.
 The [earlier explicit comparison](../research/2026-12-28-nano-prefill-comparison.md)
 includes small decode regressions.
 
+### Opt-in ordered QKV prefill
+
+On the standard 4K graph above, set
+`VLLM_CDNA2_NANO_PREFILL_KERNEL=wide16_expert128_qkv` before startup
+to load 32 columns together for the recurrent query, key and value
+projections. Chunks above 16 rows keep the original FP32 accumulation
+order and BF16 output rounding. Short chunks and decode keep their
+existing kernels. Only one active request has been qualified. Leave
+the variable unset for other configurations.
+
+The [paired MI210 measurements](../research/2026-12-28-nano-qkv-prefill.md)
+cover both 4,088 prompt tokens with eight generated tokens and 3,968
+with 128. Median time to first token fell by about 14% in each order
+with no increase in peak allocation. To restore the standard 16-token prefill, unset the variable
+and start a new worker. Explicit `off` also disables the 16-token path.
+
 ## Optimisation work
 
 The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results.md) measured 11.105 tokens/s warm decode and 48.070 seconds to first token for the combined path at 4,088 + 8. The [follow-up](../research/2026-12-21-mi210-followup-results.md) isolated graph replay at 11.008 tokens/s versus 2.830 eager. Graph replay alone did not reduce time to first token. These are integrated results with two launches per mode and seven decode intervals per warm request.

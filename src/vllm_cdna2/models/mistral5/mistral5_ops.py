@@ -22,6 +22,7 @@ def gemv(
     BN: tl.constexpr,
     BK: tl.constexpr,
     MODE: tl.constexpr,
+    FP32_PARTIAL: tl.constexpr = False,
 ):
     # Direct one-slot path for decode and short verification. No aligner,
     # replicated activations, host-visible counts or 15 inactive MFMA rows.
@@ -41,7 +42,10 @@ def gemv(
         a = tl.load(A + slot // REPEAT * K + start + tl.arange(0, BK))
         w = _weights(W, S, row, start, K, BN, BK, MODE)
         acc += w.to(tl.float32) * a[None, :].to(tl.float32)
-    tl.store(Out + slot * N + n, tl.sum(acc, 1).to(tl.bfloat16))
+    if FP32_PARTIAL:
+        tl.store(Out + slot * N + n, tl.sum(acc, 1))
+    else:
+        tl.store(Out + slot * N + n, tl.sum(acc, 1).to(tl.bfloat16))
 
 
 @triton.jit

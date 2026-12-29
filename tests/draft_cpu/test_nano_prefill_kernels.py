@@ -24,7 +24,20 @@ def reset(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name", [None, "off", "mv2", "mv4", "mv8", "mv16", "wide16", "wide16_expert128", "panel2", "expert128"]
+    "name",
+    [
+        None,
+        "off",
+        "mv2",
+        "mv4",
+        "mv8",
+        "mv16",
+        "wide16",
+        "wide16_expert128",
+        "wide16_expert128_qkv",
+        "panel2",
+        "expert128",
+    ],
 )
 def test_ordered_prefill_dispatch(monkeypatch, name):
     if name:
@@ -49,7 +62,7 @@ def test_ordered_prefill_dispatch(monkeypatch, name):
     assert target.prefill_kernel == name
     assert target.mv_tile == (candidate.MV_TILES.get(name, 1))
     options = projector.call_args.kwargs
-    assert options["prefill_stream"] is (name in ("expert128", "wide16_expert128"))
+    assert options["prefill_stream"] is (name in ("expert128", "wide16_expert128", "wide16_expert128_qkv"))
     assert options["prefill_panel"] is (name == "panel2")
     assert options["stream"] is False
     monkeypatch.delenv(candidate.PREFILL_KERNEL, raising=False)
@@ -66,7 +79,7 @@ def test_ordered_prefill_dispatch(monkeypatch, name):
             x = torch.empty(count, 768, device="meta")
             holder.linear(x, "test")
             enabled = count > 16 and target.mv_tile > 1
-            if name in ("wide16", "wide16_expert128"):
+            if name in ("wide16", "wide16_expert128", "wide16_expert128_qkv"):
                 assert target.mv_tile == 16
                 enabled = enabled and width >= 128
             expected = {"tile_tokens": target.mv_tile} if enabled else {}
@@ -155,3 +168,52 @@ def test_implicit_choice_and_rollback(monkeypatch):
     assert candidate.prefill_kernel(True, *standard) == "wide16_expert128"
     monkeypatch.setenv(candidate.PREFILL_KERNEL, "off")
     assert candidate.prefill_kernel(True, *standard) == "off"
+
+
+@pytest.mark.parametrize(
+    "flag,value",
+    [
+        ("4K", "0"),
+        ("GRAPH_4K", "0"),
+        ("C4_EAGER", "1"),
+        ("C4_GRAPH", "1"),
+        ("LONG_CONTEXT", "1"),
+        ("CONV_SILU", "1"),
+        ("VOCAB_HEAD", "cached_fp32"),
+        ("FUSED_ROUTER", "1"),
+    ],
+)
+def test_qkv_prefill_requires_isolated_graph(monkeypatch, flag, value):
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128_qkv")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_" + flag, value)
+    with pytest.raises(ValueError):
+        candidate.prefill_kernel(True, (0, 0), None, 16, False)
+
+
+@pytest.mark.parametrize("kernel", ["wide16_expert128", "wide16_expert128_qkv"])
+def test_qkv_prefill_dispatch(monkeypatch, kernel):
+    project = Mock()
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_mv", NS(project=project))
+    holder = weights.Bank.__new__(weights.Bank)
+    torch.nn.Module.__init__(holder)
+    holder.serial_projections = False
+    holder.ordered = NS(mv_tile=16, prefill_kernel=kernel)
+    for part, m, k, eligible in [
+        ("wq", 3072, 3072, True),
+        ("wk", 9216, 3072, True),
+        ("wv", 4608, 3072, True),
+        ("wo", 3072, 1536, False),
+        ("wo_gate", 1536, 3072, False),
+        ("indexer.wk", 128, 3072, False),
+        ("w_beta", 72, 3072, False),
+    ]:
+        key = "layers.0.attention." + part
+        w = torch.empty(m, k, device="meta", dtype=torch.bfloat16)
+        holder.values = {key + ".weight": w}
+        for n in (1, 16, 17, 504, 512):
+            x = torch.empty(n, k, device="meta", dtype=torch.bfloat16)
+            holder.linear(x, key)
+            options = {"tile_tokens": 16} if n > 16 and m >= 128 else {}
+            if kernel == "wide16_expert128_qkv" and eligible and n > 16:
+                options["qkv"] = True
+            project.assert_called_with(x, w, **options)

@@ -200,6 +200,9 @@ class Nano(nn.Module):
         if flag not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_4K=0 or 1")
         self.candidate = flag == "1" and not self.draft
+        from vllm_cdna2.models.mistral5_nano.candidate import context_limit
+
+        self.context_limit = context_limit(cfg, candidate=self.candidate)
         four = os.getenv("VLLM_CDNA2_NANO_C4_EAGER", "0")
         replay_four = os.getenv("VLLM_CDNA2_NANO_C4_GRAPH", "0")
         if replay_four not in ("0", "1") or (replay_four == "1" and four != "1"):
@@ -235,7 +238,7 @@ class Nano(nn.Module):
             raise ValueError("Expected matching ordered Nano MTP depth 2")
         if self.candidate and (
             self.tp != 1
-            or cfg.model_config.max_model_len > 4096
+            or cfg.model_config.max_model_len > self.context_limit
             or (cfg.num_speculative_tokens > 1 and deep is None)
             or cfg.scheduler_config.max_num_batched_tokens > 512
             or cfg.scheduler_config.max_num_seqs > (4 if four == "1" else 2)
@@ -316,6 +319,12 @@ class Nano(nn.Module):
             fusion_layout(fusion, tiles, single, tile, reuse)
             mxfp4_layout(tiles, single, tile, reuse, fusion=fusion)
             experiment_layout(experiments, tiles, single, tile, reuse, fusion)
+            if (
+                any(experiments)
+                and any(fusion)
+                and (not self.prefill or cfg.scheduler_config.max_num_seqs > 2)
+            ):
+                raise ValueError("Combined Nano router requires the ordered 4K prefill profile")
         elif any(experiments):
             raise ValueError("Nano experiments require the ordered 4K target")
         selected_prefill = prefill_kernel(self.prefill, tiles, single, tile, reuse)
@@ -387,6 +396,7 @@ class Nano(nn.Module):
                     self.model.ordered = Ordered(self.model, prefill=False, sharded=True)
                 elif plan is None:
                     self.model.ordered = Ordered(self.model, prefill=self.prefill)
+                    self.model.ordered.context_limit = self.context_limit
                 else:
                     from vllm_cdna2.models.mistral5_nano import finalist_model
 
