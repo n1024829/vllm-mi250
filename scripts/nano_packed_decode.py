@@ -105,10 +105,6 @@ def populate(inputs, case):
 
 def launch(inputs, width, packed):
     """Exercise the two real post-selection call sites with the same page table and IDs."""
-    from vllm_cdna2.models.mistral5_nano.candidate import gather
-    from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
-    from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk
-
     pages, batch, q, ids, lut = inputs
     if (
         width not in LENGTHS
@@ -120,6 +116,11 @@ def launch(inputs, width, packed):
         or type(packed) is not bool
     ):
         raise ValueError("Expected one Nano target query at a supported graph width")
+
+    from vllm_cdna2.models.mistral5_nano.candidate import gather
+    from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
+    from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk
+
     if packed:
         return attention_chunk(pages, batch, q, ids, width, lut)
     rows, live = gather(pages, batch, ids, 0, width)
