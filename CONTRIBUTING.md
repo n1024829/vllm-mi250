@@ -8,9 +8,18 @@ Work is organised as GitHub milestones, issues and pull requests.
 - An **issue** is the smallest independently reviewable deliverable, with a definition of done, acceptance criteria and at most one milestone. Record scope, non-goals, dependencies and acceptance evidence there. Do not duplicate milestone or roadmap status in the issue. If an outcome needs several increments, split it into separately claimable sub-issues under a parent or tracking issue. A tracking issue is closed only when all its acceptance criteria pass, not by a partial PR.
 - A **pull request** implements exactly one issue and closes it with `Closes #N`. Use `Refs #N` only for a parent or tracking issue or other related context, never instead of the closing link. Assign the PR to yourself and set the milestone. Keep it short-lived; land increments behind opt-in flags rather than keeping a multi-week integration PR.
 
-Before claiming an unassigned issue, check current assignments, branches and open PRs. Recheck the claim before coding and resolve any overlap before pushing. Record dependencies and shared-interface changes on the issue. Claim an issue by assigning yourself and work on it until complete. If an issue is blocked on hardware or a dependency, mark it `blocked`, record what is outstanding and continue with another issue or PR. Start from main on `dev/<outcome>` unless the issue names an existing branch; keep existing branch names. Use an outcome in the title, such as “Reduce Nano time to first token”. Keep roadmap IDs and priorities in the issue body or labels, not in the title.
+### Starting and pausing work
 
-If you park work indefinitely, leave the commit, evidence and next step on the issue and branch, then release the assignee or explicitly hand over the claim. Recheck against current main before final qualification.
+**An assignee means work is under way.** Create issues unassigned. Use milestones, priorities and dependencies to plan the queue. Leave tracking issues and future steps unassigned when starting a child issue.
+
+1. **Check for overlap.** Read the issue and handover, then check assignees, branches, open PRs and any jobs or receipts. Coordinate with an existing operator before proceeding, even if you share a GitHub account.
+2. **Claim just the issue you are starting.** From the checkout, run `python scripts/start_issue.py N` with the issue number as your first step when starting or resuming work. Do this before investigation, edits or GPU submission. The command uses the current GitHub CLI account and repository, adds only your login and verifies the result. If using a fork, set `GH_REPO` to the upstream repository. You can also assign yourself directly on GitHub and refresh to verify.
+3. **Verify ownership.** Proceed only when you are the sole assignee on the open issue. GitHub allows concurrent assignments. If two people claim the same issue, stop, agree who continues and have the other contributor remove their own claim. Recheck before pushing. Record dependencies and shared-interface changes on the issue.
+4. **Release parked work.** Keep your claim while working, monitoring jobs or following up on review. When you stop work on an open issue, record the branch, revision, evidence, outstanding checks and next step. Mark dependencies or missing hardware with `blocked` where applicable. Remove yourself in GitHub or with `gh issue edit N --remove-assignee @me`. Leave the issue open and preserve the branch. Whoever resumes claims it then.
+
+### Branches and review
+
+Start from main on `dev/<outcome>` unless the issue names an existing branch. Keep existing branch names. Use an outcome in the title, such as “Reduce Nano time to first token”. Keep roadmap IDs and priorities in the issue body or labels. Recheck against current main before final qualification.
 
 - **Open PRs when they are ready.** Any number of PRs may be open per contributor, including drafts and PRs awaiting hardware. Progress at pace; there is no PR count limit and waiting PRs do not block new work.
 - **Keep blocked work moving.** A PR missing required hardware qualification stays in draft with the `blocked` label and the outstanding check stated on the PR. An issue waiting on a dependency records the blocker and `blocked` label on the issue. A fully qualified PR awaiting review can stay ready. All three cases allow independent work to continue.
@@ -32,7 +41,7 @@ One contributor writes each branch. The other can test an exact commit in an iso
 
 ## Development loop
 
-1. Pick a model result or a bounded optimisation hypothesis. Experiments can precede profiling. Follow the [official decoder policy](ROADMAP.md#roadmap). Keep a working baseline and change one variable at a time.
+1. Pick a model result or a bounded optimisation hypothesis and [claim the issue when starting](#starting-and-pausing-work). Experiments can precede profiling. Follow the [official decoder policy](ROADMAP.md#roadmap). Keep a working baseline and change one variable at a time.
 2. Run focused tests and commit locally. An isolated GPU experiment can run before opening a PR or requesting review. Record the exact source used. Push shared checkpoints to the same branch. Use a clean, published revision for final qualification.
 3. Inspect actual outputs and Slurm accounting. Repair failures on the same branch. Retry after a relevant change, respecting run-specific limits. Continue independent work while waiting. Prefer existing tools or direct Slurm over new infrastructure.
 4. Update one short log with date, commit, job, hardware, image and wheel identity, settings, result and next action. Link durable findings in docs/research where useful. Keep raw logs, credentials, checkpoints and private inputs outside Git. Report failures and narrow coverage honestly.

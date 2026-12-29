@@ -67,6 +67,14 @@ def snapshot(config):
         "draft_anchor": hf.sample_from_anchor,
         "draft_q_bias": hf.q_bias,
         "draft_o_bias": hf.o_bias,
+        "num_lookahead": config.num_lookahead_tokens,
+        "num_prefill_lookahead": config.num_prefill_lookahead_tokens,
+        "num_hash_lookahead": config.num_hash_lookahead_tokens,
+        "spec_projects_context_kv": spec.speculator_config.projects_context_kv,
+        "spec_num_lookahead": spec.speculator_config.num_lookahead_tokens,
+        "spec_num_hash_lookahead": spec.speculator_config.num_hash_lookahead_tokens,
+        "spec_num_prefill_lookahead": spec.speculator_config.num_prefill_lookahead_tokens,
+        "spec_draft_kv_depends_on_lookahead": spec.speculator_config.draft_kv_depends_on_lookahead,
     }
 
 
@@ -143,6 +151,119 @@ def test_official_dspark_profiles_pass_validation_without_mutation(monkeypatch, 
     assert expected["spec_kv"] == "bfloat16" and expected["cache_dtype"] == "bfloat16"
     assert tuple(helper.model_config()["mtp_config"]["local_layer_ids"]) == (0, 2)
     assert hf.draft_block_size == 8 and hf.dspark_block_size == 7
+    assert expected["num_lookahead"] == expected["spec_num_lookahead"] == 8
+    assert expected["num_prefill_lookahead"] == expected["spec_num_prefill_lookahead"] == 1
+    assert expected["num_hash_lookahead"] == expected["spec_num_hash_lookahead"] == 0
+    assert expected["spec_projects_context_kv"] is True
+    assert expected["spec_draft_kv_depends_on_lookahead"] is False
+
+
+def _direct_transfer(role):
+    return NS(
+        kv_connector="MooncakeConnector",
+        kv_role=role,
+        kv_connector_module_path=None,
+        kv_load_failure_policy="fail",
+        kv_connector_extra_config={"kv_lease_duration": 120},
+    )
+
+
+def _combined_transfer(role):
+    store_role = "kv_both" if role == "kv_producer" else "kv_consumer"
+    return NS(
+        kv_connector="MultiConnector",
+        kv_role=role,
+        kv_connector_module_path=None,
+        kv_load_failure_policy="fail",
+        kv_connector_extra_config={
+            "connectors": [
+                {
+                    "kv_connector": "MooncakeConnector",
+                    "kv_role": role,
+                    "kv_connector_extra_config": {"kv_lease_duration": 120},
+                },
+                {
+                    "kv_connector": contract.CONNECTOR_NAME,
+                    "kv_role": store_role,
+                    "kv_connector_extra_config": {
+                        "namespace": "tenant-a",
+                        "reuse_pd_transfer_engine": True,
+                        "lookup_timeout_s": 0.5,
+                    },
+                },
+            ]
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "depth,max_model_len,shared",
+    [(7, 4096, False), (7, 262928, False), (7, 262928, True)],
+)
+@pytest.mark.parametrize(
+    "kind,role",
+    [
+        ("direct", "kv_producer"),
+        ("direct", "kv_consumer"),
+        ("combined", "kv_producer"),
+        ("combined", "kv_consumer"),
+    ],
+)
+def test_mini_direct_and_combined_opt_in_preserve_dspark_and_rollback(
+    monkeypatch, depth, max_model_len, shared, kind, role
+):
+    transfer = _direct_transfer(role) if kind == "direct" else _combined_transfer(role)
+    monkeypatch.setenv(contract.ENV_FLAG, "1")
+    config = helper.mini_config(depth=depth, max_model_len=max_model_len, shared_profile=shared)
+    config.kv_transfer_config = transfer
+    expected = snapshot(config)
+    settings = joint.validate_offload(config)
+    assert settings.mode == ("pd" if kind == "direct" else "multi")
+    assert settings.role == role
+    assert settings.pd.role == role and settings.pd.kv_lease_duration == 120.0
+    if kind == "combined":
+        assert settings.namespace == "tenant-a"
+        assert settings.store_role == ("kv_both" if role == "kv_producer" else "kv_consumer")
+        assert settings.reuse_pd_transfer_engine is True
+        assert settings.store.lookup_policy() == {
+            "lookup_timeout_s": 0.5,
+            "failure_threshold": 3,
+            "cooldown_s": 30.0,
+            "probe_window_s": 0.5,
+        }
+    else:
+        assert settings.namespace is None
+    joint.validate_target(config)
+    assert snapshot(config) == expected
+    # Disabling the opt-in returns to the prior Mini rejection/reference path.
+    monkeypatch.delenv(contract.ENV_FLAG)
+    with pytest.raises(ValueError, match="VLLM_CDNA2_MOONCAKE=1"):
+        joint.validate_offload(config)
+    with pytest.raises(ValueError, match="kv_transfer_config"):
+        mini_kv.validate(config, "1", allow_transfer=True)
+    reference = helper.mini_config(
+        depth=depth, max_model_len=max_model_len, shared_profile=shared, has_transfer=False
+    )
+    assert joint.validate_offload(reference) is None
+    target_reference = helper.mini_config(depth=0, max_model_len=4096, has_transfer=False)
+    assert mini_kv.validate(target_reference, "1") is None
+
+
+@pytest.mark.parametrize("kind,role", [("direct", "kv_producer"), ("combined", "kv_consumer")])
+def test_mini_target_only_direct_and_combined_rollback(monkeypatch, kind, role):
+    transfer = _direct_transfer(role) if kind == "direct" else _combined_transfer(role)
+    monkeypatch.setenv(contract.ENV_FLAG, "1")
+    config = helper.mini_config(depth=0, max_model_len=4096)
+    config.kv_transfer_config = transfer
+    settings = joint.validate_offload(config)
+    assert settings.mode == ("pd" if kind == "direct" else "multi")
+    assert settings.role == role
+    monkeypatch.delenv(contract.ENV_FLAG)
+    with pytest.raises(ValueError, match="VLLM_CDNA2_MOONCAKE=1"):
+        joint.validate_offload(config)
+    reference = helper.mini_config(depth=0, max_model_len=4096, has_transfer=False)
+    assert joint.validate_offload(reference) is None
+    assert mini_kv.validate(reference, "1") is None
 
 
 def test_opt_in_rejects_unsupported_geometry_and_profile_combinations(monkeypatch):

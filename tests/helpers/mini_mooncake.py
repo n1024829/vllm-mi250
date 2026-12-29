@@ -106,6 +106,15 @@ def draft_spec(
         target_model_config=target,
         draft_model_config=draft_model,
         target_parallel_config=target_parallel,
+        speculator_config=NS(
+            projects_context_kv=True,
+            num_lookahead_tokens=contract.MINI_DFLASH_LOOKAHEAD,
+            num_hash_lookahead_tokens=0,
+            num_prefill_lookahead_tokens=1,
+            draft_kv_depends_on_lookahead=False,
+            num_scheduled_spec_tokens=contract.MINI_DRAFT_TOKENS,
+            uses_target_hidden_states=True,
+        ),
     )
     if overrides:
         vars(spec).update(overrides)
@@ -204,6 +213,9 @@ def mini_config(
         watermark_config=None,
         lora_config=None,
         num_hash_lookahead_tokens=0,
+        num_lookahead_tokens=contract.MINI_DFLASH_LOOKAHEAD if depth else 0,
+        num_prefill_lookahead_tokens=1 if depth else 0,
+        max_concurrent_batches=2,
     )
     for key, value in overrides.items():
         if key == "shared_profile":

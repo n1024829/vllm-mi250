@@ -2,8 +2,8 @@
 
 vLLM still owns the scheduler, page allocation, prefill and sampling. Each
 decode copies fresh sparse metadata and recurrent slot indices into stable
-storage. Prefill, traces, drafts, and multi-user capture are deliberately
-outside this experiment.
+storage. Four live requests use separate histories. Two or three rows
+represent verification of one request.
 """
 
 from contextlib import contextmanager
@@ -22,6 +22,14 @@ def check(ok, reason):
 
 
 def recurrent_one(bank, prefix, x, pool, indices):
+    if len(x) == 4:
+        # Independent slots, unlike the consecutive tokens in a verification window.
+        return torch.cat(
+            [
+                recurrent_one(bank, prefix, row, pool, slot)
+                for row, slot in zip(x.split(1), indices.split(1), strict=True)
+            ]
+        )
     conv, memory = pool
     if len(x) == 1 and len(indices) == 3:
         # K=0 can immediately follow a fully accepted depth-one proposal.
@@ -111,20 +119,21 @@ def validation_reader(current, rows):
     return lambda t: values.get(id(t), t)
 
 
-def slot(meta, count, read=live):
+def slot(meta, count, read=live, *, rows=1):
     indices = meta.non_spec_state_indices_tensor
     offsets = meta.non_spec_query_start_loc
     perm = meta.non_spec_token_indx
     initial = meta.has_initial_state
     check(
         meta.spec_state_indices_tensor is None
-        and indices.shape == (1,)
-        and read(offsets).tolist() == [0, 1]
-        and (perm is None or read(perm).tolist() == [0])
-        and (initial is None or read(initial).tolist() == [True]),
+        and indices.shape == (rows,)
+        and read(offsets).tolist() == list(range(rows + 1))
+        and (perm is None or read(perm).tolist() == list(range(rows)))
+        and (initial is None or read(initial).tolist() == [True] * rows),
         "Expected one live decode slot",
     )
-    check(0 < read(indices).item() < count, "Out-of-range recurrent slot")
+    ids = read(indices).tolist()
+    check(len(set(ids)) == rows and all(0 < i < count for i in ids), "Out-of-range recurrent slot")
     return indices.long()
 
 
@@ -187,6 +196,8 @@ class Buffers:
                     if self.zero:
                         check(self.rows == 1 and pool[0].shape[1] == 4, "Wrong K=0 cache layout")
                         row = verification_slots(meta, len(pool[0]), 2, read, zero=True)
+                    elif self.rows == 4:
+                        row = slot(meta, len(pool[0]), read, rows=4)
                     elif self.rows > 1:
                         check(pool[0].shape[1] == self.rows + 2, "Wrong verification convolution width")
                         row = verification_slots(meta, len(pool[0]), self.rows, read)
@@ -198,9 +209,11 @@ class Buffers:
                 else:
                     check(
                         len(meta.slots) == self.rows
-                        and len(meta.table) == 1
+                        and len(meta.table) == (4 if self.rows == 4 else 1)
                         and 0 < meta.maximum <= min(self.limit, pool.p * meta.table.shape[1]),
-                        "Expected a short single-user paged batch",
+                        "Expected a full paged decode batch"
+                        if self.rows == 4
+                        else "Expected a short single-user paged batch",
                     )
                     src = meta.table, meta.slots, meta.requests, meta.ends
                     if i not in self.inputs:

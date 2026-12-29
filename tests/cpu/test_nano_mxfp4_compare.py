@@ -377,6 +377,7 @@ def test_arm_environment_clears_and_sets_opt_in_flags():
         "VLLM_CDNA2_OTHER": "drop",
     }
     env = cmp.arm_environment(source, "stream-1")
+    assert env["VLLM_CDNA2_NANO_PREFILL_KERNEL"] == "off"
     assert env["ROCR_VISIBLE_DEVICES"] == "5"
     assert env["PATH"] == "/bin"
     for key, value in run_4k.ENV.items():

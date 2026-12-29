@@ -61,6 +61,7 @@ def test_router_interpreter():
     "extra,match",
     [
         ({"VLLM_CDNA2_NANO_CONV_SILU": "1"}, "fusion disabled"),
+        ({"VLLM_CDNA2_NANO_CONV_SILU": "1", "VLLM_CDNA2_NANO_GATED_RMS": "1"}, "prefill profile"),
         ({"VLLM_CDNA2_NANO_MXFP4_STREAM": "1"}, "MXFP4 stream"),
         ({"VLLM_CDNA2_NANO_PETIT_W1": "32", "VLLM_CDNA2_NANO_PETIT_W2": "32"}, "layout"),
     ],
