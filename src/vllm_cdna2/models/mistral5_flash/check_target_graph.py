@@ -1,6 +1,7 @@
 """Check an opt-in resident TP8 target graph against two authenticated CPU histories."""
 
 import argparse
+import statistics
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -163,6 +164,56 @@ def verify(graph, samples, report):
     return checks
 
 
+def continuation(rows):
+    decisions = [row["token"] for row in rows if "token" in row]
+    prompt = [row["input_id"] for row in rows[: len(rows) - len(decisions) + 1]]
+    if (
+        len(decisions) < 2
+        or 2 in decisions[:-1]
+        or prompt + decisions[:-1] != [row["input_id"] for row in rows]
+    ):
+        raise ValueError("Invalid greedy continuation")
+    return prompt, decisions
+
+
+def diagnostic(graph, samples):
+    """Fixed-length greedy continuation. No CPU decisions in the timed region."""
+    results = []
+    for order in ((0, 1), (1, 0)):
+        times = [[], []]
+        for _ in range(10):
+            for slot in order:
+                prompt, expected = continuation(samples[slot][0])
+                graph.clear()
+                tokens = torch.empty(len(expected), device="cuda", dtype=torch.int32)
+                for token in prompt:
+                    first = graph.decode(token, slot)[-1]
+                tokens[:1].copy_(first)
+                start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+                dist.barrier()
+                start.record()
+                for i in range(1, len(expected)):
+                    tokens[i : i + 1].copy_(graph.advance(slot)[-1])
+                end.record()
+                end.synchronize()
+                if tokens.tolist() != expected:
+                    raise ValueError(f"Greedy mismatch for slot {slot} {tokens.tolist()} vs {expected}")
+                times[slot].append(start.elapsed_time(end) / (len(expected) - 1))
+        for slot in order:
+            values = times[slot]
+            results.append(
+                dict(
+                    order=order,
+                    slot=slot,
+                    samples_ms=values,
+                    median_ms=statistics.median(values),
+                    min_ms=min(values),
+                    max_ms=max(values),
+                )
+            )
+    return results
+
+
 def worker(rank, checkpoint, samples, output, uri, options):
     torch.cuda.set_device(rank)
     if torch.cuda.get_device_properties(rank).gcnArchName.split(":")[0] != "gfx90a":
@@ -183,12 +234,20 @@ def worker(rank, checkpoint, samples, output, uri, options):
         report = output / f"rank-{rank}.json"
         graph_peak = torch.cuda.max_memory_reserved()
         checks = verify(graph, samples, report)
+        save(report, dict(checks=checks))
+        stamp = torch.tensor(list(bytes.fromhex(digest(checks))), device="cuda", dtype=torch.uint8)
+        first = stamp.clone()
+        dist.broadcast(first, src=0)
+        if not torch.equal(first, stamp):
+            raise ValueError("Target ranks disagree")
         dist.barrier()
+        timing = diagnostic(graph, samples)
         save(
             report,
             dict(
                 rank=rank,
                 options=options,
+                diagnostic=timing,
                 checks=checks,
                 replays=graph.replays,
                 allocated=torch.cuda.memory_allocated(),

@@ -161,6 +161,7 @@ class Target:
                 mixer.clear()
             elif mixer is not None:
                 mixer.pages.cache.zero_()
+        self.last_slot = None
         self.ends = [0, 0]
         self.stopped = [False, False]
 
@@ -208,23 +209,33 @@ class Target:
         self.replays = 0
 
     def decode(self, token, slot):
-        if (
-            type(slot) is not int
-            or slot not in range(2)
-            or type(token) is not int
-            or token not in range(VOCAB)
-        ):
-            raise ValueError("Invalid token or slot")
+        if type(token) is not int or token not in range(VOCAB):
+            raise ValueError("Invalid token")
+        return self._replay(slot, token)
+
+    def advance(self, slot):
+        """Reuse only this slot's most recent greedy result on the device."""
+        if slot != self.last_slot:
+            raise ValueError("No current decision for this slot")
+        return self._replay(slot, None)
+
+    def _replay(self, slot, token):
+        if type(slot) is not int or slot not in range(2):
+            raise ValueError("Invalid slot")
         if self.stopped[slot]:
             raise ValueError("Request already stopped")
         pos = self.ends[slot]
         if pos >= attention.PAGE:
             raise ValueError("Short target graph capacity exceeded")
-        self.token.fill_(token)
+        if token is None:
+            self.token.copy_(self.outputs[-1])
+        else:
+            self.token.fill_(token)
         self.slot.fill_(slot)
         self.pos.fill_(pos)
         self.graph.replay()
         self.ends[slot] += 1
+        self.last_slot = slot
         self.replays += 1
         return self.outputs
 

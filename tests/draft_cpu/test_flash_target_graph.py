@@ -81,3 +81,29 @@ def test_inactive_slot_and_nonzero_attention_tail():
         after = slot_bytes(graph, 1)
         assert not torch.equal(after, before)
         before = after
+
+
+def test_greedy_feedback_rejects_stale_and_cross_slot_decisions():
+    from types import SimpleNamespace
+
+    from vllm_cdna2.models.mistral5_flash.check_target_graph import continuation
+
+    rows = [dict(input_id=1), dict(input_id=10, token=20), dict(input_id=20, token=2)]
+    assert continuation(rows) == ([1, 10], [20, 2])
+    with pytest.raises(ValueError):
+        continuation(rows + [dict(input_id=2, token=7)])
+    graph = Target.__new__(Target)
+    graph.layers = []
+    graph.replays = 0
+    graph.token, graph.slot, graph.pos = [torch.zeros(1, dtype=torch.long) for _ in range(3)]
+    result = torch.zeros(1, dtype=torch.int32)
+    graph.outputs = (result,)
+    graph.graph = SimpleNamespace(replay=lambda: result.copy_(graph.token * 2))
+    graph.clear()
+    graph.decode(10, 1)
+    with pytest.raises(ValueError):
+        graph.advance(0)
+    assert graph.advance(1)[-1].item() == 40
+    graph.clear()
+    with pytest.raises(ValueError):
+        graph.advance(1)
