@@ -107,3 +107,21 @@ def test_greedy_feedback_rejects_stale_and_cross_slot_decisions():
     graph.clear()
     with pytest.raises(ValueError):
         graph.advance(1)
+
+
+def test_combined_keeps_reference_choices_and_compacts_only_views():
+    from vllm_cdna2.models.mistral5_flash.target_graph import compact_views, configuration
+
+    assert configuration(False, False, False) == (False, "off")
+    assert configuration(True, True, False) == (True, "cached_fp32")
+    assert configuration(False, False, True) == (True, "direct_bf16")
+    for a, b in ((True, False), (False, True), (True, True)):
+        with pytest.raises(ValueError):
+            configuration(a, b, True)
+    base = torch.arange(80).view(8, 10)
+    direct = torch.ones(5)
+    weights = {"part": base[5:6], "direct": direct}
+    compact_views(weights)
+    assert torch.equal(weights["part"], base[5:6])
+    assert weights["part"].untyped_storage().nbytes() == weights["part"].nbytes
+    assert weights["direct"] is direct

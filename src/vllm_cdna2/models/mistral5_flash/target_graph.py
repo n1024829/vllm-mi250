@@ -9,12 +9,12 @@ from vllm_cdna2.models.mistral5 import mistral5_fast as fast
 from vllm_cdna2.models.mistral5 import mistral5_target as target
 from vllm_cdna2.models.mistral5.mistral5_probe import sub
 from vllm_cdna2.models.mistral5_flash import attention_graph as attention
+from vllm_cdna2.models.mistral5_flash import attention_tp8, gdp_tp8, router_graph
 from vllm_cdna2.models.mistral5_flash import gdp_graph as gdp
-from vllm_cdna2.models.mistral5_flash import gdp_tp8, router_graph
 from vllm_cdna2.models.mistral5_flash.expert_graph import LATENT, RANKS, SLOTS, WIDTH, fp32, partial
 from vllm_cdna2.models.mistral5_flash.mi250 import contribution
 from vllm_cdna2.models.mistral5_flash.rank_graphs import DIM
-from vllm_cdna2.models.mistral5_flash.vocab_graph import ROWS, VOCAB, winner
+from vllm_cdna2.models.mistral5_flash.vocab_graph import DIRECT, ROWS, VOCAB, logits_for, winner
 from vllm_cdna2.models.mistral5_nano import ordered_fp32, vocab_head
 
 
@@ -107,17 +107,32 @@ def validate(cfg):
     return plan
 
 
+def configuration(shard_gdp, cache_head, combined):
+    if combined:
+        if shard_gdp or cache_head:
+            raise ValueError("Choose either combined or individual target options")
+        return True, DIRECT
+    return shard_gdp, vocab_head.CACHED_FP32 if cache_head else vocab_head.OFF
+
+
+def compact_views(weights):
+    """Release complete source matrices retained by otherwise contiguous local slices."""
+    for k, w in weights.items():
+        if w.untyped_storage().nbytes() > w.nbytes:
+            weights[k] = w.clone()
+
+
 class Target:
     """The host updates only a token and slot metadata. Captures contain all 92 operations."""
 
-    def __init__(self, weights, cfg, rank, *, shard_gdp=False, cache_head=False):
+    def __init__(self, weights, cfg, rank, *, shard_gdp=False, cache_head=False, combined=False):
         plan = validate(cfg)
+        shard_gdp, self.mode = configuration(shard_gdp, cache_head, combined)
         self.rank = rank
         self.embedding = weights["tok_embeddings.weight"]
         self.head = torch.nn.Module()
         self.head.register_buffer("weight", weights["output.weight"])
-        self.mode = vocab_head.CACHED_FP32 if cache_head else vocab_head.OFF
-        vocab_head.prepare(self.head, self.mode)
+        vocab_head.prepare(self.head, vocab_head.OFF if combined else self.mode)
         self.factors = weights["wide_residual_readout.read_logit"].cpu().float().sigmoid().bfloat16().cuda()
         self.norm = weights["norm.weight"]
         self.pairs = torch.empty((RANKS, 2), dtype=torch.float32, device="cuda")
@@ -133,12 +148,18 @@ class Target:
             mixer = None
             if kind == "M":
                 if shard_gdp:
-                    mixer = gdp_tp8.Sharded(t, cfg, rank, capture=False)
+                    mixer = gdp_tp8.Sharded(t, cfg, rank, capture=False, fused=combined)
+                    if combined:
+                        compact_views(mixer.weights)
                 else:
                     mixer = gdp.LayerZero(t, cfg, fused=False, capture=False)
                 mixer.src = mixer.dst = self.slot
             elif kind == "*":
-                mixer = attention.Attention(t, limit, capture=False)
+                if combined:
+                    mixer = attention_tp8.Sharded(t, limit, rank, capture=False)
+                    compact_views(mixer.t)
+                else:
+                    mixer = attention.Attention(t, limit, capture=False)
             ffn = FFN(t, moe, limit, tables) if moe or kind == "-" else None
             self.layers.append((mixer, ffn))
             if moe:
@@ -176,7 +197,7 @@ class Target:
                 if ids is not None:
                     routes.append(ids)
         hidden = cpu.rms((streams.float() * self.factors.float()[:, None]).sum(1).bfloat16(), self.norm)
-        logits = vocab_head.logits(hidden, self.head, self.mode)
+        logits = logits_for(hidden, self.head, self.mode)
         score, token = local_pair(logits, self.rank * ROWS, ROWS)
         dist.all_gather_single(self.pairs, torch.stack((score, token.float()), dim=1))
         return hidden, torch.cat(routes), logits, winner(self.pairs)[1]
