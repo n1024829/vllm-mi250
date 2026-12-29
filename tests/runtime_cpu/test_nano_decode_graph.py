@@ -69,7 +69,7 @@ def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=Fals
             enable_expert_parallel=False,
         ),
         num_speculative_tokens=depth,
-        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=slots),
+        scheduler_config=NS(max_num_batched_tokens=512, max_num_seqs=slots, enable_chunked_prefill=True),
         device_config=NS(device="cuda"),
         compilation_config=NS(static_forward_context={}),
     )
@@ -134,6 +134,34 @@ def test_compile_graph_sparse_index():
         options=index_options(False),
     )
     assert compiled.asm["hsaco"]
+
+
+def test_four_prefill_graph_is_explicit(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano.candidate import PREFILL_KERNEL
+
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
+    monkeypatch.setenv(PREFILL_KERNEL, "wide16_expert128")
+    target = check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
+    assert not target.prefill
+    assert target.model.prefill_kernel == "wide16_expert128"
+    with pytest.raises(ValueError, match="C4 isolation"):
+        check_binding(monkeypatch, "1", "1", 0, True, "1", slots=4)
+    with pytest.raises(ValueError, match="C4 isolation"):
+        check_binding(monkeypatch, "1", "1", 1, True, "0", slots=4)
+    with pytest.raises(ValueError, match="C4 isolation"):
+        check_binding(monkeypatch, "1", "1", 0, True, "0", slots=2)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "0")
+    with pytest.raises(ValueError, match="NANO_PREFILL_KERNEL"):
+        check_binding(monkeypatch, "0", "1", 0, True, "0", slots=4)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
+    for value in ("off", None):
+        if value is None:
+            monkeypatch.delenv(PREFILL_KERNEL)
+        else:
+            monkeypatch.setenv(PREFILL_KERNEL, value)
+        control = check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
+        assert not control.prefill and control.model.prefill_kernel == "off"
 
 
 def test_four_slot_eager_only(monkeypatch):

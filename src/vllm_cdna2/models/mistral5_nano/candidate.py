@@ -338,6 +338,16 @@ MV_TILES = {
 }
 
 
+def check_four_prefill(cfg):
+    """The measured four-slot profile uses full 512-token chunks."""
+    if (
+        cfg.model_config.max_model_len != 4096
+        or cfg.scheduler_config.max_num_batched_tokens != 512
+        or getattr(cfg.scheduler_config, "enable_chunked_prefill", False) is not True
+    ):
+        raise ValueError(f"{PREFILL_KERNEL} requires four-slot 4K chunked prefill at 512 tokens")
+
+
 def prefill_kernel(prefill, tiles, single, tile, reuse):
     """Use the verified ordered kernels only in the matching target profile."""
     name = os.getenv(PREFILL_KERNEL)
@@ -362,8 +372,17 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
         raise ValueError(
             "Ordered Nano QKV prefill requires the single-request 4K graph with C4 and long context off"
         )
-    if not prefill:
-        raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill")
+    # In the four-slot graph select only dense and expert kernels. Keep
+    # recurrent and sparse prefill off, including for mixed batches.
+    if not prefill and not (
+        name == "wide16_expert128"
+        and os.getenv("VLLM_CDNA2_NANO_C4_EAGER") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_C4_GRAPH") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_4K") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") == "0"
+    ):
+        raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill or the four-slot graph")
     if any(tiles) or single is not None or tile != 16 or reuse:
         if name is None:
             return "off"

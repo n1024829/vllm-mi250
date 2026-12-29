@@ -297,6 +297,7 @@ class Nano(nn.Module):
             self.decode_graph = DecodeGraph(verify=cfg.num_speculative_tokens)
 
         from vllm_cdna2.models.mistral5_nano.candidate import (
+            check_four_prefill,
             experiment_layout,
             experiment_options,
             expert_layout,
@@ -346,6 +347,8 @@ class Nano(nn.Module):
                 reuse=reuse,
                 fusion=fusion,
             )
+        if replay_four == "1" and selected_prefill != "off":
+            check_four_prefill(cfg)
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         self.model.prefill_kernel = selected_prefill
         rows = os.getenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")

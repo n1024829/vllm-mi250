@@ -217,3 +217,86 @@ def test_qkv_prefill_dispatch(monkeypatch, kernel):
             if kernel == "wide16_expert128_qkv" and eligible and n > 16:
                 options["qkv"] = True
             project.assert_called_with(x, w, **options)
+
+
+def test_four_prefill_dispatch_and_weight_binding(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128")
+
+    def tables(instance, values, **kwargs):
+        instance.writer = list(range(72))
+        instance.decay = list(range(32))
+
+    projector = Mock()
+    monkeypatch.setattr(candidate.Tables, "__init__", tables)
+    monkeypatch.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "AVX2")
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_mx", NS(projector=projector))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_device", NS(rms=Mock()))
+    bank = NS(
+        draft=False,
+        tp=1,
+        tiles=(0, 0),
+        values={},
+        device="cpu",
+        prefill_kernel="wide16_expert128",
+    )
+    ordered = candidate.Ordered(bank, prefill=False)
+    assert ordered.mv_tile == 16 and ordered.prefill_kernel == bank.prefill_kernel
+    assert not ordered.prefill and ordered.prefill_count == 0
+    assert projector.call_args.kwargs["prefill_stream"] and not projector.call_args.kwargs["prefill_panel"]
+    monkeypatch.delenv(candidate.PREFILL_KERNEL)
+    with pytest.raises(ValueError, match="changed during weight loading"):
+        candidate.Ordered(bank, prefill=False)
+    bank.prefill_kernel = "off"
+    restored = candidate.Ordered(bank, prefill=False)
+    assert restored.mv_tile == 1 and not restored.prefill and not projector.call_args.kwargs["prefill_stream"]
+
+
+def test_four_prefill_requires_the_isolated_pair(monkeypatch):
+    args = (False, (0, 0), None, 16, False)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
+    for kernel in (*candidate.MV_TILES, "panel2", "expert128"):
+        if kernel != "wide16_expert128":
+            monkeypatch.setenv(candidate.PREFILL_KERNEL, kernel)
+            with pytest.raises(ValueError):
+                candidate.prefill_kernel(*args)
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128")
+    assert candidate.prefill_kernel(*args) == "wide16_expert128"
+    for flag, value in (
+        ("4K", "0"),
+        ("GRAPH_4K", "0"),
+        ("C4_EAGER", "0"),
+        ("C4_GRAPH", "0"),
+        ("PREFILL_4K", "1"),
+        ("INDEX", "mfma"),
+        ("FUSED_ROUTER", "1"),
+        ("VOCAB_HEAD", "cached_fp32"),
+        ("BATCH_READS", "1"),
+        ("CONV_SILU", "1"),
+        ("FINALIST", "any"),
+    ):
+        with monkeypatch.context() as m:
+            m.setenv("VLLM_CDNA2_NANO_" + flag, value)
+            with pytest.raises(ValueError):
+                candidate.prefill_kernel(*args)
+
+
+def test_four_prefill_limits():
+    scheduler = NS(max_num_batched_tokens=512, enable_chunked_prefill=True)
+    cfg = NS(model_config=NS(max_model_len=4096), scheduler_config=scheduler)
+    candidate.check_four_prefill(cfg)
+    for section, key, bad in (
+        (cfg.model_config, "max_model_len", 2048),
+        (scheduler, "enable_chunked_prefill", False),
+        (scheduler, "max_num_batched_tokens", 128),
+        (scheduler, "max_num_batched_tokens", 256),
+    ):
+        current = getattr(section, key)
+        setattr(section, key, bad)
+        with pytest.raises(ValueError, match="four-slot"):
+            candidate.check_four_prefill(cfg)
+        setattr(section, key, current)
