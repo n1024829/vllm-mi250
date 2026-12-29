@@ -146,7 +146,148 @@ to 58,084,818,944 in both comparisons.
   with four completions and the subsequent short burst passed after
   restoration.
 
-The [separate timing plan](https://github.com/n1024829/vllm-mi250/issues/72#issuecomment-8183419643)
-keeps the graph warm and checks the public helper. The four short
-requests do not establish a saving on four long requests. Measure
-physical page budgeting independently.
+## Warm graph and convolution scratch, 29 December 2026
+
+On 4,088 input and eight output tokens, the fused convolution saved
+**340.97 MiB at peak and 1.60–1.61 seconds to first token**. The
+allocator held the same number of live bytes at the end. This
+changes the cost of processing a prompt in an existing pool. It
+provides no additional committed pages.
+
+### Reproduction
+
+Job 12854 used one MI210, TP1, PyTorch 2.13.0+rocm10.1.0, HIP
+7.16.26385 and the runtime image above. Private integration
+`9bbe190548d0782df2df7d76f4c4e19464a71617` produced wheel SHA-256
+`a930d9618f0997b763f42fded854f0e5d131fb9686ebb73ad6227651c22a9192`.
+Start at [f983208](https://github.com/n1024829/vllm-mi250/commit/f9832081f095e1c04be700269c403c30a9a0bd57).
+Add [the signed panels](https://github.com/n1024829/vllm-mi250/blob/2366cf5/scripts/nano_cold_panels.py)
+and [packed reads](https://github.com/n1024829/vllm-mi250/blob/f3e4a01/scripts/nano_packed_decode.py)
+to the isolated worker. The model source matches main at `8ef0b57`.
+
+Use the locked Nano checkpoint, tokenizer and
+[qualification settings](../../src/vllm_cdna2/models/mistral5_nano/qualification.py)
+at depth zero. Use a 4,096 context, 512 batched tokens, 0.94 memory
+utilization and scalar index selection. Disable prefix caching and
+speculation. Start a fresh worker for each profile.
+
+- Set one slot and use `wide16_expert128_qkv` with the signed 16 × 16
+  panels and packed decode in both arms. Use
+  [repeated_prompt](../../scripts/nano_prefill_compare.py) with
+  4,088 tokens, then eight forced output tokens. Verify 640 panel
+  calls, 480 state and routing records, eight packed calls in warm-up
+  and eight in capture. Require the exact output, scores, top two
+  and stop from the earlier screen.
+- Set four slots and use the original #69 graph with prefill
+  optimisations off. Extend each short English, code, French and
+  maths fixture to 128 using the same repeated prompt without a
+  second beginning-of-sequence token. Run eight outputs per user.
+  Compare all 40 layers with serial requests and check the null
+  block, cancellation, refill and release.
+
+A uses the original convolution. B wraps the target call with
+[`prefill(target, engine)`](../../scripts/nano_prefill_memory.py).
+Before timing, compare every BF16 output and history word in each
+profile, check launch counts and require zero spills. Remove all
+inspection hooks. Compare A1, B1, B2, A2 in the same worker. Clear
+request state and reset peak counters for every trial. Warm each
+period once, then measure three requests or bursts. Keep the same
+body and vocabulary graphs through all four periods. The first
+warm-up replays six steps, then 15 runs replay seven each for a
+total of 111. Return to the ordinary worker and check outputs.
+
+The [declared gates](https://github.com/n1024829/vllm-mi250/issues/72#issuecomment-8183419643)
+apply independently in each order. Require at least 64 MiB lower
+maximum peak live allocation, no increase in maximum final live
+allocation, unchanged mapped memory and no regression above 5%
+on elapsed time, total output throughput, first-token latency or
+decode for any user. Report a latency gain only with disjoint ranges
+in both orders. These are diagnostic timings. Times and rates are
+medians with min–max. Allocation columns give maxima except for
+minimum free memory. Output tokens/s includes prefill. Per-user
+decode measures the seven intervals after the first token.
+
+### One request
+
+707 blocks mapped 5,257,560,064 bytes in both arms.
+
+| Period | Peak live MiB | End live MiB | Peak reserved MiB | Min free MiB | Elapsed s | Output tokens/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 55217.09 | 54592.83 | 55486.00 | 3662.00 | 17.741 (17.738–17.744) | 0.451 (0.451–0.451) |
+| B1 | 54876.12 | 54592.83 | 55486.00 | 3662.00 | 16.138 (16.137–16.139) | 0.496 (0.496–0.496) |
+| B2 | 54876.12 | 54592.83 | 55486.00 | 3662.00 | 16.136 (16.135–16.137) | 0.496 (0.496–0.496) |
+| A2 | 55217.09 | 54592.83 | 55486.00 | 3662.00 | 17.749 (17.747–17.749) | 0.451 (0.451–0.451) |
+
+| Period | Request | TTFT ms | Decode tokens/s |
+| --- | --- | ---: | ---: |
+| A1 | 4,088 + 8 | 17180.2 (17177.3–17183.7) | 12.492 (12.488–12.493) |
+| B1 | 4,088 + 8 | 15577.6 (15576.5–15577.8) | 12.483 (12.480–12.491) |
+| B2 | 4,088 + 8 | 15575.6 (15574.7–15576.6) | 12.484 (12.483–12.485) |
+| A2 | 4,088 + 8 | 17187.6 (17186.5–17188.5) | 12.488 (12.481–12.492) |
+
+A1 then B1 passed. The peak saving was 340.967 MiB. The steady saving was 0.000 MiB.
+
+B2 then A2 passed. The peak saving was 340.967 MiB. The steady saving was 0.000 MiB.
+
+### Four requests
+
+664 blocks mapped 4,936,695,808 bytes in both arms.
+
+| Period | Peak live MiB | End live MiB | Peak reserved MiB | Min free MiB | Elapsed s | Output tokens/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 54894.48 | 54682.13 | 55282.00 | 3958.00 | 10.077 (10.067–10.095) | 3.176 (3.170–3.179) |
+| B1 | 54802.94 | 54682.13 | 55282.00 | 3958.00 | 10.003 (9.996–10.009) | 3.199 (3.197–3.201) |
+| B2 | 54802.94 | 54682.13 | 55282.00 | 3958.00 | 10.007 (9.986–10.020) | 3.198 (3.194–3.205) |
+| A2 | 54894.48 | 54682.13 | 55282.00 | 3958.00 | 10.081 (10.077–10.082) | 3.174 (3.174–3.176) |
+
+| Period | Request | TTFT ms | Decode tokens/s |
+| --- | --- | ---: | ---: |
+| A1 | Code | 8270.8 (8256.2–8284.1) | 3.866 (3.866–3.875) |
+| A1 | English | 8270.8 (8256.2–8284.1) | 3.866 (3.866–3.875) |
+| A1 | French | 8270.8 (8256.2–8284.1) | 3.866 (3.866–3.875) |
+| A1 | Maths | 8270.8 (8256.2–8284.1) | 3.866 (3.866–3.875) |
+| B1 | Code | 8193.3 (8188.3–8198.7) | 3.867 (3.867–3.871) |
+| B1 | English | 8193.3 (8188.3–8198.7) | 3.867 (3.867–3.871) |
+| B1 | French | 8193.3 (8188.3–8198.7) | 3.867 (3.867–3.871) |
+| B1 | Maths | 8193.3 (8188.3–8198.7) | 3.867 (3.867–3.871) |
+| B2 | Code | 8198.9 (8178.0–8209.3) | 3.872 (3.866–3.873) |
+| B2 | English | 8198.9 (8178.0–8209.3) | 3.872 (3.866–3.873) |
+| B2 | French | 8198.9 (8178.0–8209.3) | 3.872 (3.866–3.873) |
+| B2 | Maths | 8198.9 (8178.0–8209.3) | 3.872 (3.866–3.873) |
+| A2 | Code | 8271.5 (8270.1–8272.3) | 3.868 (3.868–3.875) |
+| A2 | English | 8271.5 (8270.1–8272.3) | 3.868 (3.868–3.875) |
+| A2 | French | 8271.5 (8270.1–8272.3) | 3.868 (3.868–3.875) |
+| A2 | Maths | 8271.5 (8270.1–8272.3) | 3.868 (3.868–3.875) |
+
+A1 then B1 passed. The peak saving was 91.534 MiB. The steady saving was 0.000 MiB.
+
+B2 then A2 passed. The peak saving was 91.534 MiB. The steady saving was 0.000 MiB.
+
+### Decision
+
+Retain the isolated prefill helper for further evaluation. No
+serving flag or default changes. Job 12854 completed in 18 min 49 s
+with no visible overlapping allocation on this node. All 19 CPU
+and two device cases passed. The one-slot audit verified all 256
+fused calls. The four-slot audit verified all 128. Both matched
+the original output and history words with zero kernel spills.
+Three cancellations overlapped refill and all four users completed.
+The final ordinary controls passed in both workers.
+
+- One request reduced first-token latency by 9.33–9.38% and elapsed
+  time by 9.03–9.08%. Median steady decode changed by −0.07% to
+  −0.03%, with overlapping ranges.
+- Four requests reduced first-token latency by 0.88–0.94% and
+  elapsed time by 0.73–0.74%. The decode ranges overlapped. Each
+  prompt had 128 tokens. This test makes no claim about four long
+  prompts or their scheduling.
+- Both profiles reduced the peak live allocation in each order.
+  Neither increased free memory or changed the reserved peak. Keep
+  the page budget and long-context admission estimates unchanged.
+  The cold screen above recaptured a graph per pass. Use the warm
+  measurements when assessing steady reuse.
+
+For rollback, exit the prefill context, clear the graph and request
+state, and restore the original ordered functions. Return to the
+unmodified worker without either panel or packed-read override
+for the short control.
