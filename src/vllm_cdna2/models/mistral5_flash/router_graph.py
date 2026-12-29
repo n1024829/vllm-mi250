@@ -14,7 +14,7 @@ from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5 import mistral5_store as store
 from vllm_cdna2.models.mistral5_flash.check_expert_graph import diagnostic
 from vllm_cdna2.models.mistral5_flash.rank_graphs import PREFIX, RANKS, report, setup
-from vllm_cdna2.models.mistral5_flash.rccl_graphs import CollectiveGraph
+from vllm_cdna2.models.mistral5_flash.rccl_graphs import CollectiveGraph, shutdown
 
 
 def select(logits, bias, *, fused=False):
@@ -107,8 +107,8 @@ def worker(rank, root, rows, output, uri):
     dist.init_process_group(
         "nccl", init_method=uri, rank=rank, world_size=RANKS, timeout=timedelta(minutes=10)
     )
+    graphs = []
     try:
-        graphs = []
         for fused in (False, True):
             dist.barrier()
             graphs.append(RoutedGraph(weights, rank, fused=fused))
@@ -130,7 +130,7 @@ def worker(rank, root, rows, output, uri):
         )
         dist.barrier()
     finally:
-        dist.destroy_process_group()
+        shutdown(rank, graphs)
 
 
 def run():
