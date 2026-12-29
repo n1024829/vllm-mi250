@@ -31,11 +31,12 @@ def compile_kernel(fn, signature, constants, options, *, aligned):
 
 
 @pytest.mark.parametrize("aligned", [False, True])
-def test_compile_router_kernel_gfx90a(aligned):
+@pytest.mark.parametrize("kernel", ["_route", "_flash_route"])
+def test_compile_router_kernel_gfx90a(aligned, kernel):
     from vllm_cdna2.models.mistral5_nano import ordered_router_fused
 
     compile_kernel(
-        ordered_router_fused._route,
+        getattr(ordered_router_fused, kernel),
         dict(Logits="*fp32", Bias="*fp32", Gains="*fp32", Ids="*i32"),
         dict(
             HIGH=ordered_router_fused._HIGH,
