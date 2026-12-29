@@ -54,14 +54,18 @@ def test_locked_raw_fixture(case):
 @pytest.mark.parametrize("warmup", (True, False))
 @pytest.mark.parametrize("candidate", (True, False))
 @pytest.mark.parametrize("n", (6, 7))
-def test_exact_replays(warmup, candidate, n):
-    before = dict(fusion=(2, 2, 70), router=(2, 2, 70))
+@pytest.mark.parametrize("startup", (0, 1))
+def test_exact_replays(warmup, candidate, n, startup):
+    # The installed engine can warm a stream and invalidate it before capture.
+    # This leaves one extra warm-up through both control and timed requests.
+    start = (2 + startup, 2, 70)
+    before = dict(fusion=start, router=start)
     extra = n if candidate and not warmup else 0
     step = 62 if warmup else 63
-    end = (3, 3, 132) if warmup else (2, 2, 133 + extra)
+    end = (3 + startup, 3, 132) if warmup else (2 + startup, 2, 133 + extra)
     after = dict(fusion=end, router=end)
     if candidate:
-        before["short"] = (2, 2, 70, 1, 6)
+        before["short"] = (*start, 1, 6)
         after["short"] = (*end, 1 if warmup else 2, 6 + extra)
 
     def check(receipt):
