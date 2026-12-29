@@ -100,6 +100,59 @@ def test_profile(worker, key):
             pytest.fail("accepted unsupported worker")
 
 
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("decode_graph", None),
+        ("decode_graph.failed", True),
+        ("model.tp", 2),
+        ("model.batch_mtp_gdp", True),
+        ("model.ordered.experiments", None),
+        ("model.ordered.experiments", Box(router=True)),
+        ("context_limit", 8192),
+        ("prefill", False),
+        ("max_num_seqs", 4),
+        ("max_num_batched_tokens", 1024),
+    ],
+)
+def test_invalid_configuration(worker, field, value):
+    target, engine, calls = worker
+    obj = engine.vllm_config.scheduler_config if field.startswith("max_") else target
+    *path, key = field.split(".")
+    for attr in path:
+        obj = getattr(obj, attr)
+    setattr(obj, key, value)
+    with pytest.raises(ValueError, match="cleared"), trial.prompt(target, engine, 6):
+        pytest.fail("accepted invalid configuration")
+    assert not calls
+
+
+def test_missing_ordered_and_non_integer_rows(worker, monkeypatch):
+    target, engine, _ = worker
+    with pytest.raises(ValueError, match="cleared"), trial.prompt(target, engine, 6.0):
+        pytest.fail("accepted non-integer rows")
+    monkeypatch.delattr(type(target.model), "ordered")
+    with pytest.raises(ValueError, match="cleared"), trial.prompt(target, engine, 6):
+        pytest.fail("accepted missing ordered dispatch")
+
+
+def test_short_dispatch_restores_both_bindings(worker, monkeypatch):
+    target, engine, calls = worker
+    original = model.routed
+
+    def skip_last(bank, prefix, x, reduce):
+        return original(bank, prefix, x[:-1] if len(x) > 1 else x, reduce)
+
+    monkeypatch.setattr(model, "routed", skip_last)
+    before = model.routed, ordered_router.ordered_route
+    i = next(i for i, _, moe in layers() if moe)
+    with pytest.raises(RuntimeError, match="Incomplete cold Nano router dispatch"):
+        with trial.prompt(target, engine, 6):
+            model.routed(target.model, f"layers.{i}.", torch.zeros(6, 3072), lambda z: z)
+    assert len(calls) == 5
+    assert (model.routed, ordered_router.ordered_route) == before
+
+
 @pytest.mark.parametrize("fault", ["shape", "layer", "missing", "launch"])
 def test_failure_restores_both_bindings(worker, monkeypatch, fault):
     target, engine, _ = worker

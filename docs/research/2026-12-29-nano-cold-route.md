@@ -12,9 +12,11 @@ default changes.
 
 ## What changed
 
+Reanalysing the D traces from
 [Job 12739](https://github.com/n1024829/vllm-mi250/blob/de5a3f5/docs/research/2026-12-28-nano-short-gdp.md)
-recorded 15,512 routing launches on English and 18,088 on code in D,
-about 21% of traced GPU busy time. The later
+gave 15,512 routing launches on English and 18,088 on code,
+about 21% of traced GPU busy time. The linked report describes the
+run but does not tabulate this routing breakdown. The later
 [G configuration](https://github.com/n1024829/vllm-mi250/blob/4b720f6/docs/research/2026-12-29-nano-prompt-windows.md)
 changed the recurrent windows. Its cold router still split the input
 into individual rows, then evaluated the sigmoid, stable sort and
@@ -75,8 +77,8 @@ English refill and 125 parity replays. The worker passed 21 CPU,
 
 Slurm 12815 completed with exit 0 in 21 min 20 s on 29 December
 2026. One MI210, four allocated CPUs, no overlapping allocation
-visible on that host. Same integration and image as 12790.
-Wheel SHA-256
+visible on that host. This run used the same integration and image
+as 12790 but a different wheel. Its SHA-256 was
 `3221b8ae6112bfef5f52df915e474085e2ce69ebddafefae2dc37be3840e27aa`.
 
 Use [the #104 benchmark](https://github.com/n1024829/vllm-mi250/issues/104)

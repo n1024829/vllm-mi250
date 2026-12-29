@@ -19,7 +19,7 @@ def prompt(target, engine, rows):
     bank = target.model
     graph = target.decode_graph
     config = engine.vllm_config
-    experiment = getattr(bank.ordered, "experiments", None)
+    experiment = getattr(getattr(bank, "ordered", None), "experiments", None)
     if (
         type(rows) is not int
         or rows not in (6, 7)
@@ -32,8 +32,8 @@ def prompt(target, engine, rows):
         or bank.tp != 1
         or not bank.serial_projections
         or getattr(bank, "batch_mtp_gdp", False)
-        or not getattr(experiment, "router", False)
-        or experiment.active
+        or getattr(experiment, "router", None) is not True
+        or getattr(experiment, "active", None) is not False
         or config.num_speculative_tokens
         or config.cache_config.enable_prefix_caching
         or config.scheduler_config.max_num_seqs != 2
