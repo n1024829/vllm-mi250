@@ -317,3 +317,101 @@ current implementation across the model first. Only the 512-row groups
 and separately checked 504-row tail can advance. Keep 384 rows and all
 decode work ordered. The original propagation failures and the #105
 quality requirement still apply.
+
+## Full-model test of streamed repair
+
+On 29 December 2026 UTC, job 12754 used private integration
+`f243c056df2d4d9f98de7eff471de36e374fcddc`. Add the
+[screen and repair helpers](https://github.com/n1024829/vllm-mi250/tree/ef4ac81/scripts)
+and their tests to [the signed panel worker from #169](https://github.com/n1024829/vllm-mi250/blob/c0ae4f5/docs/research/2026-12-28-nano-cold-panels.md#full-model-comparison-at-4k).
+Runtime image SHA-256
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`,
+wheel SHA-256
+`0bfedca013722a3902c64cde5c997711301f846b024a516a02f8c0b2e7f18395`.
+In the pinned image 58 draft CPU, five runtime CPU and 14 GPU checks
+passed before the model test.
+
+Follow the [registered comparison](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8167150242)
+on one MI210. TP1, 4K graph replay, one request, 512-token chunk
+budget, prefix reuse and MTP off. Both arms use ordered QKV and the
+16 × 16 signed panels from 12742. A streams the routed projections
+in order. B changes only the 512- and 504-row calls. The 384-row tail
+and all decode rows stay ordered. Use the same locked 4,088 + 8 and
+3,968 + 128 histories, with EOS ignored for these fixed-length checks.
+
+For B, scope the override to the call to `expert_block` with the
+original projector and no prior alignment. Align live slots to 32 rows
+with 512 experts. Supply the returned permutation, owners and end
+pointer to both estimates. Use two waves for the 32 × 32 estimate,
+one for the eight-column repair, one stage and fusion disabled.
+Preserve the original preparation, activation, gains, slot order and
+combination. Restore the original block on exit.
+
+### Same-input checks before timing
+
+In the pilot, verify slot ownership and the input, ID and gain buffers
+on every eligible call. Compare each W1 and W2 on its actual input
+against a second ordered projection. Check the BF16 bits after repair.
+Recompute the mixture from the ten W2 slots and original gains in FP32.
+The ordered, trial and restored answers matched tokens, top two, chosen
+scores and stops. All four kernel specializations reported zero spills.
+The estimates used BF16 MFMA with FP32 accumulators, 76 registers and
+4,096 bytes LDS. Both ordered repairs used 88 registers and 2,048
+bytes LDS with the same arithmetic checks as in 12751.
+
+| Prompt | Blocks | Projection | BF16 words | Different before | Flagged | Revisited | Different after |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 4,088 | 224 | W1 | 4,688,445,440 | 374 | 121,383,042 | 884,475,136 | 0 |
+| 4,088 | 224 | W2 | 879,083,520 | 19,515 | 47,816,080 | 316,887,688 | 0 |
+| 3,968 | 196 | W1 | 4,110,417,920 | 362 | 110,209,736 | 801,094,192 | 0 |
+| 3,968 | 196 | W2 | 770,703,360 | 18,289 | 42,530,064 | 281,108,344 | 0 |
+
+All 38,540 differences were flagged directly. Per prompt the two
+histories also agreed on 224 routing decisions, margins, gains and
+mixtures, 352 residuals, 256 recurrent updates with convolution history,
+64 sparse selections and attention outputs, and 640 signed panel inputs
+and outputs. These counts refer to layer and chunk observations. The
+audit included 28 ordered blocks on the 384-row tail. Both per-prompt
+ordered rollbacks passed before timing.
+
+Agreement here covers two histories. The empirical mask still lacks a
+general error bound. Preserve the failures from 12727, 12731 and 12748.
+The separate held-out evaluation in #105 remains necessary. The v2
+retrieval prompts there have seven full 512-row chunks. They cannot
+qualify the 504-row tail. The short v2 prompts exercise the fallback.
+
+### Timing decision
+
+**Retain streamed repair as the next experimental control.** The
+allocation completed 0:0 in 32m28s without another visible allocation
+on the node. Each fresh A/B/B/A worker passed five short controls,
+cleared state, warmed each fixture once and ran it three times without
+diagnostic hooks. The timing worker checked the fixed IDs, stop, graph
+replay count and projection counters. Across eight chunks A had 448
+streamed calls per case. B had zero on 4,088 and 56 on 3,968, matching
+the 28 unmodified tail blocks. The medians below exclude warmup.
+Ranges are minima and maxima at the displayed precision.
+
+| Prompt + cap | Arm | TTFT s | Prompt tok/s | Decode tok/s | Elapsed s | Peak MiB | Reserved MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,088 + 8 | A1 | 17.193 (17.192–17.194) | 237.77 (237.75–237.79) | 11.176 (11.170–11.181) | 17.819 (17.818–17.821) | 55,217.09 | 55,486 |
+| 4,088 + 8 | B1 | 14.949 (14.947–14.950) | 273.46 (273.44–273.50) | 11.181 (11.179–11.184) | 15.576 (15.573–15.576) | 55,217.09 | 55,486 |
+| 4,088 + 8 | B2 | 14.944 (14.943–14.945) | 273.55 (273.54–273.58) | 11.188 (11.182–11.189) | 15.570 (15.568–15.570) | 55,217.09 | 55,486 |
+| 4,088 + 8 | A2 | 17.203 (17.201–17.205) | 237.63 (237.60–237.66) | 11.177 (11.174–11.180) | 17.829 (17.828–17.831) | 55,217.09 | 55,486 |
+| 3,968 + 128 | A1 | 16.693 (16.693–16.699) | 237.70 (237.62–237.70) | 11.151 (11.147–11.151) | 28.086 (28.082–28.089) | 55,217.09 | 55,486 |
+| 3,968 + 128 | B1 | 15.080 (15.063–15.080) | 263.13 (263.13–263.42) | 11.134 (11.130–11.142) | 26.487 (26.462–26.490) | 55,217.09 | 55,486 |
+| 3,968 + 128 | B2 | 15.054 (15.053–15.057) | 263.58 (263.53–263.60) | 11.165 (11.163–11.166) | 26.428 (26.427–26.434) | 55,217.09 | 55,486 |
+| 3,968 + 128 | A2 | 16.706 (16.705–16.708) | 237.52 (237.49–237.54) | 11.144 (11.142–11.144) | 28.105 (28.101–28.105) | 55,217.09 | 55,486 |
+
+On 4,088 + 8 the diagnostic TTFT reductions were 13.05% and 13.13%.
+On 3,968 + 128 they were 9.66% and 9.89%. Both cases exceeded 3% in
+each order with separated ranges and lower elapsed time. Decode moved
+between −0.15% and +0.20%, within the 5% loss limit. Neither peak
+allocation nor reservation increased. The temporary masks and alignment
+storage fit under the existing peak. The component cost still applies.
+
+The 4,088-token result saved about 2.25 s across 224 eligible blocks.
+The shorter case saved 1.61–1.65 s across 196 blocks with different
+routes. Measure the effect on each workload separately. Neither run
+changes the target-only short graph benchmark in #104 or qualifies the
+arithmetic for serving.
