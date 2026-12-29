@@ -519,3 +519,101 @@ Both the original checker and this stricter audit accepted the
 consecutive 40 positive-control pairs in 12690 and 12693. This is a
 dispatch check. The complete held-out inventory remains required
 before computing a quality result.
+
+### Held-out ordered prefill control · 29 December 2026
+
+**Passed the predeclared v2 positive control.** The one-row and
+16-row ordered BF16 paths agreed over all 352 independent prompt
+pairs. The measured mean and maximum KL were zero in every workload.
+Every teacher row shared all ten top IDs. There were no near-tie or
+high-margin winner changes. The p99 and maximum absolute teacher
+log-probability errors, maximum winner error and relative perplexity
+change were zero. Across the four workloads, the prompt-level standard
+errors for mean KL, top-ten overlap and log perplexity ratio were zero.
+
+All 57,028 free decisions per arm agreed, including selected scores
+and stops. There were no changed expert IDs, gains or mixtures in
+either history. All 352 responses per arm stopped naturally. Both
+arms answered the same seven retrieval cases incorrectly. Those are
+retrieval failures. They contribute no coverage credit. Prose checks
+a nonempty visible response and a natural stop, without judging prose
+quality. For code, reasoning and retrieval the two arms earned the
+same integer grades.
+
+| Workload | Paired prompts | Teacher positions | Perplexity on both arms | Natural stops | Capped | Covered | Shared misses including caps | Coverage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Prose | 88 | 2,816 | 19.9774 | 88 | 0 | 88 | — | pass |
+| Code | 88 | 2,816 | 30.9411 | 88 | 0 | 88 | 0 | pass |
+| Reasoning | 88 | 2,816 | 37.7142 | 88 | 0 | 88 | 0 | pass |
+| Retrieval | 88 | 2,816 | 19.0185 | 88 | 0 | 81 | 7 | pass |
+
+Each workload exceeded the registered floor of 55 covered pairs.
+Under the specified independent synthetic draws, zero paired failures
+in 88 prompts per workload gives a one-sided simultaneous 95% upper
+bound of 4.858% per workload. The unit is a prompt, even for the
+11,264 teacher positions combined. The coverage test is a separate
+family. Neither statement generalizes beyond these templates. In
+particular, the 3,584-token retrieval histories leave room for 512
+output tokens. They do not establish longer-context capacity.
+
+#### Reproduce the comparison
+
+Use the paired prefill calibration procedure above, including the same
+integration `14700d3937640996f8678bb69d9deb4ea52e2dea`, image
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`
+and unchanged streamed experts. Use the original v2 draw with no
+candidate seed. Verify the held-out inventory SHA-256
+`9712f0c744c9ab8540cf9127b1b781208c6c0704f19cc2a607ad99c0649eba94`.
+Run all 88 indices for each of the four workloads in registered
+order, alternating the starting arm as above. Verify the calibration,
+actual input histories, dispatch counts, receipt hashes, Slurm
+accounting and fresh rollback for each range. Before aggregation,
+check that every index occurs once and that the ranges are contiguous.
+
+Use the frozen [receipt checks](https://github.com/n1024829/vllm-mi250/blob/579693c/scripts/nano_quality.py)
+and the [independent launch checks](https://github.com/n1024829/vllm-mi250/blob/47e6cce/scripts/nano_quality.py)
+on the same records. Only after both passed on all 352 pairs did we
+run `review_eager` on the complete draw. A second aggregation from the
+original receipts reproduced SHA-256
+`446970d88d39aea56f11091cd65258b4a7d2a505a0f90ebde5ebe50a607ee0a8`.
+Keep the inputs, token histories and individual answers private.
+
+One extra forward consumed EOS for every completed response. The
+ordinary and tiled columns count actual projection launches across
+both teacher and free requests in the respective arm. The streamed
+column counts W1 and W2 combined, separately from those projections.
+
+| Workload | Free decisions | Extra EOS forwards | Eligible rows | Control ordinary | Trial ordinary | Trial tiled | Streamed per arm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prose | 27,758 | 88 | 1,945,216 | 9,075,952 | 9,036,528 | 39,424 | 9,856 |
+| Code | 10,518 | 88 | 2,168,320 | 3,972,912 | 3,933,488 | 39,424 | 9,856 |
+| Reasoning | 6,876 | 88 | 2,089,472 | 2,894,880 | 2,855,456 | 39,424 | 9,856 |
+| Retrieval | 11,876 | 88 | 141,295,616 | 4,687,456 | 4,411,488 | 275,968 | 68,992 |
+
+Each worker used one MI210 at TP1. Jobs through 12756 used a single
+device. Starting with 12810 each allocation ran two independent steps,
+one per card. Job 12704 ended with signal 9 after 7m54s before a
+held-out receipt. Its replacement 12730 reran the missing range.
+The twelve accepted ranges in eight allocations all completed with
+exit code zero. Peak allocation was 58,152,810,496 bytes for the
+comparison and for fresh rollback in every range.
+
+| Job | Paired prompts | Wheel SHA-256 |
+| --- | ---: | --- |
+| 12690 | 1–8 | `38a439ec6799490d492fe034d32c57e826c3d0e8870079d45c6c822d3d84de32` |
+| 12693 | 9–40 | `c5f5f4107ba13fa9a30c521f5efd85bf087e4584b11a94d912adb81faafef6d1` |
+| 12730 | 41–72 | `a0d52c36b1e4a22712b7ab93afaa417fae91ae09652bb2efe09555bb00a4e0f1` |
+| 12756 | 73–104 | `10cb2f3acb118e9cf0cd3211a8cc59459a5151c841ed6965d36a85f0bfaaf415` |
+| 12810 | 105–168 | `bb0263e217cad632de111133c319c60ad72112b975492c6cc88fa6c75756f788` |
+| 12847 | 169–232 | `1f93642f2263c8abfdf75554198226eacb6ac66432c33d9ce8f98d9f08656441` |
+| 12856 | 233–296 | `38a645e5bb941cb32283839c0d0fb044450e15ade93d58bf483af2e83c49a836` |
+| 12860 | 297–352 | `855fa00defcb645e53ff4acdb3f2bd17f4ea4c3d96606577b78ed0f8ea65fb13` |
+
+The final two steps in job 12860 covered 28 pairs each, completing in
+1h00m31s including rollback. These concurrent runs provide numerical
+evidence only. This control establishes sensitivity to the declared
+faults and agreement for ordered tiling. Keep the v1 coverage failure
+and all earlier arithmetic disagreements. Retire this draw. Use new
+registered histories for each changed-arithmetic candidate, including
+the grouped expert and matrix-core experiments. No serving behavior,
+model limits or default arithmetic change here.
