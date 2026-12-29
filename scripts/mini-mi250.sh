@@ -164,7 +164,6 @@ done
 [[ -d /home/software/tools/apptainer/1.5.0/bin ]] &&
     export PATH="/home/software/tools/apptainer/1.5.0/bin:$PATH"
 command -v apptainer >/dev/null || die 'Missing apptainer'
-export TMPDIR=/tmp APPTAINER_TMPDIR=/tmp
 
 attempt="$attempt_root/$SLURM_JOB_ID"
 [[ ! -e $attempt ]] || die 'Attempt directory already exists'
@@ -172,6 +171,8 @@ mkdir -m 700 "$attempt"
 scratch="$attempt/scratch"
 evidence="$attempt/evidence"
 mkdir -m 700 "$scratch" "$evidence"
+# Keep Apptainer's SIF-to-sandbox extraction off the compute node's small /tmp.
+export TMPDIR="$scratch" APPTAINER_TMPDIR="$scratch"
 for path in "$attempt" "$scratch" "$evidence"; do
     [[ $path != *[,:]* ]] || die 'Attempt path contains a bind separator'
 done

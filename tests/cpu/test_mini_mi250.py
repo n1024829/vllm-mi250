@@ -2128,3 +2128,9 @@ def test_wrapper_heredoc_pipeline_stays_on_opener_line():
     opener = openers[0]
     assert opener.endswith("<<'INNER' 2>&1 | tee -a \"$log\"")
     assert lines[lines.index(opener) + 1] == "gate=$1"
+
+
+def test_wrapper_apptainer_temp_uses_attempt_scratch():
+    text = (ROOT / "scripts" / "mini-mi250.sh").read_text(encoding="utf-8")
+    assert 'export TMPDIR="$scratch" APPTAINER_TMPDIR="$scratch"' in text
+    assert "\nexport TMPDIR=/tmp APPTAINER_TMPDIR=/tmp\n" not in text
