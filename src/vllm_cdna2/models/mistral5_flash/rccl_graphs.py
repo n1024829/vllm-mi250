@@ -69,6 +69,23 @@ def collective_latency(rank):
     return diagnostic(graph)
 
 
+def shutdown(rank, graphs):
+    # A captured collective retains its communicator. Release every executable
+    # while the process group is still alive, before RCCL finalization.
+    try:
+        if rank == 0:
+            print("Releasing captured collectives", flush=True)
+        torch.cuda.synchronize()
+        for graph in reversed(graphs):
+            graph.graph.reset()
+    finally:
+        if rank == 0:
+            print("Destroying process group", flush=True)
+        dist.destroy_process_group()
+    if rank == 0:
+        print("Process group closed", flush=True)
+
+
 def worker(rank, root, inputs, control, previous, directory, uri):
     torch.cuda.set_device(rank)
     props = torch.cuda.get_device_properties(rank)
@@ -78,9 +95,11 @@ def worker(rank, root, inputs, control, previous, directory, uri):
     dist.init_process_group(
         "nccl", init_method=uri, rank=rank, world_size=RANKS, timeout=timedelta(minutes=10)
     )
+    graphs = []
     try:
         dist.barrier()
         graph = CollectiveGraph(weights, rank)
+        graphs.append(graph)
         dist.barrier()
         outputs = []
         checks = []
@@ -117,7 +136,7 @@ def worker(rank, root, inputs, control, previous, directory, uri):
         save(directory / f"rank-{rank}.json", stats)
         dist.barrier()
     finally:
-        dist.destroy_process_group()
+        shutdown(rank, graphs)
 
 
 def run():
