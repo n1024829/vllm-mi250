@@ -433,3 +433,76 @@ the screen. Recomputing 157,550 selected dots restored the ordered
 BF16 result on this input. The original operands and final ordered
 FP32 rollback matched exactly. These are diagnostic counter runs.
 The repeated-tie counterexample remains a failure.
+
+## Calibration on independent histories
+
+On 29 December 2026 Slurm job 12744 completed on one MI210 in
+50 min 37 s. Another calibration occupied the second GPU on that
+host. Use this run for numerical checks only. The
+[registered draw](https://github.com/n1024829/vllm-mi250/issues/105#issuecomment-8153720167)
+used the original filter at `c457068` in private integration
+`2c81b88b1f96c75794b9c7a9291a9db53a161271`. Keep the same pinned
+checkpoint, tokenizer and image `e8557794`. Job 12688 aborted at
+LLVM startup. Job 12691 imported Torch first and checked 1,104
+distinct histories across three draws before model evaluation.
+
+The [reference check](https://github.com/n1024829/vllm-mi250/issues/110#issuecomment-8166928083)
+kept both earlier failures. Job 12694 ended with signal 9 after
+12 pairs. Job 12721 stopped on the input check after 16 pairs.
+Job 12740 checked all seven input hashes, repeated the first prose
+and retrieval pairs, and used the sealed receipts for the other
+14 pairs. Five controls and ordered rollback passed. A deliberate
+fault failed as required. The initial local reviewer confused a
+Python tuple with its JSON array. Check the original tuple type,
+registered digest and full JSON representation before admission.
+The reference wheel SHA-256 was
+`b52924afcd3b0b86524a8ea94d76d192ceae29daebac43edcf6dc5c2f45b314d`.
+
+Use eager TP1 with 512-token chunks, ordered wide prefill and streamed
+experts. Disable graph replay, prefix reuse and MTP. Alternate launch
+order by prompt index within each workload. Compare the ordered
+projection with the repaired matrix result on every eligible key.
+Keep the original mask radius. Stop on any residual BF16 difference
+and save the disputed dot and its FP64 calculation for diagnosis.
+Check the full teacher logits for 32 positions per prompt and
+independently run greedy generation. Require the registered
+reference scores, output IDs, stops and grades. Compare both routing
+histories including gains and mixed outputs. The 12744 wheel SHA-256
+was `e2b27a2d66aa81129814d73efbdec43ad44e24a95c73c965c044a6b985470529`.
+
+| Workload | Teacher positions | Maximum KL | Natural stops per arm | Correct per arm |
+| --- | ---: | ---: | ---: | ---: |
+| Prose | 128 | 0 | 4/4 | Ungraded |
+| Code | 128 | 0 | 4/4 | 4/4 |
+| Reasoning | 128 | 0 | 4/4 | 4/4 |
+| Retrieval at 3,584 tokens | 128 | 0 | 4/4 | 4/4 |
+
+The 2,560 matrix launches and matching repairs checked
+8,826,716,160 dots. The mask selected 203,203,190 (2.30%) and
+caught all 1,802,054 changed BF16 words in this sample. Teacher
+logits agreed. Top ten overlap was ten at every position.
+Target negative log probabilities, winner log probabilities,
+greedy trajectories and routing agreed. Five short controls and
+fresh ordered rollback passed. Both peaks were 58,152,810,496
+allocated bytes. Calibration leaves the earlier 78,336 missed
+stress cases intact. The separate held-out draw remains gated on
+the completed #105 positive control.
+
+## Incremental value against the newer ordered keys
+
+The 11% diagnostic TTFT reduction in 12671 used an older control.
+[The ordered QKV measurements](https://github.com/n1024829/vllm-mi250/blob/bd35c90/docs/research/2026-12-28-nano-qkv-prefill.md#selected-projection-timings)
+change the estimate. For 4,088 tokens, multiply seven 512-row key
+medians and one 504-row median by 32 layers. This gives
+1.117 and 1.116 s for ordered keys in AB and BA. Applying the same
+calculation to the corrected Gaussian component in 12664 gives
+0.627 and 0.623 s. At fixed costs elsewhere the difference would
+be about 0.49 s, or 2.2% of the 22.114 and 22.101 s ordered QKV
+TTFT medians. Even eliminating the entire estimated key cost
+would save only about 5% of those medians.
+
+These inputs and runs differ. Real activations can change the
+number of repairs and synchronization costs. The calculation
+motivates prioritizing other work while numerical checks run.
+A deployment comparison would require fresh matched measurements
+against the strongest retained configuration in both orders.
