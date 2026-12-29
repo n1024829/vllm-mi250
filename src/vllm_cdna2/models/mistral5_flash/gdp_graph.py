@@ -63,6 +63,10 @@ def linear(x, weight):
 
 
 class LayerZero:
+    heads = HEADS
+    parts = PARTS
+    readout = staticmethod(linear)
+
     def __init__(self, t, cfg, *, fused):
         validate(cfg)
         self.fused = fused
@@ -86,8 +90,8 @@ class LayerZero:
         self.streams = torch.zeros((1, 3, DIM), device="cuda", dtype=cpu.BF)
         self.src = torch.zeros(1, device="cuda", dtype=torch.int64)
         self.dst = torch.zeros_like(self.src)
-        self.conv = torch.zeros((2, 3, CHANNELS), device="cuda", dtype=cpu.BF)
-        self.state = torch.zeros((2, HEADS, 64, 128), device="cuda", dtype=torch.float32)
+        self.conv = torch.zeros((2, 3, sum(self.parts)), device="cuda", dtype=cpu.BF)
+        self.state = torch.zeros((2, self.heads, 64, 128), device="cuda", dtype=torch.float32)
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
@@ -116,16 +120,18 @@ class LayerZero:
             mixed = fusion.conv_silu(window, self.kernel, flash=True)
         else:
             mixed = F.silu((window.float().T * self.kernel.float()).sum(-1)).bfloat16()[None]
-        q, k, v = mixed.split(PARTS, -1)
-        beta = linear(x, t["w_beta.weight"]).float().sigmoid().view(1, HEADS, 3)
-        decay = cpu.decay_logits(t["decay.A_log"], linear(x, t["w_decay.weight"]), t["decay.dt_bias"], -20.0)
+        q, k, v = mixed.split(self.parts, -1)
+        beta = linear(x, t["w_beta.weight"])[:, : 3 * self.heads].float().sigmoid().view(1, self.heads, 3)
+        decay = cpu.decay_logits(
+            t["decay.A_log"], linear(x, t["w_decay.weight"])[:, : self.heads], t["decay.dt_bias"], -20.0
+        )
         state = self.state.index_select(0, self.src)
         new = torch.empty_like(state)
-        out = x.new_empty((1, HEADS, 64))
+        out = x.new_empty((1, self.heads, 64))
         launch.recurrent(
-            q.view(1, HEADS, 128),
-            k.view(1, HEADS, 3, 128),
-            v.view(1, HEADS, 3, 64),
+            q.view(1, self.heads, 128),
+            k.view(1, self.heads, 3, 128),
+            v.view(1, self.heads, 3, 64),
             beta,
             decay,
             state[0],
@@ -135,12 +141,12 @@ class LayerZero:
         self.conv.index_copy_(0, self.dst, window[None, 1:])
         self.state.index_copy_(0, self.dst, new)
         gate = linear(x, t["wo_gate.weight"])
-        weight = t["o_norm.weight"].view(HEADS, 64)
+        weight = t["o_norm.weight"].view(self.heads, 64)
         if self.fused:
             y = fusion.gated_rms(out, gate, self.table, weight, flash=True)
         else:
             y = cpu.rms(out.float() * F.silu(gate.float()).view_as(out), weight)
-        update = linear(y.flatten(1), t["wo.weight"])
+        update = self.readout(y.flatten(1), t["wo.weight"])
         return ordered_fp32.write(self.streams, update, self.coeffs)
 
     def apply(self, row, slot):
@@ -185,9 +191,10 @@ def compare(actual, expected):
     return dict(zip(("streams", "conv", "state"), errors, strict=True))
 
 
-def verify(graph, samples):
+def verify(graph, samples, *, saved=None):
     graph.clear()
-    saved = {}
+    if saved is None:
+        saved = {}
     errors = []
     for pos in range(max(map(len, samples))):
         for slot, rows in enumerate(samples):
@@ -240,10 +247,14 @@ def run(args):
     torch.multiprocessing.spawn(worker, (args.checkpoint, samples, args.output), nprocs=8)
 
 
-if __name__ == "__main__":
+def arguments():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("checkpoint", type=Path)
     cli.add_argument("root", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--history", nargs=2, action="append", required=True)
-    run(cli.parse_args())
+    return cli.parse_args()
+
+
+if __name__ == "__main__":
+    run(arguments())
