@@ -492,3 +492,72 @@ Both widths passed. Test 512 and 504 in the model against the
 12754 streamed repair, leaving the 384-row tail and decode ordered.
 This screen does not extend dispatch to 128 or 256 rows. It cannot
 establish a model gain or replace the #105 quality checks.
+
+## Packed repair in the full model, 29 December 2026
+
+**Keep the packed repair for independent numerical tests.** On
+4,088 + 8 the medians reached 13.561–13.562 s to first token in
+both orders. That is 9.23–9.37% below the previous streamed repair
+in this comparison. On 3,968 + 128 the reduction was 8.27–8.50%.
+These are diagnostic results. The empirical mask still needs the
+independent #105 checks. No change to serving or the ordered fallback.
+
+[Predeclared comparison](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8173935143).
+Job 12762 completed 0:0 in 33m45s on one MI210 without visible
+overlap. Use the same setup, runtime, lock, graph, signed panels
+and fixtures as 12754. Private integration
+`d77c0176386362ddc918e17c4f5eadf676be2079` adds the two files changed
+by [6213a64](https://github.com/n1024829/vllm-mi250/commit/6213a64)
+to `f243c05`. Wheel SHA-256
+`416fe779b2f00cfc5331c225493997fd70d3c517f6fd6a8b25dc96756fbfaeb1`.
+The same job passed 58 draft CPU, five runtime CPU and 16 GPU checks.
+
+In this pairing A uses the streamed repair from 12754 and B uses
+packed offsets. Only 512 and 504 rows use grouped projections. The
+384-row tail and decode stay ordered. Check both against the ordered
+expert path before timing. Require the exact 12754 prompt and history
+digests, projection counts, routing and discrepancies per block.
+Check sorted offsets, untouched clear words, exact projections,
+mixtures, outputs, scores, top two and stops. All checks passed,
+including both ordered rollbacks, actual BF16 matrix instructions,
+ordered correction and zero reported spills.
+
+| Prompt + cap | Grouped blocks | Projection | Differences before repair | Missed | Work in A | Work in B |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 4,088 + 8 | 224 | W1 | 374 | 0 | 18.86% | 6.04% |
+| 4,088 + 8 | 224 | W2 | 19,515 | 0 | 36.05% | 7.90% |
+| 3,968 + 128 | 196 | W1 | 362 | 0 | 19.49% | 6.08% |
+| 3,968 + 128 | 196 | W2 | 18,289 | 0 | 36.47% | 7.98% |
+
+Work counts columns in issued eight-column repair groups divided by
+the projection output size, including masked lanes. All 38,540
+pre-repair differences remained visible in the audits. Both repairs
+recovered every tested word.
+
+### Timings against the previous winner
+
+Use fresh A/B/B/A workers, one excluded warm-up and three unprofiled
+trials for each prompt and arm. Report median (min–max) for each metric,
+plus maximum allocated and reserved memory across measured trials.
+
+| Prompt + cap | Arm | TTFT s | Prompt tok/s | Decode tok/s | Elapsed s | Peak MiB | Reserved MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,088 + 8 | A1 | 14.941 (14.938–14.942) | 273.60 (273.59–273.67) | 11.171 (11.170–11.176) | 15.568 (15.564–15.569) | 55,217.09 | 55,486 |
+| 4,088 + 8 | B1 | 13.562 (13.560–13.565) | 301.43 (301.36–301.48) | 11.162 (11.161–11.164) | 14.189 (14.187–14.192) | 55,217.09 | 55,486 |
+| 4,088 + 8 | B2 | 13.561 (13.560–13.562) | 301.44 (301.43–301.47) | 11.199 (11.197–11.204) | 14.186 (14.185–14.187) | 55,217.09 | 55,486 |
+| 4,088 + 8 | A2 | 14.964 (14.963–14.965) | 273.19 (273.18–273.21) | 11.167 (11.162–11.168) | 15.591 (15.590–15.591) | 55,217.09 | 55,486 |
+| 3,968 + 128 | A1 | 15.059 (15.058–15.061) | 263.49 (263.47–263.52) | 11.118 (11.118–11.119) | 26.481 (26.481–26.483) | 55,217.09 | 55,486 |
+| 3,968 + 128 | B1 | 13.814 (13.813–13.814) | 287.25 (287.25–287.26) | 11.122 (11.120–11.122) | 25.232 (25.232–25.234) | 55,217.09 | 55,486 |
+| 3,968 + 128 | B2 | 13.798 (13.794–13.800) | 287.58 (287.54–287.66) | 11.155 (11.154–11.156) | 25.183 (25.181–25.184) | 55,217.09 | 55,486 |
+| 3,968 + 128 | A2 | 15.080 (15.078–15.081) | 263.13 (263.12–263.17) | 11.124 (11.122–11.125) | 26.497 (26.493–26.500) | 55,217.09 | 55,486 |
+
+Every comparison exceeded 3% lower median TTFT with separated ranges.
+Median elapsed time fell on both inputs in both orders. Decode moved
+between −0.085% and +0.286%, within the 5% loss limit. Neither peak
+allocation nor reservation increased. The limit was 24 MiB extra.
+
+For 4,088 + 8, dividing the paired TTFT savings by 224 gives
+6.16–6.26 ms per eligible block, consistent with the earlier 5.6–6.4 ms
+estimate. This division averages the full request change. It cannot
+separate individual layers. The independent v2 retrieval inputs in
+#105 cover 512-row chunks. Keep the 504-row result diagnostic.
