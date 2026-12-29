@@ -48,20 +48,21 @@ def _conv_silu(
     tl.store(Y + pos, (z.to(tl.float64) / denom.to(tl.float64)).to(tl.float32))
 
 
-def conv_silu(history, kernel):
+def conv_silu(history, kernel, *, flash=False):
+    channels = 28160 if flash else 16896
     rows = len(history) - 3
     if not (
         1 <= rows <= 512
-        and history.shape == (rows + 3, 16896)
-        and kernel.shape == (16896, 4)
+        and history.shape == (rows + 3, channels)
+        and kernel.shape == (channels, 4)
         and history.dtype == kernel.dtype == torch.bfloat16
         and history.device == kernel.device
         and history.is_contiguous()
         and kernel.is_contiguous()
     ):
-        raise ValueError("Expected contiguous Nano BF16 history and four taps")
-    y = history.new_empty((rows, 16896))
-    _conv_silu[(16896 // 128, rows)](history, kernel, y, 16896, 128, _HIGH, _LOW, _POLY, **OPTS)
+        raise ValueError("Expected contiguous Mistral BF16 history and four taps")
+    y = history.new_empty((rows, channels))
+    _conv_silu[(channels // 128, rows)](history, kernel, y, channels, 128, _HIGH, _LOW, _POLY, **OPTS)
     return y
 
 
@@ -87,18 +88,19 @@ def _gated_rms(X, G, Table, W, Y, H: tl.constexpr):
     tl.store(Y + pos + 32, b * scale * tl.load(W + w + 32).to(tl.float32))
 
 
-def gated_rms(x, logits, table, weight):
+def gated_rms(x, logits, table, weight, *, flash=False):
+    heads = 40 if flash else 24
     if not (
         1 <= len(x) <= 512
-        and x.shape == (len(x), 24, 64)
-        and logits.shape == (len(x), 1536)
+        and x.shape == (len(x), heads, 64)
+        and logits.shape == (len(x), heads * 64)
         and table.shape == (65536,)
-        and weight.shape == (24, 64)
+        and weight.shape == (heads, 64)
         and x.dtype == logits.dtype == weight.dtype == torch.bfloat16
         and table.dtype == torch.float32
         and all(t.device == x.device and t.is_contiguous() for t in (x, logits, table, weight))
     ):
-        raise ValueError("Expected ordered Nano readout, BF16 logits, gate table and RMS weights")
+        raise ValueError("Expected ordered Mistral readout, BF16 logits, gate table and RMS weights")
     y = torch.empty_like(x)
-    _gated_rms[(len(x) * 24,)](x, logits.view(torch.uint16), table, weight, y, 24, **OPTS)
+    _gated_rms[(len(x) * heads,)](x, logits.view(torch.uint16), table, weight, y, heads, **OPTS)
     return y

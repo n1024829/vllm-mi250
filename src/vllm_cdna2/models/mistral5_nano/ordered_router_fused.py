@@ -1,4 +1,4 @@
-"""Opt-in fused router selection for single-row ordered Nano graph decode.
+"""Opt-in fused router selection for single-row Mistral 5 graph decode.
 
 The router logits projection is unchanged. This kernel replaces only the eager
 SLEEF sigmoid, bias ranking, stable top-ten selection and gain normalisation
@@ -42,14 +42,24 @@ def _vector_exp(x, HIGH: tl.constexpr, LOW: tl.constexpr, POLY: tl.constexpr):
 
 
 @triton.jit
-def _route(Logits, Bias, Gains, Ids, HIGH: tl.constexpr, LOW: tl.constexpr, POLY: tl.constexpr):
+def _select(
+    Logits,
+    Bias,
+    Gains,
+    Ids,
+    HIGH: tl.constexpr,
+    LOW: tl.constexpr,
+    POLY: tl.constexpr,
+    LOGIT_BIAS: tl.constexpr,
+):
     offs = tl.arange(0, 512)
     x = tl.load(Logits + offs)
     bias = tl.load(Bias + offs)
     e = _vector_exp(-x, HIGH, LOW, POLY)
     denom = tl.full((512,), 1.0, tl.float32) + e
     scores = (1.0 / denom.to(tl.float64)).to(tl.float32)
-    adjusted = scores + bias
+    # Bias changes only the ranking key. Both models normalize the original scores.
+    adjusted = x + bias if LOGIT_BIAS else scores + bias
 
     remaining = offs >= 0
     lanes = tl.arange(0, 16)
@@ -78,7 +88,25 @@ def _route(Logits, Bias, Gains, Ids, HIGH: tl.constexpr, LOW: tl.constexpr, POLY
     tl.store(Ids + lanes, selected_ids, mask=mask)
 
 
+@triton.jit
+def _route(Logits, Bias, Gains, Ids, HIGH: tl.constexpr, LOW: tl.constexpr, POLY: tl.constexpr):
+    _select(Logits, Bias, Gains, Ids, HIGH, LOW, POLY, False)
+
+
+@triton.jit
+def _flash_route(Logits, Bias, Gains, Ids, HIGH: tl.constexpr, LOW: tl.constexpr, POLY: tl.constexpr):
+    _select(Logits, Bias, Gains, Ids, HIGH, LOW, POLY, True)
+
+
 def launch(logits, bias):
+    return _launch(_route, logits, bias)
+
+
+def launch_flash(logits, bias):
+    return _launch(_flash_route, logits, bias)
+
+
+def _launch(kernel, logits, bias):
     if (
         not isinstance(logits, torch.Tensor)
         or not isinstance(bias, torch.Tensor)
@@ -95,5 +123,5 @@ def launch(logits, bias):
         raise ValueError("Expected single-row ordered FP32 router logits and bias")
     gains = torch.empty((1, TOP), dtype=torch.float32, device=logits.device)
     ids = torch.empty((1, TOP), dtype=torch.int32, device=logits.device)
-    _route[(1,)](logits, bias, gains, ids, _HIGH, _LOW, _POLY, **OPTIONS)
+    kernel[(1,)](logits, bias, gains, ids, _HIGH, _LOW, _POLY, **OPTIONS)
     return gains, ids
