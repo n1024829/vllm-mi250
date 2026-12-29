@@ -712,7 +712,7 @@ def test_short_graph_only_groups_the_small_width(engine, monkeypatch):
             ops.experiments.note("router")
         sequence.append(short.active)
         if short.active:
-            short.calls = 32
+            short.calls, short.softmax_calls = 32, 8
         return fused(bank, x, lookup, reduce)
 
     monkeypatch.setattr(model, "target", forward)

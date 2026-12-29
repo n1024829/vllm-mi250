@@ -510,8 +510,10 @@ class Ordered(Tables):
             self.prefill_count += 1
             return result
         outputs = []
+        short = getattr(self, "short_graph", None)
+        options = {"short": short} if short is not None and short.active else {}
         # Bound the expanded FP32 KV scratch even during long chunked prefills.
         for i in range(0, len(ids), 8):
             rows, live = gather(pages, batch, ids[i : i + 8], i, count)
-            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered"))
+            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered", **options))
         return torch.cat(outputs)

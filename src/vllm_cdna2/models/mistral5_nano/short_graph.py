@@ -45,7 +45,7 @@ class ShortGraph:
     def __init__(self):
         self.windows = tuple(f"layers.{i}.attention." for i, kind, _ in layers() if kind == "M")
         self.active = False
-        self.calls = 0
+        self.calls = self.softmax_calls = 0
         self.warmups = self.captures = self.replays = 0
         self.prompts = self.prompt_rows = 0
 
@@ -53,11 +53,11 @@ class ShortGraph:
         if self.active:
             raise RuntimeError("Nested Nano short graph")
         self.active = True
-        self.calls = 0
+        self.calls = self.softmax_calls = 0
         try:
             result = fn()
-            if self.calls != len(self.windows):
-                raise RuntimeError("Incomplete grouped Nano projection dispatch")
+            if self.calls != len(self.windows) or self.softmax_calls != 8:
+                raise RuntimeError("Incomplete Nano short graph dispatch")
             if capture:
                 self.captures += 1
             else:
@@ -73,6 +73,15 @@ class ShortGraph:
             return self.forward(lambda: fn(x), capture=torch.cuda.is_current_stream_capturing())
 
         return run
+
+    def probabilities(self, score, live):
+        if not self.active or self.softmax_calls >= 8:
+            raise RuntimeError("Unexpected Nano short graph softmax")
+        from vllm_cdna2.models.mistral5_nano.short_softmax import probabilities
+
+        result = probabilities(score, live)
+        self.softmax_calls += 1
+        return result
 
     def project(self, bank, prefix, x):
         if (

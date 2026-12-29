@@ -82,7 +82,7 @@ def test_graph_dispatch_is_local_and_checked():
 
     def body():
         assert short.active and not other.active and not short.calls
-        short.calls = 32
+        short.calls, short.softmax_calls = 32, 8
         return 9
 
     for capture in (False, True):
@@ -102,3 +102,17 @@ def test_wrong_window_before_kernel(prefix, rows, active):
     short.active = active
     with pytest.raises(RuntimeError, match="Unexpected"):
         short.project({}, short.windows[prefix], Box(shape=(rows, 3072)))
+
+
+def test_require_all_eight_softmax_calls_and_active_graph():
+    short = ShortGraph()
+    with pytest.raises(RuntimeError, match="Unexpected"):
+        short.probabilities(None, None)
+
+    def missing():
+        short.calls = 32
+        short.softmax_calls = 7
+
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        short.forward(missing, capture=True)
+    assert not short.captures and not short.active
