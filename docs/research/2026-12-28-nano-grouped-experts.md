@@ -194,3 +194,57 @@ The small number of high-margin decisions, related prompt prefixes and
 forced output length preclude conclusions about quality or stopping.
 Exclude these instrumented runs from timing. Test selective ordered
 repair separately and retain these failures under ADR 0002.
+
+## Selective repair with 32-wide loads
+
+Job 12731 on 29 December 2026 UTC at private
+`18741f4cc9200aed9485aa68b0fe940780a2d192` used the same image and
+wheel `df365d513177e5badcbf22cabbdabbf1b739b5eb5468fc94c131970ff15e6709`.
+One MI210, no overlapping allocation. The [screen](https://github.com/n1024829/vllm-mi250/blob/eb809c4/scripts/nano_grouped_repair.py)
+restored **every tested word** but made the block slower on recorded
+routes. Reject this implementation. The full-model timing condition
+was not met.
+
+For each grouped dot, accumulate its signed value and the sum of
+absolute products using BF16 MFMA with FP32 accumulators. Mark a word
+if the two ends of the interval around that value round to different
+BF16 words. The radii are empirical. The W1 radius
+is the larger of |value| / 32768 and mass / 1048576. For W2 use
+|value| / 8192 and mass / 524288. Recompute eight adjacent columns
+in the original four-lane FP32 order whenever any is marked. This
+screen cannot prove exactness on other inputs.
+
+The repeated half-ULP stress case and its nearby control passed.
+Across all 18 cases, there were 53 disputed W1 and 994 disputed W2
+words before repair. W2 uses the same prepared input on both sides.
+None escaped block repair. W1, W2, the cascade through activation and
+the mixed result matched exactly after repair. The compiler reported
+no spills. The ordered repair used separate FP32 multiply and add for
+accumulation. Four mixed operations scaled packed inputs with a zero
+addend. The original routes, gains and inputs survived the comparison.
+The final ordered generation restored the scores and top two.
+
+### Cost including repair
+
+Use the same layers 5, 34 and 66, alignment, weight unpacking and
+combination as above. Seven device event samples per arm after warm-up.
+The ranges below span the three layer medians in each order. A is the
+streamed ordered block. B includes estimation, flags and repair.
+The [gate](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8157874488)
+requires every B/A ratio at or below 0.90 with at most 24 MiB extra.
+
+| Rows | Routes | B/A in A then B | B/A in B then A | Extra peak bytes |
+| ---: | --- | ---: | ---: | ---: |
+| 128 | Recorded | 1.1410–1.3345 | 1.1414–1.3346 | 5,281,792 |
+| 256 | Recorded | 1.2396–1.4147 | 1.2635–1.4207 | 10,562,560 |
+| 504 | Recorded | 1.2100–1.3219 | 1.2071–1.3196 | 21,059,072 |
+| 512 | Recorded | 1.2087–1.3236 | 1.2124–1.3228 | 21,059,072 |
+| 512 | Concentrated | 0.5303–0.5562 | 0.5299–0.5562 | 21,059,072 |
+| 512 | Disjoint | 1.1329–1.1933 | 1.1346–1.1890 | 21,059,072 |
+
+The separate upper bound for both masks and alignment reached
+24,990,276 bytes. On recorded 512-row routes, 2.27–2.76% of W1 words
+triggered recomputation of 16.78–20.07% of columns. For W2 those
+fractions were 5.33–5.39% and 35.46–35.80%. Sparse flags can therefore
+still incur substantial ordered work. The ordered control streams
+128 input elements per load group, while this repair loads 32.
