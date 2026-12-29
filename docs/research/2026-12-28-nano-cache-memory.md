@@ -291,3 +291,71 @@ For rollback, exit the prefill context, clear the graph and request
 state, and restore the original ordered functions. Return to the
 unmodified worker without either panel or packed-read override
 for the short control.
+
+## Private graph pools, 29 December 2026
+
+The change in the number of committed pages between two workers
+does not measure graph memory. Use the actual allocator segment
+owners. Job 12858 ran the same two control workloads as 12854.
+It used one MI210, the same image, private integration
+`288df5e9b38b4a4c2bd67c1d3ec5311a65d86259` and wheel SHA-256
+`49e1ad41abd0b62010993ad14563d1da7b364ae3e2d8f87d77d00d745195e974`.
+Add [the accounting helper](https://github.com/n1024829/vllm-mi250/commit/23e69606d72b53fa66619ccbeec081ac5c9bb16a)
+to the warm timing worker. Keep the original convolution in both
+profiles. This is a separate instrumented run.
+
+1. With the model resident and controls checked, clear the graph
+   and request state, release idle blocks and synchronize.
+2. Run the fixed request or burst once to capture and once to reuse.
+   Require the same output digests and the same graph objects.
+   Check six cumulative replays, then thirteen.
+3. At each boundary group the segments of
+   `torch.cuda.memory_snapshot(include_traces=False)` by the captured
+   body and head pool IDs. Reconcile the global live and reserved
+   totals and check both against separate, pool-filtered snapshots.
+   Save only aggregate counters.
+4. Invalidate the graph, clear state and collect unreferenced
+   objects. Measure again before and after releasing idle blocks.
+   Check that neither original pool owns any segments. Finally run
+   the ordinary short controls and check checkpoint identity.
+
+All values are MiB. Body and head are reservations. Shared records
+a common pool just once if present. Graph live is part of total
+live. Other reserved includes all reservations outside the two
+currently identified pools, including idle blocks after invalidation.
+The mapped KV pool is separate from PyTorch.
+
+| Profile | Stage | Body | Head | Shared | Graph live | Graph reserved | Other reserved | Total live | Mapped | Free |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| One | Empty | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 54596.00 | 54511.81 | 5014.00 | 4844.00 |
+| One | Capture | 24.00 | 52.00 | 0.00 | 1.01 | 76.00 | 54676.00 | 54592.83 | 5014.00 | 4550.00 |
+| One | Reuse | 24.00 | 52.00 | 0.00 | 1.01 | 76.00 | 55410.00 | 54592.83 | 5014.00 | 3816.00 |
+| One | Invalidated | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 55486.00 | 54511.81 | 5014.00 | 3822.00 |
+| One | Released | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 54596.00 | 54511.81 | 5014.00 | 4712.00 |
+| Four | Empty | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 54692.00 | 54598.05 | 4708.00 | 5024.00 |
+| Four | Capture | 78.00 | 54.00 | 0.00 | 4.02 | 132.00 | 54772.00 | 54682.13 | 4708.00 | 4724.00 |
+| Four | Reuse | 78.00 | 54.00 | 0.00 | 4.02 | 132.00 | 55150.00 | 54682.13 | 4708.00 | 4346.00 |
+| Four | Invalidated | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 55282.00 | 54598.05 | 4708.00 | 4358.00 |
+| Four | Released | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 54692.00 | 54598.05 | 4708.00 | 4948.00 |
+
+Both profiles passed the [accounting checks](https://github.com/n1024829/vllm-mi250/issues/72#issuecomment-8186079545)
+and rollback in 10 min 8 s. The graphs used distinct pools. The
+private reservations stayed at 76 MiB and 132 MiB on reuse. Just
+1.01 MiB and 4.02 MiB were live at the measurement boundary. The
+remaining space can hold working tensors during replay. It cannot
+be reassigned safely from this observation.
+
+Compared with the empty graph, total live memory rose by 81.02 MiB
+and 84.08 MiB. About 80 MiB of each increase was outside the two
+graph pools. After invalidation total live bytes returned to their
+initial values. With no graph objects left, the snapshot counted
+76 MiB and 132 MiB of fully inactive nondefault segments under
+other reserved. Only releasing idle blocks returned the allocator
+reservation to its initial size.
+
+After release, device free memory was still 132 MiB lower for one
+slot and 76 MiB lower for four. That difference is outside these
+allocator and KV counters. Its cause is unresolved. Even recovering
+the entire 132 MiB four-slot graph reservation would leave most
+of the 713,424,896-byte deficit for four 256K slots. Test physical
+commitment independently and retain the current admission rules.
