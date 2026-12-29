@@ -34,3 +34,69 @@ def test_selected_rows_and_table_reuse(width):
 def test_bad_row_layout(bad):
     with pytest.raises(ValueError):
         Case(*bad)
+
+
+def test_long_step_keeps_index_and_writes(monkeypatch):
+    from types import SimpleNamespace as Box
+
+    from scripts import nano_packed_decode as study
+
+    calls = []
+    ids = object()
+    output = object()
+    query = Box(shape=(1, 16, 256))
+    batch = Box(maximum=4096, slots=[42])
+    ordered = Box(context_limit=4096, lut=object())
+
+    def select(*args):
+        calls.append(("select", *args))
+        return ids
+
+    def launch(*args):
+        calls.append(("launch", *args))
+        return output
+
+    pages = Box(
+        draft=False,
+        index_mode="scalar",
+        p=1408,
+        write=lambda *args: calls.append(("write", *args)),
+        select=select,
+    )
+    monkeypatch.setattr(study, "launch", launch)
+
+    def invoke():
+        return study.long_step(
+            ordered,
+            pages,
+            batch,
+            query,
+            "kv",
+            "iq",
+            "key",
+            "weights",
+            observe=lambda *args: calls.append(("observe", *args)),
+        )
+
+    for obj, key, value in (
+        (ordered, "context_limit", 8192),
+        (pages, "draft", True),
+        (pages, "index_mode", "mfma"),
+        (pages, "p", 2048),
+        (batch, "maximum", 128),
+        (batch, "maximum", 2048),
+        (batch, "slots", [42, 43]),
+        (query, "shape", (2, 16, 256)),
+    ):
+        with monkeypatch.context() as change:
+            change.setattr(obj, key, value)
+            with pytest.raises(ValueError):
+                invoke()
+        assert not calls
+    assert invoke() is output
+    assert calls == [
+        ("write", batch, "key", "kv"),
+        ("select", batch, "iq", "weights"),
+        ("launch", (pages, batch, query, ids, ordered.lut), 2048, True),
+        ("observe", ids, output),
+    ]

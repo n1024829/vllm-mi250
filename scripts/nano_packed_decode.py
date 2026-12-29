@@ -124,3 +124,23 @@ def launch(inputs, width, packed):
         return attention_chunk(pages, batch, q, ids, width, lut)
     rows, live = gather(pages, batch, ids, 0, width)
     return attend_rows(q, rows, live, lut, mode="ordered")
+
+
+def long_step(ordered, pages, batch, q, kv, iq, key, weights, *, observe=None):
+    """Replace only the last operation of Ordered.attend in a 4K graph experiment."""
+    if (
+        ordered.context_limit != 4096
+        or batch.maximum != 4096
+        or q.shape != (1, 16, 256)
+        or len(batch.slots) != 1
+        or pages.draft
+        or pages.index_mode != "scalar"
+        or pages.p != PAGE
+    ):
+        raise ValueError("Expected one ordered Nano target row at the 4K graph bound")
+    pages.write(batch, key, kv)
+    ids = pages.select(batch, iq, weights)
+    out = launch((pages, batch, q, ids, ordered.lut), TOP, True)
+    if observe is not None:
+        observe(ids, out)
+    return out
