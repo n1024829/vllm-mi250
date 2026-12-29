@@ -81,3 +81,53 @@ def test_failed_window_restores_dispatch(monkeypatch):
     with pytest.raises(RuntimeError, match="Incomplete"), study.prefill(target, engine):
         target.decode_graph.failed = True
     assert ops._mix is original
+
+
+def segments():
+    return [
+        dict(
+            device=0, address=100 * i, total_size=100, allocated_size=60, active_size=70, segment_pool_id=pool
+        )
+        for i, pool in enumerate([(0, 0), (1, 0), (2, 0), (1, 0), (0, 1)], 1)
+    ]
+
+
+def test_private_pools_do_not_double_count_graph_memory():
+    data = segments()
+    data.append(dict(data[0], device=1))
+    result = study.allocator_bytes(data[::-1], 0, 300, 500, body=(1, 0), head=(2, 0))
+    assert set(result) == {"default", "body", "head", "other"}
+    assert result["body"] == dict(allocated=120, pending=20, inactive=60, reserved=200)
+    assert result["head"] == result["default"] == result["other"]
+    assert sum(r["reserved"] for r in result.values()) == 500
+    shared = study.allocator_bytes(data, 0, 300, 500, body=(1, 0), head=(1, 0))
+    assert shared["shared"] == shared["other"] == result["body"]
+    assert set(shared) == {"default", "shared", "other"}
+    assert study.allocator_bytes(data[:1], 0, 60, 100) == {"default": result["default"]}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(total_size=90),
+        dict(allocated_size=59),
+        dict(allocated_size=-1),
+        dict(active_size=59),
+        dict(active_size=101),
+        dict(address=201),
+        dict(segment_pool_id=(False, 0)),
+        dict(segment_pool_id=(0,)),
+        dict(device=2),
+    ],
+)
+def test_incomplete_or_inconsistent_snapshot(change):
+    data = segments()
+    data[2].update(change)
+    with pytest.raises(ValueError):
+        study.allocator_bytes(data, 0, 300, 500, body=(1, 0), head=(2, 0))
+
+
+@pytest.mark.parametrize("head", [None, (0, 0), (3, 0), (-1, 0)])
+def test_missing_or_invalid_head_pool(head):
+    with pytest.raises(ValueError):
+        study.allocator_bytes(segments(), 0, 300, 500, body=(1, 0), head=head)

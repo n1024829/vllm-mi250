@@ -65,3 +65,46 @@ def prefill(target, engine):
         or engine.has_unfinished_requests()
     ):
         raise RuntimeError("Incomplete Nano memory trial")
+
+
+def allocator_bytes(segments, device, allocated, reserved, *, body=None, head=None):
+    """Split a synchronized allocator snapshot without publishing device addresses."""
+
+    def pool_id(value):
+        if not isinstance(value, tuple) or len(value) != 2 or any(type(i) is not int or i < 0 for i in value):
+            raise ValueError("Invalid memory pool")
+        return value
+
+    def counts(live, active, total):
+        if not all(type(v) is int for v in (live, active, total)) or not 0 <= live <= active <= total:
+            raise ValueError("Invalid memory counters")
+        return dict(allocated=live, pending=active - live, inactive=total - active, reserved=total)
+
+    owners = {(0, 0): "default"}
+    if body is not None or head is not None:
+        if (0, 0) in (pool_id(body), pool_id(head)):
+            raise ValueError("Graph assigned to default pool")
+        if body == head:
+            owners[body] = "shared"
+        else:
+            owners[body], owners[head] = "body", "head"
+
+    groups = {}
+    end = 0
+    for s in sorted(segments, key=lambda x: x["address"]):
+        if s["device"] != device:
+            continue
+        start = s["address"]
+        if type(start) is not int or start < end or start <= 0 or s["total_size"] <= 0:
+            raise ValueError("Invalid or overlapping allocator segments")
+        end = start + s["total_size"]
+        group = owners.get(pool_id(s["segment_pool_id"]), "other")
+        subtotal = groups.setdefault(group, counts(0, 0, 0))
+        for field, size in counts(s["allocated_size"], s["active_size"], s["total_size"]).items():
+            subtotal[field] += size
+    if not groups or any(label not in groups for label in owners.values()):
+        raise ValueError("Missing memory pool")
+    for field, value in (("allocated", allocated), ("reserved", reserved)):
+        if sum(row[field] for row in groups.values()) != value:
+            raise ValueError("Allocator counters disagree with snapshot")
+    return groups
