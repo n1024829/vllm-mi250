@@ -9,7 +9,8 @@ from types import SimpleNamespace as NS
 import pytest
 
 
-def test_fusion_gfx90a():
+@pytest.mark.parametrize("channels,heads", [(16896, 24), (28160, 40)])
+def test_fusion_gfx90a(channels, heads):
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
@@ -20,9 +21,9 @@ def test_fusion_gfx90a():
         (
             f._conv_silu,
             dict(H="*bf16", W="*bf16", Y="*bf16"),
-            dict(N=16896, B=128, HIGH=f._HIGH, LOW=f._LOW, POLY=f._POLY),
+            dict(N=channels, B=128, HIGH=f._HIGH, LOW=f._LOW, POLY=f._POLY),
         ),
-        (f._gated_rms, dict(X="*bf16", G="*u16", Table="*fp32", W="*bf16", Y="*bf16"), dict(H=24)),
+        (f._gated_rms, dict(X="*bf16", G="*u16", Table="*fp32", W="*bf16", Y="*bf16"), dict(H=heads)),
     ]:
         compiled = triton.compile(
             ASTSource(fn=fn, signature=signature, constexprs=constants),
