@@ -20,7 +20,7 @@ from vllm_cdna2.models.mistral5_flash.history import SCORE_TOLERANCE
 from vllm_cdna2.models.mistral5_flash.rank_graphs import DIM, RANKS, drift
 from vllm_cdna2.models.mistral5_flash.rccl_graphs import shutdown
 from vllm_cdna2.models.mistral5_flash.resident import Checkpoint
-from vllm_cdna2.models.mistral5_flash.target_graph import Target
+from vllm_cdna2.models.mistral5_flash.target_graph import Target, configuration
 from vllm_cdna2.models.mistral5_flash.vocab_graph import ROWS
 
 
@@ -262,12 +262,13 @@ def worker(rank, checkpoint, samples, output, uri, options):
 
 
 def run(args):
+    configuration(args.shard_gdp, args.cache_head, args.combined)
     samples = histories(args.history)
     if not torch.version.hip or torch.cuda.device_count() != RANKS:
         raise RuntimeError("Expected eight ROCm devices")
     checkpoint = Checkpoint(args.root)
     args.output.mkdir()
-    options = dict(shard_gdp=args.shard_gdp, cache_head=args.cache_head)
+    options = dict(shard_gdp=args.shard_gdp, cache_head=args.cache_head, combined=args.combined)
     with TemporaryDirectory() as tmp:
         uri = (Path(tmp) / "store").as_uri()
         torch.multiprocessing.spawn(worker, (checkpoint, samples, args.output, uri, options), nprocs=RANKS)
@@ -283,4 +284,5 @@ if __name__ == "__main__":
     cli.add_argument("--history", nargs=2, action="append", required=True)
     cli.add_argument("--shard-gdp", action="store_true")
     cli.add_argument("--cache-head", action="store_true")
+    cli.add_argument("--combined", action="store_true")
     run(cli.parse_args())
