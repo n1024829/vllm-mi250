@@ -158,6 +158,18 @@ def slo_seconds(profile):
     return value
 
 
+def cache_hit_alignment(tp):
+    layout = mini_long.kv_layout_geometry(tp)
+    return math.lcm(mini_long.BLOCK_SIZE, layout["full"]["block_tokens"])
+
+
+def expected_reader_cached(profile, tp):
+    if not isinstance(profile, mini_profiles.MiniDSparkProfile):
+        profile = mini_profiles.profile(profile)
+    alignment = cache_hit_alignment(tp)
+    return (profile.input_tokens // alignment) * alignment
+
+
 def producer_recipe(profile):
     return mini_long.PromptRecipe(
         seed=PRODUCER_SEED,
@@ -171,6 +183,7 @@ def reader_recipe(profile):
     return mini_long.PromptRecipe(
         seed=PRODUCER_SEED,
         length=profile.input_tokens + mini_long.READER_SUFFIX_TOKENS,
+        markers=((profile.input_tokens, 0),),
     )
 
 
@@ -187,7 +200,9 @@ def planned_phases(profile):
     return phases
 
 
-def plan_entries(profile):
+def plan_entries(profile, tp):
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2, TP4 or TP8")
     if profile.max_model_len not in SLO_TTFT_SECONDS:
         raise ValueError(f"Unsupported long-context profile {profile.name}")
     entries = [
@@ -216,7 +231,7 @@ def plan_entries(profile):
             "phase": "measured-1",
             "recipe": reader_recipe(profile),
             "cap": CAP_LENGTH,
-            "expected_cached_tokens": profile.input_tokens,
+            "expected_cached_tokens": expected_reader_cached(profile, tp),
             "draft_replay_boundary": profile.replay_boundary,
         }
         geometry = mini_long.validate_request_geometry(
@@ -529,7 +544,7 @@ def validate_request_record(row, entry, profile, sampler):
 
 
 def completion_summary(records, profile, sampler, tp):
-    entries = plan_entries(profile)
+    entries = plan_entries(profile, tp)
     if not isinstance(records, list) or len(records) != len(entries):
         raise ValueError("Unexpected long request plan length")
     for row, entry in zip(records, entries, strict=True):
@@ -580,14 +595,18 @@ def completion_summary(records, profile, sampler, tp):
             or reader["error"] is not None
         ):
             failures.append("Warm reader request did not complete with the fixed 32-token cap")
-        expected = profile.input_tokens
+        alignment = cache_hit_alignment(tp)
+        expected = expected_reader_cached(profile, tp)
         observed = reader["cached_tokens"]
         exact = observed == expected
         if not exact:
-            failures.append(f"Warm reader cached_tokens {observed!r} != expected {expected}")
+            failures.append(
+                f"Warm reader cached_tokens {observed!r} != expected {expected} (alignment {alignment})"
+            )
         shared_prefix = {
             "case": "warm-reader",
             "prompt_tokens": reader["prompt_tokens"],
+            "alignment": alignment,
             "expected_cached_tokens": expected,
             "observed_cached_tokens": observed,
             "exact": exact,
@@ -1406,7 +1425,7 @@ def run(profile_name, sampler, tp, model, output):
         process = None
         log_handle = None
         memory_sampler = inv._MemorySampler(out)
-        entries = plan_entries(profile)
+        entries = plan_entries(profile, tp)
         phases = planned_phases(profile)
         try:
             log_handle = log_path.open("w", encoding="utf-8")
