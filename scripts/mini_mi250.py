@@ -638,6 +638,19 @@ def read_optional_text(path, limit=MAX_RAW_FILE_BYTES):
     return data.decode("utf-8", "replace")
 
 
+def _read_bytes_checked(path, limit=MAX_RAW_FILE_BYTES):
+    """Read a sysfs file, distinguishing absence from permission/IO denial."""
+    try:
+        data = Path(path).read_bytes()
+    except FileNotFoundError:
+        return None, False
+    except OSError:
+        return None, True
+    if len(data) > limit:
+        data = data[:limit]
+    return data, False
+
+
 def _write_bytes(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -801,8 +814,8 @@ def collect_devices(torch):
     return validate_devices(devices, torch_count=count)
 
 
-def snapshot_kfd(raw_dir):
-    source = Path("/sys/class/kfd/kfd/topology")
+def snapshot_kfd(raw_dir, source=None):
+    source = Path("/sys/class/kfd/kfd/topology") if source is None else Path(source)
     meta = {
         "available": source.is_dir(),
         "collected": False,
@@ -811,39 +824,56 @@ def snapshot_kfd(raw_dir):
     }
     if not source.is_dir():
         return meta
-    dest = raw_dir / "kfd" / "topology"
+    dest = Path(raw_dir) / "kfd" / "topology"
     dest.mkdir(parents=True, exist_ok=True)
     count = 0
     for name in ("generation_id", "system_properties"):
-        path = source / name
-        if path.is_file():
-            data = path.read_bytes()[:MAX_RAW_FILE_BYTES]
+        data, denied = _read_bytes_checked(source / name)
+        if data is not None and not denied:
             _write_bytes(dest / name, data)
             count += 1
     nodes_dir = source / "nodes"
     nodes = 0
     if nodes_dir.is_dir():
-        for node_dir in sorted(nodes_dir.iterdir(), key=_numeric_dir_key):
+        try:
+            node_dirs = sorted(nodes_dir.iterdir(), key=_numeric_dir_key)
+        except OSError:
+            node_dirs = []
+        for node_dir in node_dirs:
             if not node_dir.is_dir() or not re.fullmatch(r"[0-9]+", node_dir.name):
                 continue
-            nodes += 1
+            node_files = {}
+            denied = False
             for name in ("gpu_id", "name", "properties"):
-                path = node_dir / name
-                if path.is_file():
-                    _write_bytes(
-                        dest / "nodes" / node_dir.name / name, path.read_bytes()[:MAX_RAW_FILE_BYTES]
-                    )
-                    count += 1
+                data, error = _read_bytes_checked(node_dir / name)
+                if error:
+                    denied = True
+                    break
+                if data is not None:
+                    node_files[name] = data
+            # KFD may deny reads for GPUs hidden by ROCr visibility; skip
+            # inaccessible non-visible nodes but keep visible nodes complete.
+            if denied or "gpu_id" not in node_files or "properties" not in node_files:
+                continue
+            nodes += 1
+            for name, data in node_files.items():
+                _write_bytes(dest / "nodes" / node_dir.name / name, data)
+                count += 1
             links_dir = node_dir / "io_links"
             if links_dir.is_dir():
-                for link_dir in sorted(links_dir.iterdir(), key=_numeric_dir_key):
+                try:
+                    link_dirs = sorted(links_dir.iterdir(), key=_numeric_dir_key)
+                except OSError:
+                    link_dirs = []
+                for link_dir in link_dirs:
                     if not link_dir.is_dir():
                         continue
-                    props = link_dir / "properties"
-                    if props.is_file():
-                        target = dest / "nodes" / node_dir.name / "io_links" / link_dir.name / "properties"
-                        _write_bytes(target, props.read_bytes()[:MAX_RAW_FILE_BYTES])
-                        count += 1
+                    data, error = _read_bytes_checked(link_dir / "properties")
+                    if data is None or error:
+                        continue
+                    target = dest / "nodes" / node_dir.name / "io_links" / link_dir.name / "properties"
+                    _write_bytes(target, data)
+                    count += 1
     meta.update(collected=count > 0 and nodes > 0, nodes=nodes, files=count)
     return meta
 
@@ -852,38 +882,60 @@ def _numeric_dir_key(path):
     return (0, int(path.name)) if path.name.isdigit() else (1, path.name)
 
 
-def snapshot_drm(raw_dir):
-    source = Path("/sys/class/drm")
+def snapshot_drm(raw_dir, source=None):
+    source = Path("/sys/class/drm") if source is None else Path(source)
+    raw_dir = Path(raw_dir)
     meta = {"available": source.is_dir(), "collected": False, "cards": 0, "renders": 0}
     if not source.is_dir():
         return meta
-    entries = list(source.iterdir())
+    try:
+        entries = list(source.iterdir())
+    except OSError:
+        entries = []
     cards = []
     for entry in sorted(entries, key=_numeric_dir_key):
         if not re.fullmatch(r"card[0-9]+", entry.name):
             continue
         device_link = entry / "device"
-        if not device_link.exists():
+        try:
+            if not device_link.exists():
+                continue
+            resolved = str(device_link.resolve())
+        except OSError:
             continue
-        resolved = str(device_link.resolve())
         bdf = _bdf_from_path(resolved)
         attrs = {}
         missing = []
+        denied = False
         for name in DRM_ATTRS:
-            path = device_link / name
-            if path.is_file():
-                value = read_optional_text(path, limit=1 << 20)
-                attrs[name] = None if value is None else value.strip()
-            else:
+            data, error = _read_bytes_checked(device_link / name, limit=1 << 20)
+            if error:
+                denied = True
+                break
+            if data is None:
                 missing.append(name)
+            else:
+                attrs[name] = data.decode("utf-8", "replace").strip()
+        if denied:
+            continue
         hive = {}
         hive_dir = device_link / "xgmi_hive_info"
-        if hive_dir.is_dir():
-            for path in sorted(hive_dir.rglob("*")):
-                if path.is_file() and len(hive) < 64:
-                    value = read_optional_text(path, limit=4096)
-                    if value is not None:
-                        hive[path.relative_to(hive_dir).as_posix()] = value.strip()
+        try:
+            if hive_dir.is_dir():
+                for path in sorted(hive_dir.rglob("*")):
+                    if path.is_file() and len(hive) < 64:
+                        data, error = _read_bytes_checked(path, limit=4096)
+                        if error:
+                            denied = True
+                            break
+                        if data is not None:
+                            hive[path.relative_to(hive_dir).as_posix()] = data.decode(
+                                "utf-8", "replace"
+                            ).strip()
+        except OSError:
+            denied = True
+        if denied:
+            continue
         cards.append(
             {
                 "card": entry.name,
@@ -899,9 +951,12 @@ def snapshot_drm(raw_dir):
         if not re.fullmatch(r"renderD[0-9]+", entry.name):
             continue
         device_link = entry / "device"
-        if not device_link.exists():
+        try:
+            if not device_link.exists():
+                continue
+            resolved = str(device_link.resolve())
+        except OSError:
             continue
-        resolved = str(device_link.resolve())
         renders[entry.name] = {"device_link": resolved, "bdf": _bdf_from_path(resolved)}
     if cards or renders:
         save(raw_dir / "drm" / "cards.json", {"cards": cards})

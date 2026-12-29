@@ -2191,3 +2191,72 @@ def test_accounting_accepts_native_sacct_json_with_nested_objects():
             "state": "COMPLETED",
         }
     ]
+
+
+def test_snapshot_kfd_skips_hidden_denied_gpu_nodes(tmp_path, monkeypatch):
+    source = tmp_path / "kfd-source"
+    source.mkdir()
+    nodes = source / "nodes"
+    (source / "generation_id").write_text("9\n", encoding="utf-8")
+    (source / "system_properties").write_text("platform_id 1\n", encoding="utf-8")
+    for node_id in ("0", "8", "9", "10"):
+        node = nodes / node_id
+        node.mkdir(parents=True)
+        (node / "gpu_id").write_text("0\n" if node_id == "0" else f"{100 + int(node_id)}\n", encoding="utf-8")
+        (node / "name").write_text("\n", encoding="utf-8")
+        (node / "properties").write_text(
+            f"location_id {(0x29 + int(node_id) - 8) << 8 if int(node_id) >= 8 else int(node_id)}\n",
+            encoding="utf-8",
+        )
+    raw = tmp_path / "raw"
+    original = inv._read_bytes_checked
+
+    def checked(path, limit=inv.MAX_RAW_FILE_BYTES):
+        if Path(path).parent.name == "10":
+            return None, True
+        return original(path, limit)
+
+    monkeypatch.setattr(inv, "_read_bytes_checked", checked)
+    meta = inv.snapshot_kfd(raw, source)
+    assert meta["nodes"] == 3
+    assert (raw / "kfd" / "topology" / "nodes" / "8" / "properties").is_file()
+    assert not (raw / "kfd" / "topology" / "nodes" / "10").exists()
+
+
+def test_snapshot_drm_skips_hidden_denied_cards(tmp_path, monkeypatch):
+    source = tmp_path / "drm-source"
+    for card, bdf in (("card1", "0000:29:00.0"), ("card2", "0000:2c:00.0"), ("card3", "0000:2f:00.0")):
+        device = source / card / "device"
+        device.mkdir(parents=True)
+        (device / "vendor").write_text("0x1002\n", encoding="utf-8")
+        (device / "uevent").write_text("DRIVER=amdgpu\nPCI_ID=1002:740C\n", encoding="utf-8")
+        (device / "unique_id").write_text(f"UID-{card}\n", encoding="utf-8")
+        # Link target contains the BDF for path resolution.
+        linked = tmp_path / "pci" / bdf
+        linked.mkdir(parents=True)
+        (source / card).mkdir(exist_ok=True)
+        # Replace the device directory with a symlink to a BDF-bearing path only
+        # after populating it; snapshot resolves the symlink string.
+        device.rename(tmp_path / f"{card}-device")
+        device.symlink_to(linked, target_is_directory=True)
+        for name in ("vendor", "uevent", "unique_id"):
+            (linked / name).write_text((tmp_path / f"{card}-device" / name).read_text(), encoding="utf-8")
+    # A render entry pointing at the visible cards.
+    for index, bdf in ((128, "0000:29:00.0"), (129, "0000:2c:00.0"), (130, "0000:2f:00.0")):
+        render = source / f"renderD{index}"
+        render.mkdir()
+        (render / "device").symlink_to(tmp_path / "pci" / bdf, target_is_directory=True)
+    raw = tmp_path / "raw"
+    original = inv._read_bytes_checked
+
+    def checked(path, limit=inv.MAX_RAW_FILE_BYTES):
+        if Path(path).parent.parent.name == "card3":
+            return None, True
+        return original(path, limit)
+
+    monkeypatch.setattr(inv, "_read_bytes_checked", checked)
+    meta = inv.snapshot_drm(raw, source)
+    assert meta["cards"] == 2
+    cards, by_bdf, renders = inv.parse_drm(raw)
+    assert len(cards) == 2 and "0000:2f:00.0" not in by_bdf
+    assert "renderD128" in renders
