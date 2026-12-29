@@ -2,6 +2,7 @@
 
 import copy
 import io
+import itertools
 import json
 import subprocess
 import sys
@@ -86,7 +87,7 @@ def _request_row(entry, *, temperature, **overrides):
 def _request_records(
     profile, sampler, tp, *, producer_ttft=None, reader_cached=None, negative_accepted=False
 ):
-    entries = lr.plan_entries(profile)
+    entries = lr.plan_entries(profile, tp)
     temperature = 0 if sampler == "greedy" else 1.0
     ttft = 10.0 if producer_ttft is None else producer_ttft
     records = []
@@ -104,6 +105,7 @@ def _request_records(
                 )
             )
         elif entry["role"] == "reader":
+            expected_cached = lr.expected_reader_cached(profile, tp)
             records.append(
                 _request_row(
                     entry,
@@ -112,7 +114,7 @@ def _request_records(
                     first=20.1,
                     last=21.1,
                     end=21.6,
-                    cached_tokens=(profile.input_tokens if reader_cached is None else reader_cached),
+                    cached_tokens=(expected_cached if reader_cached is None else reader_cached),
                 )
             )
         elif negative_accepted:
@@ -444,8 +446,10 @@ def test_review_accepts_valid_long_attempt(tmp_path, profile_name, sampler, tp):
     assert any("no capacity" in line for line in result["non_results"])
     if lr.is_shared_profile(profile):
         shared = summary["completion"]["shared_prefix"]
-        assert shared["expected_cached_tokens"] == profile.input_tokens
-        assert shared["observed_cached_tokens"] == profile.input_tokens
+        expected_cached = lr.expected_reader_cached(profile, tp)
+        assert shared["alignment"] == lr.cache_hit_alignment(tp)
+        assert shared["expected_cached_tokens"] == expected_cached
+        assert shared["observed_cached_tokens"] == expected_cached
         assert shared["exact"] is True
         assert shared["draft_replay_boundary"] == profile.replay_boundary
         assert summary["completion"]["replay_boundary"] == profile.replay_boundary
@@ -489,31 +493,91 @@ def test_plan_geometry_and_slo_constants():
     assert lr.SLO_TTFT_SECONDS == {262928: 180.0, 525072: 360.0, 1048576: 720.0}
     for name in mini_long.LONG_PROFILES:
         profile = mini_profiles.profile(name)
-        entries = lr.plan_entries(profile)
-        producer = entries[0]
-        assert producer["role"] == "producer"
-        assert producer["recipe"].length == profile.input_tokens + profile.suffix_tokens
-        assert producer["cap"] == 32
-        assert producer["expected_cached_tokens"] == 0
-        roles = [entry["role"] for entry in entries]
-        assert lr.slo_seconds(profile) == lr.SLO_TTFT_SECONDS[profile.max_model_len]
-        if lr.is_shared_profile(profile):
-            reader = entries[1]
-            assert reader["role"] == "reader"
-            assert reader["recipe"].length == profile.input_tokens + 32
-            assert reader["recipe"].seed == producer["recipe"].seed
-            assert reader["expected_cached_tokens"] == profile.input_tokens
-            assert reader["draft_replay_boundary"] == profile.replay_boundary
-        else:
-            assert "reader" not in roles
-        if profile.max_model_len == mini_profiles.POSITION_LIMIT:
-            negative = entries[-1]
-            assert negative["role"] == "negative"
-            assert negative["recipe"].length == 1048576
-            assert negative["cap"] == 1
-            assert roles[-1] == "negative"
-        else:
-            assert "negative" not in roles
+        for tp in lr.TP_SIZES:
+            entries = lr.plan_entries(profile, tp)
+            producer = entries[0]
+            assert producer["role"] == "producer"
+            assert producer["recipe"].length == profile.input_tokens + profile.suffix_tokens
+            assert producer["recipe"].markers == ()
+            assert producer["cap"] == 32
+            assert producer["expected_cached_tokens"] == 0
+            roles = [entry["role"] for entry in entries]
+            assert lr.slo_seconds(profile) == lr.SLO_TTFT_SECONDS[profile.max_model_len]
+            if lr.is_shared_profile(profile):
+                reader = entries[1]
+                assert reader["role"] == "reader"
+                assert reader["recipe"].length == profile.input_tokens + 32
+                assert reader["recipe"].seed == producer["recipe"].seed
+                assert reader["recipe"].markers == ((profile.input_tokens, 0),)
+                assert reader["expected_cached_tokens"] == lr.expected_reader_cached(profile, tp)
+                assert reader["draft_replay_boundary"] == profile.replay_boundary
+            else:
+                assert "reader" not in roles
+            if profile.max_model_len == mini_profiles.POSITION_LIMIT:
+                negative = entries[-1]
+                assert negative["role"] == "negative"
+                assert negative["recipe"].length == 1048576
+                assert negative["cap"] == 1
+                assert roles[-1] == "negative"
+            else:
+                assert "negative" not in roles
+
+
+@pytest.mark.parametrize("tp,alignment", [(2, 32), (4, 64), (8, 128)])
+def test_cache_hit_alignment(tp, alignment):
+    assert lr.cache_hit_alignment(tp) == alignment
+
+
+@pytest.mark.parametrize(
+    "profile_name,tp,expected",
+    [
+        ("256k-shared", 2, 262144),
+        ("256k-shared", 4, 262144),
+        ("256k-shared", 8, 262144),
+        ("512k-shared", 2, 524288),
+        ("512k-shared", 4, 524288),
+        ("512k-shared", 8, 524288),
+        ("1m-shared", 2, 1047776),
+        ("1m-shared", 4, 1047744),
+        ("1m-shared", 8, 1047680),
+    ],
+)
+def test_expected_reader_cached_alignment(profile_name, tp, expected):
+    profile = mini_profiles.profile(profile_name)
+    alignment = lr.cache_hit_alignment(tp)
+    assert alignment == {2: 32, 4: 64, 8: 128}[tp]
+    assert lr.expected_reader_cached(profile, tp) == expected
+    assert lr.expected_reader_cached(profile_name, tp) == expected
+    assert expected % alignment == 0
+    assert 0 <= profile.input_tokens - expected < alignment
+    if profile.name in ("256k-shared", "512k-shared") or (profile.name == "1m-shared" and tp == 2):
+        assert expected == profile.input_tokens
+    else:
+        assert expected < profile.input_tokens
+
+
+@pytest.mark.parametrize("profile_name", ["256k-shared", "512k-shared", "1m-shared"])
+def test_reader_recipe_branches_at_replay_boundary(profile_name):
+    profile = mini_profiles.profile(profile_name)
+    producer = lr.producer_recipe(profile)
+    reader = lr.reader_recipe(profile)
+    assert producer.seed == reader.seed == lr.PRODUCER_SEED
+    assert producer.markers == ()
+    assert reader.length == profile.input_tokens + mini_long.READER_SUFFIX_TOKENS
+    assert reader.markers == ((profile.input_tokens, 0),)
+    producer_tokens = mini_long.iter_recipe_tokens(producer)
+    reader_tokens = mini_long.iter_recipe_tokens(reader)
+    assert all(
+        left == right
+        for left, right in zip(
+            itertools.islice(producer_tokens, profile.input_tokens),
+            itertools.islice(reader_tokens, profile.input_tokens),
+        )
+    )
+    producer_boundary = next(producer_tokens)
+    reader_boundary = next(reader_tokens)
+    assert reader_boundary == 0
+    assert 100 <= producer_boundary < mini_long.VOCAB_SIZE
 
 
 def test_completion_summary_slo_boundary_and_failure():
@@ -558,10 +622,11 @@ def test_1m_negative_rejection_vs_acceptance(tmp_path, profile_name):
 
 def test_shared_missing_and_wrong_cached_tokens_rejected(tmp_path):
     profile = mini_profiles.profile("256k-shared")
+    expected_cached = lr.expected_reader_cached(profile, 2)
     wrong, _ = make_attempt(
         tmp_path / "wrong",
         profile_name="256k-shared",
-        reader_cached=profile.input_tokens - 1,
+        reader_cached=expected_cached - 1,
     )
     text = " ".join(lr.review_attempt(wrong, "256k-shared", "greedy", 2)["failures"])
     assert "cached_tokens" in text
@@ -1244,6 +1309,11 @@ def test_wrapper_syntax_interface_and_heredoc_regression():
     assert text.startswith("#!/usr/bin/env bash\n")
     assert "python -m scripts.mini_mi250_long review" in text
     assert '--attempt "$ATTEMPT_ROOT/$SLURM_JOB_ID"' in text
+    outer_tmpdir = 'export TMPDIR="$scratch" APPTAINER_TMPDIR="$scratch"'
+    assert outer_tmpdir in text
+    assert "export TMPDIR=/tmp APPTAINER_TMPDIR=/tmp" not in text
+    assert text.index('mkdir -m 700 "$scratch" "$evidence"') < text.index(outer_tmpdir)
+    assert text.index(outer_tmpdir) < text.index("export HOME=/tmp TMPDIR=/tmp APPTAINER_TMPDIR=/tmp")
     heredoc_lines = [line for line in text.splitlines() if "<<'INNER'" in line]
     assert len(heredoc_lines) == 1
     assert '| tee -a "$log"' in heredoc_lines[0]
