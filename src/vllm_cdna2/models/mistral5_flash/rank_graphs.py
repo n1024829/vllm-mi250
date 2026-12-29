@@ -37,12 +37,15 @@ class FeedForwardGraph(ExpertGraph):
         super().__init__(weights, PREFIX, rank)
 
     def _run(self):
+        super()._run()
+        self.output[:-DIM].copy_(self.w2.flatten())
+        self._shared()
+
+    def _shared(self):
         from vllm_cdna2.models.mistral5 import mistral5_launch as launch
 
-        super()._run()
         up = (self.shared.float() @ self.first.float().T).bfloat16()
         launch.prepare(up, self.common_table, self.active, activate=True, mx=False)
-        self.output[:-DIM].copy_(self.w2.flatten())
         self.output[-DIM:].copy_((self.active.float() @ self.second.float().T).flatten())
 
     def apply(self, x, ids, shared):
