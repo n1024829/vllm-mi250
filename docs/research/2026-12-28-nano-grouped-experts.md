@@ -109,3 +109,88 @@ Require a separate comparison of live routes, later states, token
 decisions and rollback. Numerical qualification under
 [#105](https://github.com/n1024829/vllm-mi250/issues/105) and paired
 model timings are outstanding. No serving dispatch changes here.
+
+## Propagation through the target
+
+In job 12727, all 24 output tokens matched the ordered controls.
+Nevertheless, on the 512-token input, **59.8% of routed token-layer
+pairs selected a different set of experts**. The unrepaired path fails
+exact agreement. The generated tokens alone would hide the failure.
+
+### Method
+
+28 December 2026 UTC, one MI210, TP1, no MTP or prefix reuse. Private
+integration `bff67970ed6a5e4f9a3a7bff90753aee5f311c1e` on `8f0c2d6`
+with the grouped diagnostic and [ordered QKV](https://github.com/n1024829/vllm-mi250/pull/167).
+Same image as 12703.3, wheel
+`7426516adc1d2eb9e5066df15592d5b6dcd4833426ae074c4412571a716eef4c`.
+58 draft CPU tests, three runtime CPU tests and ten GPU tests passed.
+No visible allocation overlapped the job on this host.
+
+Use the [repeated English, code and French inputs](https://github.com/n1024829/vllm-mi250/blob/8f0c2d6/scripts/nano_prefill_compare.py#L109)
+and take eight greedy tokens with EOS ignored. Run ordered, trial,
+ordered again at each length. Keep one-row decode ordered. At 127
+prompt rows the trial falls back and every recorded value matches.
+At 128 and 512 rows, execute 28 W1 and 28 W2 grouped projections per
+prompt. Verify `v_mfma_f32_16x16x16bf16_1k` at 128 and
+`v_mfma_f32_32x32x8bf16_1k` at 512, with no spills. Check the packed
+permutation and preserve inputs and gains. Recompute the route and
+gains from the trial's own logits and verify the ten-slot accumulation.
+
+### Same-input arithmetic
+
+At each layer, recompute the expert block in the original order with
+the trial's input, IDs and gains. For W2 alone, also repeat the ordered
+projection on the trial's intermediate activation. The counts below
+are BF16 words that differ. A combined word is one output after mixing
+the ten experts.
+
+| Rows | W1 | W2 on same input | W2 including W1 | Combined | Combined words checked |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 10 | 620 | 620 | 56 | 2,752,512 |
+| 512 | 35 | 2,483 | 2,487 | 177 | 11,010,048 |
+
+At both lengths the first local discrepancies occur in layer 5.
+For each disputed matrix, sample the first and largest error, counting
+coincident positions once. Every sampled result fell within the FP32
+summation and BF16 store bound above. Of 62 selected FP64 probes at
+128 rows, rounding through FP32 to BF16 matched ordered in 41 and
+grouped in 21. At 512 rows the split was 53 and 26 of 79. Neither
+order consistently produced the nearer rounded value. These selected
+probes cannot bound errors on the remaining dots.
+
+### Downstream effects
+
+Now compare the complete trial trajectory with independent ordered
+execution. Residuals first differed at layer 5. Recurrent memory and
+router gains changed at layer 7, followed by convolution history and
+expert membership at layer 9. Sparse indices stayed fixed, but seven
+of eight attention outputs changed. The table counts a change once per
+token and routed layer, even when several of the ten IDs changed.
+
+| Rows | Membership changes | Order or membership changes | Total pairs | Largest original 10th to 11th gap on a changed set |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 1,634 | 2,573 | 3,584 | 0.10221 |
+| 512 | 8,573 | 11,604 | 14,336 | 0.11540 |
+
+At 512 rows, the membership counts were 0, 0, 16, 242, 408, 408 and 332
+in layers 5, 7, 9, 21, 39, 52 and 66, respectively. Differences propagated
+well beyond the first disputed dots. The boundary gap uses the original
+biased routing scores. Matching the routing algorithm on new logits does
+not imply matching the old choices.
+
+Compute log-softmax in FP64 on all 262,144 logits at each decision.
+KL is ordered to grouped. The log-probability change uses the ordered
+winner. Margins are the original top-two logit gaps.
+
+| Rows | Smallest margin | Mean KL | Maximum KL | Largest absolute log-probability change | Smallest top-10 overlap |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 4.590 | 0.000205 | 0.000807 | 0.004443 | 7 |
+| 512 | 4.550 | 0.000101 | 0.000656 | 0.001047 | 7 |
+
+Five controls passed. The ordered rollback restored all recorded
+intermediates, IDs, scores, top two and length stops at every length.
+The small number of high-margin decisions, related prompt prefixes and
+forced output length preclude conclusions about quality or stopping.
+Exclude these instrumented runs from timing. Test selective ordered
+repair separately and retain these failures under ADR 0002.
