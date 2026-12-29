@@ -312,7 +312,15 @@ def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
 
 
 PREFILL_KERNEL = "VLLM_CDNA2_NANO_PREFILL_KERNEL"
-MV_TILES = {"mv2": 2, "mv4": 4, "mv8": 8, "mv16": 16, "wide16": 16, "wide16_expert128": 16}
+MV_TILES = {
+    "mv2": 2,
+    "mv4": 4,
+    "mv8": 8,
+    "mv16": 16,
+    "wide16": 16,
+    "wide16_expert128": 16,
+    "wide16_expert128_qkv": 16,
+}
 
 
 def prefill_kernel(prefill, tiles, single, tile, reuse):
@@ -329,6 +337,16 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
             return "off"
     elif name not in (*MV_TILES, "panel2", "expert128"):
         raise ValueError(f"Unknown {PREFILL_KERNEL}: {name!r}")
+    if name == "wide16_expert128_qkv" and (
+        os.getenv("VLLM_CDNA2_NANO_4K") != "1"
+        or os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") != "1"
+        or os.getenv("VLLM_CDNA2_NANO_C4_EAGER", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_C4_GRAPH", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_LONG_CONTEXT", "0") != "0"
+    ):
+        raise ValueError(
+            "Ordered Nano QKV prefill requires the single-request 4K graph with C4 and long context off"
+        )
     if not prefill:
         raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill")
     if any(tiles) or single is not None or tile != 16 or reuse:
@@ -413,7 +431,7 @@ class Ordered(Tables):
             expert_dispatch=self.expert_dispatch,
             stream=stream,
             prefill_panel=self.prefill_kernel == "panel2",
-            prefill_stream=self.prefill_kernel in ("expert128", "wide16_expert128"),
+            prefill_stream=self.prefill_kernel in ("expert128", "wide16_expert128", "wide16_expert128_qkv"),
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
