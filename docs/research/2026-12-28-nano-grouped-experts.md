@@ -248,3 +248,72 @@ triggered recomputation of 16.78–20.07% of columns. For W2 those
 fractions were 5.33–5.39% and 35.46–35.80%. Sparse flags can therefore
 still incur substantial ordered work. The ordered control streams
 128 input elements per load group, while this repair loads 32.
+
+## Selective repair with 128-wide loads, 29 December 2026
+
+**All 18 fixtures passed both the exact and cost checks.** On recorded
+512-row routes, the expert block took 27.2–31.5% less time than the
+streamed ordered control. This is a component result. The empirical
+flags give no guarantee about other inputs.
+
+[Original comparison](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8168682915)
+at private revision `4ee6aa4f370eb585831293353ee681586c818f88`,
+using the [updated repair](https://github.com/n1024829/vllm-mi250/blob/ef4ac81/scripts/nano_grouped_repair.py).
+Change only the repair loop. Use the existing ordered stream to load 128
+elements and split them into four groups of 32 for the original FP32
+additions. Keep the eight-output mask, gain order and decision radii.
+
+Job 12748 failed before timing. The instruction check rejected integer
+multiply-add along with fused floating-point accumulation. No rollback
+receipt was produced. [The offline reproduction](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8169411818)
+identified two integer address calculations in W1. Job 12751 checked
+the actual device instructions. W1 had exactly two `v_mad_u32_u24`
+instructions and W2 had none. Both compiled loops had 35 FP32 additions
+and 24 packed FP32 multiplies. Neither repair loop used a fused FP32
+accumulation or a matrix instruction. The BF16 matrix instructions
+executed in estimation. No spills were reported.
+
+Job 12751 completed 0:0 in 6m09s, one MI210 without visible overlap.
+Same runtime as above, wheel SHA-256
+`bf77c28e4aba8c0bddac54ea9cda1a6cd028daf8cf9633e004ed41ae8fdbdae6`.
+The repeated tie and adjacent control passed. All alignment, original
+mask and discrepancy counts matched 12731. The 53 W1 and 994 W2
+differences became zero, with no missed flags. The activation cascade,
+mixed outputs, original inputs, five controls and rollback passed.
+
+Use the same seven-sample A/B/B/A protocol and 0.90 cost ceiling.
+The ranges span three layers. The largest conservative bound for
+alignment and both masks was 24,990,276 bytes.
+
+| Rows | Pattern | AB ratio | BA ratio | Peak increase (bytes) | Meets gate |
+| ---: | --- | ---: | ---: | ---: | --- |
+| 128 | Recorded | 0.7627–0.8671 | 0.7627–0.8648 | 5,281,792 | Yes |
+| 256 | Recorded | 0.8014–0.8475 | 0.7998–0.8462 | 10,562,560 | Yes |
+| 504 | Recorded | 0.6812–0.7246 | 0.6807–0.7243 | 21,059,072 | Yes |
+| 512 | Recorded | 0.6849–0.7279 | 0.6862–0.7273 | 21,059,072 | Yes |
+| 512 | Concentrated | 0.5644–0.5943 | 0.5638–0.5941 | 21,059,072 | Yes |
+| 512 | Disjoint | 0.7212–0.7415 | 0.7208–0.7408 | 21,059,072 | Yes |
+
+Recorded routes, 512 rows. Milliseconds per block, median (min–max).
+
+| Layer | A1 | B1 | B2 | A2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 5 | 30.946 (30.940–30.963) | 21.767 (21.723–21.830) | 21.793 (21.754–21.861) | 30.948 (30.940–30.958) |
+| 34 | 30.934 (30.926–30.953) | 22.516 (22.494–22.560) | 22.500 (22.460–22.513) | 30.937 (30.933–30.941) |
+| 66 | 30.878 (30.871–30.886) | 21.149 (21.116–21.188) | 21.188 (21.129–21.207) | 30.877 (30.870–30.879) |
+
+Separate diagnostic event intervals on the same recorded inputs,
+median milliseconds across five samples. These omit alignment,
+activation and combination. They are outside the cost decision.
+
+| Layer | W1 estimate | W1 repair | W2 estimate | W2 repair |
+| ---: | ---: | ---: | ---: | ---: |
+| 5 | 4.320 | 5.061 | 4.215 | 7.893 |
+| 34 | 4.927 | 4.671 | 4.801 | 7.795 |
+| 66 | 4.454 | 4.327 | 4.342 | 7.769 |
+
+Repair accounted for 56–60% of the sum of those four medians. Test the
+current implementation across the model first. Only the 512-row groups
+and separately checked 504-row tail can advance. Keep 384 rows and all
+decode work ordered. The original propagation failures and the #105
+quality requirement still apply.
