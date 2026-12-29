@@ -359,3 +359,95 @@ allocator and KV counters. Its cause is unresolved. Even recovering
 the entire 132 MiB four-slot graph reservation would leave most
 of the 713,424,896-byte deficit for four 256K slots. Test physical
 commitment independently and retain the current admission rules.
+
+## Committed cache for four 4K requests, 29 December 2026
+
+**Lowering the reservation freed 3,926 MiB in both orders.** The
+same 29 occupied blocks sufficed for the longest burst at both
+settings. Allocator peak and steady live memory did not move.
+This returns spare cache to the device by reducing the number of
+committed pages. It does not reduce the bytes required per token.
+Do not add this saving to the 256K capacity budget. That calculation
+already assumes the larger pool is available to hold tokens.
+
+### Method and checks
+
+MI210 job 12733 ran for 33 min 17 s with the same runtime image
+as above. Source 8f0c2d6, wheel SHA-256
+`0f65d96d114491f3cef412f40638ef07d57c00b8c241e7a87b91fd152f56653c`.
+Use the original ordered four-slot TP1 graph, 512 batched tokens,
+4,096 context per slot, no prefix reuse or speculation. Keep the
+original convolution, 1,408-token layout and extensible allocation.
+Set GPU memory utilization to 0.94 (A) or 0.88 (B) in fresh workers
+in A1, B1, B2, A2 order. Do not supply explicit block or byte overrides.
+
+Before measuring, require at least 29 committed blocks. In A1 and
+B1, run four simultaneous 3,968 + 128 requests. Each used at most
+29 blocks in aggregate including the null block, with 109 graph
+replays and no preemption. Output IDs, scores and stops agreed.
+Each worker passed the short controls, state and isolation checks,
+three cancellations, overlapping refill and cache release. The
+offline checker now verifies the complete refill record between
+each worker's state and page records. The original log printed
+the outcomes without a repeated arm label.
+
+After warmup, repeat the four short requests three times per worker
+with 64 outputs each. Report medians and ranges. Require at least
+3 GiB less mapped and 3 GiB more free, at most 4 MiB additional peak
+allocation and no median regression over 5% in elapsed time, per-user
+first token or decode in either order. The long checks only establish
+admission and correctness. These short timings cannot estimate long
+request latency.
+
+### Allocation and delivery
+
+The 72 overlapping tensor views count 35,844,096 bytes per block.
+Their unique span is 7,434,240 bytes per block. Round the aggregate
+up to a 2 MiB boundary for physical commitment. The table distinguishes
+virtual reservation and overlapping views from this physical count.
+
+| Arm | Blocks | Virtual MiB | View sum MiB | Mapped MiB | End live MiB | Slack MiB | Peak live MiB | Min free MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 664 | 6848.79 | 22697.91 | 4708.00 | 54682.13 | 285.87 | 54734.33 | 4496.00 |
+| B1 | 110 | 2921.02 | 3760.20 | 780.00 | 54682.13 | 285.87 | 54734.33 | 8422.00 |
+| B2 | 110 | 2921.02 | 3760.20 | 780.00 | 54682.13 | 285.87 | 54734.33 | 8588.00 |
+| A2 | 664 | 6848.79 | 22697.91 | 4708.00 | 54682.13 | 285.87 | 54734.33 | 4662.00 |
+
+| Arm | Elapsed s | Output tokens/s |
+| --- | ---: | ---: |
+| A1 | 18.283 (18.283–18.287) | 14.002 (13.999–14.002) |
+| B1 | 18.132 (18.119–18.139) | 14.119 (14.113–14.129) |
+| B2 | 17.792 (17.785–17.795) | 14.389 (14.386–14.395) |
+| A2 | 17.979 (17.979–17.983) | 14.239 (14.235–14.239) |
+
+| Arm | Request | TTFT ms | Decode tokens/s |
+| --- | --- | ---: | ---: |
+| A1 | English | 1999.989 (1999.981–2006.770) | 3.869 (3.869–3.870) |
+| A1 | Code | 1999.989 (1999.981–2006.770) | 3.869 (3.869–3.870) |
+| A1 | French | 1999.989 (1999.981–2006.770) | 3.869 (3.869–3.870) |
+| A1 | Maths | 1999.989 (1999.981–2006.770) | 3.869 (3.869–3.870) |
+| B1 | English | 2007.897 (2000.187–2023.088) | 3.909 (3.907–3.909) |
+| B1 | Code | 2007.897 (2000.187–2023.088) | 3.909 (3.907–3.909) |
+| B1 | French | 2007.897 (2000.187–2023.088) | 3.909 (3.907–3.909) |
+| B1 | Maths | 2007.897 (2000.187–2023.088) | 3.909 (3.907–3.909) |
+| B2 | English | 1777.012 (1776.353–1777.587) | 3.934 (3.933–3.936) |
+| B2 | Code | 1777.012 (1776.353–1777.587) | 3.934 (3.933–3.936) |
+| B2 | French | 1777.012 (1776.353–1777.587) | 3.934 (3.933–3.936) |
+| B2 | Maths | 1777.012 (1776.353–1777.587) | 3.934 (3.933–3.936) |
+| A2 | English | 1742.243 (1741.417–1743.365) | 3.880 (3.879–3.880) |
+| A2 | Code | 1742.243 (1741.417–1743.365) | 3.880 (3.879–3.880) |
+| A2 | French | 1742.243 (1741.417–1743.365) | 3.880 (3.879–3.880) |
+| A2 | Maths | 1742.243 (1741.417–1743.365) | 3.880 (3.879–3.880) |
+
+| Order | Mapped saved MiB | More free MiB | Peak change MiB | Elapsed change | Worst TTFT change | Worst decode change | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| A1 then B1 | 3928.00 | 3926.00 | 0.00 | -0.83% | +0.40% | +1.02% | pass |
+| B2 then A2 | 3928.00 | 3926.00 | 0.00 | -1.04% | +2.00% | +1.39% | pass |
+
+Both orders passed. Restoring 0.94 in A2 returned to 664 blocks and
+4,708 MiB mapped. The small speed differences do not establish a
+general speedup. Keep the default unchanged. For a memory-constrained
+four-slot 4K deployment, 0.88 is a measured option on this build.
+Recheck admission after changing the graph, model, slot count or
+context. A workload that needs more than 110 committed blocks would
+lose capacity under this setting.
