@@ -25,7 +25,7 @@ def build(four):
     )
     config = Box(
         cache_config=Box(enable_prefix_caching=False),
-        scheduler_config=Box(max_num_seqs=4 if four else 2, max_num_batched_tokens=512),
+        scheduler_config=Box(max_num_seqs=4 if four else 1, max_num_batched_tokens=512),
         num_speculative_tokens=0,
     )
     return target, Box(vllm_config=config, has_unfinished_requests=lambda: False)
@@ -62,7 +62,7 @@ def test_worker_guard(four, fault):
         "draft": (target, "draft", True),
         "history": (ops, "prefill_kernel", "unknown"),
         "spec": (cfg, "num_speculative_tokens", 1),
-        "slots": (cfg.scheduler_config, "max_num_seqs", 3),
+        "slots": (cfg.scheduler_config, "max_num_seqs", 2),
         "prefix": (cfg.cache_config, "enable_prefix_caching", True),
     }[fault]
     setattr(owner, key, value)

@@ -35,7 +35,7 @@ def prefill(target, engine):
         or cfg.cache_config.enable_prefix_caching
         or getattr(cfg, "kv_transfer_config", None) is not None
         or cfg.scheduler_config.max_num_batched_tokens != 512
-        or cfg.scheduler_config.max_num_seqs != (4 if graph.four else 2)
+        or cfg.scheduler_config.max_num_seqs != (4 if graph.four else 1)
         or ops is None
         or ops.convolution != "vector"
         or getattr(ops, "fusion", None) is not None
