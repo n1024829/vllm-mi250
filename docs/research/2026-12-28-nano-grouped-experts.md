@@ -415,3 +415,80 @@ The shorter case saved 1.61–1.65 s across 196 blocks with different
 routes. Measure the effect on each workload separately. Neither run
 changes the target-only short graph benchmark in #104 or qualifies the
 arithmetic for serving.
+
+## Pack the flagged columns, 29 December 2026
+
+[Plan before 12760](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8173365944).
+A is the ordered control. B streams 128-wide loads and repairs all
+eight neighbouring columns if any is marked. C uses the
+[packed implementation](https://github.com/n1024829/vllm-mi250/commit/6213a64).
+Within each 128-column tile, replace the byte mask in place with
+ascending flagged offsets followed by 255. Each repair wave processes
+up to eight offsets and writes only the selected columns.
+
+Job 12760 ran on one MI210 in 6m21s without visible overlap.
+Private integration `de4ba3d94285f9fe57fd490cb2a9dc6bb3d4b5ae`
+used the same runtime as 12754 and wheel SHA-256
+`9780e5ee9c7f1fae3d3f5f44f6381dfbef29430b520c9a33e76384bb2d70d045`.
+The original 53 W1 and 994 W2 differences reproduced on the 18
+fixtures from 12751. All were flagged. The sorted offsets matched,
+unmarked words were untouched and both repairs recovered the ordered
+projections and mixtures. The repeated tie, adjacent control, five short
+controls and ordered rollback passed. The estimator used BF16 MFMA.
+Both ordered repair loops still had the same FP32 instructions as in
+12751. No spills were reported. C used 18 vector registers for packing
+and 88 for repair, with zero and 2,048 bytes of shared memory respectively.
+
+On recorded 512-row routes, the fraction of eight-column work issued
+for W1 fell from 16.78–20.07% to 5.91–6.13%. For W2 it fell from
+35.46–35.80% to 7.78–7.84%. The five diagnostic samples per layer
+put the two packing steps at about 0.27 ms combined. Both B and C
+peaked at 21,059,072 additional bytes. The conservative routing and mask
+bound was 24,990,276 bytes, below 24 MiB.
+
+### Three-way component timing
+
+Warm each arm once and measure seven HIP event samples in A/B/C/C/B/A
+order, including alignment, unpacking, both projections, repair and
+combination. Each cell below shows the range of median ratios over
+layers 5, 34 and 66. Require C at least 10% faster by time than each
+control, with disjoint ranges on every layer in each order. Apply this
+to every 512-row pattern and to the 504-row tail independently.
+
+| Tokens and routing | Order | C/A | C/B | Layers passing |
+| --- | --- | --- | --- | --- |
+| 128 recorded | ABC | 0.553–0.630 | 0.724–0.747 | 3/3 |
+| 128 recorded | CBA | 0.555–0.630 | 0.727–0.744 | 3/3 |
+| 256 recorded | ABC | 0.609–0.631 | 0.745–0.761 | 3/3 |
+| 256 recorded | CBA | 0.608–0.629 | 0.744–0.759 | 3/3 |
+| 504 recorded | ABC | 0.495–0.532 | 0.706–0.733 | 3/3 |
+| 504 recorded | CBA | 0.495–0.532 | 0.706–0.732 | 3/3 |
+| 512 recorded | ABC | 0.497–0.534 | 0.707–0.734 | 3/3 |
+| 512 recorded | CBA | 0.497–0.535 | 0.706–0.735 | 3/3 |
+| 512 skew | ABC | 0.381–0.384 | 0.647–0.679 | 3/3 |
+| 512 skew | CBA | 0.382–0.384 | 0.646–0.680 | 3/3 |
+| 512 disjoint | ABC | 0.524–0.535 | 0.715–0.720 | 3/3 |
+| 512 disjoint | CBA | 0.523–0.535 | 0.715–0.720 | 3/3 |
+
+For the recorded routes at the two eligible widths, times are median
+(min–max) ms. The columns keep the same meaning in reverse order.
+
+| Layer | Rows | Order | Ordered A (ms) | Streamed B (ms) | Packed C (ms) |
+| --- | --- | --- | --- | --- | --- |
+| 5 | 504 | ABC | 30.455 (30.450–30.471) | 21.359 (21.333–21.377) | 15.074 (15.059–15.152) |
+| 5 | 504 | CBA | 30.457 (30.448–30.464) | 21.346 (21.323–21.389) | 15.081 (15.030–15.090) |
+| 5 | 512 | ABC | 30.936 (30.933–30.940) | 21.766 (21.731–21.783) | 15.384 (15.346–15.489) |
+| 5 | 512 | CBA | 30.943 (30.935–30.949) | 21.750 (21.684–21.787) | 15.365 (15.336–15.432) |
+| 34 | 504 | ABC | 30.461 (30.457–30.474) | 22.095 (22.078–22.145) | 16.205 (16.161–16.250) |
+| 34 | 504 | CBA | 30.465 (30.461–30.469) | 22.130 (22.086–22.174) | 16.202 (16.179–16.242) |
+| 34 | 512 | ABC | 30.951 (30.947–30.961) | 22.546 (22.488–22.558) | 16.538 (16.519–16.600) |
+| 34 | 512 | CBA | 30.947 (30.941–30.962) | 22.522 (22.485–22.531) | 16.543 (16.474–16.564) |
+| 66 | 504 | ABC | 30.407 (30.397–30.419) | 20.701 (20.668–20.740) | 15.146 (15.126–15.182) |
+| 66 | 504 | CBA | 30.396 (30.389–30.405) | 20.717 (20.638–20.763) | 15.138 (15.134–15.170) |
+| 66 | 512 | ABC | 30.883 (30.880–30.895) | 21.176 (21.134–21.213) | 15.550 (15.512–15.609) |
+| 66 | 512 | CBA | 30.890 (30.879–30.898) | 21.164 (21.128–21.210) | 15.533 (15.486–15.546) |
+
+Both widths passed. Test 512 and 504 in the model against the
+12754 streamed repair, leaving the 384-row tail and decode ordered.
+This screen does not extend dispatch to 128 or 256 rows. It cannot
+establish a model gain or replace the #105 quality checks.
