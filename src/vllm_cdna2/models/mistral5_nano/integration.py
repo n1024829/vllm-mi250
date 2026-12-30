@@ -334,6 +334,13 @@ class Nano(nn.Module):
         elif any(experiments):
             raise ValueError("Nano experiments require the ordered 4K target")
         selected_prefill = prefill_kernel(self.prefill, tiles, single, tile, reuse)
+        short = os.getenv("VLLM_CDNA2_NANO_SHORT_GRAPH", "0")
+        if short != "0":
+            from vllm_cdna2.models.mistral5_nano.short_graph import configure
+
+            self.short_graph = configure(
+                short, self, cfg, experiments=experiments, fusion=fusion, prefill_kernel=selected_prefill
+            )
         finalist = os.getenv("VLLM_CDNA2_NANO_FINALIST", "off")
         if finalist != "off":
             from vllm_cdna2.models.mistral5_nano import finalist_model
@@ -407,6 +414,8 @@ class Nano(nn.Module):
                     from vllm_cdna2.models.mistral5_nano import finalist_model
 
                     self.model.ordered = finalist_model.ordered(self.model, plan, prefill=self.prefill)
+                if hasattr(self, "short_graph"):
+                    self.model.ordered.short_graph = self.short_graph
                 self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()

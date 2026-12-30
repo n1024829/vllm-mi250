@@ -98,6 +98,18 @@ def check_binding(monkeypatch, flag, base, depth, valid, prefill, *, verify=Fals
     return target
 
 
+def test_short_graph_off_and_missing_prerequisites(monkeypatch):
+    key = "VLLM_CDNA2_NANO_SHORT_GRAPH"
+    monkeypatch.delenv(key, raising=False)
+    assert not hasattr(check_binding(monkeypatch, "1", "1", 0, True, "1"), "short_graph")
+    for value in ("1", "yes", ""):
+        monkeypatch.setenv(key, value)
+        with pytest.raises(ValueError, match="SHORT_GRAPH"):
+            check_binding(monkeypatch, "1", "1", 0, True, "1")
+    monkeypatch.setenv(key, "0")
+    assert not hasattr(check_binding(monkeypatch, "1", "1", 0, True, "1"), "short_graph")
+
+
 def test_builder_retains_single_row_prefill():
     from vllm_cdna2.models.mistral5_nano.integration import Builder
 
