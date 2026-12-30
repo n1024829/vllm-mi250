@@ -15,6 +15,15 @@ CLI:
   python -m scripts.mini_mi210_tp2 tp1-run --model /model --output /evidence/tp1
   python -m scripts.mini_mi210_tp2 tp1-review --attempt /evidence/tp1 \
       [--output review.json]
+  python -m scripts.mini_mi210_tp2 run-long --sampler greedy|probabilistic \
+      [--profile 256k-shared] [--tp 2] --model /model --output /evidence
+  python -m scripts.mini_mi210_tp2 review-long --attempt ATTEMPT \
+      [--profile 256k-shared] [--tp 2] [--sampler greedy|probabilistic] [--output review.json]
+
+The ``run-long``/``review-long`` commands cover the explicit MI210 TP2
+``256k-shared`` long-context contract implemented in
+``scripts/mini_mi210_tp2_long.py``; see ``scripts/mini-mi210-tp2-long.sh`` for
+the dedicated batch payload.
 
 The runner requires an exclusive MI210 Slurm allocation on one node with
 exactly two allocated GPUs, unique GPU IDs and no ``--mem`` request. Observed
@@ -3780,7 +3789,41 @@ def main(argv=None):
     tp1_review = sub.add_parser("tp1-review", help="Review TP1 regression evidence offline")
     tp1_review.add_argument("--attempt", type=Path, required=True)
     tp1_review.add_argument("--output", type=Path)
+    run_long = sub.add_parser("run-long", help="Run one MI210 TP2 256K shared-profile long-context attempt")
+    run_long.add_argument("--profile", choices=("256k-shared",), default="256k-shared")
+    run_long.add_argument("--sampler", choices=SAMPLERS, required=True)
+    run_long.add_argument("--tp", type=int, choices=(2,), default=2)
+    run_long.add_argument("--model", type=Path, required=True)
+    run_long.add_argument("--output", type=Path, required=True)
+    review_long = sub.add_parser(
+        "review-long", help="Review a 256K shared-profile TP2 attempt offline without torch or vLLM"
+    )
+    review_long.add_argument("--profile", choices=("256k-shared",), default="256k-shared")
+    review_long.add_argument("--sampler", choices=SAMPLERS)
+    review_long.add_argument("--tp", type=int, choices=(2,), default=2)
+    review_long.add_argument("--attempt", type=Path, action="append", required=True)
+    review_long.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "run-long":
+        from scripts import mini_mi210_tp2_long as long_gate
+
+        return long_gate.run_long(args.profile, args.sampler, args.tp, str(args.model), args.output)
+    if args.command == "review-long":
+        if len(args.attempt) != 1:
+            parser.error("review-long accepts exactly one attempt")
+        from scripts import mini_mi210_tp2_long as long_gate
+
+        result = long_gate.review_long_attempt(
+            args.attempt[0],
+            sampler=args.sampler,
+            profile_name=args.profile,
+            tp=args.tp,
+        )
+        target = args.output
+        if target is None:
+            _, attempt_root = resolve_evidence(args.attempt[0])
+            target = attempt_root / "review.json"
+        return _emit(result, target)
     if args.command == "run":
         return run_qualification(args.sampler, args.order, str(args.model), args.output)
     if args.command in ("review", "compare"):
