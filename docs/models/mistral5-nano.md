@@ -136,3 +136,20 @@ flag-off reference rollback passed; host/GPU memory stayed bounded and temporary
 images/sandboxes were removed. Nano MTP depth 1/2 device P/D, combined P/D plus
 Store offload, Mini, Flash, MI250, GPU-direct and TCP remain outside this
 qualification, and no performance claim is made.
+
+The [combined P/D plus Store MI210 qualification](../research/2026-12-30-nano-combined-pd-store-mi210.md)
+passed on two exclusive MI210 nodes using the project-admitted pinned
+`MultiConnector` with ordered children `[MooncakeConnector, CDNA2MooncakeStoreConnector]`
+and a shared host-DRAM Mooncake Store pool. On the target-only (depth 0) run
+over InfiniBand RDMA (`mlx5_0`, protocol `rdma`), the prefill worker transferred
+**35,844,096 bytes** directly to decode in one transfer and wrote **35,844,096
+bytes** across five Store contract keys; the decode worker used the direct
+child (`p2p=1408`, zero Store GET bytes) and matched the non-disaggregated
+reference exactly. After stopping prefill and the proxy, a fresh decode worker
+loaded the full 1,408-token block from the Store (five keys / 35,844,096 GET
+bytes, `cached_tokens=1408`, `external_unspecified=1408`, `p2p=0`, one local
+Mamba-required token, zero local prefix hits) with exact parity. P/D-only,
+offload-only and Mooncake-off reference rollbacks, sealed 5×8/5×64 checks,
+bounded memory, clean shutdown and artifact cleanup all passed. Nano MTP depth
+1/2 device P/D, Mini combined mode, failure/capacity matrices, GPU-direct, TCP
+and performance claims remain outside this qualification.
