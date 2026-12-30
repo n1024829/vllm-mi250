@@ -3,6 +3,7 @@ import time
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 
 from tests.helpers import dspark_device, dspark_pair
@@ -11,7 +12,7 @@ from tests.helpers.mini_kv_plan import check_worker
 from vllm_cdna2 import serve
 from vllm_cdna2.io import canonical, digest, read, rows, save
 from vllm_cdna2.models.inkling2 import dspark
-from vllm_cdna2.models.inkling2_mini import dspark_observe
+from vllm_cdna2.models.inkling2_mini import draft_evidence, dspark_observe
 from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
 SAMPLING = dict(
@@ -34,26 +35,37 @@ def initialize(directory, settings):
     dspark_pair.mark(directory, start, "startup")
 
 
-def check(directory, settings, formats, *, width_arm=None, table=None, prefill_keys=()):
+def check(directory, settings, formats, *, width_arm=None, table=None, prefill_keys=(), tp=1):
     arm, sampler = settings["target"], settings["sampler"]
     require(canonical(read(directory / "mini-dspark.json")) == canonical(settings), "Different launch")
-    check_worker(
-        read(directory / "worker-0.json"),
-        "control" if arm == "bf16" else arm,
-        settings["site_sha256"],
-        formats,
-        method="dspark",
+    directories = draft_evidence.worker_directories(directory, tp)
+    require(
+        sorted(path.name for path in Path(directory).glob("worker-*.json"))
+        == sorted(f"worker-{rank}.json" for rank in range(tp)),
+        "Missing per-rank worker evidence",
     )
-    require(read(directory / "draft.json") == dspark.expected_dispatch(width_arm), "Different draft")
-    expected = dict(
-        target=arm,
-        sampler=sampler,
-        rejection="standard",
-        layout=joint.layout(arm),
-        bound=dict(full=8, local=40, conv=48, draft=3),
-        logits_shape=[4, 7, 200058] if sampler == "probabilistic" else None,
-    )
-    require(canonical(read(directory / "joint.json")) == canonical(expected), "Wrong KV or sampler")
+    for rank in range(tp):
+        check_worker(
+            read(directory / f"worker-{rank}.json"),
+            "control" if arm == "bf16" else arm,
+            settings["site_sha256"],
+            formats,
+            method="dspark",
+            rank=rank,
+        )
+        output = directories[rank]
+        require(read(output / "draft.json") == dspark.expected_dispatch(width_arm), "Different draft")
+        expected = dict(
+            target=arm,
+            sampler=sampler,
+            rejection="standard",
+            layout=joint.layout(arm, tp),
+            bound=dict(full=8, local=40, conv=48, draft=3),
+            logits_shape=[4, 7, 200058] if sampler == "probabilistic" else None,
+        )
+        if tp > 1:
+            expected.update(rank=rank, tp=tp, status="verified")
+        require(canonical(read(output / "joint.json")) == canonical(expected), "Wrong KV or sampler")
     table = joint.TABLE if table is None else table
     keys = ["expert/" + k for k in table["expert"]]
     require(
@@ -216,10 +228,51 @@ def verify_streams(
     depth=7,
     headroom=False,
     batch_policy=None,
+    tp=1,
 ):
     """Check actual admissions, ownership and both graph paths, including refilled slots."""
     n = len(items) if clients is None else clients
     require(n in (1, 2, 4) and n <= len(items) == len(result) and depth in (4, 7), "Wrong study load")
+    directories = draft_evidence.worker_directories(directory, tp)
+    call_order = (
+        "seq",
+        "phase",
+        "execution",
+        "requested_steps",
+        "speculator",
+        "query_width",
+        "num_reqs",
+        "scheduled",
+        "is_prefilling",
+        "has_prefill",
+        "draft_tokens",
+        "width",
+        "padded",
+        "decode_graph_eligible",
+    )
+    worker_order = (
+        "seq",
+        "phase",
+        "start_sha256",
+        "execution",
+        "requested_steps",
+        "replays",
+        "graph_reqs",
+        "generations",
+        "storage",
+    )
+
+    def collect(filename, keys):
+        streams = [rows(path / filename) for path in directories]
+        for stream in streams[1:]:
+            if len(stream) != len(streams[0]):
+                raise ValueError("Inconsistent per-rank DSpark evidence")
+            for left, right in zip(streams[0], stream, strict=True):
+                if any(left.get(key) != right.get(key) for key in keys):
+                    raise ValueError("Inconsistent per-rank DSpark evidence")
+                if "slots" in left and left["slots"] != right["slots"]:
+                    raise ValueError("Inconsistent per-rank DSpark slots")
+        return streams[0]
 
     def records(file):
         data = [r for r in rows(directory / file) if r["phase"] == phase]
@@ -244,11 +297,11 @@ def verify_streams(
     require(len(owners) == len(streams) == len(items), "Duplicate prompt or owner")
     positions = dict.fromkeys(owners, 0)
     active = {}
-    calls = [r for r in rows(directory / "draft-calls.jsonl") if r["phase"] == phase]
+    calls = [r for r in collect("draft-calls.jsonl", call_order + ("slots",)) if r["phase"] == phase]
     live, target, assigned = [], [], {}
     previous = {}
     verified, live_targets = [], []
-    workers = records(dspark_observe.WORKER)
+    workers = [r for r in collect(dspark_observe.WORKER, worker_order) if r["phase"] == phase]
     if headroom:
         from tests.helpers.mini_headroom import check_step
 
