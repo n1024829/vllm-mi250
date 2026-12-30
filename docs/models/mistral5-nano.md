@@ -32,11 +32,16 @@ These are ranges of median decode rates for one active request. Decode excludes 
 
 | Implementation | Workload | Decode (tokens/s) |
 |---|---|---:|
+| [Installed opt-in short graph](https://github.com/n1024829/vllm-mi250/blob/04df300f92425667cd0697201ca6357301c642a2/docs/research/2026-12-29-nano-target-baseline.md) | English (6 input tokens) or code (7), 64 outputs without scoring | **22.67–22.71** |
 | [Installed opt-in short graph](../research/2026-12-29-nano-installed-short.md) | English (6 input tokens) or code (7), 64 outputs with scoring | **22.45–22.48** |
 | [Experimental parallel MXFP8 panels](../research/2026-12-29-nano-parallel-panels.md) | English (6 input tokens) or code (7), 64 outputs without scoring | **24.17–24.28** |
 | [Experimental fused decode with packed attention](../research/2026-12-30-nano-4k-fusion.md) | 3,968 input tokens and 128 outputs | **14.38–14.41** |
 
-The two experiments use custom workers. Scoring differs between the two short runs, so compare each rate with the matched control in its report. The 4K experiment saved 1.28–1.33 seconds per request on the 128-output workload, with less than 0.14% change in time to first token.
+**Unscored target-only benchmark.** Both passes cleared 20 tokens/s. Across the two prompts and both launch orders, the eight median rates ranged from 22.667 to 22.707 tokens/s. The matched fused control reached 19.632–19.692 tokens/s. Both used the cached FP32 vocabulary head. Only the candidate enabled `VLLM_CDNA2_NANO_SHORT_GRAPH=1`.
+
+Enabling the short graph raised decode throughput by **15.26–15.64%** and reduced median time to first token by **63.42–64.08%**. Each trial measured 63 intervals between the first and last output tokens. These timings exclude speculative decoding and experimental parallel projections. The scored row comes from a separate study.
+
+The two experiments use custom workers. Compare each rate with the matched control in its report. The 4K experiment saved 1.28–1.33 seconds per request on the 128-output workload, with less than 0.14% change in time to first token.
 
 ### Eager baseline on 20 December
 
@@ -51,9 +56,10 @@ The [earlier graph study](../research/2026-12-19-nano-ordered-mi210.md) used one
 
 ## Opt-in short graph
 
-Start with the [4K profile](../../configs/nano-4k.yaml) on one MI210. Keep TP1, two request slots, a 4,096-token context and 512 batched tokens. Leave speculation, prefix caching, KV transfer and four-slot mode disabled. In a clean worker environment, set these variables before starting the engine.
+Start with the [4K profile](../../configs/nano-4k.yaml) on one MI210. Keep TP1, two request slots, a 4,096-token context and 512 batched tokens. Leave speculation, prefix caching, KV transfer and four-slot mode disabled. Set these variables in a clean worker environment before importing PyTorch. The ordered target checks that PyTorch reports AVX2.
 
 ~~~sh
+export ATEN_CPU_CAPABILITY=avx2
 export VLLM_CDNA2_ENABLE=1
 export VLLM_CDNA2_NANO=1
 export VLLM_CDNA2_NANO_4K=1
@@ -70,7 +76,7 @@ export VLLM_CDNA2_NANO_SHORT_GRAPH=1
 
 `PREFILL_4K=1` enables ordered prefill. `PREFILL_KERNEL=off` keeps the alternative tiled prefill kernels below disabled. The fused profile also selects `off` automatically if the kernel variable is unset.
 
-The plugin groups six projections and uses ordered softmax on the width-128 decode graph. After capture, it can replay a single complete prompt of 2–16 tokens with cleared state. First use and ineligible prompts follow the ordinary prefill path. The [pilot](../research/2026-12-29-nano-installed-short.md#installed-pilot) checked two live requests, cancellation and refill. The timing above covers one live request.
+The plugin groups six projections and uses ordered softmax on the width-128 decode graph. After capture, it can replay a single complete prompt of 2–16 tokens with cleared state. First use and ineligible prompts follow the ordinary prefill path. The [pilot](../research/2026-12-29-nano-installed-short.md#installed-pilot) checked two live requests, cancellation and refill. The short graph timings above cover one live request.
 
 To roll back short replay, run `unset VLLM_CDNA2_NANO_SHORT_GRAPH` and restart the worker. Keep the other settings for the fused control. To return to the original 4K profile, restart with just the [baseline settings](#what-passed-at-4k).
 
