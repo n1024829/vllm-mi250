@@ -136,3 +136,11 @@ flag-off reference rollback passed; host/GPU memory stayed bounded and temporary
 images/sandboxes were removed. Nano MTP depth 1/2 device P/D, combined P/D plus
 Store offload, Mini, Flash, MI250, GPU-direct and TCP remain outside this
 qualification, and no performance claim is made.
+
+The [Milestone 8 numerical quality gate plan](../research/2026-12-30-m8-quality-gate-plan.md)
+pins the ADR 0002 / #105 acceptance criteria and #105 v2 fixtures for the
+disaggregated workloads; the [status report](../research/2026-12-30-m8-quality-gate.md)
+records that the gate is **blocked and not passed** while the two-node MI210
+quality job is queued, with combined #178 and Mini #179 workloads also blocked.
+No #105 quality pass or claimable performance timing is claimed until the
+predeclared gate is completed.
