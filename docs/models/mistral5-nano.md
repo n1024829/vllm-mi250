@@ -71,6 +71,26 @@ with 128. Median time to first token fell by about 14% in each order
 with no increase in peak allocation. To restore the standard 16-token prefill, unset the variable
 and start a new worker. Explicit `off` also disables the 16-token path.
 
+### Experimental four-slot recurrence
+
+The installed option still needs [MI210 qualification](https://github.com/n1024829/vllm-mi250/issues/297).
+Use the ordered TP1 target with four slots, 4,096 positions, a 512-token
+scheduler budget and chunked prefill enabled in vLLM. Keep scalar indexing,
+the standard expert layout, no speculation and no prefix caching.
+
+Set `VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1`,
+`VLLM_CDNA2_NANO_C4_EAGER=1` and `VLLM_CDNA2_NANO_C4_GRAPH=1`.
+Keep `VLLM_CDNA2_NANO_PREFILL_4K=0` so sparse prefill stays disabled.
+Start a fresh worker with
+`VLLM_CDNA2_NANO_PREFILL_KERNEL=wide16_expert128_recurrent`.
+This adds ordered recurrent chunks to the wide projections and streamed
+experts. Eligibility depends on each request's window of 17–512 rows.
+Graph capture and decode keep their original recurrence.
+
+Restart with `VLLM_CDNA2_NANO_PREFILL_KERNEL=wide16_expert128` to disable
+only recurrent chunks. Unset the variable and restart to restore the
+four-slot default.
+
 ## Optimisation work
 
 The [paired MI210 comparison](../research/2026-12-21-mi210-qualification-results.md) measured 11.105 tokens/s warm decode and 48.070 seconds to first token for the combined path at 4,088 + 8. The [follow-up](../research/2026-12-21-mi210-followup-results.md) isolated graph replay at 11.008 tokens/s versus 2.830 eager. Graph replay alone did not reduce time to first token. These are integrated results with two launches per mode and seven decode intervals per warm request.

@@ -327,6 +327,8 @@ def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
 
 
 PREFILL_KERNEL = "VLLM_CDNA2_NANO_PREFILL_KERNEL"
+C4_RECURRENT = "wide16_expert128_recurrent"
+WIDE_EXPERT_KERNELS = ("wide16_expert128", "wide16_expert128_qkv", C4_RECURRENT)
 MV_TILES = {
     "mv2": 2,
     "mv4": 4,
@@ -335,6 +337,7 @@ MV_TILES = {
     "wide16": 16,
     "wide16_expert128": 16,
     "wide16_expert128_qkv": 16,
+    C4_RECURRENT: 16,
 }
 
 
@@ -372,10 +375,12 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
         raise ValueError(
             "Ordered Nano QKV prefill requires the single-request 4K graph with C4 and long context off"
         )
-    # In the four-slot graph select only dense and expert kernels. Keep
-    # recurrent and sparse prefill off, including for mixed batches.
+    # The four-slot graph keeps sparse prefill off. Only the explicit
+    # recurrent variant may chunk GDP windows within individual requests.
+    if name == C4_RECURRENT and prefill:
+        raise ValueError(f"{PREFILL_KERNEL}={name} requires the four-slot graph")
     if not prefill and not (
-        name == "wide16_expert128"
+        name in ("wide16_expert128", C4_RECURRENT)
         and os.getenv("VLLM_CDNA2_NANO_C4_EAGER") == "1"
         and os.getenv("VLLM_CDNA2_NANO_C4_GRAPH") == "1"
         and os.getenv("VLLM_CDNA2_NANO_4K") == "1"
@@ -465,7 +470,7 @@ class Ordered(Tables):
             expert_dispatch=self.expert_dispatch,
             stream=stream,
             prefill_panel=self.prefill_kernel == "panel2",
-            prefill_stream=self.prefill_kernel in ("expert128", "wide16_expert128", "wide16_expert128_qkv"),
+            prefill_stream=self.prefill_kernel in ("expert128", *WIDE_EXPERT_KERNELS),
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
@@ -481,7 +486,11 @@ class Ordered(Tables):
         return None
 
     def window(self, w, a, x, conv, state):
-        if 16 < len(x) <= 512 and self.prefill and not torch.cuda.is_current_stream_capturing():
+        if (
+            16 < len(x) <= 512
+            and (self.prefill or self.prefill_kernel == C4_RECURRENT)
+            and not torch.cuda.is_current_stream_capturing()
+        ):
             from vllm_cdna2.models.mistral5_nano.prefill import recurrent_chunk
 
             result = super().window(w, a, x, conv, state, prefill=recurrent_chunk)

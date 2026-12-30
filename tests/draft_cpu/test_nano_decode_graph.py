@@ -140,6 +140,7 @@ def setup_dispatch(engine, monkeypatch, mode):
         monkeypatch.setenv(key, value)
     ordered = object.__new__(candidate.Ordered)
     ordered.prefill = candidate.prefill_enabled()
+    ordered.prefill_kernel = "off"
     ordered.prefill_count = 0
     ordered.lut = None
     engine.model.ordered = ordered
