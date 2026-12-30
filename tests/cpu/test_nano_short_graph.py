@@ -60,7 +60,7 @@ def profile():
         ("prefill_kernel", "wide16"),
     ],
 )
-@pytest.mark.parametrize("value", ["1", "panels", "residual", "stream"])
+@pytest.mark.parametrize("value", ["1", "panels", "residual", "stream", "fold"])
 def test_require_cached_router_profile(key, bad, value):
     options = profile()
     options["value"] = value
@@ -244,3 +244,21 @@ def test_streaming_is_local_to_a_complete_short_pass(monkeypatch):
         with pytest.raises(RuntimeError, match="dispatch"):
             short.forward(lambda: short.expert_projector(*inputs), capture=True)
     assert not short.active and short.captures == 1
+
+
+def test_fold_requires_stream_and_all_ordered_routes():
+    with pytest.raises(ValueError, match="expert streaming"):
+        ShortGraph(parallel=True, residual=True, fold=True)
+    short = configure(**{**profile(), "value": "fold"})
+
+    def incomplete():
+        short.calls, short.softmax_calls, short.panel_calls = 32, 8, 80
+        short.residual_counts = (72, 101, 72)
+        short.expert_calls = 28
+        short.stream_dispatch["stream"] = 56
+
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        short.forward(incomplete, capture=True)
+    with pytest.raises(RuntimeError, match="stream dispatch"):
+        short.forward(lambda: short.expert_projector(short.experts[0], None, None, None, None), capture=True)
+    assert not short.captures and not short.active

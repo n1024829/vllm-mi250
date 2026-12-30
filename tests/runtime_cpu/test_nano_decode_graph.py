@@ -310,7 +310,9 @@ def test_cached_router_keeps_isolated_prefill_disabled(monkeypatch):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
 
 
-@pytest.mark.parametrize("value,sites", [("1", 0), ("panels", 80), ("residual", 80), ("stream", 80)])
+@pytest.mark.parametrize(
+    "value,sites", [("1", 0), ("panels", 80), ("residual", 80), ("stream", 80), ("fold", 80)]
+)
 def test_short_graph_panel_selection(monkeypatch, value, sites):
     from vllm_cdna2.models.mistral5_nano import integration, short_graph
 
@@ -318,8 +320,9 @@ def test_short_graph_panel_selection(monkeypatch, value, sites):
     monkeypatch.setenv(short_graph.FLAG, value)
     target = integration.CDNA2NanoForCausalLM(vllm_config=cfg)
     assert len(target.short_graph.panel_plan) == sites
-    assert target.short_graph.residual == (value in ("residual", "stream"))
-    assert len(target.short_graph.experts) == (28 if value == "stream" else 0)
+    assert target.short_graph.residual == (value in ("residual", "stream", "fold"))
+    assert len(target.short_graph.experts) == (28 if value in ("stream", "fold") else 0)
+    assert target.short_graph.fold == (value == "fold")
 
 
 def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):

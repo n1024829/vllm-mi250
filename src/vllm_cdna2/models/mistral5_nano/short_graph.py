@@ -25,7 +25,7 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
 
     graph = target.decode_graph
     if (
-        value not in ("1", "panels", "residual", "stream")
+        value not in ("1", "panels", "residual", "stream", "fold")
         or not target.candidate
         or target.draft
         or target.tp != 1
@@ -50,18 +50,24 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
     ):
         raise ValueError(f"{FLAG} requires the fused, cached Nano 4K TP1 target graph")
     return ShortGraph(
-        parallel=value != "1", residual=value in ("residual", "stream"), stream=value == "stream"
+        parallel=value != "1",
+        residual=value in ("residual", "stream", "fold"),
+        stream=value in ("stream", "fold"),
+        fold=value == "fold",
     )
 
 
 class ShortGraph:
     """Instance-local dispatch. Only enter during width-128 warm-up and capture."""
 
-    def __init__(self, *, parallel=False, residual=False, stream=False):
+    def __init__(self, *, parallel=False, residual=False, stream=False, fold=False):
+        if fold and not stream:
+            raise ValueError("Nano router fold requires expert streaming")
+        self.fold = fold
         if stream and not residual:
             raise ValueError("Nano expert streaming requires residual fusion")
         self.experts = tuple(f"layers.{i}." for i, _, moe in layers() if moe) if stream else ()
-        self.expert_calls = 0
+        self.expert_calls = self.router_calls = 0
         self.stream_dispatch = Counter()
         self._stream = None
         if residual and not parallel:
@@ -80,7 +86,7 @@ class ShortGraph:
         if self.active:
             raise RuntimeError("Nested Nano short graph")
         self.active = True
-        self.expert_calls = 0
+        self.expert_calls = self.router_calls = 0
         self.stream_dispatch.clear()
         self.residual_counts = None
         self.panel_calls = 0
@@ -92,6 +98,7 @@ class ShortGraph:
                 or self.softmax_calls != 8
                 or self.panel_calls != len(self.panel_plan)
                 or (self.residual and self.residual_counts != (72, 101, 72))
+                or (self.fold and self.router_calls != 28)
                 or (self.experts and (self.expert_calls != 28 or self.stream_dispatch != {"stream": 56}))
             ):
                 raise RuntimeError("Incomplete Nano short graph dispatch")
@@ -133,10 +140,33 @@ class ShortGraph:
         self.panel_calls += 1
         self.panel_launch_pairs += 1
 
+    def route(self, bank, prefix, shortcut):
+        """Skip standalone logits only for the next eligible routed block."""
+        experiment = bank.ordered.experiments
+        if (
+            not self.active
+            or not self.fold
+            or bank.ordered.short_graph is not self
+            or bank.tp != 1
+            or not experiment.active
+            or not experiment.router
+            or self.router_calls != self.expert_calls
+            or self.router_calls >= len(self.experts)
+            or prefix != self.experts[self.router_calls]
+        ):
+            raise RuntimeError("Unexpected Nano router fold")
+        from vllm_cdna2.models.mistral5_nano.ordered_router_fold import launch
+
+        gains, ids = launch(shortcut, bank[prefix + "gate.weight"], bank[prefix + "router_biases"])
+        experiment.note("router")
+        self.router_calls += 1
+        return gains, ids
+
     def expert_projector(self, prefix, x, ids, gains, routing):
         """Use the ordered single-row stream only inside this graph body."""
         if (
             not self.active
+            or (self.fold and self.router_calls != self.expert_calls + 1)
             or self.expert_calls >= len(self.experts)
             or self.experts[self.expert_calls] != prefix
             or self.stream_dispatch["stream"] != 2 * self.expert_calls
