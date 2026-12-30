@@ -97,6 +97,22 @@ calibration repeats) = 768 teacher positions plus free generations. Raw
 fixture prompts, token histories, logits and individual answers stay private
 outside Git; only aggregate results and hashes are published.
 
+### Transfer-path coverage (Nano block size 1,408 tokens)
+
+Nano's contracted Mooncake packed block size is 1,408 tokens. Prompts shorter
+than one full block (prose, code, reasoning calibration/screen prompts) still
+run through the proxy and connector contract, but no whole KV block is
+transferable; decode recomputes the short prompt locally. The 3,584-token
+retrieval prompts contain two full blocks and exercise the cross-node P→D KV
+transfer. For every candidate request the driver records P and D metric
+deltas: the retrieval teacher/free requests must show positive P transfer
+bytes/descriptors and D `external_kv_transfer > 0`, `local_cache_hit = 0`,
+`failed_recvs = 0`, and `local_compute` limited to the pinned Mamba boundary
+token(s); short prompts are recorded as local-compute paths. A retrieval
+request falling back to full local recompute is a gate failure, not a pass.
+This screen therefore has transfer-path coverage on both calibration and
+held-out retrieval prompts, not on every short prompt.
+
 The complete #105 held-out inventory is 88 prompts per slice (352 total).
 Split B is intentionally a screen, not the full #105 held-out study. Its
 sample size gives no useful zero-failure uncertainty bound (for n=2 per slice
