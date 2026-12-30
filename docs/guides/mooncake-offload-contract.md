@@ -374,7 +374,8 @@ P requests carry exactly `do_remote_decode=true`,
 `do_remote_prefill=false` and `transfer_id=xfer-<request_id>` with
 `max_tokens=1` and `stream=false`; D requests carry
 `do_remote_decode=false`, `do_remote_prefill=true`, the P bootstrap
-`host:port`, P's discovered `remote_engine_id` and the same transfer id. The
+`http://host:port` URL built by the upstream proxy (MooncakeConnector appends
+`/query` to it), P's discovered `remote_engine_id` and the same transfer id. The
 upstream proxy uses `/health` on the P API and `/query` on the bootstrap
 server. No new health or metrics endpoint is added; existing upstream
 MooncakeConnector transfer metrics and Store/project metrics remain in place
@@ -535,8 +536,8 @@ imports Torch or vLLM. `vllm_cdna2.mooncake.connector` is the lazy vLLM adapter;
 | `ContractStats` | Stock-compatible per-operation metrics records and reduced fields for CPU contract tests and the wrapper's producer/admission hooks. |
 | `TransferSettings` / `PDTransportSettings` | Pure validation result for Store-only, direct P/D or combined Multi mode: mode, roles, engine id, child order, Store settings, validated bootstrap/timeout/lease/proxy fields. |
 | `validate_transfer_config`, `validate_pd_transfer_config`, `validate_multi_transfer_config` | Fail-closed family-mode config validators used by `validate_nano_model_config`, `validate_mini_model_config` and guarded runtime admission; enforce roles, exact child order, extras, engine-id and Store child rules. |
-| `validate_mooncake_env`, `validate_pd_extra_config`, `validate_bootstrap_address`, `validate_engine_id`, `store_lookup_policy`, `require_engine` | Validate timeout/bootstrap/lease/engine/backend contracts and the fixed 3-failure/30 s Store lookup circuit-breaker policy. |
-| `proxy_request_kv_transfer_params`, `validate_proxy_kv_transfer_params` | Exact upstream disaggregation proxy P/D `kv_transfer_params` hook contract. |
+| `validate_mooncake_env`, `validate_pd_extra_config`, `validate_bootstrap_address`, `validate_proxy_bootstrap_url`, `validate_engine_id`, `store_lookup_policy`, `require_engine` | Validate timeout/bootstrap/lease/engine/backend contracts and the fixed 3-failure/30 s Store lookup circuit-breaker policy. |
+| `proxy_request_kv_transfer_params`, `validate_proxy_kv_transfer_params` | Exact upstream disaggregation proxy P/D `kv_transfer_params` hook contract; decode `remote_bootstrap_addr` is the upstream `http://host:port` URL. |
 | `register_pd_connectors` and `vllm_cdna2.mooncake.pd` | Opt-in-only factory redirection to project admission wrappers around pinned upstream `MooncakeConnector`/`MultiConnector`; unchanged upstream registry when opt-in is off. |
 
 ### Nano state layout

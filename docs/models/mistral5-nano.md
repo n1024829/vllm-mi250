@@ -121,3 +121,18 @@ lifecycle/failure coverage remains deferred. Performance qualification
 (#105/ADR 0002) remains open; no performance claim is made here. The
 [Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
 consolidates hashes, profiles, limits, non-results and explicit non-claims.
+
+The [cross-node P/D MI210 qualification](../research/2026-12-30-nano-mooncake-pd-mi210.md)
+passed direct Nano prefill/decode on two exclusive MI210 nodes through the pinned
+vLLM 0.35 upstream disaggregation proxy and `MooncakeConnector`, with the project
+opt-in admission active. On the target-only (depth 0) run over InfiniBand RDMA
+(`mlx5_0`, protocol `rdma`), a fresh 1,408-token request transferred
+**35,844,096 bytes** directly from P to D in one transfer; fresh decode reported
+1,407 externally transferred prompt tokens and only the single Mamba-required
+local token, zero local prefix-cache hits, and exact output/log-probability
+parity against the unchanged non-disaggregated reference (5×8 and 5×64 checks
+passed). Basic producer-unavailable fail/recompute behavior, clean shutdown and
+flag-off reference rollback passed; host/GPU memory stayed bounded and temporary
+images/sandboxes were removed. Nano MTP depth 1/2 device P/D, combined P/D plus
+Store offload, Mini, Flash, MI250, GPU-direct and TCP remain outside this
+qualification, and no performance claim is made.
