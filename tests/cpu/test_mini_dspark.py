@@ -10,10 +10,12 @@ import pytest
 from tests.helpers import mini_dspark_bench as bench
 from vllm_cdna2 import serve
 from vllm_cdna2.catalog import DATA, MINI, models
-from vllm_cdna2.io import append, digest, read, save
+from vllm_cdna2.io import append, digest, read, rows, save, save_rows, sha
 from vllm_cdna2.models.inkling2 import dspark
-from vllm_cdna2.models.inkling2_mini import mini_kv, mini_width, verifier_dispatch
+from vllm_cdna2.models.inkling2_mini import draft_evidence, mini_kv, mini_width, verifier_dispatch
+from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
 from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
+from vllm_cdna2.models.inkling2_mini.draft_evidence import DraftExecution, worker_evidence
 from vllm_cdna2.plugin import METHOD
 from vllm_cdna2.runtime import runtime
 
@@ -598,6 +600,543 @@ def test_record_caches_tp(monkeypatch, tmp_path):
     monkeypatch.setattr(joint, "ARM", "bf16")
     with pytest.raises(ValueError, match="TP1"):
         joint.record_caches(worker, layers, 2)
+
+
+def draft_batch():
+    return NS(
+        req_ids=["r0"],
+        num_reqs=1,
+        idx_mapping_np=[0],
+        num_scheduled_tokens=[8],
+        num_tokens=8,
+        num_tokens_after_padding=8,
+        num_computed_tokens_np=[0],
+        prefill_len_np=[64],
+        num_draft_tokens=7,
+        num_draft_tokens_per_req=[7],
+        is_prefilling_np=[False],
+        has_prefill=False,
+        decode_graph_eligible=True,
+    )
+
+
+class StockDraft:
+    num_query_per_req = 8
+
+    def _precompute_context_kv(self, start, end, dummy_run=False):
+        return None
+
+    def _generate_draft(self):
+        pass
+
+    def _prepare_graph_replay(self):
+        pass
+
+    def propose(self, batch, *args, **kwargs):
+        self._prepare_graph_replay()
+        return "ok"
+
+
+class DraftWorker(DraftExecution, StockDraft):
+    pass
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_worker_evidence_paths_tp(monkeypatch, tmp_path, tp):
+    root = tmp_path / "evidence"
+    root.mkdir()
+    start = "start-id"
+    obs.arm(root, start)
+    save(root / "draft-phase.json", dict(start_id=start, phase="measured-0"))
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(root))
+    spec = direct_spec(tmp_path)
+    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = tp
+    if tp == 1:
+        monkeypatch.setitem(sys.modules, "vllm.distributed", None)
+    else:
+        ranks = {"rank": 0}
+        monkeypatch.setitem(
+            sys.modules,
+            "vllm.distributed",
+            NS(get_tensor_model_parallel_rank=lambda: ranks["rank"]),
+        )
+    for rank in range(tp):
+        if tp > 1:
+            ranks["rank"] = rank
+        worker = DraftWorker()
+        worker.speculative_config = spec
+        obs.observe_worker(worker, root)
+        assert worker.propose(draft_batch(), num_speculative_tokens=7) == "ok"
+    names = ["draft-observe.json", "draft-phase.json"]
+    files = ["draft-calls.jsonl", "draft-worker.jsonl", "draft-execution.json"]
+    if tp == 1:
+        assert sorted(path.name for path in root.iterdir()) == sorted([*names, *files])
+        assert not list(root.glob("rank-*"))
+        directories = [root]
+    else:
+        assert sorted(path.name for path in root.iterdir()) == sorted(
+            [*names, *(f"rank-{rank}" for rank in range(tp))]
+        )
+        directories = [root / f"rank-{rank}" for rank in range(tp)]
+    for directory in directories:
+        if directory != root:
+            assert sorted(path.name for path in directory.iterdir()) == sorted(files)
+        calls = rows(directory / "draft-calls.jsonl")
+        workers = rows(directory / "draft-worker.jsonl")
+        assert len(calls) == len(workers) == 1
+        assert calls[0]["seq"] == workers[0]["seq"] == 0
+        assert calls[0]["start_id"] == start and workers[0]["start_sha256"] == digest(start)
+        assert calls[0]["phase"] == workers[0]["phase"] == "measured-0"
+        assert read(directory / "draft-execution.json") == dict(
+            speculator="DraftWorker", modes=["decode-graph"], width=8
+        )
+
+
+@pytest.mark.parametrize("sampler", ["greedy", "probabilistic"])
+@pytest.mark.parametrize("tp", [1, 2])
+def test_direct_worker_evidence_receipt(monkeypatch, tmp_path, sampler, tp):
+    import importlib.util
+    import logging
+
+    root = tmp_path / "evidence"
+    spec = direct_spec(tmp_path, sampler)
+    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = tp
+    joint.configure_draft(spec, "TRITON_ATTN")
+    monkeypatch.setattr(joint, "ARM", None)
+    for key in (
+        joint.ENV,
+        "VLLM_CDNA2_MINI_PROFILE",
+        "VLLM_CDNA2_MINI_WIDTH",
+        "VLLM_CDNA2_MINI_INT8_KV",
+        "VLLM_CDNA2_DSPARK_VARIANT",
+        "VLLM_CDNA2_DSPARK_FUSION",
+        "VLLM_CDNA2_MINI_SNAPSHOT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(root))
+    if tp == 1:
+        monkeypatch.setitem(sys.modules, "vllm.distributed", None)
+    else:
+        ranks = {"rank": 0}
+        monkeypatch.setitem(
+            sys.modules, "vllm.distributed", NS(get_tensor_model_parallel_rank=lambda: ranks["rank"])
+        )
+    want = sampler == "probabilistic"
+    counts = dict(full=8, local=40, conv=48, draft=3)
+    events = []
+
+    class Stock:
+        def load_model(self, target_model):
+            self.model = self.load_draft_model(target_model, set())
+            if want:
+                self.draft_logits = NS(values=NS(dtype="torch.bfloat16", shape=(4, 7, 200058)))
+
+        def load_draft_model(self, target_model, names):
+            self.mtp = NS(allow_patterns_overrides=[dspark.WEIGHT])
+            return self.mtp
+
+        def propose(self, **kwargs):
+            events.append("propose")
+            return 123
+
+    monkeypatch.setitem(sys.modules, "vllm.logger", NS(init_logger=logging.getLogger))
+    monkeypatch.setitem(sys.modules, "vllm.models.inkling2.speculator", NS(Inkling2DSparkSpeculator=Stock))
+    module = importlib.util.spec_from_file_location(
+        "vllm_cdna2.test_worker_evidence", DATA.parent / "models/inkling2_mini/dspark_worker.py"
+    )
+    implementation = importlib.util.module_from_spec(module)
+    module.loader.exec_module(implementation)
+    monkeypatch.setattr(implementation, "runtime_draft", lambda path: None)
+    monkeypatch.setattr(implementation, "bindings", lambda *args: {})
+    monkeypatch.setattr(joint, "check_caches", lambda *args: (events.append(args), counts)[1])
+    for rank in range(tp):
+        events.clear()
+        if tp > 1:
+            ranks["rank"] = rank
+        target = NS(model=NS(layers=object()), allow_patterns_overrides=[dspark.TARGET_WEIGHT])
+        model = NS(get_language_model=lambda: target)
+        worker = implementation.MiniDSparkSpeculator()
+        worker.speculative_config = spec
+        worker.draft_model_config = spec.draft_model_config
+        worker.scheduler_config = NS(max_num_seqs=4)
+        worker.num_query_per_req, worker.num_speculative_steps = 8, 7
+        worker.use_local_argmax_reduction, worker.use_draft_logits = False, want
+        worker.draft_watermarker = None
+        worker.load_model(model)
+        worker.propose(dummy_run=True)
+        worker.propose(is_profile=True)
+        assert worker.propose() == worker.propose() == 123
+        assert events[:2] == ["propose", "propose"]
+        assert events[2] == (target.model.layers, worker.mtp, "bf16", tp)
+        assert events[3:] == ["propose", "propose"]
+        output = root if tp == 1 else root / f"rank-{rank}"
+        assert read(output / "draft.json") == {}
+        expected = dict(
+            target="bf16",
+            sampler=sampler,
+            rejection="standard",
+            logits_shape=[4, 7, 200058] if want else None,
+            bound=counts,
+            layout=json.loads(json.dumps(joint.layout("bf16", tp))),
+        )
+        if tp > 1:
+            expected.update(rank=rank, tp=tp, status="verified")
+        assert read(output / "joint.json") == expected
+    if tp == 1:
+        assert not list(root.glob("rank-*"))
+    else:
+        assert set(path.name for path in root.iterdir()) == {f"rank-{rank}" for rank in range(tp)}
+        assert not any(
+            (root / name).exists()
+            for name in ("draft.json", "joint.json", "draft-worker.jsonl", "draft-calls.jsonl")
+        )
+
+
+def test_direct_worker_optional_artifacts_use_rank_dirs(monkeypatch, tmp_path):
+    import importlib.util
+    import logging
+
+    root = tmp_path / "evidence"
+    spec = direct_spec(tmp_path, "greedy")
+    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = 2
+    joint.configure_draft(spec, "TRITON_ATTN")
+    monkeypatch.setattr(joint, "ARM", None)
+    for key in (
+        joint.ENV,
+        "VLLM_CDNA2_MINI_PROFILE",
+        "VLLM_CDNA2_MINI_WIDTH",
+        "VLLM_CDNA2_MINI_INT8_KV",
+        "VLLM_CDNA2_DSPARK_FUSION",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(root))
+    monkeypatch.setenv("VLLM_CDNA2_MINI_SNAPSHOT", "1")
+    monkeypatch.setenv("VLLM_CDNA2_DSPARK_VARIANT", "sparse")
+    monkeypatch.setitem(sys.modules, "vllm.distributed", NS(get_tensor_model_parallel_rank=lambda: 1))
+
+    class Stock:
+        def load_model(self, target_model):
+            self.model = self.load_draft_model(target_model, set())
+
+        def load_draft_model(self, target_model, names):
+            self.mtp = NS(allow_patterns_overrides=[dspark.WEIGHT])
+            return self.mtp
+
+    monkeypatch.setitem(sys.modules, "vllm.logger", NS(init_logger=logging.getLogger))
+    monkeypatch.setitem(sys.modules, "vllm.models.inkling2.speculator", NS(Inkling2DSparkSpeculator=Stock))
+    module = importlib.util.spec_from_file_location(
+        "vllm_cdna2.test_worker_artifacts", DATA.parent / "models/inkling2_mini/dspark_worker.py"
+    )
+    implementation = importlib.util.module_from_spec(module)
+    module.loader.exec_module(implementation)
+    monkeypatch.setattr(implementation, "runtime_draft", lambda path: None)
+    monkeypatch.setattr(implementation, "bindings", lambda *args: {})
+    monkeypatch.setattr(implementation, "snapshot_loaders", lambda *args: {"loaders": []})
+    monkeypatch.setattr(
+        joint, "sampler_record", lambda worker: dict(target="bf16", sampler="greedy", logits_shape=None)
+    )
+    target = NS(model=NS(layers=object()), allow_patterns_overrides=[dspark.TARGET_WEIGHT])
+    worker = implementation.MiniDSparkSpeculator()
+    worker.speculative_config = spec
+    worker.draft_model_config = spec.draft_model_config
+    worker.scheduler_config = NS(max_num_seqs=4)
+    worker.num_query_per_req, worker.num_speculative_steps = 8, 7
+    worker.use_local_argmax_reduction, worker.use_draft_logits = False, False
+    worker.draft_watermarker = None
+    worker.load_model(NS(get_language_model=lambda: target))
+    output = root / "rank-1"
+    assert read(output / "draft.json") == {}
+    assert read(output / "snapshot.json") == {"loaders": {"loaders": []}, "lock": None}
+    assert read(output / "draft-checkpoint.json") is None
+    assert set(path.name for path in root.iterdir()) == {"rank-1"}
+    assert set(path.name for path in output.iterdir()) == {
+        "draft.json",
+        "snapshot.json",
+        "draft-checkpoint.json",
+    }
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [
+        None,
+        NS(get_tensor_model_parallel_rank=lambda: None),
+        NS(get_tensor_model_parallel_rank=lambda: -1),
+        NS(get_tensor_model_parallel_rank=lambda: 2),
+        NS(get_tensor_model_parallel_rank=lambda: "0"),
+        NS(get_tensor_model_parallel_rank=lambda: True),
+        NS(get_tensor_model_parallel_rank=lambda: (_ for _ in ()).throw(RuntimeError("no rank"))),
+    ],
+)
+def test_worker_evidence_rank_fails_closed(monkeypatch, tmp_path, stub):
+    spec = direct_spec(tmp_path)
+    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = 2
+    monkeypatch.setitem(sys.modules, "vllm.distributed", stub)
+    with pytest.raises(ValueError, match="tensor-parallel rank"):
+        worker_evidence(NS(speculative_config=spec), tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("tp", [0, 3, 4, 8, 16, True, "2", None])
+def test_worker_evidence_invalid_tp_fails_closed(tmp_path, tp):
+    spec = direct_spec(tmp_path)
+    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = tp
+    with pytest.raises(ValueError, match="TP1 or TP2"):
+        worker_evidence(NS(speculative_config=spec), tmp_path)
+
+
+def test_direct_worker_rank_fails_closed(monkeypatch, tmp_path):
+    import importlib.util
+    import logging
+
+    spec = direct_spec(tmp_path, "greedy")
+    spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = 2
+    joint.configure_draft(spec, "TRITON_ATTN")
+    monkeypatch.setattr(joint, "ARM", None)
+    for key in (
+        joint.ENV,
+        "VLLM_CDNA2_MINI_PROFILE",
+        "VLLM_CDNA2_MINI_WIDTH",
+        "VLLM_CDNA2_MINI_INT8_KV",
+        "VLLM_CDNA2_DSPARK_VARIANT",
+        "VLLM_CDNA2_DSPARK_FUSION",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path / "evidence"))
+
+    class Stock:
+        def load_model(self, target_model):
+            self.model = self.load_draft_model(target_model, set())
+
+        def load_draft_model(self, target_model, names):
+            return NS(allow_patterns_overrides=[dspark.WEIGHT])
+
+    monkeypatch.setitem(sys.modules, "vllm.logger", NS(init_logger=logging.getLogger))
+    monkeypatch.setitem(sys.modules, "vllm.models.inkling2.speculator", NS(Inkling2DSparkSpeculator=Stock))
+    monkeypatch.setitem(sys.modules, "vllm.distributed", None)
+    module = importlib.util.spec_from_file_location(
+        "vllm_cdna2.test_worker_rank", DATA.parent / "models/inkling2_mini/dspark_worker.py"
+    )
+    implementation = importlib.util.module_from_spec(module)
+    module.loader.exec_module(implementation)
+    monkeypatch.setattr(implementation, "runtime_draft", lambda path: None)
+    monkeypatch.setattr(implementation, "bindings", lambda *args: {})
+    worker = implementation.MiniDSparkSpeculator()
+    worker.speculative_config = spec
+    worker.draft_model_config = spec.draft_model_config
+    worker.scheduler_config = NS(max_num_seqs=4)
+    target = NS(model=NS(layers=object()), allow_patterns_overrides=[dspark.TARGET_WEIGHT])
+    with pytest.raises(ValueError, match="tensor-parallel rank"):
+        worker.load_model(NS(get_language_model=lambda: target))
+    assert not (tmp_path / "evidence").exists()
+
+
+def test_worker_directories_tp1_tp2(tmp_path):
+    root = tmp_path / "evidence"
+    root.mkdir()
+    assert draft_evidence.worker_directories(root) == [root]
+    assert draft_evidence.worker_directories(root, 1) == [root]
+    for rank in range(2):
+        (root / f"rank-{rank}").mkdir()
+    assert draft_evidence.worker_directories(root) == [root / "rank-0", root / "rank-1"]
+    assert draft_evidence.worker_directories(root, 2) == [root / "rank-0", root / "rank-1"]
+    with pytest.raises(ValueError, match="Unexpected per-rank evidence for TP1"):
+        draft_evidence.worker_directories(root, 1)
+    with pytest.raises(ValueError, match="TP1 or TP2"):
+        draft_evidence.worker_directories(root, 3)
+
+
+@pytest.mark.parametrize("name", draft_evidence.ROOT_WORKER_FILES)
+def test_worker_directories_rejects_mixed_root_files(tmp_path, name):
+    root = tmp_path / "evidence"
+    root.mkdir()
+    for rank in range(2):
+        (root / f"rank-{rank}").mkdir()
+    (root / name).write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="Mixed TP1 and per-rank"):
+        draft_evidence.worker_directories(root)
+    with pytest.raises(ValueError, match="Mixed TP1 and per-rank"):
+        draft_evidence.worker_directories(root, 2)
+
+
+def test_worker_directories_rejects_incomplete_malformed_and_tp4(tmp_path):
+    incomplete = tmp_path / "incomplete"
+    incomplete.mkdir()
+    (incomplete / "rank-0").mkdir()
+    with pytest.raises(ValueError, match="Incomplete per-rank"):
+        draft_evidence.worker_directories(incomplete, 2)
+    with pytest.raises(ValueError, match="Unexpected per-rank evidence for TP1"):
+        draft_evidence.worker_directories(incomplete)
+    (incomplete / "rank-2").mkdir()
+    with pytest.raises(ValueError, match="Incomplete per-rank"):
+        draft_evidence.worker_directories(incomplete)
+    malformed = tmp_path / "malformed"
+    malformed.mkdir()
+    (malformed / "rank-00").mkdir()
+    (malformed / "rank-1").mkdir()
+    with pytest.raises(ValueError, match="Malformed per-rank"):
+        draft_evidence.worker_directories(malformed)
+    tp4 = tmp_path / "tp4"
+    tp4.mkdir()
+    for rank in range(4):
+        (tp4 / f"rank-{rank}").mkdir()
+    with pytest.raises(ValueError, match="TP1 or TP2"):
+        draft_evidence.worker_directories(tp4)
+    with pytest.raises(ValueError, match="TP1 or TP2"):
+        draft_evidence.worker_directories(tp4, 4)
+
+
+def write_draft_evidence(directory, start, *, measured_extra=0):
+    directory.mkdir(parents=True, exist_ok=True)
+    calls = []
+    for phase, count in (("recovery", 1), ("measured-0", 1 + measured_extra)):
+        for _ in range(count):
+            calls.append(
+                dict(
+                    start_id=start,
+                    phase=phase,
+                    seq=len(calls),
+                    speculator="MiniDSparkSpeculator",
+                    query_width=8,
+                    num_reqs=1,
+                    width=8,
+                    padded=8,
+                    draft_tokens=7,
+                    scheduled=[8],
+                    is_prefilling=[False],
+                    has_prefill=False,
+                    decode_graph_eligible=True,
+                    execution="decode-graph",
+                )
+            )
+    save_rows(directory / "draft-calls.jsonl", calls)
+    save(
+        directory / "draft-execution.json",
+        dict(speculator="MiniDSparkSpeculator", modes=["decode-graph"], width=8),
+    )
+
+
+def test_verify_calls_tp1_root_compatible(tmp_path):
+    root = tmp_path / "evidence"
+    start = "start"
+    write_draft_evidence(root, start)
+    save(root / "draft-phase.json", dict(start_id=start, phase="measured-0"))
+    assert draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8) == dict(
+        start_id=start,
+        mode="decode-graph",
+        by_phase={"recovery": {"serial/decode-graph": 1}, "measured-0": {"serial/decode-graph": 1}},
+        steps=1,
+        measured_serial=1,
+        calls_sha256=sha(root / "draft-calls.jsonl"),
+        lifetime_modes=["decode-graph"],
+    )
+
+
+def test_verify_calls_tp2_per_rank_and_fail_closed(tmp_path):
+    root = tmp_path / "evidence"
+    start = "start"
+    root.mkdir()
+    save(root / "draft-phase.json", dict(start_id=start, phase="measured-0"))
+    for rank in range(2):
+        write_draft_evidence(root / f"rank-{rank}", start)
+    result = draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8, tp=2)
+    assert result["ranks"] == 2 and len(result["rank_summaries"]) == 2
+    assert result["measured_serial"] == 1
+    assert result["calls_sha256"] == sha(root / "rank-0" / "draft-calls.jsonl")
+    assert result["rank_summaries"][1]["calls_sha256"] == sha(root / "rank-1" / "draft-calls.jsonl")
+    assert all(summary["by_phase"] == result["by_phase"] for summary in result["rank_summaries"])
+    with pytest.raises(ValueError, match="Unexpected per-rank evidence for TP1"):
+        draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8)
+    with pytest.raises(ValueError, match="TP1 only"):
+        draft_evidence.verify_versioned(root, start, "decode-graph", 1, 0, 1, 8, version=2, tp=2)
+    write_draft_evidence(root / "rank-1", start, measured_extra=1)
+    with pytest.raises(ValueError, match="Inconsistent per-rank DSpark verification"):
+        draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8, tp=2)
+    incomplete = tmp_path / "incomplete"
+    incomplete.mkdir()
+    save(incomplete / "draft-phase.json", dict(start_id=start, phase="measured-0"))
+    write_draft_evidence(incomplete / "rank-0", start)
+    with pytest.raises(ValueError, match="Incomplete per-rank"):
+        draft_evidence.verify_calls(incomplete, start, "decode-graph", 1, 0, 1, 8, tp=2)
+
+
+def test_observe_drains_all_ranks(tmp_path):
+    root = tmp_path / "evidence"
+    root.mkdir()
+    phase = "measured-0"
+    owner = "owner"
+    save_rows(
+        root / obs.SCHEDULE,
+        [
+            dict(phase=phase, seq=0, returned=False, slots=[dict(owner_sha256=owner, admitted=True)]),
+            dict(
+                phase=phase,
+                seq=0,
+                returned=True,
+                slots=[dict(owner_sha256=owner, retired=False, finish="length")],
+            ),
+        ],
+    )
+    for rank in range(2):
+        directory = root / f"rank-{rank}"
+        directory.mkdir()
+        save_rows(directory / obs.WORKER, [dict(phase=phase, seq=0)])
+        save_rows(directory / "draft-calls.jsonl", [dict(phase=phase, seq=0)])
+    assert obs._drained(root, phase)
+    assert obs.wait_for_returns(root, phase, timeout=0) is None
+    save_rows(root / "rank-1" / obs.WORKER, [dict(phase="recovery", seq=0)])
+    assert obs._drained(root, phase) is False
+    with pytest.raises(ValueError, match="Incomplete DSpark returns"):
+        obs.wait_for_returns(root, phase, timeout=0)
+
+
+def test_route_recorder_accepts_per_rank_output(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+
+    from vllm_cdna2.models.inkling2_mini import verifier_routes
+
+    root = tmp_path / "evidence"
+    root.mkdir()
+    start = "start"
+    save(root / obs.MARKER, dict(version=3, start_id=start, smoke=False))
+    save(root / verifier_routes.FLAG, dict(start_sha256=digest(start)))
+    buffer = NS(shape=(48, 16, 8), fills=[])
+    buffer.fill_ = lambda value: buffer.fills.append(value)
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        NS(
+            int32="torch.int32",
+            full=lambda shape, value, **kwargs: buffer if (shape, value) == ((48, 16, 8), -1) else None,
+        ),
+    )
+
+    @contextmanager
+    def fake_capture(layers, captured, *, both=False):
+        assert captured is buffer and both
+        yield lambda mask: [{"experts_by_rows": [0] * 16} for _ in range(16)]
+
+    monkeypatch.setattr(verifier_routes, "capture_routes", fake_capture)
+    layers = [NS(mlp=NS(gate=NS(weight=NS(device="cpu"))))]
+    tp1 = verifier_routes.RouteRecorder(layers, root)
+    assert tp1.path == root / verifier_routes.FILE
+    output = root / "rank-1"
+    output.mkdir()
+    recorder = verifier_routes.RouteRecorder(layers, root, output=output)
+    assert recorder.path == output / verifier_routes.FILE
+    row = dict(
+        seq=0,
+        phase="measured-0",
+        start_sha256=digest(start),
+        slots=[dict(incoming=7, width=8), dict(incoming=7, width=8)],
+    )
+    batch = NS(num_tokens=16, num_tokens_after_padding=16, has_prefill=False, decode_graph_eligible=True)
+    recorder.record(row, batch)
+    assert len(rows(output / verifier_routes.FILE)) == 1
+    assert not (root / verifier_routes.FILE).exists()
+    assert buffer.fills == [-1]
+    tp1.stack.close()
+    recorder.stack.close()
 
 
 def test_admission():
