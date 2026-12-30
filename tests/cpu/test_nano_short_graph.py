@@ -60,7 +60,7 @@ def profile():
         ("prefill_kernel", "wide16"),
     ],
 )
-@pytest.mark.parametrize("value", ["1", "panels", "residual"])
+@pytest.mark.parametrize("value", ["1", "panels", "residual", "stream"])
 def test_require_cached_router_profile(key, bad, value):
     options = profile()
     options["value"] = value
@@ -198,3 +198,49 @@ def test_residual_requires_panels_and_a_complete_pass():
     with pytest.raises(RuntimeError, match="Incomplete"):
         short.forward(skip_residual, capture=True)
     assert short.residual_counts is None and not short.captures and not short.active
+
+
+def test_streaming_is_local_to_a_complete_short_pass(monkeypatch):
+    import sys
+
+    def projector(*, experts, four, stream, expert_dispatch):
+        assert experts and four and stream
+
+        def project():
+            expert_dispatch["stream"] += 1
+
+        return project
+
+    with pytest.raises(ValueError, match="residual"):
+        ShortGraph(parallel=True, stream=True)
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.mistral5_nano.ordered_mx", Box(projector=projector))
+    short = configure(**{**profile(), "value": "stream"})
+    control = configure(**{**profile(), "value": "residual"})
+    assert len(set(short.experts)) == 28 and not control.experts
+    args = (Box(shape=(1, 768)), Box(shape=(1, 10)), Box(shape=(1, 10)), None)
+
+    def body(missing=False):
+        short.calls, short.softmax_calls, short.panel_calls = 32, 8, 80
+        short.residual_counts = (72, 101, 72)
+        for i, prefix in enumerate(short.experts):
+            project = short.expert_projector(prefix, *args)
+            project()
+            if i != 27 or not missing:
+                project()
+
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        short.forward(lambda: body(missing=True), capture=True)
+    assert not short.captures and not short.active
+    for capture in (False, True):
+        short.forward(body, capture=capture)
+        assert not control.stream_dispatch and short.stream_dispatch == {"stream": 56}
+    with pytest.raises(RuntimeError, match="dispatch"):
+        short.expert_projector(short.experts[0], *args)
+    for index, bad in enumerate(
+        [short.experts[1], Box(shape=(2, 768)), Box(shape=(2, 10)), Box(shape=(1, 9)), ()]
+    ):
+        inputs = [short.experts[0], *args]
+        inputs[index] = bad
+        with pytest.raises(RuntimeError, match="dispatch"):
+            short.forward(lambda: short.expert_projector(*inputs), capture=True)
+    assert not short.active and short.captures == 1

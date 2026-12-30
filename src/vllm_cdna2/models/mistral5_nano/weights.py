@@ -265,6 +265,10 @@ class Bank(nn.Module):
         if self.tp == 1:
             y2 = x.new_zeros((n * 10, x.size(1)))
             mixed = torch.empty_like(x)
+            projector = self.ordered.project if self.ordered else None
+            short = getattr(self.ordered, "short_graph", None)
+            if short is not None and short.active and short.experts:
+                projector = short.expert_projector(prefix, x, ids, gains, routing)
             launch.expert_block(
                 x,
                 ids,
@@ -275,7 +279,7 @@ class Bank(nn.Module):
                 (a, y1, hidden, y2),
                 mixed,
                 routing=routing,
-                projector=self.ordered.project if self.ordered else None,
+                projector=projector,
             )
             return mixed
         # Reduce each W2 slot before BF16 conversion or applying the gain.
