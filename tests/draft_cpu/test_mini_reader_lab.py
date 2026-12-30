@@ -151,24 +151,17 @@ def test_layouts_resolve_score_and_pv_independently():
             reader_layouts(bad)
 
 
-@pytest.mark.parametrize("study", ("schedule", "mfma"))
 @pytest.mark.parametrize("readers", (1, 2, 4))
-def test_matched_grids_and_codegen(study, readers):
+def test_matched_grids_and_codegen(readers):
     from scripts.mini_reader_device import dispatch, matched_arms, split_count
 
     four = readers == 4
-    arms = matched_arms(study, four)
-    assert arms[0] == "control" and len(set(arms)) == len(arms)
-    assert len(arms) == (3 if study == "mfma" else 7 if four else 5)
-    bases = ("q8", "kq16_fma") if study == "schedule" else ("kq16_fma", "kq32_fma")
-    for left, right in zip(arms[1::2], arms[2::2], strict=True):
-        assert left.split("+")[1:] == right.split("+")[1:]
-        for arm, base in zip((left, right), bases, strict=True):
-            assert dispatch(arm) == base + ("_near" if four else "")
-            splits = split_count(arm, 128 if four else 26 // readers)
-            assert splits * readers * (4 if four else 8) == (2048 if four and "+balanced" not in arm else 416)
-            assert sorted(i for start in range(splits) for i in range(start, 4109, splits)) == list(
-                range(4109)
-            )
-    with pytest.raises(ValueError, match="C4 grid"):
-        split_count("q8+near+balanced+suffix", 13)
+    arms = matched_arms(four)
+    assert arms[0] == "control" and len(set(arms)) == len(arms) == 5
+    for i, arm in enumerate(arms[1:]):
+        base = ("q8", "kq16_fma")[i % 2]
+        assert arm == base + ("+near" if four else "+split") + ("+suffix" if i >= 2 else "")
+        assert dispatch(arm) == base + ("_near" if four else "")
+        splits = split_count(arm, 128 if four else 26 // readers)
+        assert splits * readers * (4 if four else 8) == (2048 if four else 416)
+        assert sorted(i for start in range(splits) for i in range(start, 4109, splits)) == list(range(4109))

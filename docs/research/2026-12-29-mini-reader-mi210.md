@@ -1,8 +1,14 @@
-# Mini full attention on one MI210 · 29 December 2026
+# Mini full attention on one MI210 · 29–30 December 2026
 
-**Q8 cleared the diagnostic screen at all four long shapes.** Explicit-FMA
-KQ16 was faster at one and two readers but slower at four. Matching their
-schedules is the next test. Natural KQ16 failed exactness. The
+**Take Q8 into a separate model-quality study for dense long histories.
+Include explicit-FMA KQ16 for four readers sharing a long prefix.** In the
+[matched comparison](#matched-schedules-on-30-december), Q8 cut diagnostic
+component time by 42–57% against Q16 across the four long fixtures. KQ16
+cut a further 16.8% with 8,192 shared pages but cost 21.0% more with private
+pages. The one- and two-reader differences fell below 2%. Reject KQ32 for
+this study. Keep Q16 as the reference.
+
+Natural KQ16 failed exactness. The
 [historical 79.39 / 50.05 ms result](2026-12-19-mini-readers.md) remains
 a failed comparison. We cannot establish what caused that earlier failure.
 
@@ -65,7 +71,7 @@ private C4 and shared C4 the BF16 mismatch counts were 2, 16, 2, 0, 0,
 p50 / p99 / max of 1.43e-6 / 3.05e-5 / 3.05e-5 and relative p99 / max
 of 0.0281 / 0.0303 there. The exact failures remain recorded.
 
-## Diagnostic timings
+## Initial diagnostic timings on 29 December
 
 One allocation, two independent processes per comparison, separate compiler
 caches. Synchronised device events after warm-up, 12 paired sets of five
@@ -215,10 +221,109 @@ shapes, so repeat with `probe schedule1 --stage diagnostic --schedule q8`
 and `probe schedule2 --stage diagnostic --schedule q8`. Roll back by discarding
 the process, graph, private cache and scratch and replaying Q16.
 
-**Next decision.** Retain Q8 as the simpler candidate and hold explicit
-KQ16 for the [matched schedule comparison](https://github.com/n1024829/vllm-mi250/issues/151#issuecomment-8199967292).
-Reject natural KQ16 for exact use. Test explicit KQ32 separately given
-KQ16's small-width win. At 41abf57 use `--stage diagnostic --matched schedule`
-twice, then `--stage diagnostic --matched mfma` twice with new labels.
-Require exact restoration, including the control, before each timing screen.
-Only a separate model-quality study can justify a deployment proposal.
+## Matched schedules on 30 December
+
+[Job 12895 plan](https://github.com/n1024829/vllm-mi250/issues/151#issuecomment-8199967292)
+at [41abf57](https://github.com/n1024829/vllm-mi250/tree/41abf57d487ce024c35cb47fe97250b8d0bf1239).
+Slurm recorded COMPLETED 0:0 in 393 s, bringing study use to 798 GPU
+seconds (13.30 minutes) including the failed first job. Same MI210, image,
+wheel, installed site, compiler settings and timing protocol as 12804.
+Run the reproduction setup above on this revision using a new OUT, then
+
+~~~bash
+export AMDGCN_USE_BUFFER_OPS=0
+for study in schedule mfma; do
+    probe "${study}1" --stage diagnostic --matched "$study"
+    probe "${study}2" --stage diagnostic --matched "$study"
+done
+~~~
+
+Both comparisons completed two clean passes. The matched KQ arms explicitly
+round the bias term first. All eight shapes matched Q16 bitwise, including
+the partial and mass comparisons, both C4 slices, padding, graph replay,
+remap, shrink and rollback checks. The eight final output hashes matched
+the original 12804 controls in all four processes. Reduced trace deltas,
+generated code records and per-slice results repeated within each pair
+of passes. Timing covered only the four dense long shapes.
+
+All candidates below clear only the unwritten suffix. One and two readers
+use 416 workgroups. Four readers use adjacent requests and 2,048 groups
+per slice. Q16 retains its original grid and full clear. Each cell gives
+reader / total component ms using the same median method as above. Q16
+is from the Q8 pair. Each candidate is from its direct Q16 comparison,
+with KQ32 in the separate MFMA experiment.
+
+| Long shape | Q16 | Q8 | Explicit KQ16 | Explicit KQ32 |
+|---|---:|---:|---:|---:|
+| One | 2.705 / 3.311 | 1.528 / 1.843 | 1.525 / 1.842 | 1.866 / 2.186 |
+| Two | 5.388 / 6.595 | 3.035 / 3.656 | 2.956 / 3.598 | 3.580 / 4.229 |
+| Four private | 12.020 / 14.519 | 7.079 / 8.445 | 8.794 / 10.201 | 7.515 / 8.855 |
+| Four shared | 12.021 / 14.521 | 5.038 / 6.272 | 3.965 / 5.243 | 4.680 / 5.954 |
+
+Total candidate-to-baseline ratios follow. Each pass gives baseline-first
+/ candidate-first medians. Ranges span all individual paired ratios.
+Each displayed candidate beat Q16 in 24/24 pairs per shape.
+
+| Baseline → candidate | Shape | Pass 1 | Pass 2 | All 24 |
+|---|---|---:|---:|---:|
+| Q16 → Q8 | One | .5573 / .5562 | .5571 / .5565 | .5547–.5591 |
+| Q16 → Q8 | Two | .5542 / .5543 | .5541 / .5558 | .5522–.5570 |
+| Q16 → Q8 | Four private | .5823 / .5816 | .5816 / .5816 | .5790–.5838 |
+| Q16 → Q8 | Four shared | .4311 / .4326 | .4314 / .4332 | .4309–.4349 |
+| Q8 → KQ16 | One | 1.0017 / .9932 | 1.0007 / .9951 | .9919–1.0098 |
+| Q8 → KQ16 | Two | .9819 / .9822 | .9817 / .9831 | .9734–.9922 |
+| Q8 → KQ16 | Four private | 1.2093 / 1.2118 | 1.2101 / 1.2092 | 1.1987–1.2197 |
+| Q8 → KQ16 | Four shared | .8332 / .8313 | .8347 / .8312 | .8252–.8402 |
+| KQ16 → KQ32 | One | 1.1900 / 1.1822 | 1.1895 / 1.1867 | 1.1769–1.2008 |
+| KQ16 → KQ32 | Two | 1.1793 / 1.1743 | 1.1730 / 1.1748 | 1.1679–1.1820 |
+| KQ16 → KQ32 | Four private | .8681 / .8673 | .8700 / .8670 | .8604–.8726 |
+| KQ16 → KQ32 | Four shared | 1.1314 / 1.1251 | 1.1331 / 1.1325 | 1.1106–1.1457 |
+
+- **Q8** is the simpler general candidate. Doubling physical splits
+  removed most of KQ16's original advantage at one and two readers.
+  The one-reader ordering reversed with launch order. KQ16 won all two-reader
+  pairs but saved only 1.8%. Selective clearing alone on the matched Q8
+  grids saved 12–15% across these dense cases. Retain the short-history
+  rejection above.
+- **Explicit KQ16** won all 24 shared four-reader pairs against Q8 and
+  lost all 24 private pairs. The shared saving ranged from 1.00 to 1.10 ms,
+  the private penalty from 1.68 to 1.85 ms. This supports investigating
+  the shared case only. The endpoints establish neither a crossover
+  threshold nor a cache-hit mechanism. Natural KQ16 stays rejected for
+  exact use and remains a numerical control.
+- **KQ32** beat KQ16 only on private C4, where Q8 had a lower measured
+  time in the separate schedule experiment. KQ32 and Q8 were not directly
+  paired. KQ32 showed no reason to carry a third candidate forward.
+  Reducing the adjacent C4 grid from 2,048 to 416 groups cost Q8 2.6%
+  private and 6.6% shared. It saved KQ16 1.1% private and cost 7.0%
+  shared. Retire that grid and KQ32 from the active probe. Use the pinned
+  job revision above to reproduce both. A CPU comparison after removal
+  verified identical arguments and grids on 96 retained reader launches.
+  The generated kernel sources, clear and merge code are unchanged.
+  All GPU timings refer to the pinned revisions before removal.
+
+Merge medians were 0.311–0.313 ms for one, 0.616–0.617 ms for two and
+0.613–0.615 ms per C4 slice. The C4 gate took 0.016–0.018 ms. Scalar-fill
+medians ranged from 8.1 to 17.5 µs. Peak allocation during timing was 1.49,
+2.97 and 5.12 GB respectively, with 7.35 GB during validation.
+
+All 29 distinct code objects passed SHA-256 verification. Timed HSACO
+prefixes for 24 heads / 12 heads with adjacency in the schedule experiment
+were Q8 `6c077e126040` / `39c244facc21` and KQ16 `5cdc80356284` /
+`7ea47e9d425c` with Q16 `7b33b86b2c97`. The MFMA experiment used KQ16
+`aa85e2adf8df` / `d8fe123dae78`, KQ32 `bd3d95bcb847` / `d51b1073f517`
+and Q16 `79d218f16d93`. Q8 and KQ16 retained the register counts and
+wave layouts above. KQ32 used 24 BF16 32×32×8 instructions, PV [1,4],
+150 VGPRs and 68 SGPRs versus KQ16's 128 and 68. Both had zero spills,
+16 KiB LDS, wave64 and ten global dwordx4 loads and four such stores.
+Fewer static MFMA instructions did not predict lower elapsed time.
+
+**Boundary for the next study.** The cheapest transfer check is to replay
+the two finalists on a small set of held-out, model-derived page maps and
+operands before any larger [ADR 0002](../decisions/0002-numerical-qualification.md)
+evaluation. Budget roughly 3–6 GPU minutes for two paired passes once
+fixtures exist. The synthetic shared case suggests about 1 ms per component
+is at stake in choosing KQ16 over Q8. Partial sharing, short or sparse
+queries, default compiler lowering and real model errors could change the
+decision. Revert to Q16 and discard private scratch and graphs on any
+unexplained difference. No production dispatch rule follows from these data.

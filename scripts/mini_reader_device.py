@@ -67,8 +67,6 @@ def record(out, obj, name):
     if name.startswith(("_reader_", "_trace_")):
         if name.endswith("control"):
             shape, count = "32x32x8", 48
-        elif "kq32" in name:
-            shape, count = "32x32x8", 24
         else:
             shape, count = "16x16x16", 32 if "kq16" in name else 48
         mfma = {op: n for op, n in info["ops"].items() if op.startswith("v_mfma")}
@@ -89,23 +87,13 @@ def dispatch(arm):
 
 
 def split_count(arm, splits):
-    # Four requests x four KV heads per slice x 26 splits = 416 workgroups.
-    if "+balanced" in arm:
-        require(splits == 128 and "+near" in arm, "Expected adjacent C4 grid")
-        return 26
     return splits * (2 if "+split" in arm else 1)
 
 
-def matched_arms(study, four):
-    """Match the physical grid across orientations before changing it again."""
+def matched_arms(four):
+    """Match physical grids and isolate the effect of selective clearing."""
     grid = "+near" if four else "+split"
-    if study == "mfma":
-        return ["control", "kq16_fma" + grid + "+suffix", "kq32_fma" + grid + "+suffix"]
-    require(study == "schedule", "Unknown comparison")
-    variants = [grid, grid + "+suffix"]
-    if four:
-        variants.append(grid + "+balanced+suffix")
-    return ["control", *(arm + v for v in variants for arm in ("q8", "kq16_fma"))]
+    return ["control", *(arm + v for v in (grid, grid + "+suffix") for arm in ("q8", "kq16_fma"))]
 
 
 class Run:
@@ -197,7 +185,7 @@ class Run:
             num_warps=4,
             num_stages=1,
             enable_fp_fusion=True,
-            **({} if arm == "control" else {"matrix_instr_nonkdim": 32 if arm.startswith("kq32") else 16}),
+            **({} if arm == "control" else {"matrix_instr_nonkdim": 16}),
         )
 
     def merge(self, offset, raw):
@@ -684,7 +672,7 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--stage", choices=("small", "check", "diagnostic"), default="small")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--matched", choices=("schedule", "mfma"), help="Compare exact arms on matched grids")
+    mode.add_argument("--matched", choices=("schedule",), help="Compare exact arms on matched grids")
     mode.add_argument(
         "--schedule", choices=("q8", "kq16_fma"), help="Compare exact scheduling variants against this reader"
     )
@@ -695,11 +683,7 @@ def main():
     if args.schedule:
         args.arms = ["control", args.schedule]
     if args.matched:
-        args.arms = (
-            ["control", "q8", "kq16_fma"]
-            if args.matched == "schedule"
-            else ["control", "kq16_fma", "kq32_fma"]
-        )
+        args.arms = ["control", "q8", "kq16_fma"]
     identity()
     build, replay, kernels = load(args.inputs)
     adjacent = args.arms[1:] if args.schedule or args.matched else ()
@@ -711,7 +695,7 @@ def main():
             cases = {**CHECKS, "private4": CHECKS["burst"] * 2, "shared4": CHECKS["burst"] * 2}
 
             def checked(name):
-                arms = matched_arms(args.matched, len(cases[name]) == 4) if args.matched else list(args.arms)
+                arms = matched_arms(len(cases[name]) == 4) if args.matched else list(args.arms)
                 if args.schedule:
                     arms.append(args.schedule + "+suffix")
                     if len(cases[name]) < 4:
