@@ -611,3 +611,26 @@ Use one allocation of two MI210s per batch, with two exclusive TP1 steps, four C
 - Aggregate quality and correction digest `9f7bc8566f027be0abb8444986c42bbd1f9aa34f4b4e989484f38ca4588d8820`.
 
 The earlier first-token measurements included a 504-row optimization on one prompt. Keep those timings diagnostic. The [registered follow-up](https://github.com/n1024829/vllm-mi250/issues/107#issuecomment-8200103233) tests the 512-row substitution alone on the matched 4K graph.
+
+## Full 512-row blocks only · 29 December 2026 UTC
+
+**Retain repaired grouping at 512 rows for further qualification.** In job 12902 the matched first-token reduction was 18.34–18.37% with 4,088 inputs and 17.26–17.27% with 3,968. The 504- and 384-row tails used the ordered streaming implementation. Earlier arithmetic failures and the limits of the empirical repair mask still apply.
+
+Test [6213a64](https://github.com/n1024829/vllm-mi250/commit/6213a64) on one MI210 at TP1. Use signed prefill panels, packed attention and [the retained convolution and gated RMS graph](https://github.com/n1024829/vllm-mi250/pull/288) on both sides. A keeps ordered streaming. B changes only the seven full blocks across 28 routed layers. Check the 196 grouped executions per input against the full-block subset of 12762, including MFMA dispatch, repair counts and bitwise recovery. Verify state, sparse attention, routes, scores, top two, outputs and stops before timing. A2 starts a fresh ordered rollback.
+
+Run A1 B1 B2 A2. Each row gives the median and range of three unscored trials after warm-up. Generate to the 4,096-token boundary.
+
+| Input | Arm | TTFT (s) | Prompt tokens/s | Decode tokens/s | Elapsed (s) | Peak MiB | Reserved MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4088 | A1 | 17.165 (17.159–17.171) | 238.159 (238.071–238.238) | 14.379 (14.378–14.390) | 17.651 (17.646–17.658) | 55217.09 | 55486 |
+| 4088 | B1 | 14.012 (14.010–14.014) | 291.744 (291.716–291.791) | 14.344 (14.334–14.365) | 14.500 (14.498–14.502) | 55217.09 | 55486 |
+| 4088 | B2 | 14.028 (14.025–14.031) | 291.411 (291.346–291.471) | 14.357 (14.348–14.369) | 14.515 (14.513–14.519) | 55217.09 | 55486 |
+| 4088 | A2 | 17.178 (17.178–17.185) | 237.975 (237.879–237.984) | 14.343 (14.323–14.361) | 17.666 (17.665–17.674) | 55217.09 | 55486 |
+| 3968 | A1 | 16.676 (16.675–16.678) | 237.947 (237.920–237.954) | 14.442 (14.436–14.444) | 25.472 (25.468–25.473) | 55217.09 | 55642 |
+| 3968 | B1 | 13.796 (13.796–13.814) | 287.621 (287.248–287.628) | 14.286 (14.286–14.302) | 22.686 (22.675–22.704) | 55217.09 | 55642 |
+| 3968 | B2 | 13.806 (13.805–13.807) | 287.405 (287.383–287.424) | 14.288 (14.288–14.290) | 22.695 (22.693–22.696) | 55217.09 | 55642 |
+| 3968 | A2 | 16.687 (16.685–16.693) | 237.787 (237.709–237.816) | 14.393 (14.393–14.396) | 25.509 (25.509–25.516) | 55217.09 | 55642 |
+
+Private integration `57f2cea6a299cf46a4bafc4f8a33d3bd5db5b174`, image SHA256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`, wheel SHA256 `cd38a44c46f1ff5f3f6d66eaee5507da9a6947cb3d19290cb428d76b27792227`. The default profile uses checkpoint `734979ee6f2e51b194a223139ce58b00f7a6dde2` and scalar indexing. No prefix reuse or speculation. Slurm recorded zero exit status and no visible overlapping allocations on the node.
+
+TTFT ranges separated in all four comparisons. Elapsed fell 17.84–17.86% for eight outputs and 10.94–11.03% for 128. The latter paid 0.73–1.08% in steady decode, within the declared 5% bound. Peak and reserved memory did not increase. The measured gain applies to these prompt shapes and this graph. Keep the ordered fallback for untested widths and the existing serving default.
