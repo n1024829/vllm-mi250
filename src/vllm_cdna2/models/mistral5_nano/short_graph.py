@@ -25,7 +25,7 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
 
     graph = target.decode_graph
     if (
-        value not in ("1", "panels")
+        value not in ("1", "panels", "residual")
         or not target.candidate
         or target.draft
         or target.tp != 1
@@ -49,13 +49,17 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
         or cfg.model_config.max_model_len != 4096
     ):
         raise ValueError(f"{FLAG} requires the fused, cached Nano 4K TP1 target graph")
-    return ShortGraph(parallel=value == "panels")
+    return ShortGraph(parallel=value != "1", residual=value == "residual")
 
 
 class ShortGraph:
     """Instance-local dispatch. Only enter during width-128 warm-up and capture."""
 
-    def __init__(self, *, parallel=False):
+    def __init__(self, *, parallel=False, residual=False):
+        if residual and not parallel:
+            raise ValueError("Nano residual fusion requires parallel panels")
+        self.residual = residual
+        self.residual_counts = None
         self.panel_plan = _panel_plan() if parallel else ()
         self.panel_calls = self.panel_launch_pairs = 0
         self.windows = tuple(f"layers.{i}.attention." for i, kind, _ in layers() if kind == "M")
@@ -68,6 +72,7 @@ class ShortGraph:
         if self.active:
             raise RuntimeError("Nested Nano short graph")
         self.active = True
+        self.residual_counts = None
         self.panel_calls = 0
         self.calls = self.softmax_calls = 0
         try:
@@ -76,6 +81,7 @@ class ShortGraph:
                 self.calls != len(self.windows)
                 or self.softmax_calls != 8
                 or self.panel_calls != len(self.panel_plan)
+                or (self.residual and self.residual_counts != (72, 101, 72))
             ):
                 raise RuntimeError("Incomplete Nano short graph dispatch")
             if capture:

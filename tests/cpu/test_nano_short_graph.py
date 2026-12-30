@@ -60,7 +60,7 @@ def profile():
         ("prefill_kernel", "wide16"),
     ],
 )
-@pytest.mark.parametrize("value", ["1", "panels"])
+@pytest.mark.parametrize("value", ["1", "panels", "residual"])
 def test_require_cached_router_profile(key, bad, value):
     options = profile()
     options["value"] = value
@@ -183,3 +183,18 @@ def test_failed_panel_capture_does_not_count_or_stay_active(monkeypatch, fault):
     with pytest.raises(RuntimeError, match="Incomplete|order|spilled|Unexpected"):
         short.forward(body, capture=True)
     assert not short.captures and not short.panel_calls and not short.active
+
+
+def test_residual_requires_panels_and_a_complete_pass():
+    with pytest.raises(ValueError, match="parallel panels"):
+        ShortGraph(residual=True)
+    short = configure(**{**profile(), "value": "residual"})
+    assert short.residual and len(short.panel_plan) == 80
+    short.residual_counts = (72, 101, 72)
+
+    def skip_residual():
+        short.calls, short.softmax_calls, short.panel_calls = 32, 8, 80
+
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        short.forward(skip_residual, capture=True)
+    assert short.residual_counts is None and not short.captures and not short.active
