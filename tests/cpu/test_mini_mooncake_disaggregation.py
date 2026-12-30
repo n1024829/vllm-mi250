@@ -1252,3 +1252,21 @@ def test_mini_admission_rejects_unsupported_state_layout_and_interfaces(
             engine_loader=lambda name: NS(TransferEngine=object),
             build_identity="test-build",
         )
+
+
+def test_mini_tp1_only_heterogeneous_pd_fails_closed():
+    same = mini_config(transfer_pd("kv_producer", extra={"peer_tp_size": 1}), depth=0)
+    assert contract.validate_mini_model_config(same, env={}).pd.peer_tp_size == 1
+    same_multi = mini_config(transfer_multi("kv_producer", pd_extra={"peer_tp_size": 1}), depth=0)
+    assert contract.validate_mini_model_config(same_multi, env={}).mode == "multi"
+    for peer in (2, 3):
+        bad = mini_config(transfer_pd("kv_producer", extra={"peer_tp_size": peer}), depth=0)
+        with pytest.raises(contract.MooncakeContractError, match="Mini P/D supports TP1 only"):
+            contract.validate_mini_model_config(bad, env={})
+    bad_multi = mini_config(transfer_multi("kv_producer", pd_extra={"peer_tp_size": 2}), depth=0)
+    with pytest.raises(contract.MooncakeContractError, match="Mini P/D supports TP1 only"):
+        contract.validate_mini_model_config(bad_multi, env={})
+    bad_local = mini_config(transfer_pd("kv_producer", extra={"peer_tp_size": 1}), depth=0)
+    bad_local.parallel_config.tensor_parallel_size = 2
+    with pytest.raises(contract.MooncakeContractError, match="TP1"):
+        contract.validate_mini_model_config(bad_local, env={})

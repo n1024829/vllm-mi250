@@ -1405,3 +1405,282 @@ def test_runtime_store_wrapper_rejects_standalone_reuse_and_allows_child_context
     pd.CDNA2MultiConnector(multi_config, "SCHEDULER", multi_kv)
     assert observed == [True, True]
     assert connector.store_child_context_active() is False
+
+
+def test_nano_heterogeneous_tp_admission_and_fail_closed_profiles():
+    assert (
+        contract.validate_heterogeneous_pd_profile(
+            family="nano", local_tp_size=1, depth=0, mode="pd", peer_tp_size=2
+        )
+        is None
+    )
+    assert (
+        contract.validate_heterogeneous_pd_profile(
+            family="nano", local_tp_size=2, depth=0, mode="pd", peer_tp_size=1
+        )
+        is None
+    )
+    assert (
+        contract.validate_heterogeneous_pd_profile(
+            family="nano", local_tp_size=1, depth=0, mode="pd", peer_tp_size=None
+        )
+        is None
+    )
+    # Same-TP declarations preserve the existing TP1/TP2 profile rules.
+    assert (
+        contract.validate_heterogeneous_pd_profile(
+            family="nano", local_tp_size=2, depth=1, mode="pd", peer_tp_size=2
+        )
+        is None
+    )
+    assert (
+        contract.validate_heterogeneous_pd_profile(
+            family="nano", local_tp_size=1, depth=2, mode="store", peer_tp_size=1
+        )
+        is None
+    )
+    for kwargs, error in (
+        ({"local_tp_size": 2, "peer_tp_size": 3, "depth": 0, "mode": "pd"}, "divisible"),
+        ({"local_tp_size": 1, "peer_tp_size": 3, "depth": 0, "mode": "pd"}, "TP1 and TP2"),
+        ({"local_tp_size": 2, "peer_tp_size": 4, "depth": 0, "mode": "pd"}, "TP1 and TP2"),
+        ({"local_tp_size": 1, "peer_tp_size": 4, "depth": 0, "mode": "pd"}, "TP1 and TP2"),
+        ({"local_tp_size": 1, "peer_tp_size": 2, "depth": 1, "mode": "pd"}, "target-only depth 0"),
+        ({"local_tp_size": 2, "peer_tp_size": 1, "depth": 1, "mode": "pd"}, "target-only depth 0"),
+        ({"local_tp_size": 1, "peer_tp_size": 2, "depth": 0, "mode": "multi"}, "combined MultiConnector"),
+        ({"local_tp_size": 2, "peer_tp_size": 1, "depth": 0, "mode": "multi"}, "combined MultiConnector"),
+        ({"local_tp_size": 1, "peer_tp_size": True, "depth": 0, "mode": "pd"}, "positive integer"),
+        ({"local_tp_size": 1, "peer_tp_size": 0, "depth": 0, "mode": "pd"}, "positive integer"),
+    ):
+        with pytest.raises(contract.MooncakeContractError, match=error):
+            contract.validate_heterogeneous_pd_profile(family="nano", **kwargs)
+
+    for role in ("kv_producer", "kv_consumer"):
+        local1 = nano_config(transfer_pd(role, extra={"peer_tp_size": 2}), depth=0)
+        assert contract.validate_nano_model_config(local1).pd.peer_tp_size == 2
+        local2 = nano_config(transfer_pd(role, extra={"peer_tp_size": 1}), depth=0)
+        local2.parallel_config.tensor_parallel_size = 2
+        assert contract.validate_nano_model_config(local2).pd.peer_tp_size == 1
+        same1 = nano_config(transfer_pd(role, extra={"peer_tp_size": 1}), depth=2)
+        assert contract.validate_nano_model_config(same1).pd.peer_tp_size == 1
+        same2 = nano_config(transfer_pd(role, extra={"peer_tp_size": 2}), depth=1)
+        same2.parallel_config.tensor_parallel_size = 2
+        assert contract.validate_nano_model_config(same2).pd.peer_tp_size == 2
+
+    depth1_local1 = nano_config(transfer_pd(extra={"peer_tp_size": 2}), depth=1)
+    with pytest.raises(contract.MooncakeContractError, match="target-only depth 0"):
+        contract.validate_nano_model_config(depth1_local1)
+    depth1_local2 = nano_config(transfer_pd(extra={"peer_tp_size": 1}), depth=1)
+    depth1_local2.parallel_config.tensor_parallel_size = 2
+    with pytest.raises(contract.MooncakeContractError, match="target-only depth 0"):
+        contract.validate_nano_model_config(depth1_local2)
+
+    multi_hetero = nano_config(transfer_multi("kv_producer", pd_extra={"peer_tp_size": 2}), depth=0)
+    with pytest.raises(contract.MooncakeContractError, match="combined MultiConnector"):
+        contract.validate_nano_model_config(multi_hetero)
+    multi_same = nano_config(transfer_multi("kv_producer", pd_extra={"peer_tp_size": 1}), depth=0)
+    assert contract.validate_nano_model_config(multi_same).mode == "multi"
+    local2_multi_same = nano_config(transfer_multi("kv_producer", pd_extra={"peer_tp_size": 2}), depth=0)
+    local2_multi_same.parallel_config.tensor_parallel_size = 2
+    assert contract.validate_nano_model_config(local2_multi_same).mode == "multi"
+
+    for bad_peer in (True, 0, -1, "2", 2.0):
+        bad = nano_config(transfer_pd(extra={"peer_tp_size": bad_peer}), depth=0)
+        with pytest.raises(contract.MooncakeContractError, match="peer_tp_size"):
+            contract.validate_nano_model_config(bad)
+    # Store-only extras still reject peer_tp_size.
+    store_extra = {"namespace": "tenant-a", "peer_tp_size": 1}
+    with pytest.raises(contract.MooncakeContractError, match="Unsupported Mooncake connector"):
+        contract.validate_transfer_config(transfer_store(extra=store_extra), env={})
+    # Multi Store child still rejects peer_tp_size.
+    bad_multi = transfer_multi(
+        "kv_producer",
+        store_extra={"namespace": "tenant-a", "peer_tp_size": 1},
+    )
+    with pytest.raises(contract.MooncakeContractError, match="Unsupported Mooncake connector"):
+        contract.validate_transfer_config(bad_multi, env={})
+
+
+def test_nano_heterogeneous_tp_runtime_admission(tmp_path, runtime_modules):
+    connector, _ = runtime_modules
+    for local_tp, peer_tp in ((1, 2), (2, 1)):
+        transfer = transfer_pd("kv_producer", extra={"peer_tp_size": peer_tp})
+        layout = contract.nano_contract(
+            depth=0,
+            tp_size=local_tp,
+            model_name=MODEL,
+            model_identity="rev-1",
+            build_identity="test-build",
+        )
+        groups = fake_groups(layout, 0)
+        kv_cache_config = NS(
+            kv_cache_groups=groups,
+            num_blocks=4,
+            prefix_cacheable_group_ids=tuple(range(len(groups))),
+            transfer_group_ids=tuple(range(len(groups))),
+            hash_block_size=layout.hash_block_size,
+            cache_hit_alignment_tokens=layout.hash_block_size,
+            kv_cache_layout=NS(name="BLHNC"),
+        )
+        store_path = tmp_path / f"store-{local_tp}.json"
+        store_path.write_text(json.dumps({"protocol": "rdma", "metadata_server": "192.0.2.1:2379"}))
+        config = nano_config(
+            transfer,
+            depth=0,
+            block_size=layout.block_size,
+            mamba_block_size=layout.block_size,
+        )
+        config.model_config = NS(
+            model=f"org/{MODEL}",
+            enforce_eager=True,
+            dtype="torch.bfloat16",
+            hf_config=NS(
+                model_type="cdna2_nano",
+                architectures=[contract.NANO_TARGET],
+                _commit_hash="rev-1",
+            ),
+        )
+        config.cache_config.get_resolved_kv_cache_layout = lambda: NS(name="BLHNC")
+        config.parallel_config.tensor_parallel_size = local_tp
+        env = {contract.ENV_FLAG: "1", contract.STORE_CONFIG_ENV: str(store_path)}
+        auth = connector.admit_pd_connector(
+            config,
+            "SCHEDULER",
+            kv_cache_config,
+            env=env,
+            engine_loader=lambda name: NS(TransferEngine=object),
+            build_identity="test-build",
+        )
+        assert auth.layout.tp_size == local_tp
+        assert auth.settings.peer_tp_size == peer_tp
+
+
+class FakeNanoWorker:
+    def __init__(self, tp_rank, tp_size):
+        self.tp_rank = tp_rank
+        self.tp_size = tp_size
+
+    def _producer_cache_is_replicated(self):
+        return self.tp_size > 1
+
+    def _get_sender_transfer_plan(
+        self,
+        *,
+        local_kv_block_len,
+        remote_kv_block_len,
+        remote_tp_rank,
+        remote_tp_size,
+    ):
+        local = self.tp_size
+        remote = remote_tp_size
+        if local >= remote:
+            ratio = local // remote
+            if ratio == 1:
+                return True, 0, 0, local_kv_block_len
+            if self._producer_cache_is_replicated():
+                return self.tp_rank % ratio == 0, 0, 0, local_kv_block_len
+            return True, 0, (self.tp_rank % ratio) * local_kv_block_len, local_kv_block_len
+        ratio = remote // local
+        if self._producer_cache_is_replicated():
+            return True, 0, 0, local_kv_block_len
+        return True, (remote_tp_rank % ratio) * remote_kv_block_len, 0, remote_kv_block_len
+
+
+def test_nano_replicated_tp_sender_plan_patch(runtime_modules):
+    _, pd = runtime_modules
+    block = 35_844_096
+
+    # TP1 -> TP2 must send the single replicated block to both consumer ranks.
+    p1 = FakeNanoWorker(tp_rank=0, tp_size=1)
+    assert pd._install_nano_worker_tp_plan(p1) is True
+    assert pd._install_nano_worker_tp_plan(p1) is False
+    assert p1._producer_cache_is_replicated() is True
+    for remote_rank in (0, 1):
+        assert p1._get_sender_transfer_plan(
+            local_kv_block_len=block,
+            remote_kv_block_len=block,
+            remote_tp_rank=remote_rank,
+            remote_tp_size=2,
+        ) == (True, 0, 0, block)
+
+    # TP2 -> TP1 keeps the producer-replicated dedup: only rank 0 sends.
+    p2_rank0 = FakeNanoWorker(tp_rank=0, tp_size=2)
+    p2_rank1 = FakeNanoWorker(tp_rank=1, tp_size=2)
+    assert pd._install_nano_worker_tp_plan(p2_rank0) is True
+    assert pd._install_nano_worker_tp_plan(p2_rank1) is True
+    assert p2_rank0._get_sender_transfer_plan(
+        local_kv_block_len=block,
+        remote_kv_block_len=block,
+        remote_tp_rank=0,
+        remote_tp_size=1,
+    ) == (True, 0, 0, block)
+    assert p2_rank1._get_sender_transfer_plan(
+        local_kv_block_len=block,
+        remote_kv_block_len=block,
+        remote_tp_rank=0,
+        remote_tp_size=1,
+    ) == (False, 0, 0, block)
+
+    # Same-TP plans and mode validation stay intact.
+    assert p1._get_sender_transfer_plan(
+        local_kv_block_len=block,
+        remote_kv_block_len=block,
+        remote_tp_rank=0,
+        remote_tp_size=1,
+    ) == (True, 0, 0, block)
+    for kwargs, error in (
+        (
+            {
+                "local_kv_block_len": block,
+                "remote_kv_block_len": block - 1,
+                "remote_tp_rank": 0,
+                "remote_tp_size": 2,
+            },
+            "matching P/D region",
+        ),
+        (
+            {
+                "local_kv_block_len": block,
+                "remote_kv_block_len": block,
+                "remote_tp_rank": 0,
+                "remote_tp_size": 3,
+            },
+            "only TP1 and TP2",
+        ),
+    ):
+        with pytest.raises(ValueError, match=error):
+            p1._get_sender_transfer_plan(**kwargs)
+    p2 = FakeNanoWorker(tp_rank=0, tp_size=2)
+    assert pd._install_nano_worker_tp_plan(p2) is True
+    with pytest.raises(ValueError, match="divisible TP sizes"):
+        p2._get_sender_transfer_plan(
+            local_kv_block_len=block,
+            remote_kv_block_len=block,
+            remote_tp_rank=0,
+            remote_tp_size=3,
+        )
+
+
+def test_nano_wrapper_installs_tp_plan_only_for_nano_worker(tmp_path, runtime_modules, monkeypatch):
+    connector, pd = runtime_modules
+    installed = []
+    monkeypatch.setattr(pd, "_install_nano_worker_tp_plan", lambda worker: installed.append(worker) or True)
+    worker = object()
+
+    def upstream_init(self, vllm_config, role, kv_cache_config=None):
+        self.vllm_config = vllm_config
+        if str(role).upper() == "WORKER":
+            self.connector_worker = worker
+        else:
+            self.connector_worker = None
+
+    monkeypatch.setattr(FakeUpstreamMooncakeConnector, "__init__", upstream_init)
+    config, kv_cache_config, env, _, _ = runtime_config(
+        tmp_path, transfer_pd("kv_producer", extra={"peer_tp_size": 2})
+    )
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    pd.CDNA2MooncakeConnector(config, "WORKER", kv_cache_config)
+    assert installed == [worker]
+    installed.clear()
+    pd.CDNA2MooncakeConnector(config, "SCHEDULER", kv_cache_config)
+    assert installed == []

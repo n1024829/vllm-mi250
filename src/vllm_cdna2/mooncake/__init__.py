@@ -197,6 +197,7 @@ ALLOWED_PD_EXTRA_CONFIG = frozenset(
         "num_workers",
         "mooncake_protocol",
         "device_name",
+        "peer_tp_size",
     }
 )
 ALLOWED_MULTI_EXTRA_CONFIG = frozenset({"connectors"})
@@ -372,6 +373,7 @@ class PDTransportSettings:
     num_workers: int
     mooncake_protocol: str
     device_name: str
+    peer_tp_size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -555,12 +557,16 @@ def validate_pd_extra_config(extra: Any) -> dict[str, Any]:
     device_name = extra.get("device_name", "")
     if type(device_name) is not str:
         raise MooncakeContractError("MooncakeConnector device_name must be a string")
+    peer_tp_size = extra.get("peer_tp_size")
+    if peer_tp_size is not None and (type(peer_tp_size) is not int or peer_tp_size < 1):
+        raise MooncakeContractError("MooncakeConnector peer_tp_size must be a positive integer")
     return {
         "bootstrap_server_address": address,
         "kv_lease_duration": lease,
         "num_workers": workers,
         "mooncake_protocol": protocol,
         "device_name": device_name,
+        "peer_tp_size": peer_tp_size,
     }
 
 
@@ -597,6 +603,7 @@ def _pd_settings(
         num_workers=validated_extra["num_workers"],
         mooncake_protocol=validated_extra["mooncake_protocol"],
         device_name=validated_extra["device_name"],
+        peer_tp_size=validated_extra["peer_tp_size"],
     )
 
 
@@ -1438,6 +1445,51 @@ def nano_contract(
     )
 
 
+def validate_heterogeneous_pd_profile(
+    *,
+    family: str,
+    local_tp_size: int,
+    depth: int,
+    mode: str,
+    peer_tp_size: int | None,
+) -> None:
+    """Fail closed on unsupported asymmetric tensor-parallel P/D profiles.
+
+    ``peer_tp_size`` is an optional role-side declaration in direct P/D
+    (MooncakeConnector) or MultiConnector child 0 extras. When absent the
+    existing local-only admission behavior is preserved. When declared, Nano
+    admits target-only direct P/D between TP1 and TP2 (same-TP declarations
+    keep the existing profile rules), rejects non-divisible/unsupported TP
+    sizes and rejects heterogeneous combined Store mode because the project
+    Store layout fingerprint and keys are TP-local. Mini remains TP1-only.
+    """
+    if peer_tp_size is None:
+        return
+    if type(peer_tp_size) is not int or peer_tp_size < 1:
+        raise MooncakeContractError("MooncakeConnector peer_tp_size must be a positive integer")
+    if type(local_tp_size) is not int or local_tp_size < 1:
+        raise MooncakeContractError("Mooncake P/D local tensor parallel size must be positive")
+    if peer_tp_size == local_tp_size:
+        return
+    if max(local_tp_size, peer_tp_size) % min(local_tp_size, peer_tp_size) != 0:
+        raise MooncakeContractError(
+            f"Heterogeneous P/D requires divisible TP sizes (local={local_tp_size}, peer={peer_tp_size})"
+        )
+    if family == "mini":
+        raise MooncakeContractError("Mini P/D supports TP1 only; heterogeneous TP is unsupported")
+    if family != "nano":
+        raise MooncakeContractError("Unsupported model family for heterogeneous P/D")
+    if local_tp_size not in (1, 2) or peer_tp_size not in (1, 2):
+        raise MooncakeContractError("Nano heterogeneous P/D supports only TP1 and TP2")
+    if depth != 0:
+        raise MooncakeContractError("Nano heterogeneous TP P/D supports target-only depth 0 only")
+    if mode != "pd":
+        raise MooncakeContractError(
+            "Nano heterogeneous TP combined MultiConnector/Store offload is unsupported; "
+            "use direct P/D or same-TP endpoints"
+        )
+
+
 def validate_nano_model_config(
     config: Any,
     *,
@@ -1508,11 +1560,20 @@ def validate_nano_model_config(
     transfer = getattr(config, "kv_transfer_config", None)
     if transfer is None:
         raise MooncakeContractError("Nano Mooncake offload requires kv_transfer_config")
-    return validate_transfer_config(
+    settings = validate_transfer_config(
         transfer,
         env=env,
         allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine,
     )
+    if settings.pd is not None:
+        validate_heterogeneous_pd_profile(
+            family="nano",
+            local_tp_size=tp_size,
+            depth=depth,
+            mode=settings.mode,
+            peer_tp_size=settings.pd.peer_tp_size,
+        )
+    return settings
 
 
 # ---------------------------------------------------------------------------
@@ -2075,11 +2136,20 @@ def validate_mini_model_config(
     transfer = getattr(config, "kv_transfer_config", None)
     if transfer is None:
         raise MooncakeContractError("Mini Mooncake offload requires kv_transfer_config")
-    return validate_transfer_config(
+    settings = validate_transfer_config(
         transfer,
         env=env,
         allow_reuse_pd_transfer_engine=allow_reuse_pd_transfer_engine,
     )
+    if settings.pd is not None:
+        validate_heterogeneous_pd_profile(
+            family="mini",
+            local_tp_size=1,
+            depth=MINI_DRAFT_TOKENS if draft is not None else 0,
+            mode=settings.mode,
+            peer_tp_size=settings.pd.peer_tp_size,
+        )
+    return settings
 
 
 # ---------------------------------------------------------------------------
