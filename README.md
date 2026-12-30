@@ -44,7 +44,7 @@ python docs/research/2026-12-19-mi210-records/verify.py
 
 ## Deployment
 
-On a cluster, use the [HPC quick start](docs/guides/hpc-quickstart.md) to stage an image and checkpoint for offline compute nodes. See the [deployment guide](docs/guides/deployment.md) for Docker, Apptainer and Charliecloud. To build the Docker image and check it without a GPU, run
+On a cluster, use the [HPC quick start](docs/guides/hpc-quickstart.md) to stage an image and checkpoint for offline compute nodes. See the [deployment guide](docs/guides/deployment.md) for Docker, Apptainer and Charliecloud, and the [Mooncake P/D and KV offload runbook](docs/guides/mooncake-pd-runbook.md) for the two-node disaggregated deployment profile and operator procedures. To build the Docker image and check it without a GPU, run
 
 ~~~sh
 bash scripts/build-container.sh

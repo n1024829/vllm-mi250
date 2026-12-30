@@ -108,6 +108,11 @@ corruption, owner/master loss, restart repopulation and rollback.
 
 ## Direct P/D and combined MultiConnector contract (#175)
 
+For deployment topology, observed-entitlement pool sizing, ports and security,
+metrics, recovery and rollback procedures, see the [two-node Mooncake P/D and
+KV offload runbook](mooncake-pd-runbook.md). Combined P/D plus Store and the
+full failure/capacity matrix remain pending #178, #179 and #180.
+
 Issue #175 adds the CPU-only early compatibility and integration gate for
 Nano disaggregated prefill/decode and simultaneous Store offload. It changes
 no serving default, no deploy/image recipe and no model/publisher precision.

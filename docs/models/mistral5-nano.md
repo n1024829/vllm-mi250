@@ -135,4 +135,6 @@ passed). Basic producer-unavailable fail/recompute behavior, clean shutdown and
 flag-off reference rollback passed; host/GPU memory stayed bounded and temporary
 images/sandboxes were removed. Nano MTP depth 1/2 device P/D, combined P/D plus
 Store offload, Mini, Flash, MI250, GPU-direct and TCP remain outside this
-qualification, and no performance claim is made.
+qualification, and no performance claim is made. See the [two-node Mooncake
+P/D and KV offload runbook](../guides/mooncake-pd-runbook.md) for deployment,
+pool sizing, operational checks and pending combined/failure-matrix sections.

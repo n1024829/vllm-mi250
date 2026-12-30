@@ -60,3 +60,6 @@ claims remain outstanding. Mini remains experimental and Mooncake offload is
 opt-in and off by default. The
 [Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
 records tested profiles, transport, limits, non-results and explicit non-claims.
+Direct and combined Mini P/D device qualification remains pending #179; see the
+[two-node Mooncake P/D and KV offload runbook](../guides/mooncake-pd-runbook.md)
+for the deployment profile and operator procedures.
