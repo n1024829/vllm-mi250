@@ -9,6 +9,31 @@ from pathlib import Path
 import pytest
 
 
+def test_narrow_scope():
+    from collections import Counter
+
+    from scripts import nano_narrow_panels as narrow
+    from scripts import nano_parallel_panels as original
+    from vllm_cdna2.models.mistral5_nano.layout import layers, schema
+
+    specs = dict(schema())
+    names = [
+        f"layers.{layer}.attention.{key}"
+        for layer, kind, _ in layers()
+        if kind == "*"
+        for key in ("wk", "wv", "indexer.wq_b")
+    ]
+    assert len(names) == 24 and narrow._partials is original._partials and narrow._fold is original._fold
+    assert Counter(specs[name + ".weight"][1] for name in names) == narrow.SITES
+    for name in names:
+        n, k = specs[name + ".weight"][1]
+        assert specs[name + ".qscale_weight"][1] == (n, k // 32)
+        assert narrow.geometry(n, k) == (8, 256)
+    for shape in (*original.SITES, (256, 768), (128, 3072)):
+        with pytest.raises(ValueError):
+            narrow.geometry(*shape)
+
+
 def test_boundaries():
     from scripts.nano_parallel_panels import SITES, geometry
 
@@ -23,13 +48,18 @@ def test_boundaries():
             geometry(n, k)
 
 
-@pytest.mark.parametrize("n,k", [(4096, 3072), (3072, 4096), (12288, 3072), (3072, 12288)])
+@pytest.mark.parametrize(
+    "n,k", [(4096, 3072), (3072, 4096), (12288, 3072), (3072, 12288), (256, 3072), (512, 3072)]
+)
 def test_isa(n, k):
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from scripts.nano_parallel_panels import OPTIONS, _fold, _partials, geometry
+    if n <= 512:
+        from scripts.nano_narrow_panels import OPTIONS, _fold, _partials, geometry
+    else:
+        from scripts.nano_parallel_panels import OPTIONS, _fold, _partials, geometry
 
     p, tail = geometry(n, k)
 
