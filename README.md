@@ -16,17 +16,20 @@ expert kernels, speculative decoding and optional Mooncake KV cache offload.
 
 | Model | Workload | Result |
 |---|---|---|
-| Mini | One user, 4K profile, DSpark with fused activation | [**83.60–83.85 tokens/s** decode](docs/research/2026-12-19-mi210-results.md) with a longer wait for the first token |
-| Mini | Two independent warm 256K chats | [**49.95 tokens/s** combined](docs/research/2026-12-19-mi210-records/README.md), including first-token latency |
-| Nano | One request, fused decode | [**15.2 tokens/s** on short prompts and **12.5 tokens/s** after 3,968 input tokens](https://github.com/n1024829/vllm-mi250/blob/27d3e5a7c82bc48e8276f0fe313b649370f644bc/docs/research/2026-12-27-nano-mi210.md) |
-| Nano | 4,088 input tokens, 8 output tokens | [**25.8 s** to first token, down **46%** from 47.8–47.9 s](https://github.com/n1024829/vllm-mi250/blob/a8fc98c2bf7fb9bbdcd5808b62e653c200512dfe/docs/research/2026-12-28-nano-prefill-integrated.md) with experimental prefill |
+| Mini | One client, greedy DSpark, normal scheduling | [**63.24–63.32 tokens/s** decode, **66.25–66.38** with opt-in fusion A](docs/research/2026-12-23-mini-fusion.md) |
+| Mini | Four clients, greedy DSpark, normal scheduling | [**91.33–91.69 tokens/s** combined, **94.56–95.51** with fusion A](docs/research/2026-12-23-mini-fusion.md) |
+| Mini | Two independent warm 256K chats, probabilistic DSpark, 512 output tokens each | [**45.05–45.09 tokens/s** combined](docs/research/2026-12-23-mini-histories.md) on the final turn, including first-token latency |
+| Nano | Installed [opt-in short graph](docs/models/mistral5-nano.md#opt-in-short-graph), one request, 6 or 7 input tokens | [**22.45–22.48 tokens/s** decode](docs/research/2026-12-29-nano-installed-short.md) with scoring enabled |
+| Nano | Ordered prefill, 4,088 input tokens and 8 output tokens | [**25.8 s** to first token, down from 47.8–47.9 s](docs/research/2026-12-28-nano-prefill-integrated.md) |
 
-Mini results predate the unified wheel. Nano’s decode and prefill results come from separate experimental builds.
+The ranges cover both launch orders. Mini’s [short DSpark graph test](docs/research/2026-12-22-mini-untuned-resolution.md#integrated-full-check--job-12000) measured 104.45 and 119.11 tokens/s in the two orders. The normal scheduling study above used 12 application prompts. Fusion A remains off by default.
+
+Nano’s short graph and ordered prefill timings come from separate configurations. Two further experiments used custom workers. Parallel MXFP8 panels reached [24.17–24.28 tokens/s](docs/research/2026-12-29-nano-parallel-panels.md) on short prompts without scoring. Fused decode with packed attention reached [14.38–14.41 tokens/s](docs/research/2026-12-30-nano-4k-fusion.md) after 3,968 input tokens. Both experiments leave serving defaults unchanged.
 
 ## Model support
 
 - [Inkling 2 Mini](docs/models/inkling2-mini.md) has a [target-only 4K baseline](configs/mini-4k.yaml) and experimental DSpark results at 4K and 256K.
-- [Mistral 5 Nano](docs/models/mistral5-nano.md) is experimental and opt-in. It serves two concurrent requests of up to 4,096 tokens each, including output. A [single-request consistency test](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) reached 64K.
+- [Mistral 5 Nano](docs/models/mistral5-nano.md) is experimental and opt-in. It serves two concurrent requests of up to 4,096 tokens each, including output. A [synthetic consistency check](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) reached 64K. [Independent 16K retrieval](docs/research/2026-12-29-nano-retrieval-pairs.md) remains unqualified.
 - [Mistral 5 Flash](docs/models/mistral5-flash.md) is under evaluation. Serving is disabled.
 
 With opt-in Mooncake offload, [Mini](docs/research/2026-12-28-mini-mooncake-mi210.md) and [Nano](docs/research/2026-12-28-nano-mooncake-cross-node-mi210.md) loaded prefixes written on the other node in single qualification runs over two MI210 nodes sharing a configured 535.86 GiB host-DRAM pool. Mooncake is off by default; the [Milestone 7 evidence audit](docs/research/2026-12-28-mooncake-milestone-7-audit.md) records tested profiles, transport, limits and non-claims. No performance claim is made.

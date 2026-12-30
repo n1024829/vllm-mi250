@@ -2,7 +2,7 @@
 
 The [20 December MI210 run](../research/2026-12-20-nano-4k-mi210.md) passed eager TP1 target checks on two fresh engines and HTTP checks at the 4,096-token limit. Both engines repeated 320 decisions against the extended CPU reference. The synthetic 4K boundary has no independent long-context oracle.
 
-The [4K qualification plan](../research/2026-12-20-nano-4k.md) covers two text requests and a separate depth-one MTP comparison. The [profile](../../configs/nano-4k.yaml) remains experimental and opt-in. MTP, native draft rollback and deployment rollback remain unverified. Keep production on Mini. The earlier short graph diagnostic measured 15.32–15.37 tokens/s and provides no 4K performance guarantee.
+The [4K qualification plan](../research/2026-12-20-nano-4k.md) covers two text requests and a separate depth-one MTP comparison. The [profile](../../configs/nano-4k.yaml) remains experimental and opt-in. MTP, native draft rollback and deployment rollback remain unverified. Keep production on Mini. For short prompts, see the [opt-in short graph](#opt-in-short-graph).
 
 [4K results](#what-passed-at-4k) · [Performance](#performance-on-one-mi210) · [Optimisation work](#optimisation-work) · [Roadmap](../../ROADMAP.md)
 
@@ -20,9 +20,27 @@ The [tested profile](../../configs/nano-4k.yaml) runs BF16 on one MI210 with up 
 | HTTP, single request | 137.45 s |
 | Restarted engine, with a concurrent English request | 169.58 s |
 
+### Long-context checks
+
+The [64K consistency test](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) compared two prefill chunk sizes on one synthetic request at each length. The test forced eight output tokens. Both chunk sizes produced identical greedy token IDs and chosen-token log probabilities through 65,536 positions.
+
+[Independent 16K retrieval](../research/2026-12-29-nano-retrieval-pairs.md) required six exact answers with natural stops. Four of six visible answers passed. Both prompts with the key near the start exhausted the 512-token output budget. None of the six raw responses passed the stricter check, which also excludes a preceding reasoning block. **16K retrieval remains unqualified.** Keep the serving limit at 4,096 tokens.
+
 ## Performance on one MI210
 
-The solo request took **134.89 s to first token**. Peak PyTorch allocation reached 54.16 GiB. The separate short-prompt trials below measured eager decode after the first token. Each cell gives the median and range in tokens/s over three 64-token trials.
+These are ranges of median decode rates for one active request. Decode excludes the wait for the first token. Each row has its own controls and launch orders.
+
+| Implementation | Workload | Decode (tokens/s) |
+|---|---|---:|
+| [Installed opt-in short graph](../research/2026-12-29-nano-installed-short.md) | English (6 input tokens) or code (7), 64 outputs with scoring | **22.45–22.48** |
+| [Experimental parallel MXFP8 panels](../research/2026-12-29-nano-parallel-panels.md) | English (6 input tokens) or code (7), 64 outputs without scoring | **24.17–24.28** |
+| [Experimental fused decode with packed attention](../research/2026-12-30-nano-4k-fusion.md) | 3,968 input tokens and 128 outputs | **14.38–14.41** |
+
+The two experiments use custom workers. Scoring differs between the two short runs, so compare each rate with the matched control in its report. The 4K experiment saved 1.28–1.33 seconds per request on the 128-output workload, with less than 0.14% change in time to first token.
+
+### Eager baseline on 20 December
+
+The single request with 4,088 input tokens and 8 outputs took **134.89 s to first token**. Peak PyTorch allocation reached 54.16 GiB. The separate short-prompt trials below measured eager decode after the first token. Each cell gives the median and range in tokens/s over three 64-token trials.
 
 | Prompt | First engine | Restarted engine |
 |---|---:|---:|
@@ -31,12 +49,38 @@ The solo request took **134.89 s to first token**. Peak PyTorch allocation reach
 
 The [earlier graph study](../research/2026-12-19-nano-ordered-mi210.md) used one request and at most 128 positions. The corrected 4K target ran in eager mode throughout the December 20 tests.
 
+## Opt-in short graph
+
+Start with the [4K profile](../../configs/nano-4k.yaml) on one MI210. Keep TP1, two request slots, a 4,096-token context and 512 batched tokens. Leave speculation, prefix caching, KV transfer and four-slot mode disabled. In a clean worker environment, set these variables before starting the engine.
+
+~~~sh
+export VLLM_CDNA2_ENABLE=1
+export VLLM_CDNA2_NANO=1
+export VLLM_CDNA2_NANO_4K=1
+export VLLM_CDNA2_NANO_PREFILL_4K=1
+export VLLM_CDNA2_NANO_PREFILL_KERNEL=off
+export VLLM_CDNA2_NANO_GRAPH_4K=1
+export VLLM_CDNA2_NANO_INDEX=scalar
+export VLLM_CDNA2_NANO_CONV_SILU=1
+export VLLM_CDNA2_NANO_GATED_RMS=1
+export VLLM_CDNA2_NANO_FUSED_ROUTER=1
+export VLLM_CDNA2_NANO_VOCAB_HEAD=cached_fp32
+export VLLM_CDNA2_NANO_SHORT_GRAPH=1
+~~~
+
+`PREFILL_4K=1` enables ordered prefill. `PREFILL_KERNEL=off` keeps the alternative tiled prefill kernels below disabled. The fused profile also selects `off` automatically if the kernel variable is unset.
+
+The plugin groups six projections and uses ordered softmax on the width-128 decode graph. After capture, it can replay a single complete prompt of 2–16 tokens with cleared state. First use and ineligible prompts follow the ordinary prefill path. The [pilot](../research/2026-12-29-nano-installed-short.md#installed-pilot) checked two live requests, cancellation and refill. The timing above covers one live request.
+
+To roll back short replay, run `unset VLLM_CDNA2_NANO_SHORT_GRAPH` and restart the worker. Keep the other settings for the fused control. To return to the original 4K profile, restart with just the [baseline settings](#what-passed-at-4k).
+
 ## Ordered 4K prefill kernel selection
 
 With the ordered target, graph replay and chunked prefill enabled
 (`VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1` and
 `VLLM_CDNA2_NANO_PREFILL_4K=1`), the scalar index and standard expert
-layout select `wide16_expert128` automatically. This combines 16-token
+layout select `wide16_expert128` automatically when fusion, router experiments
+and the cached vocabulary head are off. This combines 16-token
 tiles for BF16 projections of at least 128 outputs with streamed packed
 expert projections. Both retain ordered accumulation. Chunks of 16 rows
 or fewer and decode keep their original implementations.
