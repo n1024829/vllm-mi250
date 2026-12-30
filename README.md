@@ -20,13 +20,16 @@ expert kernels, speculative decoding and optional Mooncake KV cache offload.
 | Mini | Four clients, greedy DSpark, normal scheduling | [**91.33–91.69 tokens/s** aggregate, **94.56–95.51** with fusion A](docs/research/2026-12-23-mini-fusion.md) |
 | Mini | Two independent warm 256K chats, probabilistic DSpark, 512 output tokens each | [**45.05–45.09 tokens/s** aggregate](docs/research/2026-12-23-mini-histories.md) on the final turn, including first-token latency |
 | Nano | Installed [opt-in short graph](docs/models/mistral5-nano.md#opt-in-short-graph), one request, 6 or 7 input tokens and 64 outputs | [**22.67–22.71 tokens/s** unscored](https://github.com/n1024829/vllm-mi250/blob/04df300f92425667cd0697201ca6357301c642a2/docs/research/2026-12-29-nano-target-baseline.md) · [**22.45–22.48 tokens/s** with scoring](docs/research/2026-12-29-nano-installed-short.md) |
+| Nano | **Experimental** combined short graph, one request, 6 or 7 input tokens and 64 outputs | [**27.93–27.94 tokens/s** unscored](https://github.com/n1024829/vllm-mi250/blob/2d43e9a1661ed0e4a8bcefe1636165ac2f766607/docs/research/2026-12-30-nano-router-fold.md#short-target-only-graph) in a custom worker only |
 | Nano | Ordered prefill, 4,088 input tokens and 8 output tokens | [**25.8 s** to first token, down from 47.8–47.9 s](docs/research/2026-12-28-nano-prefill-integrated.md) |
 
 The ranges cover both launch orders. Mini’s [short DSpark graph test](docs/research/2026-12-22-mini-untuned-resolution.md#integrated-full-check--job-12000) measured 104.45 and 119.11 tokens/s in the two orders. The normal scheduling study above used 12 application prompts. Fusion A remains off by default.
 
 With scoring and speculation off, Nano’s short graph improved decode by **15.26–15.64%** and cut time to first token by **63.42–64.08%** against the same fused configuration with short replay disabled. The ordered prefill row uses a separate configuration.
 
-Two Nano experiments used custom workers. Parallel MXFP8 panels reached [24.17–24.28 tokens/s](docs/research/2026-12-29-nano-parallel-panels.md) on short prompts without scoring. Fused decode with packed attention reached [14.38–14.41 tokens/s](docs/research/2026-12-30-nano-4k-fusion.md) after 3,968 input tokens. Both experiments leave serving defaults unchanged.
+The **experimental 27.94 tokens/s** result required a custom worker combining parallel MXFP8 panels, fused residual operations, ordered MXFP4 streaming and a fused router. The installed profile measured **22.67–22.71 tokens/s** on the same short prompts. Both tests used target-only decode.
+
+In separate experiments, parallel MXFP8 panels reached [24.17–24.28 tokens/s](docs/research/2026-12-29-nano-parallel-panels.md) on short prompts without scoring. Fused decode with packed attention reached [14.38–14.41 tokens/s](docs/research/2026-12-30-nano-4k-fusion.md) after 3,968 input tokens. Serving defaults remain unchanged.
 
 ## Model support
 

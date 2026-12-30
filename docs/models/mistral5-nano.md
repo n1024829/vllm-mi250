@@ -33,15 +33,18 @@ These are ranges of median decode rates for one active request. Decode excludes 
 | Implementation | Workload | Decode (tokens/s) |
 |---|---|---:|
 | [Installed opt-in short graph](https://github.com/n1024829/vllm-mi250/blob/04df300f92425667cd0697201ca6357301c642a2/docs/research/2026-12-29-nano-target-baseline.md) | English (6 input tokens) or code (7), 64 outputs without scoring | **22.67–22.71** |
+| [**Experimental** combined short graph (custom worker)](https://github.com/n1024829/vllm-mi250/blob/2d43e9a1661ed0e4a8bcefe1636165ac2f766607/docs/research/2026-12-30-nano-router-fold.md#short-target-only-graph) | English (6 input tokens) or code (7), 64 outputs without scoring | **27.93–27.94** |
 | [Installed opt-in short graph](../research/2026-12-29-nano-installed-short.md) | English (6 input tokens) or code (7), 64 outputs with scoring | **22.45–22.48** |
 | [Experimental parallel MXFP8 panels](../research/2026-12-29-nano-parallel-panels.md) | English (6 input tokens) or code (7), 64 outputs without scoring | **24.17–24.28** |
 | [Experimental fused decode with packed attention](../research/2026-12-30-nano-4k-fusion.md) | 3,968 input tokens and 128 outputs | **14.38–14.41** |
 
-**Unscored target-only benchmark.** Both passes cleared 20 tokens/s. Across the two prompts and both launch orders, the eight median rates ranged from 22.667 to 22.707 tokens/s. The matched fused control reached 19.632–19.692 tokens/s. Both used the cached FP32 vocabulary head. Only the candidate enabled `VLLM_CDNA2_NANO_SHORT_GRAPH=1`.
+**Installed short graph, unscored.** Both passes cleared 20 tokens/s. Across the two prompts and both launch orders, the eight median rates ranged from 22.667 to 22.707 tokens/s. The matched fused control reached 19.632–19.692 tokens/s. Both used the cached FP32 vocabulary head. Only the candidate enabled `VLLM_CDNA2_NANO_SHORT_GRAPH=1`.
 
 Enabling the short graph raised decode throughput by **15.26–15.64%** and reduced median time to first token by **63.42–64.08%**. Each trial measured 63 intervals between the first and last output tokens. These timings exclude speculative decoding and experimental parallel projections. The scored row comes from a separate study.
 
-The two experiments use custom workers. Compare each rate with the matched control in its report. The 4K experiment saved 1.28–1.33 seconds per request on the 128-output workload, with less than 0.14% change in time to first token.
+**Experimental combined short graph.** In MI210 job 12943, a custom worker combined parallel MXFP8 panels, fused residual writes and reads, ordered MXFP4 streaming and a fused router. Its four unscored medians were 27.925–27.937 tokens/s without speculative decoding. Folding the router projection into expert selection improved decode by 4.24–4.59% over the same worker with the original router (26.705–26.790 tokens/s). The [installed settings below](#opt-in-short-graph) reproduce the baseline configuration only.
+
+**Other experiments.** Compare each rate with the matched control in its report. The 4K experiment saved 1.28–1.33 seconds per request on the 128-output workload, with less than 0.14% change in time to first token.
 
 ### Eager baseline on 20 December
 
