@@ -47,9 +47,24 @@ def identical(ref, trial, case):
 
 @pytest.mark.parametrize("width", study.LENGTHS)
 def test_one_query_packed_graph(width):
+    cases = [study.Case(width, n, bool(i % 2)) for i, n in enumerate(study.LENGTHS[width])]
+    check_replay(width, cases)
+
+
+@pytest.mark.parametrize("unroll", [8, 16, 32])
+def test_full_mix_replay(unroll):
+    from scripts.nano_packed_mix import attention, original, selected
+
+    lengths = (*study.LENGTHS[study.TOP], 1, 7, 8, 63, 64, 65)
+    cases = [study.Case(study.TOP, n, reverse) for n in lengths for reverse in (False, True)]
+    with selected(unroll):
+        check_replay(study.TOP, cases)
+    assert attention._product is original
+
+
+def check_replay(width, cases):
     import torch
 
-    cases = [study.Case(width, n, bool(i % 2)) for i, n in enumerate(study.LENGTHS[width])]
     inputs = study.buffers(width, "cuda")
     study.populate(inputs, cases[0])
     stream = torch.cuda.Stream()
