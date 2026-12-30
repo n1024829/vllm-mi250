@@ -311,7 +311,10 @@ contracted Mini layout verified:
 The plugin redirects the pinned factory entries for `MooncakeConnector` and
 `MultiConnector` to project admission subclasses (`vllm_cdna2.mooncake.pd`)
 only when `VLLM_CDNA2_MOONCAKE=1`; with the flag off the upstream registry,
-Nano/Mini defaults and the non-disaggregated reference path are untouched.
+Nano/Mini defaults and the non-disaggregated reference path are untouched. The
+wrapper class names `CDNA2MooncakeConnector` and `CDNA2MultiConnector` are also
+registered as opt-in aliases so upstream `MultiConnector` child-stat
+reconstruction and Prometheus metrics resolve them in the API server.
 `CDNA2MooncakeStoreConnector` remains registered by the plugin as the
 project-admitted Store wrapper. Direct P/D needs `mooncake.engine`; combined
 mode also needs `MOONCAKE_CONFIG_PATH` and the `mooncake.store` backend because
