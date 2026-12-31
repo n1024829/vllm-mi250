@@ -7,6 +7,9 @@ from unittest.mock import patch
 
 from vllm_cdna2.io import read, save, sha
 
+MAX_TRACE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_EVENTS = 8_000_000
+MAX_KERNELS = 2_000_000
 BUDGET = 512
 PROMPT_LENGTHS = (511, 512, 513, 2048, 2049, 3968, 4088)
 PHASES = ("target", "gdp", "attention", "conv_rms", "routed_ffn")
@@ -69,22 +72,48 @@ def _parse_label(name):
 def analyse(events, length, budget=BUDGET):
     """Attribute asynchronous kernels to prefill chunk and phase spans."""
     info = expected(length, budget)
+    if not isinstance(events, list) or not events:
+        raise ValueError("Expected prefill kernel activity")
+    if len(events) > MAX_EVENTS:
+        raise ValueError(f"Unexpected Kineto event count {len(events)} > {MAX_EVENTS}")
     spans = []
     launches = {}
     kernels = []
     for event in events:
-        if event.get("ph") != "X" or event.get("dur", 0) <= 0:
+        if not isinstance(event, dict):
+            raise ValueError("Malformed Kineto event")
+        if event.get("ph") != "X":
             continue
-        a, b = event["ts"], event["ts"] + event["dur"]
-        if not all(map(math.isfinite, (a, b))):
+        try:
+            a = float(event["ts"])
+            duration = float(event["dur"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Malformed Kineto interval") from exc
+        if duration < 0 or not math.isfinite(a) or not math.isfinite(duration):
             raise ValueError("Invalid timestamp")
-        cat, name = event.get("cat"), event["name"]
-        correlation = event.get("args", {}).get("correlation")
-        if cat == "kernel":
+        if duration == 0:
+            continue
+        b = a + duration
+        cat, name = event.get("cat"), event.get("name")
+        if not isinstance(cat, str) or not cat or not isinstance(name, str) or not name:
+            raise ValueError("Malformed Kineto event")
+        args = event.get("args", {})
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            raise ValueError("Malformed Kineto event args")
+        correlation = args.get("correlation")
+        if cat in ("kernel", "gpu_memcpy", "gpu_memset"):
             kernels.append((a, b, name, correlation))
-        elif cat in ("cuda_runtime", "hip_runtime", "cuda_driver") and correlation is not None:
+            if len(kernels) > MAX_KERNELS:
+                raise ValueError(f"Too many Kineto device events {len(kernels)} > {MAX_KERNELS}")
+        elif cat in ("cuda_runtime", "hip_runtime", "cuda_driver", "hip_driver") and correlation is not None:
+            if "tid" not in event:
+                raise ValueError("Malformed Kineto launch event")
             launches[correlation] = (event["tid"], a)
-        elif cat == "user_annotation" and isinstance(name, str) and name.startswith(PREFIX):
+        elif cat == "user_annotation" and name.startswith(PREFIX):
+            if "tid" not in event:
+                raise ValueError("Malformed Kineto annotation")
             chunk, phase = _parse_label(name)
             spans.append((event["tid"], a, b, chunk, phase, name))
     if not kernels:
@@ -236,6 +265,9 @@ def record_request(out, *, length, budget=BUDGET):
         raise ValueError(f"Expected prefill rows {info['chunks']}, observed {state['rows']}")
     trace = out / "prefill.private.json"
     prof.export_chrome_trace(str(trace))
+    size = trace.stat().st_size
+    if not 0 < size <= MAX_TRACE_BYTES:
+        raise ValueError(f"Kineto trace size {size} outside bound {MAX_TRACE_BYTES}")
     summary = dict(
         trace_sha256=sha(trace), **prefill_profile.analyse(read(trace)["traceEvents"], length, budget)
     )

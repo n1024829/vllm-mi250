@@ -2209,4 +2209,9 @@ def register_pd_connectors() -> bool:
         raise MooncakeContractError("Pinned vLLM connector registry is missing: " + ", ".join(missing))
     registry[PD_CONNECTOR_NAME] = _lazy_loader(PD_WRAPPER_MODULE, PD_WRAPPER_CLASS)
     registry[MULTI_CONNECTOR_NAME] = _lazy_loader(PD_WRAPPER_MODULE, MULTI_WRAPPER_CLASS)
+    # Upstream MultiConnector groups child stats by concrete class name and
+    # reconstructs them by registry name in the API server. Expose the wrapper
+    # class names under the same opt-in so stats logging and /metrics work.
+    registry[PD_WRAPPER_CLASS] = _lazy_loader(PD_WRAPPER_MODULE, PD_WRAPPER_CLASS)
+    registry[MULTI_WRAPPER_CLASS] = _lazy_loader(PD_WRAPPER_MODULE, MULTI_WRAPPER_CLASS)
     return True

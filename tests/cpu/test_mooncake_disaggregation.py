@@ -573,6 +573,12 @@ def test_register_pd_connectors_is_opt_in_and_fail_closed(monkeypatch):
             calls.append((name, module_path, class_name))
             registry[name] = (module_path, class_name)
 
+        @classmethod
+        def get_connector_class_by_name(cls, name):
+            if name not in registry:
+                raise ValueError(f"Connector '{name}' is not registered.")
+            return registry[name]()
+
     for name in (
         "vllm",
         "vllm.distributed",
@@ -605,6 +611,10 @@ def test_register_pd_connectors_is_opt_in_and_fail_closed(monkeypatch):
     monkeypatch.setitem(sys.modules, contract.PD_WRAPPER_MODULE, fake_pd)
     assert registry["MooncakeConnector"]() is pd_cls
     assert registry["MultiConnector"]() is multi_cls
+    # Upstream MultiConnector stats reconstruction looks child classes up by
+    # concrete class name; wrapper aliases must resolve under the same opt-in.
+    assert KVConnectorFactory.get_connector_class_by_name(contract.PD_WRAPPER_CLASS) is pd_cls
+    assert KVConnectorFactory.get_connector_class_by_name(contract.MULTI_WRAPPER_CLASS) is multi_cls
     assert calls == []
 
 

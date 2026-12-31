@@ -42,9 +42,8 @@ def _vector_exp(x, HIGH: tl.constexpr, LOW: tl.constexpr, POLY: tl.constexpr):
 
 
 @triton.jit
-def _route(Logits, Bias, Gains, Ids, HIGH: tl.constexpr, LOW: tl.constexpr, POLY: tl.constexpr):
+def _select(x, Bias, Gains, Ids, HIGH: tl.constexpr, LOW: tl.constexpr, POLY: tl.constexpr):
     offs = tl.arange(0, 512)
-    x = tl.load(Logits + offs)
     bias = tl.load(Bias + offs)
     e = _vector_exp(-x, HIGH, LOW, POLY)
     denom = tl.full((512,), 1.0, tl.float32) + e
@@ -76,6 +75,13 @@ def _route(Logits, Bias, Gains, Ids, HIGH: tl.constexpr, LOW: tl.constexpr, POLY
     mask = lanes < 10
     tl.store(Gains + lanes, gains, mask=mask)
     tl.store(Ids + lanes, selected_ids, mask=mask)
+
+
+@triton.jit
+def _route(Logits, Bias, Gains, Ids, HIGH: tl.constexpr, LOW: tl.constexpr, POLY: tl.constexpr):
+    offs = tl.arange(0, 512)
+    x = tl.load(Logits + offs)
+    _select(x, Bias, Gains, Ids, HIGH, LOW, POLY)
 
 
 def launch(logits, bias):
