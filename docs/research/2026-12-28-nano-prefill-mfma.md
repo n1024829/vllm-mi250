@@ -485,8 +485,8 @@ Target negative log probabilities, winner log probabilities,
 greedy trajectories and routing agreed. Five short controls and
 fresh ordered rollback passed. Both peaks were 58,152,810,496
 allocated bytes. Calibration leaves the earlier 78,336 missed
-stress cases intact. The separate held-out draw remains gated on
-the completed #105 positive control.
+stress cases intact. The separate held-out draw required the #105 positive control.
+See the [final evaluation](#held-out-evaluation) below.
 
 ## Incremental value against the newer ordered keys
 
@@ -506,3 +506,71 @@ number of repairs and synchronization costs. The calculation
 motivates prioritizing other work while numerical checks run.
 A deployment comparison would require fresh matched measurements
 against the strongest retained configuration in both orders.
+
+## Held-out evaluation
+
+31 December 2026 UTC. The corrected key projection passed the
+[registered performance-mode quality checks](https://github.com/n1024829/vllm-mi250/issues/105#issuecomment-8188944812)
+on all four slices. Keep it diagnostic. The adversarial failure in
+12673 rules out exact replacement, and the previous 4K screen used
+an older baseline. No installed path or default changes.
+
+Use the original filter at `c4570682bee20ba746c0ac0eeb9a68af3b2e60ec`
+in private integration `2c81b88b1f96c75794b9c7a9291a9db53a161271`.
+The 352 positive-control pairs and separate calibration in 12744
+passed before admission. Freeze the [independent draw](https://github.com/n1024829/vllm-mi250/issues/105#issuecomment-8153720167)
+and alternate reference-first and candidate-first within each slice.
+Score once after verifying all 12 ranges. Prompt lengths were 49–50
+tokens for prose, 55 for code, 53 for reasoning and 3,584 for retrieval.
+
+| Workload | Paired prompts | Teacher rows | Perplexity on both arms | Free decisions | Stops | Caps | Covered | Shared misses | MFMA calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prose | 88 | 2,816 | 20.1730 | 28,694 | 88 | 0 | 88 | — | 5,632 |
+| Code | 88 | 2,816 | 33.0058 | 10,509 | 88 | 0 | 88 | 0 | 5,632 |
+| Reasoning | 88 | 2,816 | 39.9154 | 6,906 | 88 | 0 | 88 | 0 | 5,632 |
+| Retrieval | 88 | 2,816 | 18.9047 | 12,021 | 88 | 0 | 84 | 4 | 39,424 |
+
+All 11,264 teacher positions had identical logits, ten of ten shared
+top tokens, zero KL divergence and zero chosen-token error. No high-margin
+or near-tie flips occurred. Paired standard errors for mean KL, top-ten
+overlap and log perplexity ratio were zero in each slice. Free tokens,
+scores, stops, routes, gains and mixed outputs agreed. Both arms missed
+the same four retrieval answers. Prose coverage counts natural stops
+without a correctness grade. All slices exceeded the 55-answer minimum.
+With no paired failures in 88 independent prompts, the per-slice upper
+bound at family-wise 95% confidence is 4.86% using
+`1 - (0.05 / 4) ** (1 / 88)`. This bound concerns disagreements, not
+shared errors.
+
+| Workload | Dots | Before repair | Flagged | Flagged share | Missed | Residual |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prose | 2,559,246,336 | 554,390 | 61,088,626 | 2.3870% | 0 | 0 |
+| Code | 2,854,748,160 | 610,586 | 67,587,588 | 2.3675% | 0 | 0 |
+| Reasoning | 2,750,939,136 | 595,040 | 65,528,110 | 2.3820% | 0 | 0 |
+| Retrieval | 186,025,771,008 | 37,828,732 | 4,277,338,428 | 2.2993% | 0 | 0 |
+| Total | 194,190,704,640 | 39,588,748 | 4,471,542,752 | 2.3027% | 0 | 0 |
+
+All 56,320 candidate MFMA calls executed repair. A fresh ordered
+rollback passed in every range. Peak allocation was 58,152,810,496
+bytes for both evaluation and rollback. Each step used one MI210 at
+TP1. The first four allocations ran two independent steps apiece.
+The final four ran one each. No timing was taken for a speed claim.
+
+Image SHA-256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`.
+Held-out inventory `accedd2d8d3c6d915ddd8d701c6f731f7e1124e1a8fa4df29ca773a568abaab2`.
+Aggregate quality and correction digest `1e460e4dadce1c9808b70e1feeb202a7de65919c937b0f8ef9f9d61edbe6e49d`.
+
+| MI210 step | Pairs | Wheel SHA-256 |
+| --- | ---: | --- |
+| 12901.0 | 32 | `638c9d5d9819698ceba712dfd155a76e75e908a2f6d3a778aec19a78808134f9` |
+| 12901.1 | 32 | `bac267046c0482683bec42c502f780d1d956098f56ebb3848cf42158c52e929d` |
+| 12941.0 | 32 | `f4102ef1d240652a0314e8d290175756636060268962df9ca202515094046628` |
+| 12941.1 | 32 | `f4102ef1d240652a0314e8d290175756636060268962df9ca202515094046628` |
+| 13032.1 | 32 | `3c5e0de51481979b6bb5f750beeb22b8f2f9d6e52cd38467922e34dd6c20a25a` |
+| 13032.0 | 32 | `3c5e0de51481979b6bb5f750beeb22b8f2f9d6e52cd38467922e34dd6c20a25a` |
+| 13092.0 | 32 | `f91d43b3466d196add0fd0092c66a3cb941d300b94481f0ee8318d0c7015c842` |
+| 13092.1 | 32 | `f91d43b3466d196add0fd0092c66a3cb941d300b94481f0ee8318d0c7015c842` |
+| 13141.0 | 32 | `9c446291a20319e6a062b55a4eac6ae8c3dc5c0ce9e3810416f7eb969bd37e82` |
+| 13161.0 | 32 | `27dc030c433239e324f1ad969a717ddf975340abd29055f3af1c599f808968b1` |
+| 13185.0 | 16 | `e33ed547a6e1946a01a6b7f44c1ae1b5ef6fd95d481d31cdc8ffdddb0994a16d` |
+| 13188.0 | 16 | `b7e1eecca35352f0e702e308c4d1fbda81331dc3d2c0370f351339b7d6d52661` |
