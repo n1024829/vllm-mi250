@@ -184,7 +184,6 @@ def screen(device):
 
     from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
     from vllm_cdna2.models.mistral5 import mistral5_fast as fast
-    from vllm_cdna2.models.mistral5 import mistral5_launch as launch
 
     for routed in (False, True):
         table = fast.activation_table(routed=routed, device="cpu")
@@ -195,6 +194,8 @@ def screen(device):
             if device == "cpu":
                 actual = table[x.view(torch.int16).long() & 65535]
             else:
+                from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+
                 actual = torch.empty_like(source)
                 launch.prepare(source, table.to(device), actual, activate=True, mx=False)
             require(torch.equal(y.view(torch.int16), actual.cpu().view(torch.int16)), "Activation mismatch")
