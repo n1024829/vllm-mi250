@@ -58,7 +58,18 @@ def capture(case):
         mixed=torch.zeros(1, 768, dtype=torch.bfloat16),
         down=torch.zeros(1, 10, 768, dtype=torch.bfloat16),
     )
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    trace = {}
+    for name, n in (("teacher", 32), ("free", 2)):
+        fields = q.dispatch(*(route[k] for k in ("logits", "bias", "ids", "gains", "mixed")))
+        trace[name] = {
+            i: {k: v.repeat(n, *([1] * (v.ndim - 1))) for k, v in fields.items()}
+            for i, _, moe in layers()
+            if moe
+        }
     return dict(
+        trace=trace,
         logits=torch.arange(16, dtype=torch.float32).repeat(32, 1),
         fixture=digest(case),
         tokens=[15, 2],
@@ -74,7 +85,9 @@ def capture(case):
 
 def pair(monkeypatch, change=lambda t: None, exposure=1, stale=False):
     monkeypatch.setattr(q, "VOCAB", 16)
-    case = dict(id=["heldout", "code", 0], answer="7", teacher=[15] * 32, protocol=q.ANSWER_PROTOCOL)
+    case = dict(
+        prompt=[1], id=["heldout", "code", 0], answer="7", teacher=[15] * 32, protocol=q.ANSWER_PROTOCOL
+    )
     a = capture(case)
     b = copy.deepcopy(a)
     rollback = copy.deepcopy(a)
@@ -104,6 +117,7 @@ def test_control(monkeypatch):
 @pytest.mark.parametrize(
     "fault",
     [
+        lambda t: t["trace"]["teacher"].clear(),
         lambda t: t["routes"]["layer"]["executed"].zero_(),
         lambda t: t["routes"]["layer"]["ids"].zero_(),
         lambda t: t["routes"]["layer"]["gains"].zero_(),
@@ -119,3 +133,15 @@ def test_control(monkeypatch):
 def test_reject(monkeypatch, fault):
     with pytest.raises(ValueError):
         pair(monkeypatch, fault)
+
+
+def test_publisher_scale_bytes():
+    # Unswizzled software formula from the pinned publisher fork. Compare
+    # bytes before any local BF16 reconstruction or zero-scale convention.
+    x = torch.tensor(list(fmt.vectors()), dtype=torch.bfloat16).float()
+    peak = x.abs().amax(1).clamp_min(torch.finfo(torch.float32).tiny)
+    exponent = (peak / 448).log2().ceil().clamp(-127, 127)
+    values = (x / exponent.exp2()[:, None]).to(torch.float8_e4m3fn)
+    groups = [fmt.group(row) for row in x.tolist()]
+    assert (exponent + 127).tolist() == [math.frexp(scale)[1] + 126 for scale, _ in groups]
+    assert values.view(torch.uint8).tolist() == [codes for _, codes in groups]

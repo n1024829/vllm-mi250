@@ -48,12 +48,32 @@ def test_registered_review():
                     within=True,
                     exposure=1,
                     grades=[True, True],
-                    routes={"layer": dict(rows=1, membership=0, reordered=0)},
+                    routes={"layer": dict(rows=1, membership=0, reordered=0, gaps=[0.0, 0.0])},
+                    coverage={
+                        arm: {
+                            path: {field: dict(rows=0, first=None) for field in ("ids", "gains", "mixed")}
+                            for path in ("teacher", "free")
+                        }
+                        for arm in ("trial", "rollback")
+                    },
                 )
         blocks.append(cases)
         records.append(rows)
     excluded = {digest([1, 2])}
-    args = (CANDIDATE, blocks, excluded, {"operation": "control"})
+    args = (
+        CANDIDATE,
+        blocks,
+        excluded,
+        dict(
+            operation="control",
+            build="mock",
+            grading="blind",
+            control="ordered",
+            calibration="mock",
+            retired="mock",
+            exposure=1,
+        ),
+    )
     registration = study.register(*args)
 
     def review():

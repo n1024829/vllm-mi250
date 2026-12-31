@@ -1,5 +1,7 @@
 """Prospective offline research controls. Never authorizes a production change."""
 
+import math
+
 from vllm_cdna2.io import digest
 from vllm_cdna2.models.mistral5_nano import quality as q
 from vllm_cdna2.models.mistral5_nano.nano_full import require
@@ -13,15 +15,38 @@ def draw(candidate, block):
     return digest([PROTOCOL, candidate, block])[:40]
 
 
+def fixtures(tokenizer, candidate):
+    """Use the original generator and a distinct namespace per block."""
+    from scripts import nano_quality
+
+    return [
+        nano_quality.fixtures(tokenizer, answers=True, candidate=draw(candidate, j)) for j in range(BLOCKS)
+    ]
+
+
 def register(candidate, blocks, exclusions, plan):
     """Pin five intact #105 answer inventories before reading any observations."""
     require(len(blocks) == BLOCKS and exclusions and plan, "Missing plan, exclusions or block")
+    require(
+        all(
+            plan.get(key)
+            for key in ("operation", "build", "grading", "control", "calibration", "retired", "exposure")
+        ),
+        "Incomplete plan",
+    )
+    require(type(plan["exposure"]) is int and plan["exposure"] > 0, "Invalid exposure target")
+    require(all(isinstance(x, str) and len(x) == 64 for x in exclusions), "Missing prompt digests")
     seen = set(exclusions)
     inventories = []
     for j, cases in enumerate(blocks):
         inventories.append(q.inventory(cases, "heldout"))
         for case in cases.values():
             require(case.get("candidate") == draw(candidate, j), "Wrong draw")
+            require(
+                case["prompt"][0] == 1 and all(type(t) is int and 0 <= t < q.VOCAB for t in case["prompt"]),
+                "Invalid prompt",
+            )
+            require((case["answer"] is None) == (case["id"][1] == "prose"), "Wrong grading mode")
             key = digest(case["prompt"])
             require(key not in seen, "Retired, calibration or duplicate prompt")
             seen.add(key)
@@ -44,6 +69,7 @@ def route_pair(control, trial):
         return record
 
     a, b = map(audit, (control, trial))
+    require(a["ids"].shape == b["ids"].shape, "Unequal router histories")
     order = (a["ids"] != b["ids"]).any(1)
     membership = (a["ids"].sort(1).values != b["ids"].sort(1).values).any(1)
     result = dict(
@@ -97,6 +123,13 @@ def compare(case, control, trial, *, checkpoints, expected_mask, exposure, grade
         and all(control[k] == rollback[k] for k in ("fixture", "tokens", "finish", "scores", "correct")),
         "Bad rollback",
     )
+    from scripts.nano_quality import check_dispatch
+
+    coverage = {}
+    for name, other in (("trial", trial), ("rollback", rollback)):
+        coverage[name] = check_dispatch(case, control, other)
+        for trajectory in coverage[name].values():
+            require(all(v["rows"] == 0 for v in trajectory.values()), "Full route drift")
     row = q.compare(case, control, trial)
     q.check_record(case, row)
     require(len(grades) == 2 and all(type(g) is bool for g in grades), "Missing paired grades")
@@ -112,7 +145,7 @@ def compare(case, control, trial, *, checkpoints, expected_mask, exposure, grade
         margin = control["margins"][i]
         require(0 <= margin < q.MARGIN, "High-margin free change")
         row["first_margin"] = margin
-    row.update(exposure=exposure, grades=grades, routes=routes)
+    row.update(coverage=coverage, exposure=exposure, grades=grades, routes=routes)
     return row
 
 
@@ -150,11 +183,26 @@ def review(candidate, blocks, exclusions, plan, registration, records):
             row = block[key]
             q.check_record(case, row)
             require(
-                type(row["exposure"]) is int and row["exposure"] > 0 and row["routes"], "Missing exposure"
+                type(row["exposure"]) is int and row["exposure"] >= plan["exposure"] and row["routes"],
+                "Missing exposure",
             )
             require(
                 all(r["rows"] > 0 and r["membership"] == r["reordered"] == 0 for r in row["routes"].values()),
                 "Route drift",
+            )
+            for arm in ("trial", "rollback"):
+                for trajectory in ("teacher", "free"):
+                    for field in ("ids", "gains", "mixed"):
+                        require(
+                            row["coverage"][arm][trajectory][field] == dict(rows=0, first=None),
+                            "Route coverage drift",
+                        )
+            require(
+                all(
+                    len(r["gaps"]) == 2 and all(math.isfinite(x) and x >= 0 for x in r["gaps"])
+                    for r in row["routes"].values()
+                ),
+                "Missing score margins",
             )
             require(row["trial_stop"] == row["reference_stop"] == "stop", "Unfinished answer")
             if row["first"] is not None:
