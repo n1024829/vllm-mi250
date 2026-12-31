@@ -26,15 +26,15 @@ SIZE = SLOTS * LATENT + DIM
 class FeedForwardGraph(ExpertGraph):
     """Capture routed and shared projections together, retaining FP32 until reduction."""
 
-    def __init__(self, weights, rank):
-        shared = sub(weights, PREFIX + "shared_experts.")
+    def __init__(self, weights, rank, *, prefix=PREFIX):
+        shared = sub(weights, prefix + "shared_experts.")
         self.first = shared["w1.weight"].chunk(RANKS)[rank].contiguous().cuda()
         self.second = shared["w2.weight"].chunk(RANKS, 1)[rank].contiguous().cuda()
         self.shared = torch.zeros((1, DIM), device="cuda", dtype=cpu.BF)
         self.active = torch.empty((1, WIDTH), device="cuda", dtype=cpu.BF)
         self.common_table = fast.activation_table(routed=False).cuda()
         self.output = torch.empty(SIZE, device="cuda", dtype=torch.float32)
-        super().__init__(weights, PREFIX, rank)
+        super().__init__(weights, prefix, rank)
 
     def _run(self):
         from vllm_cdna2.models.mistral5 import mistral5_launch as launch
@@ -156,8 +156,8 @@ def passed(row):
     )
 
 
-def logical(inputs, weights):
-    graphs = [FeedForwardGraph(weights, r) for r in range(RANKS)]
+def logical(inputs, weights, *, prefix=PREFIX):
+    graphs = [FeedForwardGraph(weights, r, prefix=prefix) for r in range(RANKS)]
     results = [reductions([g.apply(*args) for g in graphs]) for args in inputs]
     restored = reductions([g.apply(*inputs[0]) for g in graphs])
     if not all(torch.equal(value, results[0][key]) for key, value in restored.items()):
