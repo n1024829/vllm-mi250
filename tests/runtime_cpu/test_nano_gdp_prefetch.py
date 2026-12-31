@@ -43,3 +43,36 @@ def test_control_only_on_cpu():
     x = torch.empty(1, WIDTH, dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="Expected one contiguous"):
         launch(x, (), 32)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_one_row_dispatch_is_local(monkeypatch, enabled):
+    from types import SimpleNamespace
+
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import short_gdp, short_gdp_prefetch
+    from vllm_cdna2.models.mistral5_nano.short_graph import ShortGraph
+
+    graph = ShortGraph(parallel=True, residual=True, stream=True, fold=True, gdp32=enabled)
+    names = ("wq", "wk", "wv", "w_beta", "w_decay", "wo_gate")
+    prefix = graph.windows[0]
+    bank = {prefix + k + ".weight": object() for k in names}
+    x = torch.empty(1, short_gdp.WIDTH)
+    y = torch.arange(sum(short_gdp.ROWS), dtype=torch.float32)[None, :]
+    kernel = SimpleNamespace(n_spills=0)
+
+    def launch(row, weights, *args):
+        assert row is x and weights == list(bank.values())
+        assert args == ((32,) if enabled else ())
+        return y, kernel
+
+    monkeypatch.setattr(short_gdp_prefetch if enabled else short_gdp, "launch", launch)
+    with pytest.raises(RuntimeError, match="Unexpected"):
+        graph.project(bank, prefix, x)
+    graph.active = True
+    parts = graph.project(bank, prefix, x)
+    assert torch.equal(torch.cat(parts, dim=1), y.bfloat16())
+    assert (graph.calls, graph.prefetch_calls) == (1, int(enabled))
+    with pytest.raises(RuntimeError, match="Unexpected"):
+        graph.project(bank, prefix, x)

@@ -25,7 +25,7 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
 
     graph = target.decode_graph
     if (
-        value not in ("1", "panels", "residual", "stream", "fold")
+        value not in ("1", "panels", "residual", "stream", "fold", "gdp32")
         or not target.candidate
         or target.draft
         or target.tp != 1
@@ -51,16 +51,20 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
         raise ValueError(f"{FLAG} requires the fused, cached Nano 4K TP1 target graph")
     return ShortGraph(
         parallel=value != "1",
-        residual=value in ("residual", "stream", "fold"),
-        stream=value in ("stream", "fold"),
-        fold=value == "fold",
+        residual=value in ("residual", "stream", "fold", "gdp32"),
+        stream=value in ("stream", "fold", "gdp32"),
+        fold=value in ("fold", "gdp32"),
+        gdp32=value == "gdp32",
     )
 
 
 class ShortGraph:
     """Instance-local dispatch. Only enter during width-128 warm-up and capture."""
 
-    def __init__(self, *, parallel=False, residual=False, stream=False, fold=False):
+    def __init__(self, *, parallel=False, residual=False, stream=False, fold=False, gdp32=False):
+        if gdp32 and not fold:
+            raise ValueError("Nano GDP prefetch requires the folded router")
+        self.gdp32 = gdp32
         if fold and not stream:
             raise ValueError("Nano router fold requires expert streaming")
         self.fold = fold
@@ -78,7 +82,7 @@ class ShortGraph:
         self.panel_calls = self.panel_launch_pairs = 0
         self.windows = tuple(f"layers.{i}.attention." for i, kind, _ in layers() if kind == "M")
         self.active = False
-        self.calls = self.softmax_calls = 0
+        self.calls = self.softmax_calls = self.prefetch_calls = 0
         self.warmups = self.captures = self.replays = 0
         self.prompts = self.prompt_rows = 0
 
@@ -90,11 +94,12 @@ class ShortGraph:
         self.stream_dispatch.clear()
         self.residual_counts = None
         self.panel_calls = 0
-        self.calls = self.softmax_calls = 0
+        self.calls = self.softmax_calls = self.prefetch_calls = 0
         try:
             result = fn()
             if (
                 self.calls != len(self.windows)
+                or self.prefetch_calls != (len(self.windows) if self.gdp32 else 0)
                 or self.softmax_calls != 8
                 or self.panel_calls != len(self.panel_plan)
                 or (self.residual and self.residual_counts != (72, 101, 72))
@@ -206,7 +211,13 @@ class ShortGraph:
 
         names = ("wq", "wk", "wv", "w_beta", "w_decay", "wo_gate")
         weights = [bank[prefix + name + ".weight"] for name in names]
-        output, kernel = launch(x, weights)
+        if self.gdp32:
+            from vllm_cdna2.models.mistral5_nano import short_gdp_prefetch
+
+            output, kernel = short_gdp_prefetch.launch(x, weights, 32)
+            self.prefetch_calls += 1
+        else:
+            output, kernel = launch(x, weights)
         if kernel.n_spills:
             raise RuntimeError("Grouped Nano projection spilled")
         self.calls += 1
