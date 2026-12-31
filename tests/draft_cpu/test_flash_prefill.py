@@ -103,18 +103,3 @@ def test_private_pools(monkeypatch):
         graphs["b"].pool.return_value = invalid
         with pytest.raises(ValueError, match="distinct private"):
             private_pools(graphs)
-
-
-def test_compact_routes():
-    for ids in (
-        torch.arange(80, dtype=torch.int32).reshape(8, 10),
-        torch.arange(502, 512, dtype=torch.int32).repeat(8, 1),
-        fixture(19)["ids"][:8],
-    ):
-        for count in range(9):
-            live = torch.arange(8) < count
-            rows = ids.masked_fill(~live[:, None], -1)
-            ref = p.grouped(rows, live)
-            got = p.grouped(rows, live, compact=True)
-            for x, y in zip(got, ref, strict=True):
-                assert x.dtype == y.dtype and torch.equal(x, y)

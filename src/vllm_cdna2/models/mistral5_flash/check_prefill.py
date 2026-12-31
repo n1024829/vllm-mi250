@@ -198,7 +198,7 @@ def timings(graph, sample):
 
 
 @torch.inference_mode()
-def run(root, histories, *, compact=False):
+def run(root, histories):
     if not torch.version.hip or torch.cuda.device_count() != 1 or "MI210" not in torch.cuda.get_device_name():
         raise ValueError("Expected one MI210")
     if len(histories) != 2 or histories[0][1] == histories[1][1]:
@@ -207,7 +207,7 @@ def run(root, histories, *, compact=False):
     raw = load(root, model.fixture("flash")[1])
     samples = [inputs(*args, cfg, w, lock, raw) for args in histories]
     torch.cuda.reset_peak_memory_stats()
-    graph = p.BucketGraphs(bucket(samples[0], 0, 1), w, 0, compact=compact)
+    graph = p.BucketGraphs(bucket(samples[0], 0, 1), w, 0)
     reports = verify(graph, samples, w)
     if graph.replays != len(reports):
         raise ValueError("Missing Flash graph replay")
@@ -224,7 +224,6 @@ def run(root, histories, *, compact=False):
         retained_bytes=graph.pool_bytes,
         peak_allocated=torch.cuda.max_memory_allocated(),
         peak_reserved=torch.cuda.max_memory_reserved(),
-        compact=compact,
         serving=False,
     )
 
@@ -236,8 +235,7 @@ if __name__ == "__main__":
     cli.add_argument(
         "--history", action="append", nargs=4, required=True, metavar=("FOLDER", "SHA", "LAYERS", "LAYER_SHA")
     )
-    cli.add_argument("--compact", action="store_true")
     args = cli.parse_args()
     if args.output.exists():
         cli.error("Use a fresh output")
-    save(args.output, run(args.root, args.history, compact=args.compact))
+    save(args.output, run(args.root, args.history))

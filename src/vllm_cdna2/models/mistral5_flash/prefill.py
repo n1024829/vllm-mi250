@@ -54,7 +54,7 @@ def batch(slot, start, count, device):
     )
 
 
-def grouped(ids, live, *, compact=False):
+def grouped(ids, live):
     """Compact stable global slots on device. Distinct top-ten IDs imply at most eight rows per expert."""
     if (
         ids.shape != (BUCKET, SLOTS)
@@ -71,21 +71,6 @@ def grouped(ids, live, *, compact=False):
     elif not valid:
         raise ValueError("Invalid Flash route")
     flat = ids.masked_fill(~live[:, None], EXPERTS).flatten()
-    if compact:
-        size = len(flat)
-        keys, perm = flat.sort(stable=True)
-        index = torch.arange(size, device=ids.device)
-        first = (keys != keys.roll(1)) & (keys < EXPERTS)
-        group = first.cumsum(0)
-        # Send non-heads to disjoint scratch positions, including all masked rows.
-        dst = torch.where(first, group - 1, size + index)
-        starts = index.new_zeros(2 * size).scatter_(0, dst, index)[:size]
-        owners = keys[starts].masked_fill(index >= group[-1], -1)
-        offset = starts[:, None] + torch.arange(16, device=ids.device)
-        take = offset.clamp_max(size - 1)
-        valid = (offset < size) & (keys[take] == owners[:, None])
-        slots = torch.where(valid, perm[take], size)
-        return slots.int().flatten(), owners, group[-1:].int() * 16
     keys = flat.sort().values
     first = torch.cat((keys[:1] < EXPERTS, keys[1:] != keys[:-1]))
     owners = keys.masked_fill(~first, EXPERTS).sort().values
@@ -194,8 +179,7 @@ class State:
 class BucketGraphs(State):
     """Separate captures allow component timing on identical post-projection inputs."""
 
-    def __init__(self, examples, weights, rank, *, compact=False):
-        self.compact = compact
+    def __init__(self, examples, weights, rank):
         super().__init__("cuda")
         self.inputs = {k: v.cuda().contiguous() for k, v in examples.items()}
         validate(self.inputs, self.memory.device)
@@ -258,7 +242,7 @@ class BucketGraphs(State):
         return self.projected
 
     def _routes(self):
-        return grouped(self.inputs["ids"], self.meta.ends > 0, compact=self.compact)
+        return grouped(self.inputs["ids"], self.meta.ends > 0)
 
     def append(self, slot, count, inputs):
         if type(slot) is not int or slot not in (0, 1):
