@@ -2535,6 +2535,7 @@ def run_long(profile_name, sampler, tp, model, output):
         public_rows = []
         abort_rows = []
         quality_rows = []
+        request_validation = None
         try:
             log_handle = log_path.open("w", encoding="utf-8")
             memory_sampler.start()
@@ -2638,6 +2639,17 @@ def run_long(profile_name, sampler, tp, model, output):
                         save_rows(out / "abort.jsonl", abort_rows)
                 save_rows(out / "requests.jsonl", public_rows)
                 obs.wait_for_returns(out, phase, timeout=60, native_size=len(phase_group))
+                if sampler == "probabilistic" and phase == phases[0]:
+                    request_validation = core.run_request_validation(
+                        base, profile.name, sampler, schedule_dir=out, model=model
+                    )
+                    save(out / "request-validation.json", request_validation)
+                    if request_validation["status"] != "pass":
+                        raise ValueError("Live probabilistic request-validation gate failed")
+                    append(
+                        events,
+                        {"event": "progress", "gate": GATE, "stage": "request-validation"},
+                    )
             append(events, {"event": "progress", "gate": GATE, "stage": stage})
             stage = "quality"
             for q_entry in quality_entries(profile):
@@ -2706,6 +2718,15 @@ def run_long(profile_name, sampler, tp, model, output):
         validate_long_server_evidence(out, profile, sampler, model)
         validate_long_worker_evidence(out, sampler, identity_summary)
         validate_long_identity(dict(identity, status="complete", failure=None), sampler=sampler)
+        if sampler == "probabilistic":
+            path = out / "request-validation.json"
+            if not path.is_file() or path.is_symlink():
+                raise ValueError("Missing live request-validation evidence")
+            if (
+                core.validate_request_validation_record(read(path), profile.name, sampler)
+                != request_validation
+            ):
+                raise ValueError("Request-validation evidence changed during validation")
         if analyze_long_draft_evidence(out, profile, plan, sampler=sampler) != draft_summary:
             raise ValueError("Draft evidence changed during validation")
         if completion_summary(rows(out / "requests.jsonl"), sampler, profile) != summary:
@@ -2752,7 +2773,7 @@ def run_long(profile_name, sampler, tp, model, output):
 # Offline fail-closed review and CLI.
 
 
-def required_long_files():
+def required_long_files(sampler=None):
     names = {
         "identity.json",
         "protocol.json",
@@ -2800,6 +2821,8 @@ def required_long_files():
         )
         for rank in range(TP):
             names.add(f"{prefix}/worker-{rank}.json")
+    if sampler == "probabilistic":
+        names.add("request-validation.json")
     return names
 
 
@@ -2846,7 +2869,7 @@ def review_long_attempt(attempt, sampler=None, profile_name=PROFILE_NAME, tp=TP)
         files = manifest.get("files")
         if not isinstance(files, dict):
             raise ValueError("Missing manifest file digests")
-        missing = sorted(required_long_files() - set(files))
+        missing = sorted(required_long_files(resolved_sampler) - set(files))
         if missing:
             raise ValueError(f"Manifest is missing required long evidence files: {missing[0]}")
         summary["manifest_files"] = manifest_count
@@ -3048,6 +3071,22 @@ def review_long_attempt(attempt, sampler=None, profile_name=PROFILE_NAME, tp=TP)
             summary["rollback"] = rollback
         except Exception as exc:
             failures.append(str(exc))
+        if resolved_sampler == "probabilistic":
+            try:
+                path = evidence / "request-validation.json"
+                if not path.is_file() or path.is_symlink():
+                    raise ValueError("Missing request-validation.json")
+                validation = core.validate_request_validation_record(
+                    read(path), profile.name, "probabilistic"
+                )
+                summary["request_validation"] = {
+                    "status": validation["status"],
+                    "profile": validation["profile"],
+                    "sampler": validation["sampler"],
+                    "case_count": validation["case_count"],
+                }
+            except Exception as exc:
+                failures.append(str(exc))
     else:
         failures.append("Cannot validate rollback evidence without valid identity")
 

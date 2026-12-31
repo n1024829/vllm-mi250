@@ -387,6 +387,26 @@ def quality_rows(profile, sampler, *, leak=False, retry=False, attempts_override
     return output
 
 
+def request_validation_record(profile="256k-shared", sampler="probabilistic"):
+    outcomes = [
+        {
+            "http_status": 400,
+            "completion_token_events": 0,
+            "rejected": True,
+            "error_category": case["field"],
+            "error_sha256": "f" * 64,
+        }
+        for case in core.request_validation_cases()
+    ]
+    return core.build_request_validation_record(
+        profile,
+        sampler,
+        outcomes,
+        health_http_status=200,
+        slot_admissions_during_validation=0,
+    )
+
+
 def write_default_4k_control(directory, sampler, model, identity, output_sha="p" * 64, port=23457):
     directory.mkdir(parents=True)
     command = core.expected_command("target", sampler, model=model, port=port)
@@ -654,6 +674,8 @@ def build_long_evidence(
     capacity = lr.build_capacity_record(identity_summary, memory_summary, draft_summary, profile)
     save(evidence / "capacity.json", capacity)
 
+    if sampler == "probabilistic":
+        save(evidence / "request-validation.json", request_validation_record())
     rollback = evidence / "rollback"
     rollback.mkdir()
     baseline = write_default_4k_control(rollback / "baseline", sampler, model, identity, output_sha, 23457)
@@ -1761,3 +1783,29 @@ def test_run_long_fails_closed_on_bad_allocation(tmp_path, monkeypatch):
     core.validate_manifest(out, lr.GATE)
     result = lr.review_long_attempt(out)
     assert result["status"] == "fail" and result["action"] == "reject"
+
+
+def test_request_validation_gate_mutations_reject_long_probabilistic(tmp_path):
+    evidence = build_long_evidence(tmp_path / "valid", sampler="probabilistic")
+    assert lr.review_long_attempt(evidence, sampler="probabilistic")["status"] == "pass"
+    for index, mutator in enumerate(
+        (
+            lambda d: d["cases"][0].__setitem__("http_status", 200),
+            lambda d: d["cases"][0].__setitem__("completion_token_events", 1),
+            lambda d: d["cases"].pop(),
+            lambda d: d.__setitem__("profile", "4k"),
+            lambda d: d.__setitem__("sampler", "greedy"),
+            lambda d: d.__setitem__("health_after", {"http_status": 503, "ok": False}),
+        )
+    ):
+        target = build_long_evidence(tmp_path / f"mutation-{index}", sampler="probabilistic")
+        mutate_json(target / "request-validation.json", mutator)
+        core.write_manifest(target, lr.GATE)
+        assert lr.review_long_attempt(target, sampler="probabilistic")["status"] == "fail"
+    missing = build_long_evidence(tmp_path / "missing", sampler="probabilistic")
+    (missing / "request-validation.json").unlink()
+    core.write_manifest(missing, lr.GATE)
+    assert lr.review_long_attempt(missing, sampler="probabilistic")["status"] == "fail"
+    greedy = build_long_evidence(tmp_path / "greedy", sampler="greedy")
+    assert not (greedy / "request-validation.json").exists()
+    assert lr.review_long_attempt(greedy, sampler="greedy")["status"] == "pass"
