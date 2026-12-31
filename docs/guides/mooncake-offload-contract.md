@@ -7,7 +7,8 @@ This guide defines the opt-in project integration around vLLM 0.35.0
 combined P/D+Store transfer, and the shared cache-layout interface used by
 Nano and Mini. It changes no serving default and makes no performance claim.
 The #175 Nano and #176 Mini P/D/MultiConnector gates are CPU-only; device
-qualification remains #177/#178 for Nano and #179 for Mini. Real host-DRAM
+qualification is recorded for direct and combined P/D plus offload in #177,
+#178 (Nano) and #179 (Mini). Real host-DRAM
 offload on MI210 is covered for one MI210 node by the
 [single-node Nano qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
 the two-node InfiniBand host-DRAM pool by the
@@ -311,7 +312,10 @@ contracted Mini layout verified:
 The plugin redirects the pinned factory entries for `MooncakeConnector` and
 `MultiConnector` to project admission subclasses (`vllm_cdna2.mooncake.pd`)
 only when `VLLM_CDNA2_MOONCAKE=1`; with the flag off the upstream registry,
-Nano/Mini defaults and the non-disaggregated reference path are untouched.
+Nano/Mini defaults and the non-disaggregated reference path are untouched. The
+wrapper class names `CDNA2MooncakeConnector` and `CDNA2MultiConnector` are also
+registered as opt-in aliases so upstream `MultiConnector` child-stat
+reconstruction and Prometheus metrics resolve them in the API server.
 `CDNA2MooncakeStoreConnector` remains registered by the plugin as the
 project-admitted Store wrapper. Direct P/D needs `mooncake.engine`; combined
 mode also needs `MOONCAKE_CONFIG_PATH` and the `mooncake.store` backend because
@@ -374,7 +378,8 @@ P requests carry exactly `do_remote_decode=true`,
 `do_remote_prefill=false` and `transfer_id=xfer-<request_id>` with
 `max_tokens=1` and `stream=false`; D requests carry
 `do_remote_decode=false`, `do_remote_prefill=true`, the P bootstrap
-`host:port`, P's discovered `remote_engine_id` and the same transfer id. The
+`http://host:port` URL built by the upstream proxy (MooncakeConnector appends
+`/query` to it), P's discovered `remote_engine_id` and the same transfer id. The
 upstream proxy uses `/health` on the P API and `/query` on the bootstrap
 server. No new health or metrics endpoint is added; existing upstream
 MooncakeConnector transfer metrics and Store/project metrics remain in place
@@ -535,8 +540,8 @@ imports Torch or vLLM. `vllm_cdna2.mooncake.connector` is the lazy vLLM adapter;
 | `ContractStats` | Stock-compatible per-operation metrics records and reduced fields for CPU contract tests and the wrapper's producer/admission hooks. |
 | `TransferSettings` / `PDTransportSettings` | Pure validation result for Store-only, direct P/D or combined Multi mode: mode, roles, engine id, child order, Store settings, validated bootstrap/timeout/lease/proxy fields. |
 | `validate_transfer_config`, `validate_pd_transfer_config`, `validate_multi_transfer_config` | Fail-closed family-mode config validators used by `validate_nano_model_config`, `validate_mini_model_config` and guarded runtime admission; enforce roles, exact child order, extras, engine-id and Store child rules. |
-| `validate_mooncake_env`, `validate_pd_extra_config`, `validate_bootstrap_address`, `validate_engine_id`, `store_lookup_policy`, `require_engine` | Validate timeout/bootstrap/lease/engine/backend contracts and the fixed 3-failure/30 s Store lookup circuit-breaker policy. |
-| `proxy_request_kv_transfer_params`, `validate_proxy_kv_transfer_params` | Exact upstream disaggregation proxy P/D `kv_transfer_params` hook contract. |
+| `validate_mooncake_env`, `validate_pd_extra_config`, `validate_bootstrap_address`, `validate_proxy_bootstrap_url`, `validate_engine_id`, `store_lookup_policy`, `require_engine` | Validate timeout/bootstrap/lease/engine/backend contracts and the fixed 3-failure/30 s Store lookup circuit-breaker policy. |
+| `proxy_request_kv_transfer_params`, `validate_proxy_kv_transfer_params` | Exact upstream disaggregation proxy P/D `kv_transfer_params` hook contract; decode `remote_bootstrap_addr` is the upstream `http://host:port` URL. |
 | `register_pd_connectors` and `vllm_cdna2.mooncake.pd` | Opt-in-only factory redirection to project admission wrappers around pinned upstream `MooncakeConnector`/`MultiConnector`; unchanged upstream registry when opt-in is off. |
 
 ### Nano state layout
@@ -832,3 +837,16 @@ RDMA link-down or a network partition, and the `verify_checksum` guard remains
 off by default. No performance claim is made; the
 [Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
 records the complete claim boundaries.
+
+The [Mini combined P/D plus Store MI210 qualification](../research/2026-12-31-mini-combined-pd-store-mi210.md)
+extended combined `MultiConnector` `[MooncakeConnector, CDNA2MooncakeStoreConnector]`
+qualification to the official Mini 4K greedy DSpark profile on two MI210 nodes
+over InfiniBand RDMA (`mlx5_0`, protocol `rdma`): direct P→D transferred
+72,744,960 bytes / 99 descriptors covering all 99 target/draft state layers;
+the P Store child wrote 59,768,832 bytes / 62 keys, and a fresh decode worker
+loaded the aligned 256-token prefix (59,768,832 GET bytes / 62 keys,
+`cached_tokens=256`, `external_unspecified=256`, `p2p=0`, `local_compute=1`,
+zero local prefix hits) with exact reference parity and strict Mini teacher
+checks (< 0.02 nat). P/D-only, offload-only and Mooncake-off reference
+rollbacks passed; 256K probabilistic Mini profiles, TP2/heterogeneous-TP Mini,
+Mini lifecycle/failure coverage and performance qualification remain open.

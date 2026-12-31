@@ -427,7 +427,7 @@ def test_proxy_kv_transfer_params_contract():
     assert decode == {
         "do_remote_decode": False,
         "do_remote_prefill": True,
-        "remote_bootstrap_addr": "192.0.2.10:8998",
+        "remote_bootstrap_addr": "http://192.0.2.10:8998",
         "remote_engine_id": "engine-p-1",
         "transfer_id": "xfer-req-1",
     }
@@ -438,6 +438,29 @@ def test_proxy_kv_transfer_params_contract():
         bootstrap_addr="192.0.2.10:8998",
         engine_id="engine-p-1",
     )
+    # The pinned upstream proxy passes an http://host:port URL directly.
+    upstream_decode = contract.proxy_request_kv_transfer_params(
+        "decode",
+        "req-1",
+        bootstrap_addr="http://192.0.2.10:8998",
+        engine_id="engine-p-1",
+    )
+    assert upstream_decode == decode
+    contract.validate_proxy_kv_transfer_params(
+        upstream_decode,
+        "decode",
+        request_id="req-1",
+        bootstrap_addr="http://192.0.2.10:8998",
+        engine_id="engine-p-1",
+    )
+    ipv6 = contract.proxy_request_kv_transfer_params(
+        "decode",
+        "req-v6",
+        bootstrap_addr="http://[2001:db8::1]:9100",
+        engine_id="engine-v6",
+    )
+    assert ipv6["remote_bootstrap_addr"] == "http://[2001:db8::1]:9100"
+    contract.validate_proxy_kv_transfer_params(ipv6, "decode", request_id="req-v6")
     with pytest.raises(contract.MooncakeContractError):
         contract.proxy_request_kv_transfer_params("decode", "req-1")
     with pytest.raises(contract.MooncakeContractError, match="request_id"):
@@ -452,11 +475,41 @@ def test_proxy_kv_transfer_params_contract():
         (
             {**decode, "remote_bootstrap_addr": "bad"},
             {},
-            "host:port",
+            "http://host:port",
+        ),
+        (
+            {**decode, "remote_bootstrap_addr": "192.0.2.10:8998"},
+            {},
+            "http://host:port",
+        ),
+        (
+            {**decode, "remote_bootstrap_addr": "https://192.0.2.10:8998"},
+            {},
+            "http://host:port",
+        ),
+        (
+            {**decode, "remote_bootstrap_addr": "http://192.0.2.10:8998/extra"},
+            {},
+            "http://host:port",
+        ),
+        (
+            {**decode, "remote_bootstrap_addr": "http://192.0.2.10"},
+            {},
+            "http://host:port",
+        ),
+        (
+            {**decode, "remote_bootstrap_addr": "http://user@192.0.2.10:8998"},
+            {},
+            "http://host:port",
         ),
         (
             decode,
             {"bootstrap_addr": "192.0.2.11:8998"},
+            "mismatch",
+        ),
+        (
+            decode,
+            {"bootstrap_addr": "http://192.0.2.11:8998"},
             "mismatch",
         ),
         (
@@ -520,6 +573,12 @@ def test_register_pd_connectors_is_opt_in_and_fail_closed(monkeypatch):
             calls.append((name, module_path, class_name))
             registry[name] = (module_path, class_name)
 
+        @classmethod
+        def get_connector_class_by_name(cls, name):
+            if name not in registry:
+                raise ValueError(f"Connector '{name}' is not registered.")
+            return registry[name]()
+
     for name in (
         "vllm",
         "vllm.distributed",
@@ -552,6 +611,10 @@ def test_register_pd_connectors_is_opt_in_and_fail_closed(monkeypatch):
     monkeypatch.setitem(sys.modules, contract.PD_WRAPPER_MODULE, fake_pd)
     assert registry["MooncakeConnector"]() is pd_cls
     assert registry["MultiConnector"]() is multi_cls
+    # Upstream MultiConnector stats reconstruction looks child classes up by
+    # concrete class name; wrapper aliases must resolve under the same opt-in.
+    assert KVConnectorFactory.get_connector_class_by_name(contract.PD_WRAPPER_CLASS) is pd_cls
+    assert KVConnectorFactory.get_connector_class_by_name(contract.MULTI_WRAPPER_CLASS) is multi_cls
     assert calls == []
 
 

@@ -136,14 +136,14 @@ def experiment_layout(options, tiles, single, tile, reuse, fusion=(False, False)
             # Both guards bind the same single-row graph body independently.
             if options != (True,) or fusion != (True, True):
                 raise ValueError("Nano router requires fusion disabled or both conv and RMS")
-            from vllm_cdna2.models.mistral5_nano import arithmetic
+            from vllm_cdna2.models.mistral5_nano import arithmetic, vocab_head
 
             if (
                 arithmetic.selected()
                 or os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
                 or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
                 or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
-                or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
+                or os.getenv(vocab_head.FLAG, vocab_head.OFF) not in (vocab_head.OFF, vocab_head.CACHED_FP32)
                 or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
                 or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
             ):
@@ -271,6 +271,33 @@ class FusionDispatch:
             active=self._active,
             failed=self._failed,
         )
+
+    def reset(self):
+        """Return an idle, healthy dispatch to its fresh pre-run receipt."""
+        if self._active:
+            raise RuntimeError("Cannot reset active Nano fusion dispatch")
+        if self._failed:
+            raise RuntimeError("Cannot reset failed Nano fusion dispatch")
+        if any(
+            type(value) is not int or value < 0 for value in (self._warmups, self._captures, self._replays)
+        ):
+            raise ValueError("Invalid Nano fusion counters")
+        if self._captures > self._warmups:
+            raise ValueError("Inconsistent Nano fusion warmup/capture counts")
+        if any(name not in self.KERNELS for name in self._calls):
+            raise ValueError("Unexpected Nano fusion call")
+        calls = self.calls
+        if self._warmups == 0:
+            if self._replays != 0 or calls != {"conv": 0, "rms": 0}:
+                raise ValueError("Inconsistent Nano fusion receipt")
+        else:
+            if calls != self.expected():
+                raise ValueError("Incomplete Nano fusion calls")
+            if self._captures == 0 and self._replays != 0:
+                raise ValueError("Inconsistent Nano fusion receipt replays")
+        self._calls.clear()
+        self._warmups = self._captures = self._replays = 0
+        return self
 
 
 def expert_options():
@@ -538,8 +565,10 @@ class Ordered(Tables):
             self.prefill_count += 1
             return result
         outputs = []
+        short = getattr(self, "short_graph", None)
+        options = {"short": short} if short is not None and short.active else {}
         # Bound the expanded FP32 KV scratch even during long chunked prefills.
         for i in range(0, len(ids), 8):
             rows, live = gather(pages, batch, ids[i : i + 8], i, count)
-            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered"))
+            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered", **options))
         return torch.cat(outputs)

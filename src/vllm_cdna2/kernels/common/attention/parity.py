@@ -15,6 +15,8 @@ import torch
 from vllm.triton_utils import tl, tldevice, triton
 from vllm.utils.platform_utils import num_compute_units
 
+from vllm_cdna2.kernels.common.attention.bounded import bounded_chunk_rows, plan_bounded_prefill
+
 _LOG2E = 1.4426950408889634
 _BLOCK_N = 64
 MINI_PARITY = True
@@ -325,17 +327,53 @@ def _bounded_prefill(
     kv = key_cache.shape[2]
     assert heads % kv == 0
     per_row = _partial_bytes(tiles, 1, heads // kv, dim)
+    conversations = cu_seqlens_q.numel() - 1
+    if cu_seqlens_q.numel() < 2 or cache_seqlens.numel() != conversations:
+        raise ValueError("Mini parity prefill requires one cache length per conversation")
+    if block_table.shape[0] < conversations:
+        raise ValueError("Mini parity prefill requires one block table row per conversation")
     # rel_attention already partitions whole KV groups. When even a single
     # group exceeds the limit, split a single conversation on query tiles.
     # The relative bias is sheared in 128-query tiles. Moving a boundary
     # inside one would change the bias column for an unaligned history.
     count = nt
     if per_row * nt > _PARTIAL_LIMIT:
-        if cu_seqlens_q.numel() != 2 or cache_seqlens.numel() != 1:
-            raise ValueError("Oversized Mini parity prefill requires one conversation")
-        count = _PARTIAL_LIMIT // per_row // 128 * 128
-        if not count:
-            raise ValueError("One Mini parity query tile exceeds the partials limit")
+        if cu_seqlens_q.numel() != 2:
+            # A mixed batch (decode plus prefill, or several prefills) can
+            # exceed the limit even when every conversation fits. Run each
+            # non-empty conversation through the bounded single-conversation
+            # path with its own KV row. Zero-length graph padding requests
+            # and rows past cu_seqlens_q[-1] are ignored; the padded tail is
+            # left zero, matching rel_decode_attention's post-mask.
+            spans, tail_start = plan_bounded_prefill(
+                nt,
+                per_row,
+                cu_seqlens_q.tolist(),
+                cache_seqlens.tolist(),
+                _PARTIAL_LIMIT,
+            )
+            for span in spans:
+                n = span.end - span.start
+                _bounded_prefill(
+                    q[span.start : span.end],
+                    key_cache,
+                    value_cache,
+                    bias[span.start : span.end],
+                    gate[span.start : span.end],
+                    sinks[span.start : span.end],
+                    result[span.start : span.end],
+                    block_table[span.request : span.request + 1],
+                    cache_seqlens[span.request : span.request + 1],
+                    cu_seqlens_q.new_tensor([0, n]),
+                    n,
+                    softmax_scale,
+                    window,
+                    tiles,
+                )
+            if tail_start < nt:
+                result[tail_start:nt].zero_()
+            return
+        count = bounded_chunk_rows(nt, per_row, _PARTIAL_LIMIT)
 
     for start in range(0, nt, count):
         end = min(nt, start + count)

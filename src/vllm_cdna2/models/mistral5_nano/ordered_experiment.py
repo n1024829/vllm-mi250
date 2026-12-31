@@ -121,14 +121,24 @@ class Tables:
                 raise ValueError("Expected single-token GDP or ordered prefill")
             linear = w.linear
 
-        raw = torch.cat([linear(x, a + "w" + part) for part in "qkv"], -1)
+        short = getattr(self, "short_graph", None)
+        grouped = short.project(w, a, x) if short is not None and short.active else None
+        raw = (
+            grouped[0]
+            if grouped is not None
+            else torch.cat([linear(x, a + "w" + part) for part in "qkv"], -1)
+        )
         kernel = torch.cat([w[a + part + "_conv1d.weight"] for part in "qkv"])
         mixed, history = self._mix(conv, raw, kernel, release=prefill is not None)
         if prefill is not None:
             del raw
         q, k, v = mixed.split((3072, 9216, 4608), -1)
-        beta = self.beta[_index(linear(x, a + "w_beta")), self.beta_column].view(-1, 24, 3)
-        decay = self.decay[a][_index(linear(x, a + "w_decay")), self.head]
+        beta = self.beta[
+            _index(grouped[1] if grouped is not None else linear(x, a + "w_beta")), self.beta_column
+        ].view(-1, 24, 3)
+        decay = self.decay[a][
+            _index(grouped[2] if grouped is not None else linear(x, a + "w_decay")), self.head
+        ]
         # Only independent projections batch. Advance recurrence in order, keeping
         # every snapshot for verification and only the final state for prefill.
         snapshots = []
@@ -149,7 +159,11 @@ class Tables:
                 outputs.append(y)
                 if verify:
                     snapshots.append(state)
-        z = self._readout(outputs, linear(x, a + "wo_gate"), w[a + "o_norm.weight"].view(24, 64))
+        z = self._readout(
+            outputs,
+            grouped[3] if grouped is not None else linear(x, a + "wo_gate"),
+            w[a + "o_norm.weight"].view(24, 64),
+        )
         return (
             linear(z.view(len(x), -1), a + "wo"),
             history,

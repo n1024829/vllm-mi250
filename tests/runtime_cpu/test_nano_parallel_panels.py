@@ -1,0 +1,102 @@
+"""Small signed-matrix oracle and offline CDNA2 compilation for the Nano experiment."""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def test_boundaries():
+    from scripts.nano_parallel_panels import SITES, geometry
+
+    assert sum(SITES.values()) == 80
+    expected = {3072: (8, 256), 4096: (11, 288), 12288: (37, 224)}
+    for n, k in SITES:
+        p, tail = geometry(n, k)
+        assert (p, tail) == expected[k]
+        assert (p + 2) * n * 4 <= 491520
+    for n, k in ((512, 3072), (768, 3072), (3072, 3072), (4096, 4096)):
+        with pytest.raises(ValueError):
+            geometry(n, k)
+
+
+@pytest.mark.parametrize("n,k", [(4096, 3072), (3072, 4096), (12288, 3072), (3072, 12288)])
+def test_isa(n, k):
+    import triton
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+
+    from scripts.nano_parallel_panels import OPTIONS, _fold, _partials, geometry
+
+    p, tail = geometry(n, k)
+
+    def build(fn, signature, **constants):
+        attrs = {(i,): [["tt.divisibility", 16], ["tt.pointer_range", 32]] for i in range(len(signature))}
+        src = ASTSource(fn=fn, signature=signature, constexprs=constants, attrs=attrs)
+        binary = triton.compile(src, target=GPUTarget("hip", "gfx90a", 64), options=OPTIONS)
+        isa = binary.asm["amdgcn"]
+        assert binary.asm["hsaco"] and re.search(r"\.amdhsa_private_segment_fixed_size\s+0\b", isa)
+        assert "add_f32" in isa
+        assert not re.search(r"^\s*v_(pk_)?(fma|mac|mad|dot|mfma)\S*f32", isa, re.M)
+        return isa
+
+    signature = dict(X="*bf16", W="*u8", S="*u8", Scratch="*fp32")
+    isa = build(_partials, signature, N=n, K=k, PREFIX=p, TAIL=tail)
+    assert "mul_f32" in isa
+    for out in ("*fp32", "*bf16"):
+        build(_fold, dict(Scratch="*fp32", Y=out), N=n, COUNT=p + 2)
+
+
+def test_panel_oracle():
+    root = Path(__file__).resolve().parents[2]
+    pythonpath = os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))
+    subprocess.run(
+        [sys.executable, str(Path(__file__).resolve())],
+        env={**os.environ, "TRITON_INTERPRET": "1", "PYTHONPATH": pythonpath},
+        check=True,
+        timeout=120,
+    )
+
+
+if __name__ == "__main__":
+    import torch
+
+    from scripts.nano_parallel_panels import _fold, _partials
+
+    assert os.environ["TRITON_INTERPRET"] == "1"
+    torch.manual_seed(269)
+    n, k = 64, 768
+    x = torch.randn(k).bfloat16()
+    codes = torch.randint(121, 131, (n, k // 32), dtype=torch.uint8)
+    raw = torch.randint(0, 127, (n, k), dtype=torch.uint8) | (
+        torch.randint(0, 2, (n, k), dtype=torch.uint8) << 7
+    )
+    # In FP32, (2**24 + 1) - 2**24 differs from summing the same terms exactly.
+    # Place this witness inside one panel, then across three panel boundaries.
+    x[[0, 32, 64, 320, 544]] = 1
+    raw[:5] = 128
+    codes[:5] = 127
+    for i, groups in enumerate(([0, 1, 2], [0, 10, 17])):
+        for j, byte, code in zip(groups, (56, 56, 184), (151, 127, 151), strict=True):
+            raw[i, 32 * j] = byte
+            codes[i, j] = code
+    raw[2, 0], codes[2, 0] = 1, 10
+    raw[3, 0], codes[3, 0] = 126, 246
+    weights = raw.view(torch.float8_e4m3fn).float() * torch.exp2(codes.float() - 127).repeat_interleave(32, 1)
+    part = torch.zeros(3, n)
+    expected = torch.zeros(n)
+    for j, (start, stop) in enumerate(((0, 320), (320, 544), (544, 768))):
+        for i in range(start, stop):
+            part[j] += weights[:, i] * x[i].float()
+        expected += part[j]
+    assert torch.isfinite(expected).all() and expected[:2].tolist() == [0, 0]
+    assert (weights[:2].double() * x.double()).sum(1).tolist() == [1, 1]
+    observed = torch.empty_like(part)
+    actual = torch.empty_like(expected)
+    _partials[(n // 16, 3)](x, raw, codes, observed, n, k, 1, 224)
+    _fold[(1,)](observed, actual, n, 3)
+    assert torch.equal(part.view(torch.int32), observed.view(torch.int32))
+    assert torch.equal(expected.view(torch.int32), actual.view(torch.int32))

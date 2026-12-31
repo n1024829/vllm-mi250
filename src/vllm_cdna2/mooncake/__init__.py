@@ -495,6 +495,31 @@ def validate_bootstrap_address(address: Any) -> tuple[str, int]:
     return host, port
 
 
+def validate_proxy_bootstrap_url(value: Any) -> str:
+    """Validate the upstream proxy decode remote_bootstrap_addr URL.
+
+    The pinned upstream proxy builds ``http://<host>:<port>`` with
+    ``make_http_path`` and MooncakeConnector appends ``/query`` directly to it.
+    """
+    if type(value) is not str or not value.startswith("http://") or any(ch.isspace() for ch in value):
+        raise MooncakeContractError("remote_bootstrap_addr must be an http://host:port URL")
+    authority = value[len("http://") :]
+    if not authority or any(ch in authority for ch in "/?#@"):
+        raise MooncakeContractError("remote_bootstrap_addr must be an http://host:port URL")
+    try:
+        validate_bootstrap_address(authority)
+    except MooncakeContractError as exc:
+        raise MooncakeContractError("remote_bootstrap_addr must be an http://host:port URL") from exc
+    return value
+
+
+def _proxy_bootstrap_url(value: Any) -> str:
+    if type(value) is str and value.startswith("http://"):
+        return validate_proxy_bootstrap_url(value)
+    validate_bootstrap_address(value)
+    return "http://" + value
+
+
 def validate_engine_id(value: Any, *, allow_none: bool = True) -> str | None:
     """Validate an explicit top-level KV transfer engine id."""
     if value is None and allow_none:
@@ -733,13 +758,13 @@ def proxy_request_kv_transfer_params(
     if stage == "decode":
         if bootstrap_addr is None or engine_id is None:
             raise MooncakeContractError("Decode proxy params require remote bootstrap_addr and engine_id")
-        validate_bootstrap_address(bootstrap_addr)
+        remote_bootstrap = _proxy_bootstrap_url(bootstrap_addr)
         remote_engine_id = validate_engine_id(engine_id, allow_none=False)
         assert remote_engine_id is not None
         return {
             "do_remote_decode": False,
             "do_remote_prefill": True,
-            "remote_bootstrap_addr": bootstrap_addr,
+            "remote_bootstrap_addr": remote_bootstrap,
             "remote_engine_id": remote_engine_id,
             "transfer_id": transfer_id,
         }
@@ -779,9 +804,8 @@ def validate_proxy_kv_transfer_params(
     else:
         if params["do_remote_decode"] is not False or params["do_remote_prefill"] is not True:
             raise MooncakeContractError("Decode proxy must set do_remote_prefill and not decode")
-        remote_bootstrap = params["remote_bootstrap_addr"]
-        validate_bootstrap_address(remote_bootstrap)
-        if bootstrap_addr is not None and remote_bootstrap != bootstrap_addr:
+        remote_bootstrap = validate_proxy_bootstrap_url(params["remote_bootstrap_addr"])
+        if bootstrap_addr is not None and remote_bootstrap != _proxy_bootstrap_url(bootstrap_addr):
             raise MooncakeContractError("Proxy decode remote_bootstrap_addr mismatch")
         remote_engine = validate_engine_id(params["remote_engine_id"], allow_none=False)
         if engine_id is not None and remote_engine != engine_id:
@@ -2185,4 +2209,9 @@ def register_pd_connectors() -> bool:
         raise MooncakeContractError("Pinned vLLM connector registry is missing: " + ", ".join(missing))
     registry[PD_CONNECTOR_NAME] = _lazy_loader(PD_WRAPPER_MODULE, PD_WRAPPER_CLASS)
     registry[MULTI_CONNECTOR_NAME] = _lazy_loader(PD_WRAPPER_MODULE, MULTI_WRAPPER_CLASS)
+    # Upstream MultiConnector groups child stats by concrete class name and
+    # reconstructs them by registry name in the API server. Expose the wrapper
+    # class names under the same opt-in so stats logging and /metrics work.
+    registry[PD_WRAPPER_CLASS] = _lazy_loader(PD_WRAPPER_MODULE, PD_WRAPPER_CLASS)
+    registry[MULTI_WRAPPER_CLASS] = _lazy_loader(PD_WRAPPER_MODULE, MULTI_WRAPPER_CLASS)
     return True
