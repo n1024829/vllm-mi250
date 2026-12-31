@@ -143,7 +143,8 @@ def experiment_layout(options, tiles, single, tile, reuse, fusion=(False, False)
                 or os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
                 or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
                 or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"
-                or os.getenv(vocab_head.FLAG, vocab_head.OFF) not in (vocab_head.OFF, vocab_head.CACHED_FP32)
+                or os.getenv(vocab_head.FLAG, vocab_head.OFF)
+                not in (*vocab_head.MODES, vocab_head.PACKED_BF16)
                 or os.getenv("VLLM_CDNA2_NANO_FINALIST", "off") != "off"
                 or os.getenv("VLLM_CDNA2_MOONCAKE", "0") != "0"
             ):

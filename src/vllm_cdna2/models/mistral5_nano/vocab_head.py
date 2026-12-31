@@ -5,7 +5,9 @@ import os
 FLAG = "VLLM_CDNA2_NANO_VOCAB_HEAD"
 OFF = "off"
 CACHED_FP32 = "cached_fp32"
+PACKED_BF16 = "packed_bf16"
 MODES = (OFF, CACHED_FP32)
+# The packed path is owned by the narrow graph, outside the generic cache API.
 CACHE_ATTR = "fp32_weight"
 SOURCE_ATTR = "_vocab_head_source"
 FP32_BYTES = 4
@@ -20,8 +22,8 @@ PUBLISHER_CACHE_BYTES = _PUBLISHER_VOCAB * _PUBLISHER_HIDDEN * FP32_BYTES
 def options():
     """Read the selector once. Absent is the original path; unknown values fail."""
     value = os.getenv(FLAG, OFF)
-    if value not in MODES:
-        raise ValueError(f"Expected {FLAG}=off or cached_fp32")
+    if value not in (*MODES, PACKED_BF16):
+        raise ValueError(f"Expected {FLAG}=off, cached_fp32 or packed_bf16")
     return value
 
 

@@ -329,3 +329,23 @@ def test_narrow_scope_and_order(monkeypatch):
         graph.projector(name, weight, None)(row, weight, codes, codes, row, "trunc_signed")
         assert seen[-1] == ("narrow" if shape[0] <= 512 else "wide")
     assert graph.panel_calls == 104 and seen.count("narrow") == 24
+
+
+def test_packed_vocabulary_is_narrow_only(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import vocab_head
+
+    monkeypatch.setenv(vocab_head.FLAG, "packed_bf16")
+    options = profile()
+    options["target"].vocab_head_mode = vocab_head.options()
+    assert options["target"].vocab_head_mode == vocab_head.PACKED_BF16
+    with pytest.raises(ValueError):
+        vocab_head.check_mode(vocab_head.PACKED_BF16)
+    for value in ("1", "panels", "residual", "stream", "fold", "gdp32"):
+        options["value"] = value
+        with pytest.raises(ValueError):
+            configure(**options)
+    options["value"] = "narrow"
+    assert configure(**options).narrow
+    options["cfg"].num_speculative_tokens = 1
+    with pytest.raises(ValueError):
+        configure(**options)
