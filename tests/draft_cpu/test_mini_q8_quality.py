@@ -1,5 +1,6 @@
 """Small CPU controls for the isolated Mini checkpoint comparison."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -94,6 +95,45 @@ def test_disallow_checkout(tmp_path):
     (tmp_path / ".git").touch()
     with pytest.raises(ValueError, match="disposable"):
         study.stage(tmp_path, Path("unused"))
+
+
+@pytest.fixture
+def archive(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    module = root / "src/vllm_cdna2/models/inkling2_mini"
+    module.mkdir(parents=True)
+    target = module / "mini.py"
+    target.write_text("        if directory:\n            import torch\n")
+    source = tmp_path / "pinned.py"
+    source.write_bytes(b"# pinned reader\n")
+    monkeypatch.setattr(study, "BASE", study.sha(target))
+    monkeypatch.setattr(study, "READER", study.sha(source))
+    return root, target, source, module / "q8_reader.py"
+
+
+@pytest.mark.parametrize("layout", ["missing", "existing", "in-place"])
+def test_stage_pinned_reader(archive, layout):
+    root, target, source, reader = archive
+    if layout != "missing":
+        reader.write_bytes(source.read_bytes())
+        os.utime(reader, (1_000_000_000, 1_000_000_000))
+        before = reader.stat().st_mtime_ns
+    study.stage(root, reader if layout == "in-place" else source)
+    assert study.sha(reader) == study.READER
+    if layout != "missing":
+        assert reader.stat().st_mtime_ns == before
+    assert target.read_text().count("install_quality(self, vllm_config, Path(directory))") == 1
+
+
+@pytest.mark.parametrize("bad_input", ["source", "reader"])
+def test_stage_rejects_mismatch_before_modifying_archive(archive, bad_input):
+    root, target, source, reader = archive
+    reader.write_bytes(source.read_bytes())
+    (source if bad_input == "source" else reader).write_bytes(b"# unexpected reader\n")
+    before = target.read_bytes(), reader.read_bytes()
+    with pytest.raises(ValueError, match="Unexpected"):
+        study.stage(root, source)
+    assert (target.read_bytes(), reader.read_bytes()) == before
 
 
 def dense(q, k, v, bias, seq):

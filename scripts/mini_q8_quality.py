@@ -1,6 +1,7 @@
 """One-device checkpoint comparison for #366. No throughput measurements."""
 
 import argparse
+import hashlib
 from pathlib import Path
 
 from vllm_cdna2 import serve
@@ -31,8 +32,12 @@ def stage(root, reader):
     root = root.resolve()
     module = root / "src/vllm_cdna2/models/inkling2_mini"
     target = module / "mini.py"
+    staged = module / "q8_reader.py"
     require(not (root / ".git").exists() and target.resolve() == target, "Use a disposable archive")
-    require(sha(target) == BASE and sha(reader) == READER, "Unexpected integration inputs")
+    data = reader.read_bytes()
+    require(
+        sha(target) == BASE and hashlib.sha256(data).hexdigest() == READER, "Unexpected integration inputs"
+    )
     marker = "        if directory:\n            import torch\n"
     text = target.read_text()
     require(text.count(marker) == 1, "Missing worker hook")
@@ -40,10 +45,16 @@ def stage(root, reader):
         "            from scripts.mini_q8_worker import install as install_quality\n"
         "            install_quality(self, vllm_config, Path(directory))\n"
     )
-    with (module / "q8_reader.py").open("xb") as dest:
-        dest.write(reader.read_bytes())
+    # Archives since #349 already contain the reader. Never overwrite it.
+    if staged.exists():
+        require(
+            staged.is_file() and not staged.is_symlink() and sha(staged) == READER, "Unexpected staged reader"
+        )
+    else:
+        with staged.open("xb") as dest:
+            dest.write(data)
     target.write_text(text.replace(marker, new))
-    print("Integration", sha(target), sha(module / "q8_reader.py"))
+    print("Integration", sha(target), sha(staged))
 
 
 def prompts():
