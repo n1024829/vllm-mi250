@@ -32,12 +32,17 @@ def test_rescue():
         probe.rescue(raw.float(), mx)
 
 
-def test_tap():
-    calls = []
-
-    def record(fn, *args, **kwargs):
-        calls.append(args)
-        return fn(*args, **kwargs)
-
-    assert probe.Tap({(1,): pow}, record)[(1,)](2, 3) == 8
-    assert calls == [(2, 3)]
+def test_local_metrics():
+    rows = [[4, 2, 3, 0.5, 0, 0, 3, 0.5] for _ in range(4)]
+    assert probe.local_metrics("estimate", "w1", rows, {}) == (16, 8, 12)
+    rows[0][4] = 1
+    with pytest.raises(ValueError, match="Ordered"):
+        probe.local_metrics("estimate", "w1", rows, {})
+    profile = {f"{i}/w2": [[4, 2, 0, 0], [3, 1, 5, 1], [3, 1, 5, 1], [4, 2, 0, 0]] for i in (0, 4, 5)}
+    local = [[1, 3, 7, 10, 5, 5]]
+    assert probe.local_metrics("operand", "w2", local, profile) == (10, 5, 15)
+    profile["4/w2"][3][2] = 1
+    with pytest.raises(ValueError, match="Unstable"):
+        probe.local_metrics("operand", "w2", local, profile)
+    with pytest.raises(ValueError, match="Invalid"):
+        probe.local_metrics("matrix", "wq", [[1, 2, 0, float("nan")]] * 5, {})
