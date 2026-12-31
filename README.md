@@ -41,6 +41,8 @@ In separate experiments, parallel MXFP8 panels reached [24.17–24.28 tokens/s](
 
 Peak PyTorch allocation was 59.20 GiB. The study did not measure throughput or test native TP2 or 256K serving. Q16 remains the default.
 
+In a separate [single-MI210 attention test](docs/research/2026-12-31-mini-scratch.md), two 4K requests with a 256K reservation took **56.72 µs per call**, down from **350.35 µs**. Both arms used the [live-length merge](docs/research/2026-12-31-mini-live-merge.md). Skipping the value-buffer reset preserved bitwise Q16 output across 11 synthetic fixtures. The combined change still needs a checkpoint test before any model speed claim.
+
 With opt-in Mooncake offload, [Mini](docs/research/2026-12-28-mini-mooncake-mi210.md) and [Nano](docs/research/2026-12-28-nano-mooncake-cross-node-mi210.md) loaded prefixes written on the other node in single qualification runs over two MI210 nodes sharing a configured 535.86 GiB host-DRAM pool. Mooncake is off by default; the [Milestone 7 evidence audit](docs/research/2026-12-28-mooncake-milestone-7-audit.md) records tested profiles, transport, limits and non-claims. No performance claim is made.
 
 ## Start on CPU
