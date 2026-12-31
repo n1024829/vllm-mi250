@@ -22,6 +22,6 @@ Identify the AMD Slurm jobs used, cite approval for other GPU runs, or explain w
 
 Does this change a production profile or model registration? Include qualification evidence.
 
-## Independent Codex review
+## Independent model review
 
-Choose one independent Codex subagent (Sol or Terra). Record the reviewer, reviewed head SHA, findings and verdict here or link the review comment. Refresh after any push.
+Choose one model session that did not implement this change. Record the reviewer, reviewed head SHA, findings and verdict here or link the review comment. Refresh after any push.
