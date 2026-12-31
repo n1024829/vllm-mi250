@@ -43,4 +43,16 @@ Rounding the unsharded FP32 result changed one slot word per layer against the o
 - Failure manifest SHA256 `bc2d0f44bf348c2bc0e44899afc70f1d3568886e5c7cdb7d364de08ad230f018`. CPU trace manifest SHA256 `c1df4b3006f1a9abca37ea1ce0c6e7287d7e8bd15b9d4392323abe415ff59f3d`.
 - Private seven-layer operands SHA256 `3bf35302316449f38cac5ad3e0c156e4b26fc0653be8ef9a8a225edb3d7192cd`. No checkpoint tensors are committed.
 
-The next device comparison isolates selection, projection and normalization on the same captured rows. Actual distributed residuals and collective order still require separate evidence. Use the offline CPU reference for rollback.
+## One-MI210 replay · 31 December 2026 and 1 January 2027
+
+Jobs 13269 and 13278 used the same target source and operands above, wheel SHA256 `eab5c3fb1fc68bf6d8b027d147125aede380635e2357e635de9fa5f9b5d38e66`, HIP 7.16.26385 and one MI210. The first run failed at layer 7, gain index 7, absolute error 1.221895e-6 against 1e-6. The second collected each independent input before failing on the same check. It replayed 7, 58, 65, 49, 51, 53, 63 and 7. Peak allocation was 5,977,088 bytes and reservation 25,165,824 bytes for this isolated probe.
+
+All seven ordered ID lists matched, including both previously changed memberships. At layer 7, selection from CPU logits was exact. Projecting CPU-normalized input changed gains by at most 8.941e-8. Starting instead with the reference residual changed one BF16 normalized word (relative L2 1.143e-5). The mixed input and FP32 mean square plus epsilon were exact. The inverse differed by 1.9073486328125e-6, one FP32 step. Supplying the CPU inverse restored the exact normalized vector. Reducing the CPU inverse by one step changed coordinate 2770 alone and reproduced the relative error. Layers 65, 51 and 53 had small mean square differences that left the normalized BF16 output unchanged.
+
+The independent [layer-five reduction check](https://github.com/n1024829/vllm-mi250/pull/227#issuecomment-8268062759) retained the layer-seven order in both trees. Neither that result nor matching same-input IDs explains the accumulated distributed failure. The original manifest and the gain failures remain part of the record.
+
+## Split root control
+
+On 1 January 2027 job 13280 changed only the shortcut RMS operation to FP32 square root followed by a separate reciprocal. The component replay called `shortcut_rms(..., split_root=True)` from `b94dabf589c3d2efd66a97c3dfdf0dce596014b6`, wheel SHA256 `4d43673b06511ce1a306fa2e133604e88403b7432ad2a4289540635a616d4b75`. All 43 focused CPU tests passed. The same MI210, runtime, graph stages, seven rows and repeated layer 7 gave identical normalized BF16 words and ordered IDs in all eight replays. Maximum layer-seven gain error dropped to 8.941e-8. Worst gain error across layers was 2.683e-7 at 51 against the original 1e-6 limit. Memory peaks matched 13278.
+
+Only this isolated arithmetic failure is resolved. The integrated `Target` constructor keeps `split_root=False` for rollback. No distributed execution or throughput claim follows from the replay.
