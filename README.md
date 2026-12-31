@@ -37,7 +37,7 @@ In separate experiments, parallel MXFP8 panels reached [24.17–24.28 tokens/s](
 - [Mistral 5 Nano](docs/models/mistral5-nano.md) is experimental and opt-in. It serves two concurrent requests of up to 4,096 tokens each, including output. A [synthetic consistency check](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) reached 64K. [Independent 16K retrieval](docs/research/2026-12-29-nano-retrieval-pairs.md) remains unqualified.
 - [Mistral 5 Flash](docs/models/mistral5-flash.md) is under evaluation. Serving is disabled.
 
-**Mini Q8v reader.** In the [31 December 2026 comparison](docs/research/2026-12-31-mini-q8-quality.md) on one MI210 with a 4K limit, Q8v matched Q16 before and after rollback on all 3,968 full-vocabulary logit rows and all 16 greedy decisions. All three runs passed four of six chat prompts. The JSON tool description and long recall prompts reached the 128-token cap without a final answer in every run.
+**Mini Q8v reader.** On one MI210 with a 4K limit, both the [sliced reader](docs/research/2026-12-31-mini-q8-quality.md) and [native TP1 reader with live merge](docs/research/2026-12-31-mini-native-q8.md) matched Q16 before and after rollback on all 3,968 full-vocabulary rows and 16 greedy decisions. All arms passed four of six chat prompts. JSON tool description and long recall reached the 128-token cap without a final answer. Q16 remains the default.
 
 Peak PyTorch allocation was 59.20 GiB. The study did not measure throughput or test native TP2 or 256K serving. Q16 remains the default.
 
