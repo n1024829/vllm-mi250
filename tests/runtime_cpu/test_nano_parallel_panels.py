@@ -9,6 +9,31 @@ from pathlib import Path
 import pytest
 
 
+def test_narrow_scope():
+    from collections import Counter
+
+    from scripts import nano_narrow_panels as narrow
+    from scripts import nano_parallel_panels as original
+    from vllm_cdna2.models.mistral5_nano.layout import layers, schema
+
+    specs = dict(schema())
+    names = [
+        f"layers.{layer}.attention.{key}"
+        for layer, kind, _ in layers()
+        if kind == "*"
+        for key in ("wk", "wv", "indexer.wq_b")
+    ]
+    assert len(names) == 24 and narrow._partials is original._partials and narrow._fold is original._fold
+    assert Counter(specs[name + ".weight"][1] for name in names) == narrow.SITES
+    for name in names:
+        n, k = specs[name + ".weight"][1]
+        assert specs[name + ".qscale_weight"][1] == (n, k // 32)
+        assert narrow.geometry(n, k) == (8, 256)
+    for shape in (*original.SITES, (256, 768), (128, 3072)):
+        with pytest.raises(ValueError):
+            narrow.geometry(*shape)
+
+
 def test_boundaries():
     from scripts.nano_parallel_panels import SITES, geometry
 
@@ -23,13 +48,18 @@ def test_boundaries():
             geometry(n, k)
 
 
-@pytest.mark.parametrize("n,k", [(4096, 3072), (3072, 4096), (12288, 3072), (3072, 12288)])
+@pytest.mark.parametrize(
+    "n,k", [(4096, 3072), (3072, 4096), (12288, 3072), (3072, 12288), (256, 3072), (512, 3072)]
+)
 def test_isa(n, k):
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from scripts.nano_parallel_panels import OPTIONS, _fold, _partials, geometry
+    if n <= 512:
+        from scripts.nano_narrow_panels import OPTIONS, _fold, _partials, geometry
+    else:
+        from scripts.nano_parallel_panels import OPTIONS, _fold, _partials, geometry
 
     p, tail = geometry(n, k)
 
@@ -100,3 +130,54 @@ if __name__ == "__main__":
     _fold[(1,)](observed, actual, n, 3)
     assert torch.equal(part.view(torch.int32), observed.view(torch.int32))
     assert torch.equal(expected.view(torch.int32), actual.view(torch.int32))
+
+
+def test_bank_keeps_mx_preparation_and_falls_back_outside_capture(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    from vllm_cdna2.models.mistral5 import mistral5_launch
+    from vllm_cdna2.models.mistral5_nano import parallel_panels
+    from vllm_cdna2.models.mistral5_nano.short_graph import ShortGraph
+    from vllm_cdna2.models.mistral5_nano.weights import MX, Bank
+
+    short = ShortGraph(parallel=True)
+    name, (n, k) = short.panel_plan[0]
+    weight = torch.empty((n, k), device="meta", dtype=torch.uint8)
+    codes = torch.empty((n, k // 32), device="meta", dtype=torch.uint8)
+    calls = []
+
+    class Input(torch.Tensor):
+        is_cuda = True
+
+    x = torch.empty((1, k), device="meta", dtype=torch.bfloat16).as_subclass(Input)
+    shared = object()
+
+    class TestBank:
+        stable_cpu = serial_projections = precise_bf16 = False
+
+        def __getitem__(self, key):
+            assert key == name + ".weight"
+            return MX(weight, codes, "trunc_signed")
+
+    def prepare(value, table, scratch, *, activate, mx):
+        assert activate and mx and table is shared and value is x
+        calls.append(scratch)
+
+    def launch(value, raw, scales, out, *, mode):
+        assert value is calls[-1] and value is not x and mode == "trunc_signed"
+        assert raw is weight and scales is codes and out.shape == (1, n)
+        calls.append("parallel")
+        return (SimpleNamespace(n_spills=0),) * 2
+
+    bank = TestBank()
+    bank.ordered = SimpleNamespace(short_graph=short, project=lambda *a: calls.append("original"))
+    bank.shared = shared
+    monkeypatch.setattr(mistral5_launch, "prepare", prepare)
+    monkeypatch.setattr(parallel_panels, "launch", launch)
+    for active in (False, True, False):
+        short.active = active
+        Bank.linear(bank, x, name, activate=True)
+    assert calls[1::2] == ["original", "parallel", "original"]
+    assert short.panel_calls == 1

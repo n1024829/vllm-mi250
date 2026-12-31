@@ -102,7 +102,7 @@ def test_short_graph_off_and_missing_prerequisites(monkeypatch):
     key = "VLLM_CDNA2_NANO_SHORT_GRAPH"
     monkeypatch.delenv(key, raising=False)
     assert not hasattr(check_binding(monkeypatch, "1", "1", 0, True, "1"), "short_graph")
-    for value in ("1", "yes", ""):
+    for value in ("1", "panels", "yes", ""):
         monkeypatch.setenv(key, value)
         with pytest.raises(ValueError, match="SHORT_GRAPH"):
             check_binding(monkeypatch, "1", "1", 0, True, "1")
@@ -155,15 +155,16 @@ def test_compile_graph_sparse_index():
     assert compiled.asm["hsaco"]
 
 
-def test_four_prefill_graph_is_explicit(monkeypatch):
+@pytest.mark.parametrize("kernel", ["wide16_expert128", "wide16_expert128_recurrent"])
+def test_four_prefill_graph_is_explicit(monkeypatch, kernel):
     from vllm_cdna2.models.mistral5_nano.candidate import PREFILL_KERNEL
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
-    monkeypatch.setenv(PREFILL_KERNEL, "wide16_expert128")
+    monkeypatch.setenv(PREFILL_KERNEL, kernel)
     target = check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
     assert not target.prefill
-    assert target.model.prefill_kernel == "wide16_expert128"
+    assert target.model.prefill_kernel == kernel
     with pytest.raises(ValueError, match="C4 isolation"):
         check_binding(monkeypatch, "1", "1", 0, True, "1", slots=4)
     with pytest.raises(ValueError, match="C4 isolation"):
@@ -336,3 +337,13 @@ def test_cached_router_keeps_isolated_prefill_disabled(monkeypatch):
     monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128_qkv")
     with pytest.raises(ValueError, match="isolated ordered baseline"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+@pytest.mark.parametrize("value,sites", [("1", 0), ("panels", 80)])
+def test_short_graph_panel_selection(monkeypatch, value, sites):
+    from vllm_cdna2.models.mistral5_nano import integration, short_graph
+
+    cfg = cached_router_config(monkeypatch)
+    monkeypatch.setenv(short_graph.FLAG, value)
+    target = integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+    assert len(target.short_graph.panel_plan) == sites

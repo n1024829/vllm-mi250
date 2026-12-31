@@ -161,9 +161,11 @@ class Bank(nn.Module):
 
             inputs = cpu.activate(x, 16.0, routed=False) if activate else x
             if len(x) > 16 and getattr(self.ordered, "mv_tile", 1) > 1:
+                from vllm_cdna2.models.mistral5_nano.candidate import WIDE_EXPERT_KERNELS
+
                 # Small output grids lost parallelism in the MI210 shape screen.
                 kernel = self.ordered.prefill_kernel
-                if kernel in ("wide16", "wide16_expert128", "wide16_expert128_qkv") and len(w) < 128:
+                if len(w) < 128 and (kernel == "wide16" or kernel in WIDE_EXPERT_KERNELS):
                     return project(inputs, w)
                 if kernel == "wide16_expert128_qkv" and name.endswith(
                     (".attention.wq", ".attention.wk", ".attention.wv")
@@ -193,6 +195,10 @@ class Bank(nn.Module):
             raw, codes, mode = w.raw, w.codes, w.variant
         else:
             raw, codes, mode = w, self.clamp.view(torch.uint8), "bf16"
+        projector = self.ordered.project if self.ordered else None
+        short = getattr(self.ordered, "short_graph", None)
+        if short is not None:
+            projector = short.projector(name, raw, projector)
         out = x.new_empty((len(x), len(raw)))
         linear(
             x.contiguous(),
@@ -202,7 +208,7 @@ class Bank(nn.Module):
             mode,
             scratch=torch.empty_like(x.contiguous()),
             activation=self.shared if activate else None,
-            projector=self.ordered.project if self.ordered else None,
+            projector=projector,
         )
         return out
 
