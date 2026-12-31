@@ -112,8 +112,8 @@ class Run:
 
         self.parts = empty(self.tiles, t, h, 128)
         self.mass = empty(h, self.tiles, t)
-        self.raw = empty(t, 24, 128)
-        self.lse = empty(24, t)
+        self.raw = empty(t, self.q.size(1), 128)
+        self.lse = empty(self.q.size(1), t)
         self.y = torch.empty_like(self.q)
         self.trace = self.operands = None
 
@@ -158,16 +158,10 @@ class Run:
             float(128**-0.5 * np.log2(np.e)),
             splits,
             t,
-            3072,
-            128,
-            65536,
-            256,
-            8192,
-            65536,
-            256,
-            8192,
-            30720,
-            1280,
+            *self.q.stride()[:2],
+            *k.transpose(1, 2).stride()[:3],
+            *k.transpose(1, 2).stride()[:3],
+            *self.bias.stride()[:2],
             h * 128,
             128,
             self.tiles * t,
@@ -206,7 +200,7 @@ class Run:
             t,
             self.tiles * t,
             gate.stride(0),
-            3072 if raw else sink.stride(0),
+            self.raw.stride(0) if raw else sink.stride(0),
             H=h,
             D=128,
             BLOCK_S=64,
@@ -236,11 +230,12 @@ class Run:
         self.y.masked_fill_((torch.arange(self.nt, device=self.y.device) >= self.cu[-1:])[:, None, None], 0)
 
     def invoke(self, arm):
-        for offset in range(0, 8, self.h // 3):
+        sliced = self.h < self.q.size(1)
+        for offset in range(0, self.kv.size(1), self.h // 3):
             self.reset(arm)
             self.read(arm, offset)
-            self.merge(offset, self.h == 12)
-        if self.h == 12:
+            self.merge(offset, sliced)
+        if sliced:
             self.finish()
 
 
@@ -404,10 +399,11 @@ def small(ns, replay, arms, out):
     emit("small_pass")
 
 
-def fixture(case, shared):
-    """Match the archived gate's full strides even on short prompts."""
+def fixture(case, shared, *, heads=24, pages_per_row=8217, width=8):
+    """Match the full-attention projection, including the TP2 alignment padding."""
     n = len(case)
-    t = n * 8
+    require(width in (1, 8) and all(0 <= m <= width for _, m in case), "Query width")
+    t = n * width
     lengths = [p + m for p, m in case]
     pages = (max(lengths) + 31) // 32
     torch.cuda.manual_seed(1219)
@@ -418,18 +414,21 @@ def fixture(case, shared):
     def ids(values):
         return torch.tensor(values, dtype=torch.int32, device="cuda")
 
-    table = torch.full((n, 8217), -1, device="cuda", dtype=torch.int32)
+    require(heads in (12, 24) and pages <= pages_per_row and (not shared or pages >= 8192), "Geometry")
+    table = torch.full((n, pages_per_row), -1, device="cuda", dtype=torch.int32)
     table[:, :pages] = torch.randperm(n * pages, dtype=torch.int32, device="cuda").view(n, pages)
     if shared:
         table[:, :8192] = table[0, :8192].clone()
-    kv = bf(n * pages + 1, 8, 32, 256)
+    kv = bf(n * pages + 1, heads // 3, 32, 256)
     for row, size in zip(table, lengths, strict=True):
         if size % 32:
             kv[row[size // 32], :, size % 32 :] = torch.nan
         row[(size + 31) // 32 :] = -1
     cu = list(accumulate((m for _, m in case), initial=0))
-    q, bias = bf(t, 24, 128), bf(t + 128, 24, 1280)
-    _, _, gate, sink = bf(t, 6552).split([3072, 384, 3072, 24], dim=1)
+    q, bias = bf(t, heads, 128), bf(t + 128, heads, 1280)
+    fields = [heads * d for d in (128, 16, 128, 1)]
+    padding = -sum(fields) % 8
+    _, _, gate, sink, _ = bf(t, sum(fields) + padding).split([*fields, padding], dim=1)
     for x in (q, bias, gate, sink):
         x[cu[-1] :] = torch.nan
     return q, bias, gate, sink, kv, table, ids(cu), ids(lengths)
@@ -509,6 +508,11 @@ def check_case(ns, out, name, case, arms):
     torch.cuda.reset_peak_memory_stats()
     split = len(case) == 4
     run = Run(ns, fixture(case, name == "shared4"), 12 if split else 24, 128 if split else 26 // len(case))
+    return check_run(run, out, name, case, arms)
+
+
+def check_run(run, out, name, case, arms):
+    split = run.h < run.q.size(1)
     positions = [past + i for past, m in case for i in range(m)]
     positions += [-1] * (run.nt - len(positions))
     limit = torch.tensor(positions, device="cuda") // 64
@@ -615,10 +619,22 @@ def elapsed(graph):
     return ms
 
 
+def paired(name, phase, graphs):
+    for graph in graphs.values():
+        elapsed(graph)
+    for a, b in combinations(graphs, 2):
+        pairs = []
+        for i in range(PAIRS):
+            order = (a, b) if i % 2 == 0 else (b, a)
+            pairs.append({k: elapsed(graphs[k]) for k in order})
+        emit("timing", case=name, phase=phase, a=a, b=b, pairs=pairs, ratios=[p[b] / p[a] for p in pairs])
+
+
 def measure(name, run, total, expected):
     """Time the exact graphs that passed the page replacement and rollback tests."""
     torch.cuda.reset_peak_memory_stats()
-    offsets = range(0, 8, run.h // 3)
+    offsets = range(0, run.kv.size(1), run.h // 3)
+    sliced = run.h < run.q.size(1)
 
     def readers(arm):
         for offset in offsets:
@@ -633,9 +649,9 @@ def measure(name, run, total, expected):
     for offset in offsets:
         run.reset()
         run.read("control", offset)
-        graph = capture(lambda: run.merge(offset, run.h == 12))
+        graph = capture(lambda: run.merge(offset, sliced))
         emit("merge", case=name, offset=offset, ms=[elapsed(graph) for _ in range(PAIRS)])
-    if run.h == 12:
+    if sliced:
         graph = capture(run.finish)
         emit("gate", case=name, ms=[elapsed(graph) for _ in range(PAIRS)])
     require(
@@ -645,14 +661,7 @@ def measure(name, run, total, expected):
 
     reader = {arm: capture(lambda arm=arm: readers(arm)) for arm in total}
     for phase, graphs in (("reader", reader), ("total", total)):
-        for graph in graphs.values():
-            elapsed(graph)
-        for a, b in combinations(graphs, 2):
-            pairs = []
-            for i in range(PAIRS):
-                order = (a, b) if i % 2 == 0 else (b, a)
-                pairs.append({k: elapsed(graphs[k]) for k in order})
-            emit("timing", case=name, phase=phase, a=a, b=b, pairs=pairs, ratios=[p[b] / p[a] for p in pairs])
+        paired(name, phase, graphs)
     for arm in reversed(total):
         total[arm].replay()
         require(torch.equal(run.y.view(torch.int16), expected[arm].view(torch.int16)), "Timed replay")

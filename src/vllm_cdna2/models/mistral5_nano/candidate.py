@@ -272,6 +272,33 @@ class FusionDispatch:
             failed=self._failed,
         )
 
+    def reset(self):
+        """Return an idle, healthy dispatch to its fresh pre-run receipt."""
+        if self._active:
+            raise RuntimeError("Cannot reset active Nano fusion dispatch")
+        if self._failed:
+            raise RuntimeError("Cannot reset failed Nano fusion dispatch")
+        if any(
+            type(value) is not int or value < 0 for value in (self._warmups, self._captures, self._replays)
+        ):
+            raise ValueError("Invalid Nano fusion counters")
+        if self._captures > self._warmups:
+            raise ValueError("Inconsistent Nano fusion warmup/capture counts")
+        if any(name not in self.KERNELS for name in self._calls):
+            raise ValueError("Unexpected Nano fusion call")
+        calls = self.calls
+        if self._warmups == 0:
+            if self._replays != 0 or calls != {"conv": 0, "rms": 0}:
+                raise ValueError("Inconsistent Nano fusion receipt")
+        else:
+            if calls != self.expected():
+                raise ValueError("Incomplete Nano fusion calls")
+            if self._captures == 0 and self._replays != 0:
+                raise ValueError("Inconsistent Nano fusion receipt replays")
+        self._calls.clear()
+        self._warmups = self._captures = self._replays = 0
+        return self
+
 
 def expert_options():
     tile = os.getenv("VLLM_CDNA2_NANO_EXPERT_TILE", "16")
@@ -327,6 +354,8 @@ def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
 
 
 PREFILL_KERNEL = "VLLM_CDNA2_NANO_PREFILL_KERNEL"
+C4_RECURRENT = "wide16_expert128_recurrent"
+WIDE_EXPERT_KERNELS = ("wide16_expert128", "wide16_expert128_qkv", C4_RECURRENT)
 MV_TILES = {
     "mv2": 2,
     "mv4": 4,
@@ -335,7 +364,18 @@ MV_TILES = {
     "wide16": 16,
     "wide16_expert128": 16,
     "wide16_expert128_qkv": 16,
+    C4_RECURRENT: 16,
 }
+
+
+def check_four_prefill(cfg):
+    """The measured four-slot profile uses full 512-token chunks."""
+    if (
+        cfg.model_config.max_model_len != 4096
+        or cfg.scheduler_config.max_num_batched_tokens != 512
+        or getattr(cfg.scheduler_config, "enable_chunked_prefill", False) is not True
+    ):
+        raise ValueError(f"{PREFILL_KERNEL} requires four-slot 4K chunked prefill at 512 tokens")
 
 
 def prefill_kernel(prefill, tiles, single, tile, reuse):
@@ -362,8 +402,19 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
         raise ValueError(
             "Ordered Nano QKV prefill requires the single-request 4K graph with C4 and long context off"
         )
-    if not prefill:
-        raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill")
+    # The four-slot graph keeps sparse prefill off. Only the explicit
+    # recurrent variant may chunk GDP windows within individual requests.
+    if name == C4_RECURRENT and prefill:
+        raise ValueError(f"{PREFILL_KERNEL}={name} requires the four-slot graph")
+    if not prefill and not (
+        name in ("wide16_expert128", C4_RECURRENT)
+        and os.getenv("VLLM_CDNA2_NANO_C4_EAGER") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_C4_GRAPH") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_4K") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") == "0"
+    ):
+        raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill or the four-slot graph")
     if any(tiles) or single is not None or tile != 16 or reuse:
         if name is None:
             return "off"
@@ -446,7 +497,7 @@ class Ordered(Tables):
             expert_dispatch=self.expert_dispatch,
             stream=stream,
             prefill_panel=self.prefill_kernel == "panel2",
-            prefill_stream=self.prefill_kernel in ("expert128", "wide16_expert128", "wide16_expert128_qkv"),
+            prefill_stream=self.prefill_kernel in ("expert128", *WIDE_EXPERT_KERNELS),
         )
         self.lut = torch.arange(256, dtype=torch.uint8, device="cpu").view(cpu.FP8).float().to(bank.device)
 
@@ -462,7 +513,11 @@ class Ordered(Tables):
         return None
 
     def window(self, w, a, x, conv, state):
-        if 16 < len(x) <= 512 and self.prefill and not torch.cuda.is_current_stream_capturing():
+        if (
+            16 < len(x) <= 512
+            and (self.prefill or self.prefill_kernel == C4_RECURRENT)
+            and not torch.cuda.is_current_stream_capturing()
+        ):
             from vllm_cdna2.models.mistral5_nano.prefill import recurrent_chunk
 
             result = super().window(w, a, x, conv, state, prefill=recurrent_chunk)

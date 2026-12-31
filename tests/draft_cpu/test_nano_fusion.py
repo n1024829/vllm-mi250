@@ -178,3 +178,106 @@ def test_dispatch_exact_counts_nested_failure_and_replays(monkeypatch):
         incomplete.forward(lambda: None, capture=True)
     assert incomplete.failed and not incomplete.active
     assert incomplete.warmups == incomplete.captures == 0
+
+
+def test_dispatch_reset_normalizes_warmed_receipt_and_fails_closed():
+    dispatch = FusionDispatch(conv=True, rms=True)
+
+    def body():
+        for _ in range(32):
+            dispatch.note("conv")
+        for _ in range(32):
+            dispatch.note("rms")
+
+    dispatch.forward(body, capture=False)
+    dispatch.forward(body, capture=True)
+    dispatch.note_replays(5)
+    assert dispatch.receipt() == dict(
+        conv=True,
+        rms=True,
+        expected={"conv": 32, "rms": 32},
+        warmups=1,
+        captures=1,
+        replays=5,
+        calls={"conv": 32, "rms": 32},
+        active=False,
+        failed=False,
+    )
+    assert dispatch.reset() is dispatch
+    assert dispatch.receipt() == dict(
+        conv=True,
+        rms=True,
+        expected={"conv": 32, "rms": 32},
+        warmups=0,
+        captures=0,
+        replays=0,
+        calls={"conv": 0, "rms": 0},
+        active=False,
+        failed=False,
+    )
+
+    partial = FusionDispatch(conv=True, rms=False)
+    partial.forward(lambda: [partial.note("conv") for _ in range(32)], capture=False)
+    assert partial.receipt() == dict(
+        conv=True,
+        rms=False,
+        expected={"conv": 32, "rms": 0},
+        warmups=1,
+        captures=0,
+        replays=0,
+        calls={"conv": 32, "rms": 0},
+        active=False,
+        failed=False,
+    )
+    assert partial.reset() is partial
+    assert partial.receipt() == dict(
+        conv=True,
+        rms=False,
+        expected={"conv": 32, "rms": 0},
+        warmups=0,
+        captures=0,
+        replays=0,
+        calls={"conv": 0, "rms": 0},
+        active=False,
+        failed=False,
+    )
+
+    capture_only = FusionDispatch(conv=True, rms=False)
+    capture_only.forward(lambda: [capture_only.note("conv") for _ in range(32)], capture=True)
+    with pytest.raises(ValueError, match="warmup/capture"):
+        capture_only.reset()
+
+    partial_replays = FusionDispatch(conv=True, rms=False)
+    partial_replays.forward(lambda: [partial_replays.note("conv") for _ in range(32)], capture=False)
+    partial_replays.note_replays(1)
+    with pytest.raises(ValueError, match="replay"):
+        partial_replays.reset()
+
+    warmups = FusionDispatch(conv=True, rms=False)
+    warmups.forward(lambda: [warmups.note("conv") for _ in range(32)], capture=False)
+    warmups.forward(lambda: [warmups.note("conv") for _ in range(32)], capture=True)
+    assert warmups.reset() is warmups
+    assert warmups.receipt() == dict(
+        conv=True,
+        rms=False,
+        expected={"conv": 32, "rms": 0},
+        warmups=0,
+        captures=0,
+        replays=0,
+        calls={"conv": 0, "rms": 0},
+        active=False,
+        failed=False,
+    )
+
+    active = FusionDispatch(conv=True, rms=False)
+    with pytest.raises(RuntimeError, match="active"):
+        active.forward(lambda: active.reset(), capture=False)
+    assert active.failed and not active.active
+    with pytest.raises(RuntimeError, match="failed"):
+        active.reset()
+
+    failed = FusionDispatch(conv=True, rms=False)
+    with pytest.raises(ValueError, match="Incomplete"):
+        failed.forward(lambda: None, capture=False)
+    with pytest.raises(RuntimeError, match="failed"):
+        failed.reset()

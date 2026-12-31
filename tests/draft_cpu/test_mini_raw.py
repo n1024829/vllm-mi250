@@ -178,11 +178,137 @@ def test_bounded_prefill(backend, launch, monkeypatch):
             num_splits=1,
         )
         assert gated == [32] and events == [(12, 4 * blocks * 32 * 12 * 129)] * 2
-        with pytest.raises(ValueError, match="one conversation"):
-            run(2)
+        with pytest.raises(ValueError, match="cache length"):
+            op.gated_rel_attention(
+                q,
+                k,
+                v,
+                bias,
+                gate,
+                gate[:, :h],
+                torch.empty_like(gate),
+                block_table=torch.empty(1, blocks, dtype=torch.int32),
+                cache_seqlens=torch.empty(2, dtype=torch.int32),
+                cu_seqlens_q=torch.empty(2, dtype=torch.int32),
+                max_seqlen_q=n,
+                num_actual_tokens=n,
+                softmax_scale=dim**-0.5,
+                window=-1,
+            )
         monkeypatch.setattr(op, "_PARTIAL_LIMIT", 4 * blocks * 128 * 3 * 129 - 1)
         with pytest.raises(ValueError, match="query tile"):
             run(1)
+
+
+def test_bounded_prefill_multiple_conversations(backend, monkeypatch):
+    op, _ = backend
+    nt, heads, kv, dim = 600, 6, 2, 128
+    q = torch.arange(nt, dtype=torch.float32)[:, None, None].expand(nt, heads, dim).contiguous()
+    tokens = q[:, 0, 0].clone()
+    key_cache = torch.empty(3, 64, kv, dim, dtype=torch.float32)
+    bias = torch.empty(nt, heads, 1280, dtype=torch.float32)
+    bias[:, :, 0] = tokens[:, None]
+    gate = tokens[:, None].expand(nt, heads * dim).contiguous()
+    sinks = tokens[:, None].expand(nt, heads).contiguous()
+    block_table = torch.tensor([[0], [1], [2]], dtype=torch.int32)
+    cache_seqlens = torch.tensor([100, 0, 900], dtype=torch.int32)
+    # The middle conversation has zero queries; tokens from cu[-1] on are
+    # padded graph rows and must not reach the kernel or leak NaNs.
+    cu_seqlens_q = torch.tensor([0, 100, 100, 500], dtype=torch.int32)
+    for tensor in (q, bias, gate, sinks):
+        tensor[500:] = float("nan")
+    monkeypatch.setattr(op, "_PARTIAL_LIMIT", 500_000)
+
+    calls = []
+
+    def fake_rel_attention(
+        q_part,
+        key,
+        value,
+        *,
+        block_table,
+        cache_seqlens,
+        cu_seqlens_q,
+        max_seqlen_q,
+        softmax_scale,
+        window,
+        sheared_bias,
+        out,
+        lse,
+    ):
+        assert q_part.shape[0] == sheared_bias.shape[0] == out.shape[0] == lse.shape[1]
+        assert torch.equal(q_part[:, 0, 0], sheared_bias[:, 0, 0])
+        out.zero_()
+        out[:, 0, 0] = q_part[:, 0, 0]
+        calls.append(
+            dict(
+                n=q_part.shape[0],
+                first=float(q_part[0, 0, 0]),
+                last=float(q_part[-1, 0, 0]),
+                table=block_table[:, 0].tolist(),
+                cache=cache_seqlens.tolist(),
+                cu=cu_seqlens_q.tolist(),
+                max_seqlen_q=max_seqlen_q,
+            )
+        )
+
+    def fake_gate_sink(raw, gate_part, lse, sinks_part, result_part):
+        assert gate_part.shape[0] == sinks_part.shape[0] == result_part.shape[0] == raw.shape[0]
+        assert torch.equal(gate_part[:, 0], raw[:, 0, 0])
+        assert torch.equal(sinks_part[:, 0], raw[:, 0, 0])
+        result_part[:, :] = raw[:, 0, 0:1]
+
+    monkeypatch.setattr(op, "rel_attention", fake_rel_attention)
+    monkeypatch.setattr(op, "gate_sink", fake_gate_sink)
+    expected_calls = [
+        dict(n=100, first=0.0, last=99.0, table=[0], cache=[100], cu=[0, 100], max_seqlen_q=100),
+        dict(n=256, first=100.0, last=355.0, table=[2], cache=[756], cu=[0, 256], max_seqlen_q=256),
+        dict(n=144, first=356.0, last=499.0, table=[2], cache=[900], cu=[0, 144], max_seqlen_q=144),
+    ]
+    expected = torch.cat([tokens[:500], torch.zeros(nt - 500)])
+
+    for decode in (False, True):
+        calls.clear()
+        result = torch.full((nt, heads * dim), -7.0, dtype=torch.float32)
+        if decode:
+            op.rel_decode_attention(
+                q,
+                key_cache,
+                value_cache=key_cache,
+                rel_logits=bias,
+                gate=gate,
+                sinks=sinks,
+                out=result,
+                block_table=block_table,
+                cache_seqlens=cache_seqlens,
+                cu_seqlens_q=cu_seqlens_q,
+                max_query_len=400,
+                num_actual_tokens=nt,
+                softmax_scale=dim**-0.5,
+                is_local=False,
+                num_splits=1,
+            )
+        else:
+            op.gated_rel_attention(
+                q,
+                key_cache,
+                key_cache,
+                bias,
+                gate,
+                sinks,
+                result,
+                block_table=block_table,
+                cache_seqlens=cache_seqlens,
+                cu_seqlens_q=cu_seqlens_q,
+                max_seqlen_q=400,
+                num_actual_tokens=nt,
+                softmax_scale=dim**-0.5,
+                window=-1,
+            )
+        assert calls == expected_calls
+        assert torch.equal(result[:, 0], expected)
+        assert torch.equal(result, expected[:, None].expand_as(result))
+        assert not result.isnan().any()
 
 
 def test_guard_boundary(backend, launch):
