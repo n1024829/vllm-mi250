@@ -28,6 +28,19 @@ Use [ADR 0002](docs/decisions/0002-numerical-qualification.md) alongside [publis
 
 Each milestone description holds its objective and exit criteria. No milestone has a due date. Close a milestone only when every exit criterion is met and evidenced; move incomplete scope to an explicit follow-up milestone at review.
 
+### Mistral 5 Nano precision experiments
+
+[Milestone 3](https://github.com/n1024829/vllm-mi250/milestone/3) asks which changes improve time to first token, decode or usable capacity on MI210. [ADR 0003](docs/decisions/0003-nano-format-quality.md) defines a separate research comparison against emulated Blackwell formats. It cannot qualify production or establish measured Blackwell parity. Keep the [earlier decisions and evidence](docs/research/2026-12-31-nano-precision-review.md) with each comparison.
+
+| Question | Work to use |
+|---|---|
+| What can we reuse under the current rules? | Use [#406](https://github.com/n1024829/vllm-mi250/issues/406) to rank [repaired expert tails](https://github.com/n1024829/vllm-mi250/issues/402) and [repaired key projections](https://github.com/n1024829/vllm-mi250/issues/403). Test the smaller BF16 vocabulary cache in [#412](https://github.com/n1024829/vllm-mi250/issues/412) before testing INT8 weights. |
+| What does the model tolerate? | Validate the emulation and register independent comparisons in [#401](https://github.com/n1024829/vllm-mi250/issues/401). Test direct BF16 inputs at MXFP8 rounding sites in [#404](https://github.com/n1024829/vllm-mi250/issues/404). Use [#405](https://github.com/n1024829/vllm-mi250/issues/405) to select sensitive layers and protect outliers. |
+| Where is lower precision worth testing? | Compare an INT8 vocabulary projection in [#407](https://github.com/n1024829/vllm-mi250/issues/407), sparse index shortlisting in [#408](https://github.com/n1024829/vllm-mi250/issues/408) and INT8 expert dots in [#409](https://github.com/n1024829/vllm-mi250/issues/409). Require the relevant controls first. |
+| Which costs justify additional risk? | Only pursue narrower recurrent storage in [#410](https://github.com/n1024829/vllm-mi250/issues/410) or TP2 transfers in [#411](https://github.com/n1024829/vllm-mi250/issues/411) if profiling shows a material opportunity. |
+
+Keep the [production baseline](https://github.com/n1024829/vllm-mi250/milestone/2) independent. Use [#391](https://github.com/n1024829/vllm-mi250/issues/391) for 4K prefill, [#389](https://github.com/n1024829/vllm-mi250/issues/389) for long retrieval and [#392](https://github.com/n1024829/vllm-mi250/issues/392) for official MTP. The existing projection, fusion and graph comparisons stay under [#97](https://github.com/n1024829/vllm-mi250/issues/97), [#79](https://github.com/n1024829/vllm-mi250/issues/79) and [#80](https://github.com/n1024829/vllm-mi250/issues/80).
+
 ### Mistral 5 Flash
 
 The [Flash work queue](https://github.com/n1024829/vllm-mi250/issues/185) targets fully GPU-resident inference with stock vLLM and the CDNA2 plugin. Start with one tensor-parallel replica across eight GCDs on four MI250s. Use captured graphs for chunked prefill, target decode, distributed reductions and official MTP verification. Keep the CPU and streamed references for diagnosis and rollback. Exclude host expert caching and eager throughput tuning from the production plan.

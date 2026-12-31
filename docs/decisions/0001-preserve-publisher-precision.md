@@ -24,6 +24,12 @@ Defer custom weight quantisation at load time or offline, calibration tooling, c
 
 For example, measure how much of Nano's decode time the BF16 vocabulary projection takes. Converting that projection to INT8 changes the weights even if the MXFP4 experts stay untouched. Keep that conversion out of routine parity runs.
 
+## Nano research exception
+
+[ADR 0003](0003-nano-format-quality.md) scopes one derived INT8 weight experiment to Nano’s final target vocabulary projection. Preserve the original BF16 tensor, embeddings and checkpoint. Charge all copies to the candidate. The [measured head cost](../research/2026-12-30-nano-panel-residual-profile.md) and [cache storage comparison](../research/2026-12-31-nano-head-layout.md) motivate a fresh screen. They establish no INT8 gain.
+
+Changing an activation cast, recurrent state or transfer format also requires its own declared comparison. None of these experiments expands Reference or Performance, permits general weight conversion or changes any model default.
+
 ## When to reconsider
 
 Revisit this decision if a measured memory limit prevents a target workload from fitting, profiling identifies a material bottleneck, or a separately validated checkpoint offers a clear deployment benefit. Prefer an existing evaluated checkpoint where available.

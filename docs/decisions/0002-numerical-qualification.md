@@ -19,6 +19,10 @@ Declare the comparison before running it. Keep the strict path available as the 
 
 Use the reference rules for existing qualifications and experiments that promise equivalence. Never relabel a failed reference run. A separately declared performance comparison can reuse its evidence with the original verdict intact.
 
+### Separate Nano research comparison
+
+Use [ADR 0003](0003-nano-format-quality.md) for a prospective comparison against emulated Blackwell formats when an experiment changes a specified cast or permits bounded output divergence. Keep this record’s Reference and Performance verdicts, including the [registered Nano checks](../research/2026-12-28-nano-quality.md), unchanged. A new comparison needs its own controls and fresh inputs. It cannot replace a failed gate, qualify a deployment or change Flash or Mini tolerances.
+
 ### Invariants in both modes
 
 - Preserve publisher codes, scales, decoded weights, specified casts, activation semantics and routing rules. Keep FP32 accumulation for these trials. Changing weight or cache precision needs separate justification.
