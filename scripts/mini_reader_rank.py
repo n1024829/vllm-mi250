@@ -76,18 +76,41 @@ def controls(path, reverse):
         "Incomplete first pass",
     )
     require(all(not row.get("diff") for row in rows), "Prior mismatch")
-    for name in CASES:
-        ref = final["controls"][name]
-        observed = [r for r in rows if r.get("case") == name]
-        slices = {r["arm"]: r["code"] for r in observed if r["kind"] == "slice"}
-        outputs = {r["arm"]: r["digest"] for r in observed if r["kind"] == "replay"}
+    code = {}
+    evidence = {}
+    for row in rows[:-1]:
+        kind = row["kind"]
+        require(kind != "complete", "Multiple completions")
+        if kind == "code":
+            require(row["sha256"] not in code, "Duplicate binary")
+            code[row["sha256"]] = row["name"]
+        if kind in ("slice", "replay"):
+            key = (row["case"], row["arm"], kind)
+            require(key not in evidence, "Duplicate rank evidence")
+            evidence[key] = row["code" if kind == "slice" else "digest"]
+
+    expected = {(case, arm, kind) for case in CASES for arm in ARMS for kind in ("slice", "replay")}
+    require(evidence.keys() == expected, "Incomplete rank controls")
+    q16 = {}
+    for name, ref in final["controls"].items():
+        q16[name] = evidence[name, "control", "slice"]
         require(
-            set(slices) == set(ARMS)
-            and all(slices[a] == ref["binary"] for a in ARMS[1:])
-            and outputs == dict.fromkeys(ARMS, ref["output"]),
-            "Incomplete rank controls",
+            code.get(q16[name]) == "_reader_control"
+            and code.get(ref["binary"]) == "_reader_q8v"
+            and all(evidence[name, a, "slice"] == ref["binary"] for a in ARMS[1:])
+            and all(evidence[name, a, "replay"] == ref["output"] for a in ARMS),
+            "Wrong rank binary or output",
         )
-    return final["controls"]
+    # Keep the original receipt format. The slice records identify the Q16
+    # binary even on passes recorded before this cross-pass check was added.
+    return final["controls"], q16
+
+
+def matched_controls(forward, reverse):
+    require(forward and forward != reverse, "Need both layout passes")
+    first = controls(forward, False)
+    require(controls(reverse, True) == first, "Layout pass changed")
+    return first[0]
 
 
 def layout(run, out, name, case, reference):
@@ -126,12 +149,14 @@ def integrated(run, out, name, case, reference):
 
     # Observe the real installed reference dispatch once, outside graph capture.
     original = parity._rel_attention_kernel
+    # The local class can survive until cyclic GC. Never close over the fixture.
+    expected_grid = (run.splits, 4, run.n)
     seen = []
 
     class Observe:
         def __getitem__(self, grid):
             def launch(*args, **kwargs):
-                require(grid == (run.splits, 4, run.n) and kwargs["BLOCK_Q"] == 16, "Reference grid")
+                require(grid == expected_grid and kwargs["BLOCK_Q"] == 16, "Reference grid")
                 obj = original[grid](*args, **kwargs)
                 info = probe.record(out, obj, "_rel_attention_kernel")
                 require(info["ops"].get("v_mfma_f32_32x32x8bf16_1k") == 48, "Unexpected Q16 MFMA")
@@ -215,14 +240,12 @@ def main():
 
     probe.identity()
     require(triton.knobs.amd.use_buffer_ops and attention.attention is parity, "Stock parity only")
-    ref = controls(args.layout, False) if args.layout else {}
     if args.integrate_q8:
-        require(
-            ref and args.integrate_q8 != args.layout and controls(args.integrate_q8, True) == ref,
-            "Need both layout passes",
-        )
-    elif args.reverse != bool(ref):
-        raise ValueError("Reverse layout needs first pass")
+        ref = matched_controls(args.layout, args.integrate_q8)
+    else:
+        ref = controls(args.layout, False)[0] if args.layout else {}
+        if args.reverse != bool(ref):
+            raise ValueError("Reverse layout needs first pass")
     stage = "integrated" if args.integrate_q8 else "layout"
     args.out.mkdir()
     build, _, kernels = probe.load(args.inputs)
