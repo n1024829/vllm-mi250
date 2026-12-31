@@ -721,6 +721,60 @@ def test_natural_codes_and_blind_quality_contract():
 
 
 @pytest.mark.parametrize("profile", ("4k", "256k-shared"))
+def test_paired_request_recipe_digest_normalization_and_replay_probe(profile):
+    entries = paired.plan_entries(profile)
+    by_case = {entry.case: entry for entry in entries}
+    sampler = "greedy"
+    order_seed = paired.ORDER_SEEDS["ab"]
+
+    # Live completion evidence records digest(sent prompt tokens); synthetic rows
+    # must normalize that to the recipe contract digest expected by validation.
+    synthetic = by_case["replay-before-0"]
+    prompt_tokens = mini_long.recipe_tokens(synthetic.recipe)
+    raw = raw_request(synthetic, sampler, "ab", order_seed, {})
+    raw["prompt_tokens"] = len(prompt_tokens)
+    raw["prompt_sha256"] = digest(prompt_tokens)
+    assert raw["prompt_sha256"] != mini_long.recipe_digest(synthetic.recipe)
+    row = paired.build_paired_request_row(synthetic, raw, sampler, order_seed)
+    assert row["prompt_sha256"] == mini_long.recipe_digest(synthetic.recipe)
+    assert row["prompt_sha256"] == synthetic.prompt_public["prompt_sha256"]
+    paired.validate_paired_request_row(row, synthetic, profile, sampler, order_seed)
+
+    bad = copy.deepcopy(row)
+    bad["prompt_sha256"] = raw["prompt_sha256"]
+    with pytest.raises(ValueError, match="recipe digest mismatch"):
+        paired.validate_paired_request_row(bad, synthetic, profile, sampler, order_seed)
+    bad["prompt_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="recipe digest mismatch"):
+        paired.validate_paired_request_row(bad, synthetic, profile, sampler, order_seed)
+    wrong_length = copy.deepcopy(raw)
+    wrong_length["prompt_tokens"] += 1
+    with pytest.raises(ValueError, match="prompt length"):
+        paired.build_paired_request_row(synthetic, wrong_length, sampler, order_seed)
+
+    natural = next(entry for entry in entries if entry.is_text)
+    natural_raw = raw_request(natural, sampler, "ab", order_seed, {})
+    natural_row = paired.build_paired_request_row(natural, natural_raw, sampler, order_seed)
+    assert natural_row["prompt_sha256"] == natural_raw["prompt_sha256"]
+    paired.validate_paired_request_row(natural_row, natural, profile, sampler, order_seed)
+    bad_natural = copy.deepcopy(natural_row)
+    bad_natural["prompt_sha256"] = "not-a-digest"
+    with pytest.raises(ValueError, match="Invalid prompt digest"):
+        paired.validate_paired_request_row(bad_natural, natural, profile, sampler, order_seed)
+
+    records = []
+    for entry in entries:
+        raw = raw_request(entry, sampler, "ab", order_seed, {})
+        if not entry.is_text:
+            raw["prompt_sha256"] = digest(["raw-live-prompt", entry.recipe.length, entry.case])
+        records.append(paired.build_paired_request_row(entry, raw, sampler, order_seed))
+    for entry, row in zip(entries, records, strict=True):
+        paired.validate_paired_request_row(row, entry, profile, sampler, order_seed)
+    paired.validate_replay_summary(paired.build_replay_summary(profile, records), profile, records)
+    paired.validate_probe_summary(paired.build_probe_summary(profile, records), profile, records)
+
+
+@pytest.mark.parametrize("profile", ("4k", "256k-shared"))
 def test_valid_paired_attempt_passes_both_orders(tmp_path, profile):
     evidence = build_paired_evidence(tmp_path / "attempt", profile=profile)
     result = paired.review_paired_attempts([evidence], profile)
