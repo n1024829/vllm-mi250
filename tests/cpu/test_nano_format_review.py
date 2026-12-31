@@ -74,6 +74,10 @@ def test_registered_review():
             exposure=1,
         ),
     )
+    excluded.add("z" * 64)
+    with pytest.raises(ValueError, match="digests"):
+        study.register(*args)
+    excluded.remove("z" * 64)
     registration = study.register(*args)
 
     def review():
@@ -81,6 +85,14 @@ def test_registered_review():
 
     assert all(v["verdict"] == "diagnostic pass" for v in review().values())
     row = records[-1]["retrieval", 87]
+    row["exposure"] = 0
+    with pytest.raises(ValueError, match="exposure"):
+        review()
+    row["exposure"] = 1
+    row["routes"]["layer"]["membership"] = 1
+    with pytest.raises(ValueError, match="Route"):
+        review()
+    row["routes"]["layer"]["membership"] = 0
     row.update(high=1, flips={32: 0.05}, within=False)
     with pytest.raises(ValueError, match="Distribution"):
         review()

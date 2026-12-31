@@ -2,6 +2,7 @@
 
 import copy
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -42,6 +43,7 @@ def test_screen(capsys):
 
 
 def test_statistics():
+    assert study.paired_bound([(True, True)] * 439)["verdict"] == "inconclusive"
     assert study.paired_bound([(True, True)] * 88)["verdict"] == "inconclusive"
     assert study.paired_bound([(False, False)] * 440)["verdict"] == "inconclusive"
     assert study.paired_bound([(True, True)] * 439 + [(True, False)])["verdict"] == "fail"
@@ -91,13 +93,20 @@ def pair(monkeypatch, change=lambda t: None, exposure=1, stale=False):
     a = capture(case)
     b = copy.deepcopy(a)
     rollback = copy.deepcopy(a)
-    if stale:
+    if stale == "scores":
+        rollback["scores"][0] = -1.0
+    elif stale == "logits":
+        rollback["logits"].zero_()
+    elif stale == "routes":
+        rollback["routes"]["layer"]["logits"][0, -1] = -1
+    elif stale:
         rollback["state"]["decode"].fill_(1)
     change(b)
     return study.compare(
         case,
         a,
         b,
+        tokenizer=SimpleNamespace(decode=lambda ids: "7"),
         checkpoints=set(a["state"]),
         expected_mask=a["mask"],
         exposure=exposure,
@@ -112,6 +121,9 @@ def test_control(monkeypatch):
         pair(monkeypatch, exposure=0)
     with pytest.raises(ValueError, match="Recurrent"):
         pair(monkeypatch, stale=True)
+    for key in ("scores", "logits", "routes"):
+        with pytest.raises(ValueError, match="rollback"):
+            pair(monkeypatch, stale=key)
 
 
 @pytest.mark.parametrize(
@@ -126,6 +138,8 @@ def test_control(monkeypatch):
         lambda t: t["mask"].logical_not_(),
         lambda t: t.update(finish="length"),
         lambda t: t.update(tokens=[14, 2]),
+        lambda t: t.update(tokens=[1, 2]),
+        lambda t: t.update(tokens=[2], scores=[-0.5]),
         lambda t: t.update(correct=False),
         lambda t: t["logits"].fill_(float("inf")),
     ],

@@ -1,6 +1,7 @@
 """Prospective offline research controls. Never authorizes a production change."""
 
 import math
+import re
 
 from vllm_cdna2.io import digest
 from vllm_cdna2.models.mistral5_nano import quality as q
@@ -35,7 +36,10 @@ def register(candidate, blocks, exclusions, plan):
         "Incomplete plan",
     )
     require(type(plan["exposure"]) is int and plan["exposure"] > 0, "Invalid exposure target")
-    require(all(isinstance(x, str) and len(x) == 64 for x in exclusions), "Missing prompt digests")
+    require(
+        all(isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x) for x in exclusions),
+        "Missing prompt digests",
+    )
     seen = set(exclusions)
     inventories = []
     for j, cases in enumerate(blocks):
@@ -89,7 +93,7 @@ def route_pair(control, trial):
     return result
 
 
-def compare(case, control, trial, *, checkpoints, expected_mask, exposure, grades, rollback):
+def compare(case, control, trial, *, tokenizer, checkpoints, expected_mask, exposure, grades, rollback):
     """Consume one pair of #105 captures with independent instrumentation."""
     import torch
 
@@ -124,6 +128,7 @@ def compare(case, control, trial, *, checkpoints, expected_mask, exposure, grade
         "Bad rollback",
     )
     from scripts.nano_quality import check_dispatch
+    from scripts.nano_quality import grade as grade_tokens
 
     coverage = {}
     for name, other in (("trial", trial), ("rollback", rollback)):
@@ -135,7 +140,9 @@ def compare(case, control, trial, *, checkpoints, expected_mask, exposure, grade
     require(len(grades) == 2 and all(type(g) is bool for g in grades), "Missing paired grades")
     for arm, grade in zip((control, trial), grades):
         require(
-            arm["finish"] == "stop" and (arm["correct"] is None or arm["correct"] == grade),
+            arm["finish"] == "stop"
+            and grade_tokens(tokenizer, case, arm["tokens"]) is arm["correct"]
+            and (arm["correct"] is None or arm["correct"] == grade),
             "Grade or stop mismatch",
         )
     # Keep #105's original row and verdict intact. The separate research
@@ -168,7 +175,7 @@ def paired_bound(grades):
         verdict="fail"
         if losses
         else "inconclusive"
-        if lower <= -0.01 or covered * 88 < 55 * n
+        if n != BLOCKS * q.SIZES["heldout"] or lower <= -0.01 or covered * 88 < 55 * n
         else "diagnostic pass",
     )
 
