@@ -100,3 +100,54 @@ if __name__ == "__main__":
     _fold[(1,)](observed, actual, n, 3)
     assert torch.equal(part.view(torch.int32), observed.view(torch.int32))
     assert torch.equal(expected.view(torch.int32), actual.view(torch.int32))
+
+
+def test_bank_keeps_mx_preparation_and_falls_back_outside_capture(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    from vllm_cdna2.models.mistral5 import mistral5_launch
+    from vllm_cdna2.models.mistral5_nano import parallel_panels
+    from vllm_cdna2.models.mistral5_nano.short_graph import ShortGraph
+    from vllm_cdna2.models.mistral5_nano.weights import MX, Bank
+
+    short = ShortGraph(parallel=True)
+    name, (n, k) = short.panel_plan[0]
+    weight = torch.empty((n, k), device="meta", dtype=torch.uint8)
+    codes = torch.empty((n, k // 32), device="meta", dtype=torch.uint8)
+    calls = []
+
+    class Input(torch.Tensor):
+        is_cuda = True
+
+    x = torch.empty((1, k), device="meta", dtype=torch.bfloat16).as_subclass(Input)
+    shared = object()
+
+    class TestBank:
+        stable_cpu = serial_projections = precise_bf16 = False
+
+        def __getitem__(self, key):
+            assert key == name + ".weight"
+            return MX(weight, codes, "trunc_signed")
+
+    def prepare(value, table, scratch, *, activate, mx):
+        assert activate and mx and table is shared and value is x
+        calls.append(scratch)
+
+    def launch(value, raw, scales, out, *, mode):
+        assert value is calls[-1] and value is not x and mode == "trunc_signed"
+        assert raw is weight and scales is codes and out.shape == (1, n)
+        calls.append("parallel")
+        return (SimpleNamespace(n_spills=0),) * 2
+
+    bank = TestBank()
+    bank.ordered = SimpleNamespace(short_graph=short, project=lambda *a: calls.append("original"))
+    bank.shared = shared
+    monkeypatch.setattr(mistral5_launch, "prepare", prepare)
+    monkeypatch.setattr(parallel_panels, "launch", launch)
+    for active in (False, True, False):
+        short.active = active
+        Bank.linear(bank, x, name, activate=True)
+    assert calls[1::2] == ["original", "parallel", "original"]
+    assert short.panel_calls == 1

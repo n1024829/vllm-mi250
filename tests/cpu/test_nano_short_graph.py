@@ -60,8 +60,10 @@ def profile():
         ("prefill_kernel", "wide16"),
     ],
 )
-def test_require_cached_router_profile(key, bad):
+@pytest.mark.parametrize("value", ["1", "panels"])
+def test_require_cached_router_profile(key, bad, value):
     options = profile()
+    options["value"] = value
     assert isinstance(configure(**options), ShortGraph)
     root, *path = key.split(".")
     if path:
@@ -116,3 +118,68 @@ def test_require_all_eight_softmax_calls_and_active_graph():
     with pytest.raises(RuntimeError, match="Incomplete"):
         short.forward(missing, capture=True)
     assert not short.captures and not short.active
+
+
+def test_parallel_panels_only_run_on_the_installed_active_graph(monkeypatch):
+    import sys
+
+    from vllm_cdna2.models.mistral5_nano.short_graph import PANEL_SITES
+
+    def launch(x, weight, codes, out, *, mode):
+        assert mode == "trunc_signed"
+        assert out.shape == (1, weight.shape[0])
+        assert codes.shape == (weight.shape[0], weight.shape[1] // 32)
+        return Box(n_spills=0), Box(n_spills=0)
+
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.mistral5_nano.parallel_panels", Box(launch=launch))
+    short = configure(**{**profile(), "value": "panels"})
+    control = configure(**profile())
+    assert len(short.panel_plan) == 80 and not control.panel_plan
+    fallback = object()
+    first, shape = short.panel_plan[0]
+    assert short.projector(first, Box(shape=shape), fallback) is fallback
+
+    def body():
+        assert short.panel_calls == 0
+        assert short.projector("other", Box(shape=(256, 3072)), fallback) is fallback
+        for name, (n, k) in short.panel_plan:
+            assert (n, k) in PANEL_SITES
+            w = Box(shape=(n, k))
+            codes = Box(shape=(n, k // 32))
+            assert control.projector(name, w, fallback) is fallback
+            run = short.projector(name, w, fallback)
+            run(Box(dtype="bf16"), w, codes, codes, Box(shape=(1, n), dtype="bf16"), "trunc_signed")
+        with pytest.raises(RuntimeError, match="order"):
+            short.projector(first, Box(shape=shape), fallback)
+        short.calls, short.softmax_calls = 32, 8
+
+    for capture in (False, True):
+        short.forward(body, capture=capture)
+        assert short.panel_calls == 80 and control.panel_calls == 0
+    assert (short.warmups, short.captures) == (1, 1)
+    assert short.panel_launch_pairs == 160 and control.panel_launch_pairs == 0
+
+
+@pytest.mark.parametrize("fault", ["missing", "order", "partial spill", "fold spill", "codes"])
+def test_failed_panel_capture_does_not_count_or_stay_active(monkeypatch, fault):
+    import sys
+
+    def launch(*args, **kwargs):
+        return Box(n_spills=int(fault == "partial spill")), Box(n_spills=int(fault == "fold spill"))
+
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.mistral5_nano.parallel_panels", Box(launch=launch))
+    short = ShortGraph(parallel=True)
+
+    def body():
+        short.calls, short.softmax_calls = 32, 8
+        if fault == "missing":
+            return
+        name, shape = short.panel_plan[0]
+        w, codes = Box(shape=shape), object()
+        row = Box(dtype="bf16")
+        run = short.projector("wrong" if fault == "order" else name, w, None)
+        run(row, w, codes, object() if fault == "codes" else codes, row, "trunc_signed")
+
+    with pytest.raises(RuntimeError, match="Incomplete|order|spilled|Unexpected"):
+        short.forward(body, capture=True)
+    assert not short.captures and not short.panel_calls and not short.active

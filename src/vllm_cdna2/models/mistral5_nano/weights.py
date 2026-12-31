@@ -195,6 +195,10 @@ class Bank(nn.Module):
             raw, codes, mode = w.raw, w.codes, w.variant
         else:
             raw, codes, mode = w, self.clamp.view(torch.uint8), "bf16"
+        projector = self.ordered.project if self.ordered else None
+        short = getattr(self.ordered, "short_graph", None)
+        if short is not None:
+            projector = short.projector(name, raw, projector)
         out = x.new_empty((len(x), len(raw)))
         linear(
             x.contiguous(),
@@ -204,7 +208,7 @@ class Bank(nn.Module):
             mode,
             scratch=torch.empty_like(x.contiguous()),
             activation=self.shared if activate else None,
-            projector=self.ordered.project if self.ordered else None,
+            projector=projector,
         )
         return out
 
