@@ -37,6 +37,10 @@ In separate experiments, parallel MXFP8 panels reached [24.17–24.28 tokens/s](
 - [Mistral 5 Nano](docs/models/mistral5-nano.md) is experimental and opt-in. It serves two concurrent requests of up to 4,096 tokens each, including output. A [synthetic consistency check](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) reached 64K. [Independent 16K retrieval](docs/research/2026-12-29-nano-retrieval-pairs.md) remains unqualified.
 - [Mistral 5 Flash](docs/models/mistral5-flash.md) is under evaluation. Serving is disabled.
 
+**Mini Q8v reader.** In the [31 December 2026 comparison](docs/research/2026-12-31-mini-q8-quality.md) on one MI210 with a 4K limit, Q8v matched Q16 before and after rollback on all 3,968 full-vocabulary logit rows and all 16 greedy decisions. All three runs passed four of six chat prompts. The JSON tool description and long recall prompts reached the 128-token cap without a final answer in every run.
+
+Peak PyTorch allocation was 59.20 GiB. The study did not measure throughput or test native TP2 or 256K serving. Q16 remains the default.
+
 With opt-in Mooncake offload, [Mini](docs/research/2026-12-28-mini-mooncake-mi210.md) and [Nano](docs/research/2026-12-28-nano-mooncake-cross-node-mi210.md) loaded prefixes written on the other node in single qualification runs over two MI210 nodes sharing a configured 535.86 GiB host-DRAM pool. Mooncake is off by default; the [Milestone 7 evidence audit](docs/research/2026-12-28-mooncake-milestone-7-audit.md) records tested profiles, transport, limits and non-claims. No performance claim is made.
 
 ## Start on CPU
