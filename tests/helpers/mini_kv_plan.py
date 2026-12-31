@@ -3,7 +3,7 @@ from vllm_cdna2.kernels.common.reference.numerics import visits
 from vllm_cdna2.runtime import runtime
 
 
-def check_worker(record, kind, identity, formats, *, method="none"):
+def check_worker(record, kind, identity, formats, *, method="none", rank=0):
     if method not in ("none", "dspark"):
         raise ValueError("Unexpected Mini KV method")
     cfg = models()[MINI]["config"]["text_config"]
@@ -14,7 +14,7 @@ def check_worker(record, kind, identity, formats, *, method="none"):
         site_sha256=identity,
         model="vllm_cdna2.models.inkling2_mini.mini",
         experts="vllm_cdna2.models.inkling2.backend.moe",
-        rank=0,
+        rank=rank,
         visits=counts,
         loop_passes=3,
         method=method,

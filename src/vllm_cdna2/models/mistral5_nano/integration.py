@@ -297,6 +297,7 @@ class Nano(nn.Module):
             self.decode_graph = DecodeGraph(verify=cfg.num_speculative_tokens)
 
         from vllm_cdna2.models.mistral5_nano.candidate import (
+            check_four_prefill,
             experiment_layout,
             experiment_options,
             expert_layout,
@@ -334,6 +335,13 @@ class Nano(nn.Module):
         elif any(experiments):
             raise ValueError("Nano experiments require the ordered 4K target")
         selected_prefill = prefill_kernel(self.prefill, tiles, single, tile, reuse)
+        short = os.getenv("VLLM_CDNA2_NANO_SHORT_GRAPH", "0")
+        if short != "0":
+            from vllm_cdna2.models.mistral5_nano.short_graph import configure
+
+            self.short_graph = configure(
+                short, self, cfg, experiments=experiments, fusion=fusion, prefill_kernel=selected_prefill
+            )
         finalist = os.getenv("VLLM_CDNA2_NANO_FINALIST", "off")
         if finalist != "off":
             from vllm_cdna2.models.mistral5_nano import finalist_model
@@ -352,6 +360,8 @@ class Nano(nn.Module):
                 reuse=reuse,
                 fusion=fusion,
             )
+        if replay_four == "1" and selected_prefill != "off":
+            check_four_prefill(cfg)
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)
         self.model.prefill_kernel = selected_prefill
         rows = os.getenv("VLLM_CDNA2_NANO_TP2_ROW_W2", "0")
@@ -407,6 +417,8 @@ class Nano(nn.Module):
                     from vllm_cdna2.models.mistral5_nano import finalist_model
 
                     self.model.ordered = finalist_model.ordered(self.model, plan, prefill=self.prefill)
+                if hasattr(self, "short_graph"):
+                    self.model.ordered.short_graph = self.short_graph
                 self.model.serial_projections = True
         # Bank.stream checked every required key. We own buffers, not parameters.
         return set()

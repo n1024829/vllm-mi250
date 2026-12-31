@@ -272,6 +272,33 @@ class FusionDispatch:
             failed=self._failed,
         )
 
+    def reset(self):
+        """Return an idle, healthy dispatch to its fresh pre-run receipt."""
+        if self._active:
+            raise RuntimeError("Cannot reset active Nano fusion dispatch")
+        if self._failed:
+            raise RuntimeError("Cannot reset failed Nano fusion dispatch")
+        if any(
+            type(value) is not int or value < 0 for value in (self._warmups, self._captures, self._replays)
+        ):
+            raise ValueError("Invalid Nano fusion counters")
+        if self._captures > self._warmups:
+            raise ValueError("Inconsistent Nano fusion warmup/capture counts")
+        if any(name not in self.KERNELS for name in self._calls):
+            raise ValueError("Unexpected Nano fusion call")
+        calls = self.calls
+        if self._warmups == 0:
+            if self._replays != 0 or calls != {"conv": 0, "rms": 0}:
+                raise ValueError("Inconsistent Nano fusion receipt")
+        else:
+            if calls != self.expected():
+                raise ValueError("Incomplete Nano fusion calls")
+            if self._captures == 0 and self._replays != 0:
+                raise ValueError("Inconsistent Nano fusion receipt replays")
+        self._calls.clear()
+        self._warmups = self._captures = self._replays = 0
+        return self
+
 
 def expert_options():
     tile = os.getenv("VLLM_CDNA2_NANO_EXPERT_TILE", "16")
@@ -338,6 +365,16 @@ MV_TILES = {
 }
 
 
+def check_four_prefill(cfg):
+    """The measured four-slot profile uses full 512-token chunks."""
+    if (
+        cfg.model_config.max_model_len != 4096
+        or cfg.scheduler_config.max_num_batched_tokens != 512
+        or getattr(cfg.scheduler_config, "enable_chunked_prefill", False) is not True
+    ):
+        raise ValueError(f"{PREFILL_KERNEL} requires four-slot 4K chunked prefill at 512 tokens")
+
+
 def prefill_kernel(prefill, tiles, single, tile, reuse):
     """Use the verified ordered kernels only in the matching target profile."""
     name = os.getenv(PREFILL_KERNEL)
@@ -362,8 +399,17 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
         raise ValueError(
             "Ordered Nano QKV prefill requires the single-request 4K graph with C4 and long context off"
         )
-    if not prefill:
-        raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill")
+    # In the four-slot graph select only dense and expert kernels. Keep
+    # recurrent and sparse prefill off, including for mixed batches.
+    if not prefill and not (
+        name == "wide16_expert128"
+        and os.getenv("VLLM_CDNA2_NANO_C4_EAGER") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_C4_GRAPH") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_4K") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_GRAPH_4K") == "1"
+        and os.getenv("VLLM_CDNA2_NANO_PREFILL_4K", "0") == "0"
+    ):
+        raise ValueError(f"{PREFILL_KERNEL} requires ordered 4K prefill or the four-slot graph")
     if any(tiles) or single is not None or tile != 16 or reuse:
         if name is None:
             return "off"
@@ -510,8 +556,10 @@ class Ordered(Tables):
             self.prefill_count += 1
             return result
         outputs = []
+        short = getattr(self, "short_graph", None)
+        options = {"short": short} if short is not None and short.active else {}
         # Bound the expanded FP32 KV scratch even during long chunked prefills.
         for i in range(0, len(ids), 8):
             rows, live = gather(pages, batch, ids[i : i + 8], i, count)
-            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered"))
+            outputs.append(attend_rows(q[i : i + 8], rows, live, self.lut, mode="ordered", **options))
         return torch.cat(outputs)

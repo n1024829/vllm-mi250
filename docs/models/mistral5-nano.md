@@ -2,7 +2,7 @@
 
 The [20 December MI210 run](../research/2026-12-20-nano-4k-mi210.md) passed eager TP1 target checks on two fresh engines and HTTP checks at the 4,096-token limit. Both engines repeated 320 decisions against the extended CPU reference. The synthetic 4K boundary has no independent long-context oracle.
 
-The [4K qualification plan](../research/2026-12-20-nano-4k.md) covers two text requests and a separate depth-one MTP comparison. The [profile](../../configs/nano-4k.yaml) remains experimental and opt-in. MTP, native draft rollback and deployment rollback remain unverified. Keep production on Mini. The earlier short graph diagnostic measured 15.32–15.37 tokens/s and provides no 4K performance guarantee.
+The [4K qualification plan](../research/2026-12-20-nano-4k.md) covers two text requests and a separate depth-one MTP comparison. The [profile](../../configs/nano-4k.yaml) remains experimental and opt-in. MTP, native draft rollback and deployment rollback remain unverified. Keep production on Mini. For short prompts, see the [opt-in short graph](#opt-in-short-graph).
 
 [4K results](#what-passed-at-4k) · [Performance](#performance-on-one-mi210) · [Optimisation work](#optimisation-work) · [Roadmap](../../ROADMAP.md)
 
@@ -20,9 +20,35 @@ The [tested profile](../../configs/nano-4k.yaml) runs BF16 on one MI210 with up 
 | HTTP, single request | 137.45 s |
 | Restarted engine, with a concurrent English request | 169.58 s |
 
+### Long-context checks
+
+The [64K consistency test](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) compared two prefill chunk sizes on one synthetic request at each length. The test forced eight output tokens. Both chunk sizes produced identical greedy token IDs and chosen-token log probabilities through 65,536 positions.
+
+[Independent 16K retrieval](../research/2026-12-29-nano-retrieval-pairs.md) required six exact answers with natural stops. Four of six visible answers passed. Both prompts with the key near the start exhausted the 512-token output budget. None of the six raw responses passed the stricter check, which also excludes a preceding reasoning block. **16K retrieval remains unqualified.** Keep the serving limit at 4,096 tokens.
+
 ## Performance on one MI210
 
-The solo request took **134.89 s to first token**. Peak PyTorch allocation reached 54.16 GiB. The separate short-prompt trials below measured eager decode after the first token. Each cell gives the median and range in tokens/s over three 64-token trials.
+These are ranges of median decode rates for one active request. Decode excludes the wait for the first token. Each row has its own controls and launch orders.
+
+| Implementation | Workload | Decode (tokens/s) |
+|---|---|---:|
+| [Installed opt-in short graph](https://github.com/n1024829/vllm-mi250/blob/04df300f92425667cd0697201ca6357301c642a2/docs/research/2026-12-29-nano-target-baseline.md) | English (6 input tokens) or code (7), 64 outputs without scoring | **22.67–22.71** |
+| [**Experimental** combined short graph (custom worker)](https://github.com/n1024829/vllm-mi250/blob/2d43e9a1661ed0e4a8bcefe1636165ac2f766607/docs/research/2026-12-30-nano-router-fold.md#short-target-only-graph) | English (6 input tokens) or code (7), 64 outputs without scoring | **27.93–27.94** |
+| [Installed opt-in short graph](../research/2026-12-29-nano-installed-short.md) | English (6 input tokens) or code (7), 64 outputs with scoring | **22.45–22.48** |
+| [Experimental parallel MXFP8 panels](../research/2026-12-29-nano-parallel-panels.md) | English (6 input tokens) or code (7), 64 outputs without scoring | **24.17–24.28** |
+| [Experimental fused decode with packed attention](../research/2026-12-30-nano-4k-fusion.md) | 3,968 input tokens and 128 outputs | **14.38–14.41** |
+
+**Installed short graph, unscored.** Both passes cleared 20 tokens/s. Across the two prompts and both launch orders, the eight median rates ranged from 22.667 to 22.707 tokens/s. The matched fused control reached 19.632–19.692 tokens/s. Both used the cached FP32 vocabulary head. Only the candidate enabled `VLLM_CDNA2_NANO_SHORT_GRAPH=1`.
+
+Enabling the short graph raised decode throughput by **15.26–15.64%** and reduced median time to first token by **63.42–64.08%**. Each trial measured 63 intervals between the first and last output tokens. These timings exclude speculative decoding and experimental parallel projections. The scored row comes from a separate study.
+
+**Experimental combined short graph.** In MI210 job 12943, a custom worker combined parallel MXFP8 panels, fused residual writes and reads, ordered MXFP4 streaming and a fused router. Its four unscored medians were 27.925–27.937 tokens/s without speculative decoding. Folding the router projection into expert selection improved decode by 4.24–4.59% over the same worker with the original router (26.705–26.790 tokens/s). The [installed settings below](#opt-in-short-graph) reproduce the baseline configuration only.
+
+**Other experiments.** Compare each rate with the matched control in its report. The 4K experiment saved 1.28–1.33 seconds per request on the 128-output workload, with less than 0.14% change in time to first token.
+
+### Eager baseline on 20 December
+
+The single request with 4,088 input tokens and 8 outputs took **134.89 s to first token**. Peak PyTorch allocation reached 54.16 GiB. The separate short-prompt trials below measured eager decode after the first token. Each cell gives the median and range in tokens/s over three 64-token trials.
 
 | Prompt | First engine | Restarted engine |
 |---|---:|---:|
@@ -31,12 +57,39 @@ The solo request took **134.89 s to first token**. Peak PyTorch allocation reach
 
 The [earlier graph study](../research/2026-12-19-nano-ordered-mi210.md) used one request and at most 128 positions. The corrected 4K target ran in eager mode throughout the December 20 tests.
 
+## Opt-in short graph
+
+Start with the [4K profile](../../configs/nano-4k.yaml) on one MI210. Keep TP1, two request slots, a 4,096-token context and 512 batched tokens. Leave speculation, prefix caching, KV transfer and four-slot mode disabled. Set these variables in a clean worker environment before importing PyTorch. The ordered target checks that PyTorch reports AVX2.
+
+~~~sh
+export ATEN_CPU_CAPABILITY=avx2
+export VLLM_CDNA2_ENABLE=1
+export VLLM_CDNA2_NANO=1
+export VLLM_CDNA2_NANO_4K=1
+export VLLM_CDNA2_NANO_PREFILL_4K=1
+export VLLM_CDNA2_NANO_PREFILL_KERNEL=off
+export VLLM_CDNA2_NANO_GRAPH_4K=1
+export VLLM_CDNA2_NANO_INDEX=scalar
+export VLLM_CDNA2_NANO_CONV_SILU=1
+export VLLM_CDNA2_NANO_GATED_RMS=1
+export VLLM_CDNA2_NANO_FUSED_ROUTER=1
+export VLLM_CDNA2_NANO_VOCAB_HEAD=cached_fp32
+export VLLM_CDNA2_NANO_SHORT_GRAPH=1
+~~~
+
+`PREFILL_4K=1` enables ordered prefill. `PREFILL_KERNEL=off` keeps the alternative tiled prefill kernels below disabled. The fused profile also selects `off` automatically if the kernel variable is unset.
+
+The plugin groups six projections and uses ordered softmax on the width-128 decode graph. After capture, it can replay a single complete prompt of 2–16 tokens with cleared state. First use and ineligible prompts follow the ordinary prefill path. The [pilot](../research/2026-12-29-nano-installed-short.md#installed-pilot) checked two live requests, cancellation and refill. The short graph timings above cover one live request.
+
+To roll back short replay, run `unset VLLM_CDNA2_NANO_SHORT_GRAPH` and restart the worker. Keep the other settings for the fused control. To return to the original 4K profile, restart with just the [baseline settings](#what-passed-at-4k).
+
 ## Ordered 4K prefill kernel selection
 
 With the ordered target, graph replay and chunked prefill enabled
 (`VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1` and
 `VLLM_CDNA2_NANO_PREFILL_4K=1`), the scalar index and standard expert
-layout select `wide16_expert128` automatically. This combines 16-token
+layout select `wide16_expert128` automatically when fusion, router experiments
+and the cached vocabulary head are off. This combines 16-token
 tiles for BF16 projections of at least 128 outputs with streamed packed
 expert projections. Both retain ordered accumulation. Chunks of 16 rows
 or fewer and decode keep their original implementations.
@@ -135,6 +188,23 @@ passed). Basic producer-unavailable fail/recompute behavior, clean shutdown and
 flag-off reference rollback passed; host/GPU memory stayed bounded and temporary
 images/sandboxes were removed. Nano MTP depth 1/2 device P/D, combined P/D plus
 Store offload, Mini, Flash, MI250, GPU-direct and TCP remain outside this
-qualification, and no performance claim is made. See the [two-node Mooncake
-P/D and KV offload runbook](../guides/mooncake-pd-runbook.md) for deployment,
-pool sizing, operational checks and pending combined/failure-matrix sections.
+qualification, and no performance claim is made.
+
+The [combined P/D plus Store MI210 qualification](../research/2026-12-30-nano-combined-pd-store-mi210.md)
+passed on two exclusive MI210 nodes using the project-admitted pinned
+`MultiConnector` with ordered children `[MooncakeConnector, CDNA2MooncakeStoreConnector]`
+and a shared host-DRAM Mooncake Store pool. On the target-only (depth 0) run
+over InfiniBand RDMA (`mlx5_0`, protocol `rdma`), the prefill worker transferred
+**35,844,096 bytes** directly to decode in one transfer and wrote **35,844,096
+bytes** across five Store contract keys; the decode worker used the direct
+child (`p2p=1408`, zero Store GET bytes) and matched the non-disaggregated
+reference exactly. After stopping prefill and the proxy, a fresh decode worker
+loaded the full 1,408-token block from the Store (five keys / 35,844,096 GET
+bytes, `cached_tokens=1408`, `external_unspecified=1408`, `p2p=0`, one local
+Mamba-required token, zero local prefix hits) with exact parity. P/D-only,
+offload-only and Mooncake-off reference rollbacks, sealed 5×8/5×64 checks,
+bounded memory, clean shutdown and artifact cleanup all passed. Nano MTP depth
+1/2 device P/D, Mini combined mode, failure/capacity matrices, GPU-direct, TCP
+and performance claims remain outside this qualification. See the [two-node
+Mooncake P/D and KV offload runbook](../guides/mooncake-pd-runbook.md) for
+deployment, pool sizing, operational checks and runbook limits.
