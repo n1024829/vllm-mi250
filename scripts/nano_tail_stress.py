@@ -3,7 +3,7 @@
 from scripts.nano_grouped_screen import check_tiles
 
 
-def operands(k, n):
+def operands(k, n, *, split=False):
     """Cancellation around a BF16 midpoint using representable nonnegative inputs."""
     import torch
 
@@ -26,6 +26,14 @@ def operands(k, n):
     w[5::8, 16:-48] = 0xAA
     w[6::8, -16] = 0x21
     w[7::8, -16] = 0x23
+    if split:
+        # Keep small products in a separate ordered lane. Bias the
+        # cancellation just below the midpoint by 128 half-ULPs.
+        x[32:-96:4] = 0
+        x[33:-128:4] = 2.0**-24
+        x[-128] = 2.0**-17
+        w[:, -64] = 0x2A
+        w[2::8, -64] = 0
     return x, w, s
 
 
@@ -44,7 +52,7 @@ def screen(rows, k, n, repeat):
     routing = moe_align_block_size(ids, 32, 512, pad_sorted_ids=True)
     layout = check_tiles(ids, routing, 32)
     assert layout["padding"] > 0
-    x, w, s = operands(k, n)
+    x, w, s = operands(k, n, split=True)
     torch.testing.assert_close(x, mx_input(x), rtol=0, atol=0)
     x = x.cuda().repeat(slots // repeat, 1)
     # Only eleven live banks are addressed. No random uninitialized experts.
@@ -60,7 +68,7 @@ def screen(rows, k, n, repeat):
         return ref
 
     ref = ordered()
-    assert torch.isfinite(ref).all() and (ref[:, ::8] == 2.0**-6).all()
+    assert torch.isfinite(ref).all() and (ref[:, ::8] == 2.0**-6 + 2.0**-13).all()
     kernel = estimate[(len(routing[1]), n // 32)](
         x, w, s, *routing, y, mask, slots, k, n, repeat, 32, num_warps=2, **opts
     )

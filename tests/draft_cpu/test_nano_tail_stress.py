@@ -21,3 +21,20 @@ def test_half_ulp_cancellation(k, n):
     assert serial.item() == 2.0**-6 + 2.0**-14
     assert serial.bfloat16().item() == 2.0**-6
     assert terms.double().sum().bfloat16().item() > 2.0**-6
+
+
+@pytest.mark.parametrize("k,n", [(768, 4096), (4096, 768)])
+def test_split_lane(k, n):
+    x, w, s = operands(k, n, split=True)
+    assert torch.equal(x, mx_input(x)) and (s == 127).all()
+    assert w[0, -64] == w[0, -48] == 0x2A
+    terms = x.float()
+    terms[-128] = -terms[-128]
+    terms[-96] = -terms[-96]
+    # The second lane accumulates exactly. A serialized sum loses it.
+    lanes = torch.zeros(4)
+    for part in terms.reshape(-1, 4):
+        lanes += part
+    assert lanes[1] == ((k - 160) // 4) * 2**-24
+    assert lanes[0].bfloat16().item() == 2**-6
+    assert lanes.sum().bfloat16().item() == 2**-6 + 2**-13
