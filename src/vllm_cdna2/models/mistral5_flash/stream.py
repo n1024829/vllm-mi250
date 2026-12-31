@@ -37,8 +37,45 @@ def check_ranges(bank, trace):
         raise ValueError("Changed Flash target ranges")
 
 
-def capture(inputs, output, manifest):
+def _pinned_step(model, token, position, observe):
+    """Rebuild from the target input alone. The manifest is checked after every position."""
+    from vllm_cdna2.models.mistral5_flash.pinned_cpu import PinnedCPU
+
+    if position != model.position or not 0 <= token < len(model.embedding):
+        raise ValueError("Noncausal Flash position or invalid input ID")
+    x = model.embedding[token].view(1, 1, -1).repeat(1, 3, 1)
+    routes = {}
+    for i, kind, moe in target.layer_plan(model.cfg):
+        layer = model.core.layer(i)
+        if ("gate.weight" in layer) != moe:
+            raise ValueError(f"Wrong layer layout at layer {i}")
+
+        def select(ids, layer_id=i):
+            routes[str(layer_id)] = ids
+            return ids, model.bank.selected(layer_id, ids)
+
+        _, state = model.states[i]
+        x, state = history._control(
+            x, layer, model.cfg, kind, moe, state, select if moe else None, ops=PinnedCPU
+        )
+        if not torch.isfinite(x).all():
+            raise ValueError(f"Nonfinite CPU residual at {position}.{i}")
+        model.states[i] = (None, state)
+        observe(i, x, routes.get(str(i)))
+    hidden = cpu.wide_read(
+        x,
+        model.core.get("wide_residual_readout.read_logit"),
+        model.core.get("norm.weight"),
+        model.cfg["norm_eps"],
+    )
+    model.position += 1
+    return hidden, digest(routes)
+
+
+def capture(inputs, output, manifest, *, pinned=False):
     cfg, weights, bank, trace, hidden = inputs
+    if pinned and len(trace["rows"]) > 8:
+        raise ValueError("Pinned CPU capture supports at most eight positions")
     model = history.Flash(bank, cfg, weights["tok_embeddings.weight"])
     values = {}
     for position, row in enumerate(trace["rows"]):
@@ -48,7 +85,10 @@ def capture(inputs, output, manifest):
             if ids is not None:
                 values[f"{pos}.{layer}.ids"] = torch.tensor(ids)
 
-        h, routes = model.step(row["input_id"], position, observe=observe)
+        if pinned:
+            h, routes = _pinned_step(model, row["input_id"], position, observe)
+        else:
+            h, routes = model.step(row["input_id"], position, observe=observe)
         if not torch.equal(h, hidden[position : position + 1]) or routes != row["routes"]:
             raise ValueError(f"CPU trace mismatch at {position}")
         print("Verified CPU position", position, flush=True)
@@ -203,7 +243,11 @@ def main():
     parser.add_argument("history", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--manifest", required=True)
-    parser.add_argument("--mode", required=True, choices=["capture", "cpu", "ordered", "assisted", "aligned"])
+    parser.add_argument(
+        "--mode",
+        required=True,
+        choices=["capture", "capture-pinned", "cpu", "ordered", "assisted", "aligned"],
+    )
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--sha256")
     parser.add_argument("--draft-reference", type=Path)
@@ -217,8 +261,8 @@ def main():
     if args.output.exists():
         parser.error("Use a fresh private output")
     data = inputs(args.root, args.history, args.manifest, include_draft=controls is not None)
-    if args.mode == "capture":
-        return capture(data, args.output, args.manifest)
+    if args.mode in ("capture", "capture-pinned"):
+        return capture(data, args.output, args.manifest, pinned=args.mode == "capture-pinned")
     if not args.reference or not args.sha256 or sha(args.reference) != args.sha256:
         parser.error("Expected verified CPU layer reference")
     from safetensors import safe_open

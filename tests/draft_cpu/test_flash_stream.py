@@ -136,3 +136,39 @@ def test_live_draft_is_opt_in_and_bound_to_target_generation(tmp_path):
     controls.values["draft.1.2.0.ids"].add_(1)
     with pytest.raises(ValueError, match="Changed ordered draft route"):
         stream.generate(data, layers, "cpu", draft_controls=(verification.Checks(controls.values), expected))
+
+
+def test_pinned_capture_checks_each_position_and_the_original_route_digest(tmp_path):
+    data, original = example(tmp_path)
+    output = tmp_path / "pinned.safetensors"
+    stream.capture(data, output, "example", pinned=True)
+    actual = load_file(output)
+    assert original.keys() == actual.keys()
+    assert all(torch.equal(actual[k], t) for k, t in original.items())
+    data[3]["rows"][1]["routes"] = "wrong"
+    with pytest.raises(ValueError, match="CPU trace mismatch at 1"):
+        stream.capture(data, tmp_path / "bad.safetensors", "example", pinned=True)
+
+
+def test_pinned_cpu_panel_order_and_tail():
+    from vllm_cdna2.models.mistral5_flash.pinned_cpu import panel_dot
+
+    w = torch.zeros(3, 1536, dtype=torch.bfloat16)
+    w[:, 0] = 1
+    w[0, 2:4] = torch.tensor([2**-28, -1])
+    w[1, 1024:1026] = torch.tensor([2**-28, -1])
+    w[2, -1] = -1
+    assert panel_dot(torch.ones_like(w[0]), w).tolist() == [2**-28, 0, 0]
+    with pytest.raises(ValueError, match="paired"):
+        panel_dot(w[0, 1:], w[:, 1:])
+
+
+def test_pinned_cpu_attention_uses_sixteen_lanes():
+    from vllm_cdna2.models.mistral5_flash import aligned, pinned_cpu
+
+    gen = torch.Generator().manual_seed(103)
+    q, k, v = [torch.randn(n, 256, generator=gen).bfloat16() for n in (32, 8, 8)]
+    for length in (1, 2, 3, 7, 8):
+        scores = aligned._scores(q, k[:length], 16)
+        expected = ((scores / 16).softmax(-1) @ v[:length].float()).bfloat16()
+        assert torch.equal(pinned_cpu.Arithmetic.attention(q, k[:length], v[:length]), expected)

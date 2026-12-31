@@ -40,3 +40,9 @@ Job 13264 verified the initial code position and stopped at the next position re
 - Flash revision `418b84aa0a1f4c912fe220f544f515a44b259389`. Runtime SHA256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`. PyTorch 2.13.0+rocm10.1.0, AVX2, one OpenBLAS thread. Two PyTorch threads for full projection and four for the cross-host trace.
 - The paired trace used source `7a084e1`. The completed vocabulary scan and follow-up controls used `b6a83ac`. The installed live candidate wheel SHA256 was `0a8784c04883321fb90dc4c8fc4f5f8decac9df7dcf7bd7f469e9a40670b1036`. All 103 focused CPU tests passed. Job 13264 used the earlier 17f7132 wheel from the frozen result.
 - 13262 ended on signal 9, 13263 stopped during AVX512, and 13265 was cancelled after saving the CPU trace. Full projection counts above come from a separate completed scan. No performance, capacity increase or device qualification follows from the CPU checks.
+
+## Rebuilding CPU controls on a different BLAS host
+
+The optional `stream --mode capture-pinned` uses chronological CPU attention with 16-lane query-key dots and CPU softmax. It accumulates decoded expert pairs odd column first in 1,024-column panels. Only use it on the bounded, already verified histories. It requires the exact original per-position hidden tensors, route digests and complete range set before writing any layer reference. Compare the four-position capture tensor by tensor with the original oracle before extending the history. Use the original `--mode capture` to return to the native two-path reference.
+
+Forcing Zen BLAS dispatch on the EPYC 9534 and using this order in the sampled two-step rehearsal restored both saved SkylakeX hidden rows bit for bit. The second ordered list still differed from the historical lock. Keep the two findings separate.
