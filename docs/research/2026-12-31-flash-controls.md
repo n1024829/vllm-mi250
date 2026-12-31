@@ -46,3 +46,9 @@ Job 13264 verified the initial code position and stopped at the next position re
 The optional `stream --mode capture-pinned` uses chronological CPU attention with 16-lane query-key dots and CPU softmax. It accumulates decoded expert pairs odd column first in 1,024-column panels. Only use it on the bounded, already verified histories. It requires the exact original per-position hidden tensors, route digests and complete range set before writing any layer reference. Compare the four-position capture tensor by tensor with the original oracle before extending the history. Use the original `--mode capture` to return to the native two-path reference.
 
 Forcing Zen BLAS dispatch on the EPYC 9534 and using this order in the sampled two-step rehearsal restored both saved SkylakeX hidden rows bit for bit. The second ordered list still differed from the historical lock. Keep the two findings separate.
+
+## MI210 live replay · job 13270
+
+On 31 December 2026 the aligned stream at `b6a83ac0f2b4e9d747659b54f2b9c832cfe221aa` used the live candidate wheel and runtime above with HIP 7.16.26385 on one MI210. The four-position prompt and continuation matched all three reference decisions (1046, 1638, 1072), 224 layer outputs and 144 ordered routes. Maximum absolute target logit error was 4.054e-6 or less. Draft hidden states and KV matched exactly. Each depth rejected its single eligible slot, fell back once and ended with four committed positions. These are three replays of the same rejection. No accepted prefix or second proposal slot was exercised.
+
+Peak allocation was 13,557,856,256 bytes and peak reservation was 15,305,015,296 bytes. Report SHA256 `cd9e5d4ec34fbadf8e45b60790b82e89c088605a34684b4ca3521d74965661fb`. Omit both draft flags for target-only rollback. Serving stayed disabled. The stream still evaluates every target position and supplies no resident throughput estimate.
