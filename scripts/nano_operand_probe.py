@@ -304,16 +304,23 @@ def capture(engine, target, ids, trial, tag, *, measure=False, extension=None):
         records["states"][f"{phase}/{a}"] = result[2][-1].clone()
         return result
 
-    def step(*args, **kwargs):
+    inputs, positions = [], []
+
+    def step(input_ids, positions_arg=None, *args, **kwargs):
         nonlocal phase
         phase += 1
-        out = forward(*args, **kwargs)
+        pos = kwargs.pop("positions", positions_arg)
+        inputs.append(input_ids.detach().clone())
+        positions.append(pos.detach().clone())
+        out = forward(input_ids, pos, *args, **kwargs)
         require(len(out) == (512, 512, 512, 512, len(ids) - 2050, 1)[phase], "Wrong chunk")
         records["logits"][phase] = target._eager_logits(out[-1:]).float().clone()
         return out
 
     def force(hidden_states):
         logits = target._eager_logits(hidden_states)
+        if phase < 4:
+            return logits
         logits.fill_(-1000)
         logits[:, ids[-2 if phase < 5 else -1]] = 0
         return logits
@@ -335,7 +342,14 @@ def capture(engine, target, ids, trial, tag, *, measure=False, extension=None):
             stack.enter_context(extension(bank, launch, records))
         row = nf.generate(engine, ids[:-2], tag, worker.sampling(2, ignore_eos=True))
     records["time"] = {k: row[k] for k in ("ttft", "elapsed", "decode_tps")}
-    require(row["tokens"] == ids[-2:] and phase == 5, "Wrong common history")
+    require(
+        row["tokens"] == ids[-2:]
+        and phase == 5
+        and row["finish"] == "length"
+        and torch.cat(inputs).tolist() == ids[:-1]
+        and torch.cat(positions).tolist() == list(range(len(ids) - 1)),
+        "Wrong common history",
+    )
     require(len(records["routes"]) == 28 * 6 and len(records["states"]) == 32 * 6, "Missing checkpoints")
     require(
         records["dispatch"].keys() == {f"{p}/{name}" for p in range(6) for name in selected}
@@ -346,6 +360,12 @@ def capture(engine, target, ids, trial, tag, *, measure=False, extension=None):
     for key, j, (start, prep, done, end), change in samples:
         records["cost"].setdefault(key, []).append(
             [start.elapsed_time(end), prep.elapsed_time(done), *change.tolist()]
+        )
+    for costs in records["cost"].values():
+        check_rows(costs)
+        require(
+            len(costs) == 4 and costs[0][2:] == costs[3][2:] == [0, 0] and costs[1][2:] == costs[2][2:],
+            "Unstable local output",
         )
     return records
 
