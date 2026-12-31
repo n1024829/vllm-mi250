@@ -63,13 +63,55 @@ def merge(run, live):
     )
 
 
-def compare(run, name, case, out):
+def check_scratch(run, name, first, graphs, reference):
+    """Prove graph dispatch and exercise stale values inside the live merge bound."""
+    run.cu[1:].fill_(1)
+    run.seq.zero_()
+    run.seq[0] = 65
+    expected = reference()
+    for arm, graph in graphs.items():
+        # One query writes two tiles. The next tile must retain the sentinel
+        # only when the graph really omitted the full partial-buffer reset.
+        run.parts.fill_(7.0)
+        run.mass.fill_(99.0)
+        graph.replay()
+        exact(name, "sentinel", expected, run.y)
+        untouched = 7.0 if arm == "mass-only" else 0.0
+        require((run.parts[2, 0] == untouched).all(), "Unexpected partial clearing")
+        require(torch.isneginf(run.mass[:, 2, 0]).all(), "Missing mass reset")
+    if first >= 2:
+        # Row zero used tile one above. Move it back across the 64-key
+        # boundary without poisoning or clearing its old partial. Row one
+        # still needs tile one, so the common request bound includes it.
+        stale = run.parts[1, 0].clone()
+        require(stale.any() and torch.isfinite(stale).all(), "Missing previous partial")
+        run.cu[1:].fill_(2)
+        expected = reference()
+        graphs["mass-only"].replay()
+        exact(name, "stale", expected, run.y)
+        require(torch.equal(run.parts[1, 0], stale), "Stale tile overwritten")
+        require(torch.isneginf(run.mass[:, 1, 0]).all(), "Stale mass")
+        require(torch.isfinite(run.mass[:, 1, 1]).all(), "Missing adjacent tile")
+    emit(
+        "scratch",
+        case=name,
+        cross_tile=first >= 2,
+        skipped_bytes=run.parts.numel() * run.parts.element_size(),
+    )
+
+
+def compare(run, name, case, out, *, mass_only=False):
     q8_reader.check(*run.args, **run.meta)
 
-    def decode(live):
-        run.reset()
+    def decode(arm):
+        if arm == "mass-only":
+            # Q8v stores a mass for every partial it writes. The gated merge
+            # masks value loads when the corresponding weight is zero.
+            run.mass.fill_(-torch.inf)
+        else:
+            run.reset()
         reader = run.read("q8v+base", 0)
-        return reader, merge(run, live)
+        return reader, merge(run, arm != "full")
 
     def reference():
         q8_reader.decode(*run.args, **run.meta)
@@ -80,16 +122,19 @@ def compare(run, name, case, out):
     code = {}
     graphs = {}
     merges = {}
-    for arm, live in (("full", False), ("live", True)):
-        reader, kernel = decode(live)
+    arms = ("live", "mass-only") if mass_only else ("full", "live")
+    for arm in arms:
+        reader, kernel = decode(arm)
         exact(name, arm, frozen, run.y)
         code[arm] = (
             probe.record(out, reader, "_reader_q8v")["sha256"],
-            probe.record(out, kernel, "_live_merge" if live else "_split_combine_kernel")["sha256"],
+            probe.record(out, kernel, "_split_combine_kernel" if arm == "full" else "_live_merge")["sha256"],
         )
-        graphs[arm] = probe.capture(lambda live=live: decode(live))
-        merges[arm] = probe.capture(lambda live=live: merge(run, live))
-    require(code["full"][0] == code["live"][0] and code["full"][1] != code["live"][1], "Dispatch")
+        graphs[arm] = probe.capture(lambda arm=arm: decode(arm))
+        if not mass_only:
+            merges[arm] = probe.capture(lambda arm=arm: merge(run, arm != "full"))
+    a, b = (code[arm] for arm in arms)
+    require(a[0] == b[0] and (a[1] == b[1]) == mass_only, "Dispatch")
 
     def check(change):
         expected = reference()
@@ -115,18 +160,22 @@ def compare(run, name, case, out):
     run.seq.zero_()
     run.seq[0] = 65
     require(not check("shrink")[1:].any(), "Stale padding")
+    if mass_only:
+        check_scratch(run, name, first, graphs, reference)
     run.cu.zero_()
     run.seq.zero_()
     require(not check("cancel").any(), "Stale cancelled rows")
     run.seq.copy_(seq)
     run.cu.copy_(cu)
     exact(name, "refill", frozen, check("refill"))
-    for phase, arms in (("merge", merges), ("total", graphs)):
-        for graph in arms.values():
+    for phase, replay in (("merge", merges), ("total", graphs)):
+        if not replay:
+            continue
+        for graph in replay.values():
             run.y.fill_(torch.nan)
             graph.replay()
             exact(name, phase, frozen, run.y)
-        probe.paired(name, phase, arms)
+        probe.paired(name, phase, replay)
         exact(name, "timed", frozen, run.y)
     run.y.fill_(torch.nan)
     exact(name, "rollback", frozen, reference())
@@ -137,6 +186,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--reverse", action="store_true")
+    parser.add_argument(
+        "--mass-only", action="store_true", help="Compare live merge with and without clearing value partials"
+    )
     args = parser.parse_args()
     probe.identity()
     require(triton.knobs.amd.use_buffer_ops and attention.attention is parity, "Stock parity only")
@@ -151,7 +203,7 @@ def main():
             require(splits == 52 // len(case), "Expected MI210 split plan")
             run = Rank({}, data, splits)
             run.meta.update(max_query_len=width, num_actual_tokens=sum(m for _, m in case))
-            compare(run, name, case, args.out)
+            compare(run, name, case, args.out, mass_only=args.mass_only)
             del run, data
     emit("complete", reverse=args.reverse)
 
