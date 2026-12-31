@@ -2641,7 +2641,7 @@ def run_long(profile_name, sampler, tp, model, output):
                 obs.wait_for_returns(out, phase, timeout=60, native_size=len(phase_group))
                 if sampler == "probabilistic" and phase == phases[0]:
                     request_validation = core.run_request_validation(
-                        base, profile.name, sampler, schedule_dir=out, model=model
+                        base, profile.name, sampler, schedule_dir=out
                     )
                     save(out / "request-validation.json", request_validation)
                     if request_validation["status"] != "pass":

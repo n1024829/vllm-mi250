@@ -279,6 +279,8 @@ REQUEST_VALIDATION_CASE_SPECS = (
         {"structured_outputs": {"choice": ["yes", "no"]}},
     ),
 )
+REQUEST_VALIDATION_MODEL = mini_long.MODEL_NAME
+REQUEST_VALIDATION_HTTP_STATUSES = frozenset({400, 422})
 REQUEST_VALIDATION_CATEGORIES = frozenset(
     {
         "temperature",
@@ -288,7 +290,6 @@ REQUEST_VALIDATION_CATEGORIES = frozenset(
         "bad_words",
         "structured_outputs",
         "sampling-policy",
-        "http-rejected",
     }
 )
 REQUEST_VALIDATION_ROW_KEYS = frozenset(
@@ -310,6 +311,7 @@ REQUEST_VALIDATION_KEYS = frozenset(
         "profile",
         "tp",
         "sampler",
+        "request_model",
         "request_seed",
         "cases",
         "case_count",
@@ -332,13 +334,15 @@ def request_validation_cases():
     ]
 
 
-def request_validation_body(case, model=serve.MODEL, seed=REQUEST_VALIDATION_SEED):
+def request_validation_body(case, model=None, seed=REQUEST_VALIDATION_SEED):
+    # ``model`` is a legacy compatibility argument only: invalid-request bodies
+    # always target the server's served model name, never a checkpoint path.
     detail = next((item for item in request_validation_cases() if item["case"] == case), None)
     if detail is None:
         raise ValueError(f"Unknown request-validation case: {case!r}")
     prompt = mini_long.recipe_tokens(REQUEST_VALIDATION_PROMPT)
     body = {
-        "model": serve.MODEL if model is None else model,
+        "model": REQUEST_VALIDATION_MODEL,
         "prompt": prompt,
         "max_tokens": 4,
         "temperature": 1.0,
@@ -368,12 +372,15 @@ def _validation_error_category(field, text):
     }
     if any(alias in lowered for alias in aliases.get(field, (field,))):
         return field
+    for candidate, names in aliases.items():
+        if any(alias in lowered for alias in names):
+            return candidate
     if any(
         word in lowered
         for word in ("sampling", "probabilistic", "requires", "unsupported", "not support", "validation")
     ):
         return "sampling-policy"
-    return "http-rejected"
+    return None
 
 
 def _validation_http_case(base, body, field, timeout=60.0):
@@ -425,14 +432,17 @@ def _validation_http_case(base, body, field, timeout=60.0):
     except Exception as exc:
         error_bytes = f"{type(exc).__name__}: {exc}".encode("utf-8", "replace")
     text = error_bytes.decode("utf-8", "replace")
-    if status is None or 200 <= status < 300:
-        category = "http-rejected"
-    else:
-        category = _validation_error_category(field, text)
+    category = _validation_error_category(field, text) if status in REQUEST_VALIDATION_HTTP_STATUSES else None
+    category_ok = category in (field, "sampling-policy")
     return {
         "http_status": status,
         "completion_token_events": token_events,
-        "rejected": isinstance(status, int) and 400 <= status < 500 and token_events == 0,
+        "rejected": (
+            type(status) is int
+            and status in REQUEST_VALIDATION_HTTP_STATUSES
+            and token_events == 0
+            and category_ok
+        ),
         "error_category": category,
         "error_sha256": hashlib.sha256(error_bytes).hexdigest() if error_bytes else None,
     }
@@ -479,7 +489,7 @@ def build_request_validation_record(
         if type(token_events) is not int or token_events < 0:
             raise ValueError("Invalid request-validation token events")
         category = outcome.get("error_category")
-        if category not in REQUEST_VALIDATION_CATEGORIES:
+        if category is not None and category not in REQUEST_VALIDATION_CATEGORIES:
             raise ValueError("Invalid request-validation error category")
         error_sha = outcome.get("error_sha256")
         if error_sha is not None and (not isinstance(error_sha, str) or HEX64.fullmatch(error_sha) is None):
@@ -490,11 +500,19 @@ def build_request_validation_record(
                 "case": expected_case["case"],
                 "field": expected_case["field"],
                 "override": expected_case["override"],
+                "model": REQUEST_VALIDATION_MODEL,
                 "prompt_sha256": mini_long.recipe_digest(REQUEST_VALIDATION_PROMPT),
                 "seed": request_seed,
             }
         )
-        rejected = outcome.get("rejected") is True
+        category_ok = category in (expected_case["field"], "sampling-policy")
+        rejected = (
+            outcome.get("rejected") is True
+            and type(status) is int
+            and status in REQUEST_VALIDATION_HTTP_STATUSES
+            and token_events == 0
+            and category_ok
+        )
         cases.append(
             {
                 "case": expected_case["case"],
@@ -518,6 +536,7 @@ def build_request_validation_record(
         "profile": profile,
         "tp": TP,
         "sampler": sampler,
+        "request_model": REQUEST_VALIDATION_MODEL,
         "request_seed": request_seed,
         "cases": cases,
         "case_count": len(cases),
@@ -536,7 +555,7 @@ def run_request_validation(
     sampler,
     *,
     schedule_dir=None,
-    model=serve.MODEL,
+    model=None,
     seed=REQUEST_VALIDATION_SEED,
     timeout=60.0,
 ):
@@ -551,7 +570,7 @@ def run_request_validation(
             raise ValueError("Missing DSpark scheduler schedule for request-validation gate")
     outcomes = []
     for case in request_validation_cases():
-        _, field, body = request_validation_body(case["case"], model=model, seed=seed)
+        _, field, body = request_validation_body(case["case"], seed=seed)
         outcome = _validation_http_case(base, body, field, timeout=timeout)
         outcomes.append(outcome)
     after = _admitted_slot_count(schedule_dir) if schedule_dir is not None else before
@@ -601,6 +620,8 @@ def validate_request_validation_record(record, profile, sampler, path="request-v
         or record.get("sampler") != sampler
     ):
         raise ValueError("Request-validation profile, sampler or TP mismatch")
+    if record.get("request_model") != REQUEST_VALIDATION_MODEL:
+        raise ValueError("Request-validation request model mismatch")
     if type(record.get("request_seed")) is not int or record["request_seed"] < 0:
         raise ValueError("Invalid request-validation seed")
     cases = record.get("cases")
@@ -631,12 +652,18 @@ def validate_request_validation_record(record, profile, sampler, path="request-v
             raise ValueError("Request-validation case order or field mismatch")
         if not isinstance(row.get("request_sha256"), str) or HEX64.fullmatch(row["request_sha256"]) is None:
             raise ValueError("Invalid request-validation request digest")
-        if type(row.get("http_status")) is not int or not 400 <= row["http_status"] < 500:
-            raise ValueError(f"Request-validation status for {row['case']} is not a 4xx rejection")
+        if (
+            type(row.get("http_status")) is not int
+            or row["http_status"] not in REQUEST_VALIDATION_HTTP_STATUSES
+        ):
+            raise ValueError(f"Request-validation status for {row['case']} is not a 400/422 rejection")
         if row.get("rejected") is not True:
             raise ValueError(f"Request-validation case {row['case']} was not rejected")
-        if row.get("error_category") not in REQUEST_VALIDATION_CATEGORIES:
+        category = row.get("error_category")
+        if category not in REQUEST_VALIDATION_CATEGORIES:
             raise ValueError(f"Invalid request-validation error category for {row['case']}")
+        if category not in (expected_case["field"], "sampling-policy"):
+            raise ValueError(f"Unexpected request-validation error category for {row['case']}")
         if not isinstance(row.get("error_sha256"), str) or HEX64.fullmatch(row["error_sha256"]) is None:
             raise ValueError(f"Missing request-validation error digest for {row['case']}")
         if type(row.get("completion_token_events")) is not int or row["completion_token_events"] != 0:
@@ -3317,7 +3344,7 @@ def run_arm(arm_dir, arm, sampler, model, identity_summary, plan, validation_pat
                 and sampler == "probabilistic"
                 and validation_path is not None
             ):
-                validation = run_request_validation(base, PROFILE, sampler, schedule_dir=arm_dir, model=model)
+                validation = run_request_validation(base, PROFILE, sampler, schedule_dir=arm_dir)
                 save(validation_path, validation)
                 if validation["status"] != "pass":
                     raise ValueError("Live probabilistic request-validation gate failed")

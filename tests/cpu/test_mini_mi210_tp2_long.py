@@ -1785,16 +1785,43 @@ def test_run_long_fails_closed_on_bad_allocation(tmp_path, monkeypatch):
     assert result["status"] == "fail" and result["action"] == "reject"
 
 
+def test_request_validation_long_caller_uses_served_model_name():
+    import ast
+
+    tree = ast.parse((ROOT / "scripts" / "mini_mi210_tp2_long.py").read_text(encoding="utf-8"))
+    calls = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if name == "run_request_validation":
+            calls.append(node)
+    assert calls
+    for call in calls:
+        assert all(keyword.arg != "model" for keyword in call.keywords)
+        assert any(keyword.arg == "schedule_dir" for keyword in call.keywords)
+    for case in core.request_validation_cases():
+        _, _, body = core.request_validation_body(case["case"], model="/model")
+        assert body["model"] == mini_long.MODEL_NAME == core.serve.MODEL
+    record = request_validation_record()
+    assert record["request_model"] == mini_long.MODEL_NAME
+
+
 def test_request_validation_gate_mutations_reject_long_probabilistic(tmp_path):
     evidence = build_long_evidence(tmp_path / "valid", sampler="probabilistic")
     assert lr.review_long_attempt(evidence, sampler="probabilistic")["status"] == "pass"
     for index, mutator in enumerate(
         (
             lambda d: d["cases"][0].__setitem__("http_status", 200),
+            lambda d: d["cases"][0].__setitem__("http_status", 404),
             lambda d: d["cases"][0].__setitem__("completion_token_events", 1),
+            lambda d: d["cases"][0].__setitem__("error_category", "http-rejected"),
+            lambda d: d["cases"][0].__setitem__("error_category", "top_p"),
             lambda d: d["cases"].pop(),
             lambda d: d.__setitem__("profile", "4k"),
             lambda d: d.__setitem__("sampler", "greedy"),
+            lambda d: d.__setitem__("request_model", "/model"),
             lambda d: d.__setitem__("health_after", {"http_status": 503, "ok": False}),
         )
     ):
