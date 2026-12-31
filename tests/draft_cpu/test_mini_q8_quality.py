@@ -94,3 +94,51 @@ def test_disallow_checkout(tmp_path):
     (tmp_path / ".git").touch()
     with pytest.raises(ValueError, match="disposable"):
         study.stage(tmp_path, Path("unused"))
+
+
+def dense(q, k, v, bias, seq):
+    """Independent FP64 oracle for the staging transform, before gating or sink."""
+    n = len(q)
+    pos = torch.arange(seq - n, seq)
+    keys = torch.arange(seq)
+    scores = torch.einsum("thd,khd->thk", q.double(), k.repeat_interleave(3, dim=1).double()) / 128**0.5
+    for i in range(n):
+        end = seq - n + min(n, (i // 128 + 1) * 128)
+        first = ((end + 127) // 128) * 128 - 1280
+        start = max(0, first)
+        scores[i, :, start:end] += bias[i, :, start - first : end - first].double()
+    p = scores.masked_fill(keys[None, None, :] > pos[:, None, None], -torch.inf).softmax(-1)
+    return torch.einsum("thk,khd->thd", p, v.repeat_interleave(3, dim=1).double()).flatten(1).bfloat16()
+
+
+@pytest.mark.parametrize(
+    ("past", "n"), [(64, 1), (127, 1), (129, 1), (128, 16), (0, 136), (1280, 16), (1290, 1), (3932, 1)]
+)
+def test_dense_repartition(past, n):
+    rng = torch.Generator().manual_seed(366)
+
+    def data(*shape):
+        return torch.randn(*shape, generator=rng).bfloat16()
+
+    def cpu(x, keys, values, rel, g, s, dest, **kw):
+        end = kw["cache_seqlens"].item()
+        ids = kw["block_table"][0, : (end + 31) // 32].long()
+        a, b = (t[ids].flatten(0, 1)[:end] for t in (keys, values))
+        dest.copy_(dense(x, a, b, rel, end))
+        return "dense-cpu-only"
+
+    seq = past + n
+    pages = (seq + 63) // 64
+    table = torch.randperm(pages, generator=rng)
+    q, bias, gate, sinks = data(n, 24, 128), data(n + 128, 24, 1280), data(n, 3072), data(n, 24)
+    k, v = data(pages, 8, 64, 256).transpose(1, 2).split(128, dim=-1)
+    meta = dict(
+        num_actual_tokens=n,
+        cache_seqlens=torch.tensor([seq]),
+        cu_seqlens_q=torch.tensor([0, n]),
+        block_table=table[None],
+        softmax_scale=128**-0.5,
+    )
+    native = dense(q, k[table].flatten(0, 1)[:seq], v[table].flatten(0, 1)[:seq], bias, seq)
+    trial, _ = staged(q, k, v, bias, gate, sinks, torch.empty_like(gate), meta, cpu, str)
+    assert torch.equal(trial.view(torch.int16), native.view(torch.int16))
