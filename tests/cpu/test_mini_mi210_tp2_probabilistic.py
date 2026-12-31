@@ -1,6 +1,7 @@
 """Offline MI210 TP2 paired probabilistic gate contracts, mutations and wrapper checks."""
 
 import copy
+import functools
 import json
 import os
 import subprocess
@@ -222,6 +223,11 @@ def request_validation_record(profile="4k", sampler="probabilistic"):
     )
 
 
+@functools.lru_cache(maxsize=256)
+def raw_recipe_token_digest(recipe):
+    return digest(mini_long.recipe_tokens(recipe))
+
+
 def raw_request(entry, sampler, order, seed, factors):
     base_ttft = {
         "producer": 0.1,
@@ -255,7 +261,7 @@ def raw_request(entry, sampler, order, seed, factors):
         prompt_sha = digest(["paired-text-prompt", entry.expected_code])
     else:
         prompt_tokens = entry.recipe.length
-        prompt_sha = mini_long.recipe_digest(entry.recipe)
+        prompt_sha = raw_recipe_token_digest(entry.recipe)
     cached = entry.expected_cached_tokens
     return {
         "prompt_tokens": prompt_tokens,
@@ -318,7 +324,7 @@ def write_draft_evidence(arm_dir, profile, sampler, entries, records):
                     "unused": False,
                     "intermediate": False,
                     "cap_guaranteed": False,
-                    "prompt_sha256": row["prompt_sha256"],
+                    "prompt_sha256": row["prompt_token_sha256"],
                 }
             )
         schedule.append(
@@ -396,6 +402,7 @@ def write_draft_evidence(arm_dir, profile, sampler, entries, records):
                         "incoming": 7,
                         "computed": 0,
                         "prompt_tokens": row_by_case[group[index].case]["prompt_tokens"],
+                        "prompt_sha256": row_by_case[group[index].case]["prompt_token_sha256"],
                     }
                     for index, owner in enumerate(owners)
                 ],
@@ -728,25 +735,44 @@ def test_paired_request_recipe_digest_normalization_and_replay_probe(profile):
     order_seed = paired.ORDER_SEEDS["ab"]
 
     # Live completion evidence records digest(sent prompt tokens); synthetic rows
-    # must normalize that to the recipe contract digest expected by validation.
+    # preserve both the recipe contract digest and the raw prompt-token digest.
     synthetic = by_case["replay-before-0"]
     prompt_tokens = mini_long.recipe_tokens(synthetic.recipe)
+    raw_digest = digest(prompt_tokens)
+    recipe_digest = mini_long.recipe_digest(synthetic.recipe)
+    assert raw_digest != recipe_digest
     raw = raw_request(synthetic, sampler, "ab", order_seed, {})
     raw["prompt_tokens"] = len(prompt_tokens)
-    raw["prompt_sha256"] = digest(prompt_tokens)
-    assert raw["prompt_sha256"] != mini_long.recipe_digest(synthetic.recipe)
+    raw["prompt_sha256"] = raw_digest
     row = paired.build_paired_request_row(synthetic, raw, sampler, order_seed)
-    assert row["prompt_sha256"] == mini_long.recipe_digest(synthetic.recipe)
+    assert row["prompt_sha256"] == recipe_digest
     assert row["prompt_sha256"] == synthetic.prompt_public["prompt_sha256"]
+    assert row["prompt_token_sha256"] == raw_digest
+    assert set(row) == paired.REQUEST_ROW_KEYS
     paired.validate_paired_request_row(row, synthetic, profile, sampler, order_seed)
 
     bad = copy.deepcopy(row)
-    bad["prompt_sha256"] = raw["prompt_sha256"]
+    bad["prompt_sha256"] = raw_digest
     with pytest.raises(ValueError, match="recipe digest mismatch"):
         paired.validate_paired_request_row(bad, synthetic, profile, sampler, order_seed)
     bad["prompt_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="recipe digest mismatch"):
         paired.validate_paired_request_row(bad, synthetic, profile, sampler, order_seed)
+    bad_token = copy.deepcopy(row)
+    bad_token["prompt_token_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="prompt token digest mismatch"):
+        paired.validate_paired_request_row(bad_token, synthetic, profile, sampler, order_seed)
+    bad_token["prompt_token_sha256"] = recipe_digest
+    with pytest.raises(ValueError, match="prompt token digest mismatch"):
+        paired.validate_paired_request_row(bad_token, synthetic, profile, sampler, order_seed)
+    bad_token["prompt_token_sha256"] = "not-a-digest"
+    with pytest.raises(ValueError, match="Invalid prompt token digest"):
+        paired.validate_paired_request_row(bad_token, synthetic, profile, sampler, order_seed)
+    wrong_raw = copy.deepcopy(raw)
+    wrong_raw["prompt_sha256"] = digest(["wrong-live-prompt"])
+    wrong_row = paired.build_paired_request_row(synthetic, wrong_raw, sampler, order_seed)
+    with pytest.raises(ValueError, match="prompt token digest mismatch"):
+        paired.validate_paired_request_row(wrong_row, synthetic, profile, sampler, order_seed)
     wrong_length = copy.deepcopy(raw)
     wrong_length["prompt_tokens"] += 1
     with pytest.raises(ValueError, match="prompt length"):
@@ -756,22 +782,67 @@ def test_paired_request_recipe_digest_normalization_and_replay_probe(profile):
     natural_raw = raw_request(natural, sampler, "ab", order_seed, {})
     natural_row = paired.build_paired_request_row(natural, natural_raw, sampler, order_seed)
     assert natural_row["prompt_sha256"] == natural_raw["prompt_sha256"]
+    assert natural_row["prompt_token_sha256"] == natural_raw["prompt_sha256"]
     paired.validate_paired_request_row(natural_row, natural, profile, sampler, order_seed)
     bad_natural = copy.deepcopy(natural_row)
     bad_natural["prompt_sha256"] = "not-a-digest"
     with pytest.raises(ValueError, match="Invalid prompt digest"):
         paired.validate_paired_request_row(bad_natural, natural, profile, sampler, order_seed)
+    bad_natural = copy.deepcopy(natural_row)
+    bad_natural["prompt_token_sha256"] = "not-a-digest"
+    with pytest.raises(ValueError, match="Invalid prompt token digest"):
+        paired.validate_paired_request_row(bad_natural, natural, profile, sampler, order_seed)
+    bad_natural = copy.deepcopy(natural_row)
+    bad_natural["prompt_token_sha256"] = digest(["other-natural-prompt"])
+    with pytest.raises(ValueError, match="natural prompt digest mismatch"):
+        paired.validate_paired_request_row(bad_natural, natural, profile, sampler, order_seed)
 
     records = []
     for entry in entries:
         raw = raw_request(entry, sampler, "ab", order_seed, {})
-        if not entry.is_text:
-            raw["prompt_sha256"] = digest(["raw-live-prompt", entry.recipe.length, entry.case])
         records.append(paired.build_paired_request_row(entry, raw, sampler, order_seed))
     for entry, row in zip(entries, records, strict=True):
         paired.validate_paired_request_row(row, entry, profile, sampler, order_seed)
     paired.validate_replay_summary(paired.build_replay_summary(profile, records), profile, records)
     paired.validate_probe_summary(paired.build_probe_summary(profile, records), profile, records)
+    replay = paired.build_replay_summary(profile, records)
+    assert replay["matched"] is True and replay["status"] == "pass"
+    probe = paired.build_probe_summary(profile, records)
+    assert probe["status"] == "pass" and probe["all_complete"] is True
+
+
+@pytest.mark.parametrize("profile", ("4k", "256k-shared"))
+def test_paired_synthetic_schedule_and_worker_raw_digest_evidence(tmp_path, profile):
+    entries = paired.plan_entries(profile)
+    records = request_rows(profile, "greedy", "ab", {})
+    arm = tmp_path / "arm"
+    draft = write_draft_evidence(arm, profile, "greedy", entries, records)
+    assert draft["profile"] == profile
+    by_case = {entry.case: entry for entry in entries}
+    synthetic = by_case["replay-before-0"]
+    row = next(item for item in records if item["case"] == synthetic.case)
+    assert row["prompt_sha256"] == mini_long.recipe_digest(synthetic.recipe)
+    assert row["prompt_token_sha256"] == digest(mini_long.recipe_tokens(synthetic.recipe))
+
+    # A mutated schedule digest fails closed against the row raw token digest.
+    schedule_path = arm / paired.obs.SCHEDULE
+    schedule = rows(schedule_path)
+    original_schedule = copy.deepcopy(schedule)
+    target = next(event for event in schedule if not event["returned"] and event["phase"] == "replay-before")
+    target["slots"][0]["prompt_sha256"] = row["prompt_sha256"]
+    save_rows(schedule_path, schedule)
+    with pytest.raises(ValueError, match="Scheduled prompt digest mismatch"):
+        paired.analyze_paired_draft_evidence(arm, mini_profiles.profile(profile), entries, "greedy", records)
+
+    # Restore the valid schedule, then mutate one worker prompt digest.
+    save_rows(schedule_path, original_schedule)
+    worker_path = arm / "rank-0" / paired.obs.WORKER
+    workers = rows(worker_path)
+    target_worker = next(event for event in workers if event["phase"] == "replay-before")
+    target_worker["slots"][0]["prompt_sha256"] = row["prompt_sha256"]
+    save_rows(worker_path, workers)
+    with pytest.raises(ValueError, match="worker prompt digest mismatch"):
+        paired.analyze_paired_draft_evidence(arm, mini_profiles.profile(profile), entries, "greedy", records)
 
 
 @pytest.mark.parametrize("profile", ("4k", "256k-shared"))
@@ -1004,6 +1075,18 @@ def test_replay_probe_and_draft_mutations_reject(tmp_path, sampler):
             f"orders/ab/{sampler}/requests.jsonl",
             lambda data: next(r for r in data if r["case"] == "replay-after-0").__setitem__(
                 "output_sha256", "0" * 64
+            ),
+        ),
+        (
+            f"orders/ab/{sampler}/requests.jsonl",
+            lambda data: next(row for row in data if row["case"] == "replay-before-0").__setitem__(
+                "prompt_token_sha256", "0" * 64
+            ),
+        ),
+        (
+            f"orders/ab/{sampler}/requests.jsonl",
+            lambda data: next(row for row in data if row["case"] == "replay-before-0").__setitem__(
+                "prompt_sha256", "0" * 64
             ),
         ),
         (
