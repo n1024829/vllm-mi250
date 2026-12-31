@@ -30,6 +30,7 @@ Automatic scoped repairs are allowed. On the login host, use at most 16 logical 
 
 ## GPU qualification before merge
 
+- For each ready PR, spawn exactly one independent Codex subagent named Sol or Terra to [review the current revision](CONTRIBUTING.md#review-and-merge). Do not request review from Mobocop. Record the verdict on the PR.
 - Keep incomplete work in draft. Before requesting merge, run the [full checks](CONTRIBUTING.md#before-review) and require one independent reviewer and squash merge. Do not merge without authorisation.
 - Qualify GPU correctness, performance, memory and serving changes on representative hardware for the claimed workload, including opt-in paths, dependencies and profiles. Verify the changed path executed. CPU tests, compilation and short screens alone cannot qualify a full workload. Explain any GPU exemption for docs, tooling or CPU-only changes and cite original evidence for device claims.
 - Link dated results with the tested commit, image, wheel, hardware, settings, coverage, limits and rollback. Recheck affected tests after relevant code, configuration or integration changes. Documentation-only updates do not invalidate results. Pass the applicable numerical checks before qualification timings. Report both launch orders, median and spread. Require two clean passes and rollback before enabling a new model. Keep incomplete claims in draft.
