@@ -60,3 +60,24 @@ claims remain outstanding. Mini remains experimental and Mooncake offload is
 opt-in and off by default. The
 [Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
 records tested profiles, transport, limits, non-results and explicit non-claims.
+
+The [combined P/D plus Store MI210 qualification](../research/2026-12-31-mini-combined-pd-store-mi210.md)
+passed on two exclusive MI210 nodes using the project-admitted pinned
+`MultiConnector` with ordered children `[MooncakeConnector, CDNA2MooncakeStoreConnector]`
+and a shared host-DRAM Mooncake Store pool, with the official Mini 4K greedy
+DSpark profile, hybrid conv/attention and draft-state contract (13 groups, 99
+layers) and unchanged publisher precision. On the TP1 run over InfiniBand RDMA
+(`mlx5_0`, protocol `rdma`), the prefill worker transferred **72,744,960 bytes**
+directly to decode in one transfer (99 descriptors covering every contracted
+state layer) and wrote **59,768,832 bytes** across **62 Store contract keys**;
+the decode worker used the direct child (`p2p=257`, zero Store GET bytes) and
+matched the non-disaggregated reference exactly. After stopping prefill and the
+proxy, a fresh decode worker loaded the aligned 256-token prefix from the Store
+(62 keys / 59,768,832 GET bytes, `cached_tokens=256`, `external_unspecified=256`,
+`p2p=0`, `local_compute=1`, zero local prefix hits) with exact parity. All
+workers passed the strict Mini 16- and 64-decision teacher-forced reference
+checks (largest gap below 0.02 nat). P/D-only, offload-only and Mooncake-off
+reference rollbacks, observed host-DRAM pool budget, bounded memory, clean
+shutdown and artifact cleanup all passed. Mini 256K/probabilistic profiles,
+TP2/heterogeneous-TP Mini, failure/capacity matrices, GPU-direct, TCP and
+performance claims remain outside this qualification.
