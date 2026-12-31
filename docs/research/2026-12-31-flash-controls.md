@@ -52,3 +52,24 @@ Forcing Zen BLAS dispatch on the EPYC 9534 and using this order in the sampled t
 On 31 December 2026 the aligned stream at `b6a83ac0f2b4e9d747659b54f2b9c832cfe221aa` used the live candidate wheel and runtime above with HIP 7.16.26385 on one MI210. The four-position prompt and continuation matched all three reference decisions (1046, 1638, 1072), 224 layer outputs and 144 ordered routes. Maximum absolute target logit error was 4.054e-6 or less. Draft hidden states and KV matched exactly. Each depth rejected its single eligible slot, fell back once and ended with four committed positions. These are three replays of the same rejection. No accepted prefix or second proposal slot was exercised.
 
 Peak allocation was 13,557,856,256 bytes and peak reservation was 15,305,015,296 bytes. Report SHA256 `cd9e5d4ec34fbadf8e45b60790b82e89c088605a34684b4ca3521d74965661fb`. Omit both draft flags for target-only rollback. Serving stayed disabled. The stream still evaluates every target position and supplies no resident throughput estimate.
+
+## Live code and French · job 13273
+
+On 1 January 2027 the one-MI210 run completed on `473095b4533d1f11f9027f09b75ab9665191991c`, wheel SHA256 `048a9f8350db1dcf0da451d2db23a32c1da8967a305d1558026f1b2170458702`, same image and HIP as 13270. Pinned capture first reproduced all 368 oracle tensors and the original file SHA256. Fresh CPU captures verified the two history manifests before aligned streaming. All 840 target layer outputs matched exactly. The six target decisions per history follow.
+
+- Code emitted 1049, 1046, 1049, 1046, 1049, 1046.
+- French emitted 1856, 10504, 5468, 13040, 21725, 1424.
+
+Cells give accepted/proposed per round at each requested depth.
+
+| History | Depth 1 | Depth 2 | Depth 3 | Committed positions per depth |
+| --- | --- | --- | --- | ---: |
+| Code | 0/1, 0/1, 1/1 | 0/2, 0/2, 2/2 | 0/3, 0/3, 2/2 | 8 |
+| French | 1/1, 1/1 | 1/2, 1/2 | 1/3, 1/2 | 7 |
+
+All ten fallback prefixes and the final committed draft KV matched the clean reference. Draft hidden states were exact and maximum absolute draft logit error stayed below 1.288e-5. No round reached an eligible third slot. These short histories exercise rejection, partial and full acceptance with live target decisions. They cannot establish production acceptance rates or speed. The peak across both was 13,558,022,144 allocated and 15,305,015,296 reserved bytes. The target-only rollback above remains available.
+
+| History | Layer reference SHA256 | Report SHA256 |
+| --- | --- | --- |
+| Code | `f7264d67c9c8dbdcde21ca799a98e9685c75afea346f523eb96434fd90607e28` | `6259107abd5b00a03dff87f81adae263a4c096d1ab770dae73941123f4f0dd4a` |
+| French | `c52bc6b59e283fd1dabf3c7a3ef0f50327a0f60e70421abf97e393ca46178e2c` | `af715f7b4f9ea4bbce3248ae945fef430c6c06a1203641d3a2ad51be8bc2aebb` |
