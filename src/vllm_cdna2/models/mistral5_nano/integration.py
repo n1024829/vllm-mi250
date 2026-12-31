@@ -336,6 +336,8 @@ class Nano(nn.Module):
             raise ValueError("Nano experiments require the ordered 4K target")
         selected_prefill = prefill_kernel(self.prefill, tiles, single, tile, reuse)
         short = os.getenv("VLLM_CDNA2_NANO_SHORT_GRAPH", "0")
+        if self.vocab_head_mode == vocab_head.PACKED_BF16 and short != "narrow":
+            raise ValueError("Packed Nano head requires the narrow short graph")
         if short != "0":
             from vllm_cdna2.models.mistral5_nano.short_graph import configure
 
@@ -404,6 +406,10 @@ class Nano(nn.Module):
             self.lm_head = Vocabulary(self.model["output.weight"])
             if self.vocab_head_mode == vocab_head.CACHED_FP32:
                 vocab_head.prepare(self.lm_head, self.vocab_head_mode)
+            elif self.vocab_head_mode == vocab_head.PACKED_BF16:
+                from vllm_cdna2.models.mistral5_nano.packed_head import PackedHead
+
+                self.packed_head = PackedHead(self.lm_head)
             if self.candidate or self.ordered_tp2:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
@@ -432,6 +438,9 @@ class Nano(nn.Module):
         return self.model.embed_tokens(input_ids)
 
     def compute_logits(self, hidden_states):
+        # A captured head can replay without re-entering _logits.
+        if getattr(self, "packed_head", None) is not None:
+            self.packed_head.checked(self.lm_head)
         if self.decode_graph is not None:
             if getattr(self, "active_graph", None) is not None:
                 graph, self.active_graph = self.active_graph, None
@@ -456,6 +465,8 @@ class Nano(nn.Module):
         if self.vocab_head_mode == vocab_head.OFF:
             x = hidden_states.float()
             return torch.cat([F.linear(x, tile.float()) for tile in self.lm_head.weight.split(4096)], -1)
+        if self.vocab_head_mode == vocab_head.PACKED_BF16:
+            return self.packed_head.logits(self.lm_head, hidden_states)
         if self.vocab_head_mode != vocab_head.CACHED_FP32:
             raise ValueError(f"Unsupported Nano vocabulary head mode: {self.vocab_head_mode!r}")
         return vocab_head.logits(hidden_states, self.lm_head, self.vocab_head_mode)

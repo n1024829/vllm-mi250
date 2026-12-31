@@ -26,7 +26,7 @@ def _panel_plan(narrow=False):
 
 def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
     """Apply after the normal router, fusion and vocabulary checks."""
-    from vllm_cdna2.models.mistral5_nano.vocab_head import CACHED_FP32
+    from vllm_cdna2.models.mistral5_nano.vocab_head import CACHED_FP32, PACKED_BF16
 
     graph = target.decode_graph
     if (
@@ -36,7 +36,10 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
         or target.tp != 1
         or not target.prefill
         or target.context_limit != 4096
-        or target.vocab_head_mode != CACHED_FP32
+        or (
+            target.vocab_head_mode != CACHED_FP32
+            and not (value == "narrow" and target.vocab_head_mode == PACKED_BF16)
+        )
         or graph is None
         or graph.zero
         or graph.four
