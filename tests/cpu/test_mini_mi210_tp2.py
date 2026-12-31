@@ -1034,6 +1034,92 @@ def test_rollback_failures_reject(tmp_path):
     assert q.review_attempt(attempt)["status"] == "fail"
 
 
+def test_target_graph_replay_counts_accept_concurrent_overlap(tmp_path):
+    plan = q.request_plan("greedy")
+    assert q.target_graph_needs(plan) == {"1": 1, "2": 1}
+    attempt = write_attempt(tmp_path, name="target-overlap")
+    log = "| 1 | 1 | 0 | FULL | 97 |\n| 2 | 2 | 0 | FULL | 60 |\n"
+    for order in ("ab", "ba"):
+        arm_dir = attempt / "orders" / order / "target"
+        (arm_dir / "logs" / "server.log").write_text(log, encoding="utf-8")
+        graphs = q.build_graph_summary(arm_dir, "target", plan)
+        assert graphs["full_counts"] == {"1": 97, "2": 60}
+        assert graphs["needed"] == {"1": 1, "2": 1}
+        assert graphs["observed"] is True
+        save(arm_dir / "graphs.json", graphs)
+    rewrite_manifest(attempt)
+    result = q.review_attempt(attempt)
+    assert result["status"] == "pass", result["failures"]
+    for order in ("ab", "ba"):
+        saved = read(attempt / "orders" / order / "target" / "graphs.json")
+        assert saved["full_counts"] == {"1": 97, "2": 60}
+        assert saved["needed"] == {"1": 1, "2": 1}
+
+
+def test_target_graph_replay_missing_or_zero_width_fails_closed(tmp_path):
+    plan = q.request_plan("greedy")
+    cases = (
+        ("missing-width-2", "| 1 | 1 | 0 | FULL | 97 |\n"),
+        (
+            "zero-width-2",
+            "| 1 | 1 | 0 | FULL | 97 |\n| 2 | 2 | 0 | FULL | 0 |\n",
+        ),
+        ("missing-width-1", "| 2 | 2 | 0 | FULL | 60 |\n"),
+    )
+    for name, log in cases:
+        arm_dir = tmp_path / name
+        (arm_dir / "logs").mkdir(parents=True)
+        (arm_dir / "logs" / "server.log").write_text(log, encoding="utf-8")
+        graphs = q.build_graph_summary(arm_dir, "target", plan)
+        assert graphs["observed"] is False
+        with pytest.raises(ValueError, match="Missing target FULL replay counts"):
+            q.validate_graphs(arm_dir, "target", plan, graphs)
+
+    attempt = write_attempt(tmp_path, name="target-zero-integration")
+    arm_dir = attempt / "orders" / "ab" / "target"
+    (arm_dir / "logs" / "server.log").write_text(
+        "| 1 | 1 | 0 | FULL | 97 |\n| 2 | 2 | 0 | FULL | 0 |\n",
+        encoding="utf-8",
+    )
+    save(arm_dir / "graphs.json", q.build_graph_summary(arm_dir, "target", plan))
+    rewrite_manifest(attempt)
+    result = q.review_attempt(attempt)
+    assert result["status"] == "fail"
+    assert any("Missing target FULL replay counts" in failure for failure in result["failures"])
+
+
+def test_target_tampered_graphs_rejected(tmp_path):
+    attempt = write_attempt(tmp_path, name="target-graphs-tamper")
+    mutate_json(
+        attempt / "orders" / "ab" / "target" / "graphs.json",
+        lambda d: d.__setitem__("full_counts", {"1": 97, "2": 60}),
+    )
+    rewrite_manifest(attempt)
+    result = q.review_attempt(attempt)
+    assert result["status"] == "fail"
+    assert any("Graph replay evidence mismatch" in failure for failure in result["failures"])
+
+
+def test_dspark_draft_graph_requirement_remains_strict(tmp_path):
+    plan = q.request_plan("greedy")
+    attempt = write_attempt(tmp_path, name="dspark-graph-strict")
+    dspark_dir = attempt / "orders" / "ab" / "dspark"
+    assert q.draft_graph_needs(dspark_dir) == {"8": 2, "16": 1}
+    (dspark_dir / "logs" / "server.log").write_text(
+        "| 8 | 8 | 0 | FULL | 1 |\n| 16 | 16 | 0 | FULL | 1 |\n",
+        encoding="utf-8",
+    )
+    graphs = q.build_graph_summary(dspark_dir, "dspark", plan)
+    assert graphs["needed"] == {"8": 2, "16": 1}
+    assert graphs["full_counts"] == {"8": 1, "16": 1}
+    assert graphs["observed"] is False
+    save(dspark_dir / "graphs.json", graphs)
+    rewrite_manifest(attempt)
+    result = q.review_attempt(attempt)
+    assert result["status"] == "fail"
+    assert any("Missing dspark FULL replay counts" in failure for failure in result["failures"])
+
+
 def test_graph_and_memory_fail_closed(tmp_path):
     attempt = write_attempt(tmp_path, name="graphs")
     (attempt / "orders/ab/dspark/logs/server.log").write_text(

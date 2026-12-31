@@ -2145,10 +2145,19 @@ def parse_log_graph_counts(text):
 
 
 def target_graph_needs(plan):
+    # Concurrent requests share one decode graph launch per batch width, so
+    # per-width decode replay counts cannot be attributed to individual request
+    # entries. Require deterministic proof of at least one FULL replay for
+    # every concurrency width present in the plan; DSpark keeps its stricter
+    # per-worker draft graph needs.
     needed = {}
     for entry in plan:
-        width = str(entry["concurrency"])
-        needed[width] = needed.get(width, 0) + (entry["cap"] - 1)
+        concurrency = entry.get("concurrency") if isinstance(entry, dict) else None
+        if type(concurrency) is not int or concurrency <= 0:
+            raise ValueError("Invalid target request concurrency in plan")
+        needed[str(concurrency)] = 1
+    if not needed:
+        raise ValueError("Missing target request plan for graph replay evidence")
     return needed
 
 
@@ -2202,7 +2211,7 @@ def validate_graphs(arm_dir, arm, plan, saved=None):
     if saved is not None and saved != expected:
         raise ValueError("Graph replay evidence mismatch")
     if expected["observed"] is not True:
-        raise ValueError("Missing target FULL replay counts")
+        raise ValueError(f"Missing {arm} FULL replay counts")
     return expected
 
 
