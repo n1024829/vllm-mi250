@@ -711,9 +711,7 @@ def test_joint_receipt_profile_slots_and_cross_shape_rejected(profile, slots):
     for rank in range(2):
         receipt = q.expected_joint_receipt(rank, "probabilistic", profile=profile)
         assert receipt["logits_shape"] == [slots, 7, 200058]
-        summary = q.validate_joint_receipt(
-            receipt, rank, "probabilistic", profile=profile
-        )
+        summary = q.validate_joint_receipt(receipt, rank, "probabilistic", profile=profile)
         assert summary["rank"] == rank
         assert q.expected_joint_receipt(rank, "probabilistic", slots=slots) == receipt
         greedy = q.expected_joint_receipt(rank, "greedy", profile=profile)

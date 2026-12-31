@@ -2685,9 +2685,7 @@ def match_arms(target_rows, dspark_rows, sampler):
 def validate_arm(arm_dir, arm, sampler, model, plan, identity_summary):
     arm_dir = Path(arm_dir)
     validate_server_evidence(arm_dir, arm, sampler, model=model)
-    worker_summary = validate_worker_evidence(
-        arm_dir, arm, sampler, identity_summary, profile=PROFILE
-    )
+    worker_summary = validate_worker_evidence(arm_dir, arm, sampler, identity_summary, profile=PROFILE)
     records_path = arm_dir / "requests.jsonl"
     timing_path = arm_dir / "timing.json"
     if not records_path.is_file() or not timing_path.is_file():
