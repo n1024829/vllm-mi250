@@ -2,7 +2,7 @@
 
 31 December 2026 UTC · [Issue #310](https://github.com/n1024829/vllm-mi250/issues/310)
 
-**Visible retrieval passed twice and raw retrieval failed twice.** Both prompts produced the requested code after the reasoning segment and stopped naturally. In [12861](2026-12-30-nano-early-swaps.md), two different early inputs exhausted 512 tokens while listing other codes. Early placement alone did not reproduce those failures in this matched pair. One pair in one order cannot establish a position effect or support a larger context limit.
+**Visible retrieval passed twice and raw retrieval failed twice.** Both prompts produced the requested code after the reasoning segment and stopped naturally. In [12861](https://github.com/n1024829/vllm-mi250/blob/59042f32d1fa9ad7ce468023de6dd9adf7b8acd9/docs/research/2026-12-30-nano-early-swaps.md), two different early inputs exhausted 512 tokens while listing other codes. Early placement alone did not reproduce those failures in this matched pair. One pair in one order cannot establish a position effect or support a larger context limit.
 
 ## Registration and controls
 
