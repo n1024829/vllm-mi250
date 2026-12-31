@@ -705,6 +705,56 @@ def test_joint_receipt_geometry_and_rank_rejection():
         q.validate_joint_receipt(bad, 0, "greedy")
 
 
+@pytest.mark.parametrize("profile,slots", (("4k", 4), ("256k-shared", 2)))
+def test_joint_receipt_profile_slots_and_cross_shape_rejected(profile, slots):
+    other_slots = 2 if slots == 4 else 4
+    for rank in range(2):
+        receipt = q.expected_joint_receipt(rank, "probabilistic", profile=profile)
+        assert receipt["logits_shape"] == [slots, 7, 200058]
+        summary = q.validate_joint_receipt(
+            receipt, rank, "probabilistic", profile=profile
+        )
+        assert summary["rank"] == rank
+        assert q.expected_joint_receipt(rank, "probabilistic", slots=slots) == receipt
+        greedy = q.expected_joint_receipt(rank, "greedy", profile=profile)
+        assert greedy["logits_shape"] is None
+        q.validate_joint_receipt(greedy, rank, "greedy", profile=profile)
+        q.validate_joint_receipt(greedy, rank, "greedy", slots=slots)
+        wrong = q.expected_joint_receipt(rank, "probabilistic", profile=profile)
+        wrong["logits_shape"] = [other_slots, 7, 200058]
+        with pytest.raises(ValueError):
+            q.validate_joint_receipt(wrong, rank, "probabilistic", profile=profile)
+        with pytest.raises(ValueError):
+            q.validate_joint_receipt(
+                q.expected_joint_receipt(rank, "probabilistic", slots=other_slots),
+                rank,
+                "probabilistic",
+                profile=profile,
+            )
+    with pytest.raises(ValueError):
+        q.validate_joint_receipt(
+            q.expected_joint_receipt(rank, "probabilistic", profile="4k"),
+            rank,
+            "probabilistic",
+            profile="256k-shared",
+        )
+    with pytest.raises(ValueError):
+        q.expected_joint_receipt(0, "probabilistic", profile="256k-shared", slots=4)
+    with pytest.raises(ValueError):
+        q.expected_joint_receipt(0, "greedy", slots=3)
+
+
+def test_cross_profile_joint_shape_rejected_by_reviewer(tmp_path):
+    attempt = write_attempt(tmp_path, name="cross-shape")
+    mutate_json(
+        attempt / "orders/ab/dspark/rank-0/joint.json",
+        lambda d: d.__setitem__("logits_shape", [2, 7, 200058]),
+    )
+    rewrite_manifest(attempt)
+    result = q.review_attempt(attempt)
+    assert result["status"] == "fail"
+
+
 def test_failed_cancelled_and_tampered_attempts_reject(tmp_path):
     attempt = write_attempt(tmp_path, name="failed")
     mutation = json.loads((attempt / "identity.json").read_text(encoding="utf-8"))

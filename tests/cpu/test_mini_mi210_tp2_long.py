@@ -545,14 +545,14 @@ def draft_worker_evidence(evidence, profile, sampler, start_id="start-342"):
         rank_dir = evidence / f"rank-{rank}"
         rank_dir.mkdir()
         save(rank_dir / "draft.json", dspark.expected_dispatch())
-        save(rank_dir / "joint.json", core.expected_joint_receipt(rank, sampler))
+        save(rank_dir / "joint.json", core.expected_joint_receipt(rank, sampler, profile=profile))
         save(
             rank_dir / "draft-execution.json",
             {"speculator": "MiniDSparkSpeculator", "modes": ["decode-graph"], "width": 8},
         )
         save_rows(rank_dir / "draft-calls.jsonl", calls)
         save_rows(rank_dir / "draft-worker.jsonl", workers)
-    return lr.analyze_long_draft_evidence(evidence, profile, plan)
+    return lr.analyze_long_draft_evidence(evidence, profile, plan, sampler=sampler)
 
 
 def build_long_evidence(
@@ -1181,7 +1181,7 @@ def test_missing_rank_geometry_and_root_mix_rejected(tmp_path):
     rewrite_manifest(evidence)
     assert lr.review_long_attempt(evidence, sampler="greedy")["status"] == "fail"
     evidence = build_long_evidence(tmp_path / "rootmix")
-    save(evidence / "joint.json", core.expected_joint_receipt(0, "greedy"))
+    save(evidence / "joint.json", core.expected_joint_receipt(0, "greedy", profile=lr.PROFILE_NAME))
     rewrite_manifest(evidence)
     assert lr.review_long_attempt(evidence, sampler="greedy")["status"] == "fail"
     evidence = build_long_evidence(tmp_path / "draftrank")
@@ -1230,7 +1230,7 @@ def test_draft_summary_tamper_and_missing_phase_rejected(tmp_path):
 
 
 def test_draft_zero_rejection_or_rollback_rejected(tmp_path):
-    evidence = build_long_evidence(tmp_path / "no-reject")
+    evidence = build_long_evidence(tmp_path / "no-reject", sampler="probabilistic")
 
     def zero_reject(data):
         for event in data:
@@ -1243,8 +1243,10 @@ def test_draft_zero_rejection_or_rollback_rejected(tmp_path):
     zero_reject(data)
     save_rows(path, data)
     rewrite_manifest(evidence)
-    assert lr.review_long_attempt(evidence, sampler="greedy")["status"] == "fail"
-    evidence = build_long_evidence(tmp_path / "no-rollback")
+    result = lr.review_long_attempt(evidence, sampler="probabilistic")
+    assert result["status"] == "fail"
+    assert any("rejection" in item.lower() for item in result["failures"])
+    evidence = build_long_evidence(tmp_path / "no-rollback", sampler="probabilistic")
 
     def no_rollback(data):
         for event in data:
@@ -1257,7 +1259,55 @@ def test_draft_zero_rejection_or_rollback_rejected(tmp_path):
     no_rollback(data)
     save_rows(path, data)
     rewrite_manifest(evidence)
-    assert lr.review_long_attempt(evidence, sampler="greedy")["status"] == "fail"
+    result = lr.review_long_attempt(evidence, sampler="probabilistic")
+    assert result["status"] == "fail"
+    assert any("rollback" in item.lower() for item in result["failures"])
+
+
+def test_greedy_all_accepted_draft_evidence_passes_review(tmp_path):
+    evidence = build_long_evidence(tmp_path / "greedy-all-accepted", sampler="greedy")
+    path = evidence / "draft-schedule.jsonl"
+    data = rows(path)
+    for event in data:
+        if event.get("returned"):
+            for slot in event["slots"]:
+                slot["sampled"] = 8
+                slot["computed"] = 8
+    save_rows(path, data)
+    profile = mini_profiles.profile("256k-shared")
+    draft_summary = lr.analyze_long_draft_evidence(
+        evidence, profile, lr.plan_entries(profile), sampler="greedy"
+    )
+    assert draft_summary["scheduler"]["rejected"] == 0
+    assert draft_summary["scheduler"]["accepted"] == draft_summary["scheduler"]["proposed"]
+    assert draft_summary["scheduler"]["rollback_positions"] == 0
+    assert draft_summary["rejection_observed"] is False
+    assert draft_summary["rollback_observed"] is False
+    save(evidence / "draft-evidence.json", draft_summary)
+    rewrite_manifest(evidence)
+    result = lr.review_long_attempt(evidence, sampler="greedy")
+    assert result["status"] == "pass", result["failures"]
+    assert result["summary"]["draft"]["scheduler"]["rejected"] == 0
+    assert result["summary"]["draft"]["scheduler"]["rollback_positions"] == 0
+
+
+def test_joint_receipt_profile_slots_and_cross_shape_rejected(tmp_path):
+    for sampler in ("greedy", "probabilistic"):
+        evidence = build_long_evidence(tmp_path / f"slots-{sampler}", sampler=sampler)
+        for rank in range(2):
+            receipt = read(evidence / f"rank-{rank}" / "joint.json")
+            expected_shape = [2, 7, 200058] if sampler == "probabilistic" else None
+            assert receipt["logits_shape"] == expected_shape
+        result = lr.review_long_attempt(evidence, sampler=sampler)
+        assert result["status"] == "pass", result["failures"]
+
+        wrong_shape = [4, 7, 200058] if sampler == "probabilistic" else [2, 7, 200058]
+        mutate_json(
+            evidence / "rank-0" / "joint.json",
+            lambda d, shape=wrong_shape: d.__setitem__("logits_shape", shape),
+        )
+        rewrite_manifest(evidence)
+        assert lr.review_long_attempt(evidence, sampler=sampler)["status"] == "fail"
 
 
 @pytest.mark.parametrize(
@@ -1431,7 +1481,9 @@ def test_graph_mutations_and_missing_replay_rejected(tmp_path):
     evidence = build_long_evidence(tmp_path / "graphs")
     profile = mini_profiles.profile("256k-shared")
     (evidence / "logs" / "server.log").write_text("| 1 | 1 | 0 | FULL | 200 |\n", encoding="utf-8")
-    draft_summary = lr.analyze_long_draft_evidence(evidence, profile, lr.plan_entries(profile))
+    draft_summary = lr.analyze_long_draft_evidence(
+        evidence, profile, lr.plan_entries(profile), sampler="greedy"
+    )
     save(
         evidence / "graphs.json",
         lr.build_long_graph_summary(evidence, profile, lr.plan_entries(profile), draft_summary),
