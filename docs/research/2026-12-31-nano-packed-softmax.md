@@ -6,7 +6,7 @@
 
 ## Isolation and checks
 
-Use the [#296 B composition](2026-12-30-nano-grouped-residual.md) on one MI210 at TP1. Disable prefix reuse and MTP. Keep signed panels, grouped and repaired experts on seven 512-row blocks, the ordered streamed tail, packed attention, convolution/SiLU, gated RMS and combined residual decode. Keep the #319 value mix candidate out of both arms.
+Use the [#296 B composition](https://github.com/n1024829/vllm-mi250/blob/59042f32d1fa9ad7ce468023de6dd9adf7b8acd9/docs/research/2026-12-30-nano-grouped-residual.md) on one MI210 at TP1. Disable prefix reuse and MTP. Keep signed panels, grouped and repaired experts on seven 512-row blocks, the ordered streamed tail, packed attention, convolution/SiLU, gated RMS and combined residual decode. Keep the #319 value mix candidate out of both arms.
 
 A uses the original ordered vector softmax. B calls the [isolated wrapper](../../scripts/nano_packed_softmax.py) for one row, 16 heads and 2,048 keys. It reuses the ordered polynomial and disables denormal flushing. Leave eager execution, prefill and the installed short graph alone. Apply the substitution only in the packed call during warm-up and graph capture.
 
