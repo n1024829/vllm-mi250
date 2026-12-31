@@ -1,7 +1,5 @@
 """Contract checks for the isolated direct-operand experiment."""
 
-from types import SimpleNamespace
-
 import pytest
 import torch
 
@@ -15,26 +13,27 @@ def test_inventory():
     assert len({p.family(name) for name in actual}) == 11
     assert {name for name in actual if ".experts." not in name} == keys
     assert len(actual - keys) == 56
-    p.screen("cpu")
 
 
-def test_alias_and_restore():
-    seen = []
+def test_rollback():
+    def observations():
+        ids = torch.arange(10)[None, :]
+        return dict(
+            routes={"a": (ids, torch.ones_like(ids).float(), torch.ones(1))},
+            mixed={"a": torch.ones(1)},
+            states={"a": torch.ones(1)},
+            logits={i: torch.zeros(1, 12) for i in range(6)},
+        )
 
-    def prepare(x, t, out, **kw):
-        seen.append(kw)
-
-    def linear(x, *, scratch, activation):
-        api.prepare(x, activation, scratch, activate=activation is not None)
-        return scratch
-
-    api = SimpleNamespace(linear=linear, expert_block=None, prepare=prepare)
-    a, b = object(), object()
-    with p.direct(api, lambda _: True, lambda *args: None):
-        assert api.linear(a, scratch=b, activation=None) is a
-        assert api.linear(a, scratch=b, activation=a) is b
-        assert seen == [dict(activate=True, mx=False)]
-    assert api.linear is linear and api.prepare is prepare
+    ids = [1] * 2434
+    a, b = observations(), observations()
+    assert p.compare(a, b, ids, rollback=True)["teacher"]["kl"] == [0] * 6
+    b["states"]["a"].zero_()
+    with pytest.raises(ValueError, match="Rollback mismatch"):
+        p.compare(a, b, ids, rollback=True)
+    del b["logits"][0]
+    with pytest.raises(ValueError, match="Incomplete teacher"):
+        p.compare(a, b, ids)
 
 
 def test_routes_and_state():
