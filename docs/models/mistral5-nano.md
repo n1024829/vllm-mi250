@@ -28,6 +28,8 @@ The [64K consistency test](https://github.com/n1024829/vllm-mi250/blob/9669bd5b4
 
 ## Performance on one MI210
 
+The [4K prefill benchmark](../research/2026-12-31-nano-prefill-benchmark.md) measures prompt tokens per second through delivery of the first token. It uses 3,968 and 4,088 input tokens and reports each workload separately.
+
 These are ranges of median decode rates for one active request. Decode excludes the wait for the first token. Each row has its own controls and launch orders.
 
 | Implementation | Workload | Decode (tokens/s) |
