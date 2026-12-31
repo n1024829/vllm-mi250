@@ -693,4 +693,101 @@ def test_mini_attention_rows(page, length, queries, indices, local):
                         assert torch.all(actual[-1].view(torch.bfloat16) == 0.0005035400390625)
 
 
+@requires_rocm
+@pytest.mark.parametrize("local", [False, True])
+@torch.inference_mode()
+def test_bounded_prefill_multiple_conversations(local, monkeypatch):
+    """Mixed decode/prefill, zero-length and padded-tail conversations match the reference."""
+    from vllm_cdna2.kernels.common.attention import attention as op
+
+    if not hasattr(op, "_bounded_prefill"):
+        pytest.skip("requires the Mini parity reader")
+    torch.manual_seed(361)
+    device = "cuda"
+    heads, kv_heads, page = 24, 8, 64
+    scale = HEAD_DIM**-0.5
+    seqs = [(3, 300), (0, 0), (200, 900), (180, 500)]
+    q_lens = [q_len for q_len, _ in seqs]
+    actual, total = sum(q_lens), 512
+    max_blocks = -(-max(kv_len for _, kv_len in seqs) // page)
+    count_blocks = len(seqs) * max_blocks + 1
+    kv = torch.randn(count_blocks, page, kv_heads, 2 * HEAD_DIM, device=device)
+    kv[..., :HEAD_DIM] = torch.nn.functional.normalize(kv[..., :HEAD_DIM], dim=-1) * 2
+    key_cache, value_cache = kv.bfloat16().split(HEAD_DIM, dim=-1)
+    block_table = (torch.randperm(count_blocks - 1, device=device) + 1).view(len(seqs), max_blocks).int()
+    q = (torch.randn(total, heads, HEAD_DIM, device=device) * 0.4).bfloat16()
+    rel_logits = (torch.randn(actual, heads, REL_EXTENT, device=device) * 0.4).bfloat16()
+    gate = (torch.randn(total, heads * HEAD_DIM, device=device) * 0.4).bfloat16()
+    sinks = (torch.randn(total, heads, device=device) * 0.4).bfloat16()
+    q[actual:] = float("nan")
+    gate[actual:] = float("nan")
+    sinks[actual:] = float("nan")
+    rel_in = q.new_full((total + 128, heads, REL_EXTENT + 256), float("nan"))
+    rel_in[: actual + 128] = shear_rel_logits(rel_logits, seqs, 128, local)
+    cu_seqlens_q = torch.tensor(
+        [0, *torch.tensor(q_lens).cumsum(0).tolist()], dtype=torch.int32, device=device
+    )
+    cache_seqlens = torch.tensor([kv_len for _, kv_len in seqs], dtype=torch.int32, device=device)
+    window = REL_EXTENT - 1 if local else -1
+
+    tiles = op._target_tiles(block_table.shape[1], key_cache.shape[1], window)
+    per_row = op._partial_bytes(tiles, 1, heads // kv_heads, HEAD_DIM)
+    # One conversation spans more than 128 query rows, so it is chunked.
+    monkeypatch.setattr(op, "_PARTIAL_LIMIT", per_row * 160)
+
+    ref, lse = _ref_attention(
+        q[:actual],
+        key_cache,
+        value_cache,
+        rel_logits,
+        seqs,
+        block_table,
+        scale,
+        window if local else None,
+    )
+    expected = ref.flatten(1) * gate[:actual].float().sigmoid()
+    expected *= (lse - sinks[:actual].float()).sigmoid().repeat_interleave(HEAD_DIM, dim=1)
+
+    result = torch.full_like(gate, float("nan"))
+    op.gated_rel_attention(
+        q,
+        key_cache,
+        value_cache,
+        rel_in,
+        gate,
+        sinks,
+        result,
+        block_table=block_table,
+        cache_seqlens=cache_seqlens,
+        cu_seqlens_q=cu_seqlens_q,
+        max_seqlen_q=max(q_lens),
+        num_actual_tokens=total,
+        softmax_scale=scale,
+        window=window,
+    )
+    torch.testing.assert_close(result[:actual].float(), expected, atol=1e-2, rtol=1e-2)
+    assert (result[actual:] == 0).all()
+
+    result.fill_(float("nan"))
+    op.rel_decode_attention(
+        q,
+        key_cache,
+        value_cache,
+        rel_in,
+        gate,
+        sinks,
+        result,
+        block_table=block_table,
+        cache_seqlens=cache_seqlens,
+        cu_seqlens_q=cu_seqlens_q,
+        max_query_len=max(q_lens),
+        num_actual_tokens=total,
+        softmax_scale=scale,
+        is_local=local,
+        num_splits=1,
+    )
+    torch.testing.assert_close(result[:actual].float(), expected, atol=1e-2, rtol=1e-2)
+    assert (result[actual:] == 0).all()
+
+
 pytestmark = pytest.mark.architecture
