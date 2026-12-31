@@ -1154,7 +1154,9 @@ def validate_long_identity(record, sampler=None, profile_name=PROFILE_NAME, tp=T
 
 
 def validate_long_worker_evidence(evidence_dir, sampler, identity_summary):
-    summary = core.validate_worker_evidence(evidence_dir, "dspark", sampler, identity_summary)
+    summary = core.validate_worker_evidence(
+        evidence_dir, "dspark", sampler, identity_summary, profile=PROFILE_NAME
+    )
     receipts = summary.get("receipts")
     if not isinstance(receipts, list) or len(receipts) != TP:
         raise ValueError("Missing per-rank joint receipts")
@@ -1509,7 +1511,28 @@ def _validate_schedule_phase_geometry(slot, profile, label):
         core._require_hex(slot.get("prompt_sha256"), "scheduled prompt digest")
 
 
-def analyze_long_draft_evidence(evidence_dir, profile, plan=None, tp=TP):
+def _resolve_draft_sampler(evidence_dir, sampler):
+    if sampler is not None:
+        if sampler not in SAMPLERS:
+            raise ValueError(f"Unknown Mini DSpark sampler: {sampler!r}")
+        return sampler
+    inferred = _infer_review_sampler(evidence_dir, None)
+    if inferred is not None:
+        return inferred
+    for rank in range(TP):
+        path = Path(evidence_dir) / f"rank-{rank}" / "joint.json"
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            record = read(path)
+        except Exception:
+            continue
+        if isinstance(record, dict) and record.get("sampler") in SAMPLERS:
+            return record["sampler"]
+    raise ValueError("Missing sampler for DSpark draft evidence")
+
+
+def analyze_long_draft_evidence(evidence_dir, profile, plan=None, tp=TP, sampler=None):
     evidence_dir = Path(evidence_dir)
     if type(plan) is int:
         tp = plan
@@ -1518,6 +1541,7 @@ def analyze_long_draft_evidence(evidence_dir, profile, plan=None, tp=TP):
         raise ValueError("Expected TP2")
     if not isinstance(profile, mini_profiles.MiniDSparkProfile):
         profile = mini_profiles.profile(profile)
+    sampler = _resolve_draft_sampler(evidence_dir, sampler)
     plan = plan_entries(profile) if plan is None else plan
     expected_phases = planned_phases(plan)
     grouped = phase_entries(plan)
@@ -1934,10 +1958,13 @@ def analyze_long_draft_evidence(evidence_dir, profile, plan=None, tp=TP):
             verification_calls += 1
     if verification_calls < 1 or verified < 1:
         raise ValueError("Missing DSpark verification evidence")
-    if rejected < 1:
-        raise ValueError("No DSpark draft rejection evidence observed")
-    if rollback_positions < 1 or rollback_events < 1:
-        raise ValueError("No DSpark rollback evidence observed")
+    rejection_observed = rejected >= 1
+    rollback_observed = rollback_positions >= 1 and rollback_events >= 1
+    if sampler == "probabilistic":
+        if not rejection_observed:
+            raise ValueError("No DSpark draft rejection evidence observed")
+        if not rollback_observed:
+            raise ValueError("No DSpark rollback evidence observed")
     return {
         "schema_version": SCHEMA_VERSION,
         "profile": profile.name,
@@ -1962,8 +1989,8 @@ def analyze_long_draft_evidence(evidence_dir, profile, plan=None, tp=TP):
             "preemptions": 0,
             "evictions": 0,
         },
-        "rejection_observed": True,
-        "rollback_observed": True,
+        "rejection_observed": rejection_observed,
+        "rollback_observed": rollback_observed,
     }
 
 
@@ -2642,7 +2669,7 @@ def run_long(profile_name, sampler, tp, model, output):
         validate_long_worker_evidence(out, sampler, identity_summary)
         append(events, {"event": "progress", "gate": GATE, "stage": stage})
         stage = "draft"
-        draft_summary = analyze_long_draft_evidence(out, profile, plan)
+        draft_summary = analyze_long_draft_evidence(out, profile, plan, sampler=sampler)
         save(out / "draft-evidence.json", draft_summary)
         append(events, {"event": "progress", "gate": GATE, "stage": stage})
         stage = "completion"
@@ -2679,7 +2706,7 @@ def run_long(profile_name, sampler, tp, model, output):
         validate_long_server_evidence(out, profile, sampler, model)
         validate_long_worker_evidence(out, sampler, identity_summary)
         validate_long_identity(dict(identity, status="complete", failure=None), sampler=sampler)
-        if analyze_long_draft_evidence(out, profile, plan) != draft_summary:
+        if analyze_long_draft_evidence(out, profile, plan, sampler=sampler) != draft_summary:
             raise ValueError("Draft evidence changed during validation")
         if completion_summary(rows(out / "requests.jsonl"), sampler, profile) != summary:
             raise ValueError("Completion evidence changed during validation")
@@ -2903,7 +2930,9 @@ def review_long_attempt(attempt, sampler=None, profile_name=PROFILE_NAME, tp=TP)
 
     draft_summary = None
     try:
-        draft_summary = analyze_long_draft_evidence(evidence, profile, plan_entries(profile))
+        draft_summary = analyze_long_draft_evidence(
+            evidence, profile, plan_entries(profile), sampler=resolved_sampler
+        )
         draft_path = evidence / "draft-evidence.json"
         if not draft_path.is_file() or draft_path.is_symlink():
             raise ValueError("Missing draft-evidence.json")

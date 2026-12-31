@@ -61,7 +61,7 @@ from pathlib import Path
 from vllm_cdna2 import catalog, runtime, serve, telemetry
 from vllm_cdna2.io import append, digest, read, rows, save, save_rows, sha
 from vllm_cdna2.models.inkling2 import dspark
-from vllm_cdna2.models.inkling2_mini import draft_evidence, mini_long
+from vllm_cdna2.models.inkling2_mini import draft_evidence, mini_long, mini_profiles
 from vllm_cdna2.models.inkling2_mini import dspark_observe as obs
 from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
@@ -1904,15 +1904,39 @@ def expected_mini_visits():
     return counts
 
 
-def expected_joint_receipt(rank, sampler):
+def _joint_receipt_slots(slots=None, profile=None):
+    if isinstance(slots, (str, mini_profiles.MiniDSparkProfile)):
+        if profile is not None:
+            raise ValueError("Conflicting joint receipt profile")
+        profile, slots = slots, None
+    if profile is not None:
+        if isinstance(profile, str):
+            profile = mini_profiles.profile(profile)
+        if not isinstance(profile, mini_profiles.MiniDSparkProfile):
+            raise ValueError("Expected a Mini DSpark profile for joint receipt")
+        if profile.name not in ("4k", "256k-shared"):
+            raise ValueError("Unsupported Mini DSpark profile for joint receipt")
+        expected_slots = profile.slots_for(TP)
+        if slots is not None and slots != expected_slots:
+            raise ValueError("Joint receipt slots differ from profile geometry")
+        slots = expected_slots
+    elif slots is None:
+        slots = mini_profiles.profile(PROFILE).slots_for(TP)
+    if type(slots) is not int or slots not in (2, 4):
+        raise ValueError("Unsupported TP2 joint receipt slot count")
+    return slots
+
+
+def expected_joint_receipt(rank, sampler, slots=None, profile=None):
     if sampler not in SAMPLERS:
         raise ValueError("Unexpected sampler")
+    slots = _joint_receipt_slots(slots=slots, profile=profile)
     layout = json.loads(json.dumps(joint.layout("bf16", TP)))
     return {
         "target": "bf16",
         "sampler": sampler,
         "rejection": "standard",
-        "logits_shape": [4, 7, 200058] if sampler == "probabilistic" else None,
+        "logits_shape": [slots, 7, 200058] if sampler == "probabilistic" else None,
         "bound": dict(KV_COUNTS),
         "layout": layout,
         "rank": rank,
@@ -1921,10 +1945,10 @@ def expected_joint_receipt(rank, sampler):
     }
 
 
-def validate_joint_receipt(record, rank, sampler):
+def validate_joint_receipt(record, rank, sampler, slots=None, profile=None):
     if not isinstance(record, dict):
         raise ValueError(f"Missing rank-{rank}/joint.json")
-    expected = expected_joint_receipt(rank, sampler)
+    expected = expected_joint_receipt(rank, sampler, slots=slots, profile=profile)
     if record != expected:
         raise ValueError(f"Unexpected rank-{rank} joint KV or sampler receipt")
     layout = record.get("layout")
@@ -1966,7 +1990,7 @@ def ensure_no_draft_evidence(arm_dir):
         raise ValueError("Target-only arm contains unexpected per-rank DSpark evidence")
 
 
-def validate_worker_evidence(arm_dir, arm, sampler, identity_summary):
+def validate_worker_evidence(arm_dir, arm, sampler, identity_summary, slots=None, profile=None):
     arm_dir = Path(arm_dir)
     expected_files = sorted(f"worker-{rank}.json" for rank in range(EXPECTED_GPU_COUNT))
     actual = sorted(path.name for path in arm_dir.glob("worker-*.json"))
@@ -2043,7 +2067,9 @@ def validate_worker_evidence(arm_dir, arm, sampler, identity_summary):
                 raise ValueError(f"Missing rank-{rank} draft or cache receipt")
             if read(draft_path) != dspark.expected_dispatch():
                 raise ValueError(f"Unexpected rank-{rank} draft dispatch")
-            receipts.append(validate_joint_receipt(read(joint_path), rank, sampler))
+            receipts.append(
+                validate_joint_receipt(read(joint_path), rank, sampler, slots=slots, profile=profile)
+            )
             for name in ("draft-calls.jsonl", "draft-worker.jsonl", "draft-execution.json"):
                 extra = rank_dir / name
                 if not extra.is_file() or extra.is_symlink():
@@ -2659,7 +2685,7 @@ def match_arms(target_rows, dspark_rows, sampler):
 def validate_arm(arm_dir, arm, sampler, model, plan, identity_summary):
     arm_dir = Path(arm_dir)
     validate_server_evidence(arm_dir, arm, sampler, model=model)
-    worker_summary = validate_worker_evidence(arm_dir, arm, sampler, identity_summary)
+    worker_summary = validate_worker_evidence(arm_dir, arm, sampler, identity_summary, profile=PROFILE)
     records_path = arm_dir / "requests.jsonl"
     timing_path = arm_dir / "timing.json"
     if not records_path.is_file() or not timing_path.is_file():
@@ -2773,7 +2799,7 @@ def validate_rollback(rollback_dir, sampler, model, identity_summary, reference_
     if not rollback_dir.is_dir():
         raise ValueError("Missing rollback evidence")
     validate_server_evidence(rollback_dir, "target", sampler, model=model)
-    validate_worker_evidence(rollback_dir, "target", sampler, identity_summary)
+    validate_worker_evidence(rollback_dir, "target", sampler, identity_summary, profile=PROFILE)
     ensure_no_draft_evidence(rollback_dir)
     requests_path = rollback_dir / "requests.jsonl"
     record_path = rollback_dir / "rollback.json"
@@ -2882,7 +2908,7 @@ def run_arm(arm_dir, arm, sampler, model, identity_summary, plan):
                 log_handle.close()
             sampler_thread.stop()
     validate_server_evidence(arm_dir, arm, sampler, model=model)
-    workers = validate_worker_evidence(arm_dir, arm, sampler, identity_summary)
+    workers = validate_worker_evidence(arm_dir, arm, sampler, identity_summary, profile=PROFILE)
     timing = validate_request_records(public_rows, sampler)
     save(arm_dir / "timing.json", timing)
     graphs = build_graph_summary(arm_dir, arm, plan)
@@ -2975,7 +3001,7 @@ def run_rollback(rollback_dir, sampler, model, identity_summary, reference_sha25
             if log_handle is not None:
                 log_handle.close()
     validate_server_evidence(rollback_dir, "target", sampler, model=model)
-    validate_worker_evidence(rollback_dir, "target", sampler, identity_summary)
+    validate_worker_evidence(rollback_dir, "target", sampler, identity_summary, profile=PROFILE)
     expected = build_rollback_record(public[0]["output_sha256"], reference_sha256)
     save(rollback_dir / "rollback.json", expected)
     if expected["matched"] is not True:
