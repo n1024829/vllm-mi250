@@ -665,9 +665,13 @@ def build_paired_request_row(entry, raw, sampler, order_seed):
         answer_sha = sha256_text(answer_text)
         extracted, foreign, passed = _parse_quality_answer(answer_text, entry.expected_code)
         blind_id = digest(["paired-natural", entry.case, answer_sha])
+        prompt_sha256 = raw["prompt_sha256"]
     else:
         answer_text = answer_sha = blind_id = extracted = foreign = None
         passed = None
+        if raw.get("prompt_tokens") != entry.recipe.length:
+            raise ValueError(f"Paired prompt length mismatch for {entry.case}")
+        prompt_sha256 = mini_long.recipe_digest(entry.recipe)
     timings = _timing_summary(
         raw["start"],
         raw["first"],
@@ -685,7 +689,7 @@ def build_paired_request_row(entry, raw, sampler, order_seed):
         "slot": entry.slot,
         "recipe": entry.recipe_public,
         "prompt_tokens": raw["prompt_tokens"],
-        "prompt_sha256": raw["prompt_sha256"],
+        "prompt_sha256": prompt_sha256,
         "cap": entry.cap,
         "temperature": temperature,
         "seed": raw.get("seed", order_seed),
