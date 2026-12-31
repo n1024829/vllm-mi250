@@ -3,11 +3,16 @@
 import pytest
 
 
-@pytest.mark.parametrize("n,k", [(4096, 3072), (3072, 4096), (12288, 3072), (3072, 12288)])
+@pytest.mark.parametrize(
+    "n,k", [(4096, 3072), (3072, 4096), (12288, 3072), (3072, 12288), (256, 3072), (512, 3072)]
+)
 def test_parallel_panels(n, k):
     import torch
 
-    from scripts.nano_parallel_panels import launch
+    if n <= 512:
+        from scripts.nano_narrow_panels import launch
+    else:
+        from scripts.nano_parallel_panels import launch
     from vllm_cdna2.models.mistral5_nano.ordered_panel import project
 
     rng = torch.Generator(device="cuda").manual_seed(269)
