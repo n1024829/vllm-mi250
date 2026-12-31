@@ -26,7 +26,7 @@ Follow [ADR 0002](docs/decisions/0002-numerical-qualification.md) for Nano, Flas
 
 Use [the AMD Slurm rules](CONTRIBUTING.md#gpu-access). Submit project GPU work to **MI210 only**. No routine per-run approval or independent review is required for isolated development jobs. MI250 availability never gates MI210 work. Defer only MI250-specific claims. Use direct Slurm submissions when the installed controller cannot express the test. Never start a mixed or MI250-pinned batch.
 
-Automatic scoped repairs are allowed. Limit login-host work to four logical CPUs in total at nice +15 or lower priority, subject to stricter site limits. Run heavy work on compute nodes or CI. Never run GPUs on the login host.
+Automatic scoped repairs are allowed. On the login host, use at most 16 logical CPUs in total across all sessions. Run at nice +15 or lower priority and obey stricter site limits. Run heavy work on compute nodes or CI. Never run GPUs on the login host.
 
 ## GPU qualification before merge
 
