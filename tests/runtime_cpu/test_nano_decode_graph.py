@@ -155,15 +155,16 @@ def test_compile_graph_sparse_index():
     assert compiled.asm["hsaco"]
 
 
-def test_four_prefill_graph_is_explicit(monkeypatch):
+@pytest.mark.parametrize("kernel", ["wide16_expert128", "wide16_expert128_recurrent"])
+def test_four_prefill_graph_is_explicit(monkeypatch, kernel):
     from vllm_cdna2.models.mistral5_nano.candidate import PREFILL_KERNEL
 
     monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
-    monkeypatch.setenv(PREFILL_KERNEL, "wide16_expert128")
+    monkeypatch.setenv(PREFILL_KERNEL, kernel)
     target = check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
     assert not target.prefill
-    assert target.model.prefill_kernel == "wide16_expert128"
+    assert target.model.prefill_kernel == kernel
     with pytest.raises(ValueError, match="C4 isolation"):
         check_binding(monkeypatch, "1", "1", 0, True, "1", slots=4)
     with pytest.raises(ValueError, match="C4 isolation"):

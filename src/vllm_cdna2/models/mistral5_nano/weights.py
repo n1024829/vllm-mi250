@@ -161,9 +161,11 @@ class Bank(nn.Module):
 
             inputs = cpu.activate(x, 16.0, routed=False) if activate else x
             if len(x) > 16 and getattr(self.ordered, "mv_tile", 1) > 1:
+                from vllm_cdna2.models.mistral5_nano.candidate import WIDE_EXPERT_KERNELS
+
                 # Small output grids lost parallelism in the MI210 shape screen.
                 kernel = self.ordered.prefill_kernel
-                if kernel in ("wide16", "wide16_expert128", "wide16_expert128_qkv") and len(w) < 128:
+                if len(w) < 128 and (kernel == "wide16" or kernel in WIDE_EXPERT_KERNELS):
                     return project(inputs, w)
                 if kernel == "wide16_expert128_qkv" and name.endswith(
                     (".attention.wq", ".attention.wk", ".attention.wv")
