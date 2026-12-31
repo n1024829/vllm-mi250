@@ -28,7 +28,7 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def stage(root, reader, *, direct=False):
+def stage(root, reader, *, direct=False, timing=False):
     """Only modify an unpacked git archive in the private wheel build."""
     root = root.resolve()
     module = root / "src/vllm_cdna2/models/inkling2_mini"
@@ -43,6 +43,9 @@ def stage(root, reader, *, direct=False):
     text = target.read_text()
     require(text.count(marker) == 1, "Missing worker hook")
     module_name = "mini_native" if direct else "mini_q8_worker"
+    if timing:
+        require(not direct, "Select a single experiment")
+        module_name = "mini_tp1_timing"
     new = marker + (
         f"            from scripts.{module_name} import install as install_quality\n"
         "            install_quality(self, vllm_config, Path(directory))\n"
@@ -257,5 +260,10 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("source", type=Path)
     parser.add_argument("--direct", action="store_true", help="Native TP1 live merge and mass-only reset")
+    parser.add_argument("--timing", action="store_true", help="Stage the separate TP1 timing hook")
     args = parser.parse_args()
-    (stage if args.action == "stage" else run)(args.root, args.source, direct=args.direct)
+    if args.action == "stage":
+        stage(args.root, args.source, direct=args.direct, timing=args.timing)
+    else:
+        require(not args.timing, "Use scripts.mini_tp1_timing for timing")
+        run(args.root, args.source, direct=args.direct)
