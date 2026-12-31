@@ -81,3 +81,25 @@ def test_repeated_routes_and_invalid_prefixes():
     bad["query"] = bad["query"][:, :16]
     with pytest.raises(ValueError, match="query"):
         p.State("cpu").append(0, 2, bad)
+
+
+def test_private_pools(monkeypatch):
+    from unittest.mock import Mock
+
+    from vllm_cdna2.models.mistral5_flash.check_prefill import private_pools
+
+    snapshots = {(0, 1): [dict(total_size=64, allocated_size=16)] * 2, (0, 2): []}
+    monkeypatch.setattr(
+        torch.cuda, "memory_snapshot", lambda mempool_id, include_traces: snapshots[mempool_id]
+    )
+    graphs = {"a": Mock(), "b": Mock()}
+    graphs["a"].pool.return_value = (0, 1)
+    graphs["b"].pool.return_value = (0, 2)
+    assert private_pools(graphs) == {
+        "a": dict(reserved_bytes=128, allocated_bytes=32),
+        "b": dict(reserved_bytes=0, allocated_bytes=0),
+    }
+    for invalid in ((0, 0), (0, 1)):
+        graphs["b"].pool.return_value = invalid
+        with pytest.raises(ValueError, match="distinct private"):
+            private_pools(graphs)

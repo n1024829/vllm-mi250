@@ -146,6 +146,21 @@ def verify(graph, samples, weights):
     return reports
 
 
+def private_pools(graphs):
+    """Count resident allocator segments once per independent capture after replay."""
+    pools = {name: graph.pool() for name, graph in graphs.items()}
+    if (0, 0) in pools.values() or len(set(pools.values())) != len(pools):
+        raise ValueError("Expected distinct private Flash graph pools")
+    result = {}
+    for name, pool in pools.items():
+        segments = torch.cuda.memory_snapshot(mempool_id=pool, include_traces=False)
+        result[name] = dict(
+            reserved_bytes=sum(s["total_size"] for s in segments),
+            allocated_bytes=sum(s["allocated_size"] for s in segments),
+        )
+    return result
+
+
 def timings(graph, sample):
     """Time one checked prefill chunk, restoring state outside every event pair."""
     count = len(sample["ids"]) - 1
@@ -153,18 +168,23 @@ def timings(graph, sample):
     graph.append(0, count, {k: v.cuda() for k, v in bucket(sample, 0, count).items()})
     target = graph.memory[0].clone()
     results = []
-    for names in (list(graph.graphs), list(reversed(graph.graphs))):
+    components = [*graph.graphs, "chunk"]
+    for names in (components, reversed(components)):
         order = []
         for name in names:
             times = []
             for _ in range(20):
-                if name == "gdp":
+                if name in ("gdp", "chunk"):
                     graph.memory[0].zero_()
-                if name == "attention":
+                if name in ("attention", "chunk"):
                     graph.pages.cache[0].zero_()
                 begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
                 begin.record()
-                graph.graphs[name].replay()
+                if name == "chunk":
+                    for component in graph.graphs.values():
+                        component.replay()
+                else:
+                    graph.graphs[name].replay()
                 end.record()
                 end.synchronize()
                 times.append(1000 * begin.elapsed_time(end))
@@ -200,6 +220,7 @@ def run(root, histories):
         device=torch.cuda.get_device_name(),
         checks=reports,
         diagnostic=diagnostic,
+        private_pools=private_pools(graph.graphs),
         retained_bytes=graph.pool_bytes,
         peak_allocated=torch.cuda.max_memory_allocated(),
         peak_reserved=torch.cuda.max_memory_reserved(),
