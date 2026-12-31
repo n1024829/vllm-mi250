@@ -28,6 +28,7 @@ The dedicated batch wrapper is ``scripts/mini-mi210-tp2-probabilistic.sh``:
 
 import argparse
 import concurrent.futures
+import functools
 import hashlib
 import json
 import math
@@ -93,6 +94,7 @@ REQUEST_ROW_KEYS = frozenset(
         "recipe",
         "prompt_tokens",
         "prompt_sha256",
+        "prompt_token_sha256",
         "cap",
         "temperature",
         "seed",
@@ -652,12 +654,19 @@ def _tokenize_prompt(base, text, timeout=120.0):
     return tokens
 
 
+@functools.lru_cache(maxsize=256)
+def _recipe_prompt_token_digest(recipe):
+    """Digest the exact live prompt token stream written by dspark_observe."""
+    return digest(mini_long.recipe_tokens(recipe))
+
+
 def build_paired_request_row(entry, raw, sampler, order_seed):
     if sampler not in ARMS:
         raise ValueError(f"Unknown sampler: {sampler!r}")
     if type(order_seed) is not int:
         raise ValueError("Invalid order seed")
     temperature = 0.0 if sampler == "greedy" else 1.0
+    prompt_token_sha256 = raw["prompt_sha256"]
     if entry.is_text:
         answer_text = raw.get("answer_text", "")
         if not isinstance(answer_text, str) or len(answer_text) > 512:
@@ -665,7 +674,7 @@ def build_paired_request_row(entry, raw, sampler, order_seed):
         answer_sha = sha256_text(answer_text)
         extracted, foreign, passed = _parse_quality_answer(answer_text, entry.expected_code)
         blind_id = digest(["paired-natural", entry.case, answer_sha])
-        prompt_sha256 = raw["prompt_sha256"]
+        prompt_sha256 = prompt_token_sha256
     else:
         answer_text = answer_sha = blind_id = extracted = foreign = None
         passed = None
@@ -690,6 +699,7 @@ def build_paired_request_row(entry, raw, sampler, order_seed):
         "recipe": entry.recipe_public,
         "prompt_tokens": raw["prompt_tokens"],
         "prompt_sha256": prompt_sha256,
+        "prompt_token_sha256": prompt_token_sha256,
         "cap": entry.cap,
         "temperature": temperature,
         "seed": raw.get("seed", order_seed),
@@ -751,11 +761,21 @@ def validate_paired_request_row(row, entry, profile_name, sampler, order_seed):
         raise ValueError(f"Invalid prompt length for {entry.case}")
     if not isinstance(row.get("prompt_sha256"), str) or HEX64.fullmatch(row["prompt_sha256"]) is None:
         raise ValueError(f"Invalid prompt digest for {entry.case}")
-    if not entry.is_text:
+    if (
+        not isinstance(row.get("prompt_token_sha256"), str)
+        or HEX64.fullmatch(row["prompt_token_sha256"]) is None
+    ):
+        raise ValueError(f"Invalid prompt token digest for {entry.case}")
+    if entry.is_text:
+        if row["prompt_token_sha256"] != row["prompt_sha256"]:
+            raise ValueError(f"Paired natural prompt digest mismatch for {entry.case}")
+    else:
         if prompt_tokens != entry.recipe.length or row["prompt_sha256"] != mini_long.recipe_digest(
             entry.recipe
         ):
             raise ValueError(f"Paired prompt recipe digest mismatch for {entry.case}")
+        if row["prompt_token_sha256"] != _recipe_prompt_token_digest(entry.recipe):
+            raise ValueError(f"Paired prompt token digest mismatch for {entry.case}")
     if (
         row.get("status") != "complete"
         or row.get("error") is not None
@@ -939,6 +959,9 @@ def build_replay_summary(profile_name, records):
     for left, right in zip(before, after, strict=True):
         if (
             left["recipe"] != right["recipe"]
+            or left.get("prompt_tokens") != right.get("prompt_tokens")
+            or left.get("prompt_sha256") != right.get("prompt_sha256")
+            or left.get("prompt_token_sha256") != right.get("prompt_token_sha256")
             or left["cap"] != right["cap"]
             or left["seed"] != right["seed"]
             or left["ignore_eos"] != right["ignore_eos"]
@@ -1276,12 +1299,22 @@ def analyze_paired_draft_evidence(evidence_dir, profile, entries, sampler, reque
     row_by_case = {row.get("case"): row for row in request_rows if isinstance(row, dict)}
     groups = plan_groups(entries)
     expected_phases = list(groups)
+
+    def row_prompt_digest(entry):
+        row = row_by_case.get(entry.case)
+        if not isinstance(row, dict):
+            raise ValueError(f"Missing paired request row for {entry.case}")
+        value = row.get("prompt_token_sha256")
+        if not isinstance(value, str) or HEX64.fullmatch(value) is None:
+            raise ValueError(f"Invalid paired prompt token digest for {entry.case}")
+        return value
+
     expected_by_phase = {
         phase: sorted(
             (
                 row_by_case[entry.case]["prompt_tokens"],
                 entry.cap,
-                row_by_case[entry.case]["prompt_sha256"],
+                row_prompt_digest(entry),
             )
             for entry in phase_entries
         )
@@ -1637,6 +1670,19 @@ def analyze_paired_draft_evidence(evidence_dir, profile, entries, sampler, reque
                 if not isinstance(slot, dict):
                     raise ValueError(f"Malformed rank-{rank} DSpark worker slot")
                 core._require_hex(slot.get("owner_sha256"), "worker owner")
+                if "prompt_sha256" in slot and slot["prompt_sha256"] is not None:
+                    core._require_hex(slot.get("prompt_sha256"), "worker prompt digest")
+                    if call["phase"] != "startup":
+                        issued_slot = next(
+                            (
+                                item
+                                for item in issue_by_seq[seq]["slots"]
+                                if item.get("owner_sha256") == slot["owner_sha256"]
+                            ),
+                            None,
+                        )
+                        if issued_slot is None or issued_slot.get("prompt_sha256") != slot["prompt_sha256"]:
+                            raise ValueError(f"Rank-{rank} DSpark worker prompt digest mismatch")
                 if call["phase"] != "startup" and slot["owner_sha256"] not in owners_by_phase.get(
                     call["phase"], set()
                 ):
@@ -1703,6 +1749,7 @@ def analyze_paired_draft_evidence(evidence_dir, profile, entries, sampler, reque
                             slot["incoming"],
                             slot["computed"],
                             slot["prompt_tokens"],
+                            slot.get("prompt_sha256"),
                         )
                         for slot in slots
                     ),
@@ -2169,6 +2216,7 @@ def validate_paired_order(
             "recipe",
             "prompt_tokens",
             "prompt_sha256",
+            "prompt_token_sha256",
             "cap",
             "seed",
             "ignore_eos",
