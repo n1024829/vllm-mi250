@@ -15,7 +15,8 @@ Use [ADR 0002](docs/decisions/0002-numerical-qualification.md) alongside [publis
 
 ## Milestones
 
-- [Inkling 2 Mini — production ready](https://github.com/n1024829/vllm-mi250/milestone/1)
+- [Inkling 2 Mini - production baseline](https://github.com/n1024829/vllm-mi250/milestone/1)
+- [Inkling 2 Mini - production targets](https://github.com/n1024829/vllm-mi250/milestone/10)
 - [Mistral 5 Nano — production baseline](https://github.com/n1024829/vllm-mi250/milestone/2)
 - [Mistral 5 Nano — performance targets](https://github.com/n1024829/vllm-mi250/milestone/3)
 - [Mistral 5 Flash — production baseline](https://github.com/n1024829/vllm-mi250/milestone/4)

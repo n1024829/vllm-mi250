@@ -146,3 +146,40 @@ def test_label_validation():
     for chunk, phase in ((-1, "target"), (True, "target"), (0, "other")):
         with pytest.raises(ValueError):
             pp.label(chunk, phase)
+
+
+def test_analyse_rejects_malformed_events_and_args():
+    with pytest.raises(ValueError, match="Malformed Kineto event"):
+        pp.analyse(["bad"], 511)
+    with pytest.raises(ValueError, match="Malformed Kineto event args"):
+        events = synthetic_events(511)
+        events[0]["args"] = []
+        pp.analyse(events, 511)
+    with pytest.raises(ValueError, match="Invalid timestamp"):
+        events = synthetic_events(511)
+        events[0]["dur"] = -1
+        pp.analyse(events, 511)
+    with pytest.raises(ValueError, match="Malformed Kineto interval"):
+        events = synthetic_events(511)
+        events[0].pop("dur")
+        pp.analyse(events, 511)
+    with pytest.raises(ValueError, match="Malformed Kineto event"):
+        events = synthetic_events(511)
+        events[0]["name"] = ""
+        pp.analyse(events, 511)
+
+
+def test_prefill_bounds_are_large_and_report_actual_counts(monkeypatch):
+    assert pp.MAX_TRACE_BYTES == 2 * 1024 * 1024 * 1024
+    assert pp.MAX_EVENTS == 8_000_000
+    assert pp.MAX_KERNELS == 2_000_000
+    events = synthetic_events(511)
+    monkeypatch.setattr(pp, "MAX_EVENTS", len(events) - 1)
+    with pytest.raises(ValueError) as exc:
+        pp.analyse(events, 511)
+    assert f"event count {len(events)} > {len(events) - 1}" in str(exc.value)
+    monkeypatch.setattr(pp, "MAX_EVENTS", 8_000_000)
+    monkeypatch.setattr(pp, "MAX_KERNELS", 1)
+    with pytest.raises(ValueError) as exc:
+        pp.analyse(events, 511)
+    assert "Too many Kineto device events 2 > 1" in str(exc.value)

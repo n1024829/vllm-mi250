@@ -7,7 +7,8 @@ This guide defines the opt-in project integration around vLLM 0.35.0
 combined P/D+Store transfer, and the shared cache-layout interface used by
 Nano and Mini. It changes no serving default and makes no performance claim.
 The #175 Nano and #176 Mini P/D/MultiConnector gates are CPU-only; device
-qualification remains #177/#178 for Nano and #179 for Mini. Real host-DRAM
+qualification is recorded for direct and combined P/D plus offload in #177,
+#178 (Nano) and #179 (Mini). Real host-DRAM
 offload on MI210 is covered for one MI210 node by the
 [single-node Nano qualification report](../research/2026-12-28-nano-mooncake-single-node-mi210.md),
 the two-node InfiniBand host-DRAM pool by the
@@ -311,7 +312,10 @@ contracted Mini layout verified:
 The plugin redirects the pinned factory entries for `MooncakeConnector` and
 `MultiConnector` to project admission subclasses (`vllm_cdna2.mooncake.pd`)
 only when `VLLM_CDNA2_MOONCAKE=1`; with the flag off the upstream registry,
-Nano/Mini defaults and the non-disaggregated reference path are untouched.
+Nano/Mini defaults and the non-disaggregated reference path are untouched. The
+wrapper class names `CDNA2MooncakeConnector` and `CDNA2MultiConnector` are also
+registered as opt-in aliases so upstream `MultiConnector` child-stat
+reconstruction and Prometheus metrics resolve them in the API server.
 `CDNA2MooncakeStoreConnector` remains registered by the plugin as the
 project-admitted Store wrapper. Direct P/D needs `mooncake.engine`; combined
 mode also needs `MOONCAKE_CONFIG_PATH` and the `mooncake.store` backend because
@@ -833,3 +837,16 @@ RDMA link-down or a network partition, and the `verify_checksum` guard remains
 off by default. No performance claim is made; the
 [Milestone 7 evidence audit](../research/2026-12-28-mooncake-milestone-7-audit.md)
 records the complete claim boundaries.
+
+The [Mini combined P/D plus Store MI210 qualification](../research/2026-12-31-mini-combined-pd-store-mi210.md)
+extended combined `MultiConnector` `[MooncakeConnector, CDNA2MooncakeStoreConnector]`
+qualification to the official Mini 4K greedy DSpark profile on two MI210 nodes
+over InfiniBand RDMA (`mlx5_0`, protocol `rdma`): direct P→D transferred
+72,744,960 bytes / 99 descriptors covering all 99 target/draft state layers;
+the P Store child wrote 59,768,832 bytes / 62 keys, and a fresh decode worker
+loaded the aligned 256-token prefix (59,768,832 GET bytes / 62 keys,
+`cached_tokens=256`, `external_unspecified=256`, `p2p=0`, `local_compute=1`,
+zero local prefix hits) with exact reference parity and strict Mini teacher
+checks (< 0.02 nat). P/D-only, offload-only and Mooncake-off reference
+rollbacks passed; 256K probabilistic Mini profiles, TP2/heterogeneous-TP Mini,
+Mini lifecycle/failure coverage and performance qualification remain open.
