@@ -34,13 +34,18 @@ def test_prefill_flag(monkeypatch):
 def ordered(monkeypatch):
     obj = object.__new__(candidate.Ordered)
     obj.prefill = True
+    obj.prefill_kernel = "off"
     obj.prefill_count = 0
     obj.lut = None
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     return obj
 
 
-def test_chunk_history_and_short_peer(monkeypatch, ordered):
+@pytest.mark.parametrize("four", [False, True])
+def test_chunk_history_and_short_peer(monkeypatch, ordered, four):
+    if four:
+        ordered.prefill = False
+        ordered.prefill_kernel = "wide16_expert128_recurrent"
     # Exercise the actual scheduling and commit code with a small, order-sensitive
     # recurrence. The runtime tier independently tests the production kernels.
     optimized = []
@@ -89,8 +94,13 @@ def test_chunk_history_and_short_peer(monkeypatch, ordered):
     assert ordered.prefill_count == len(optimized)
 
 
-@pytest.mark.parametrize("capturing,enabled", [(True, True), (False, False), (False, True)])
-def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled):
+@pytest.mark.parametrize("capturing", [False, True])
+@pytest.mark.parametrize(
+    "enabled,kernel",
+    [(True, "off"), (False, "off"), (False, "wide16_expert128"), (False, "wide16_expert128_recurrent")],
+)
+def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled, kernel):
+    ordered.prefill_kernel = kernel
     ordered.prefill = enabled
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capturing)
     marker = object()
@@ -99,15 +109,20 @@ def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled):
     monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=lambda *args: marker))
     monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
     monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
-    for n in (1, 17):
+    calls = 0
+    for n in (1, 17, 512):
         batch = NS(maximum=4096, slots=range(n))
         pages = NS(draft=False, write=lambda *args: None, select=lambda *args: torch.empty(n, 2048))
         q = torch.zeros(n, 16, 256)
-        active = enabled and not capturing and n > 16
-        assert (ordered.window(None, "", q, None, None) is marker) == active
-        assert ordered.prefill_count == int(active)
-        assert (ordered.attend(pages, batch, q, None, None, None, None) is marker) == active
-        assert ordered.prefill_count == 2 * int(active)
+        eligible = not capturing and n > 16
+        recurrent = eligible and (ordered.prefill or kernel == "wide16_expert128_recurrent")
+        sparse = eligible and ordered.prefill
+        assert (ordered.window(None, "", q, None, None) is marker) == recurrent
+        calls += int(recurrent)
+        assert ordered.prefill_count == calls
+        assert (ordered.attend(pages, batch, q, None, None, None, None) is marker) == sparse
+        calls += int(sparse)
+        assert ordered.prefill_count == calls
 
 
 def test_runner_prefill_deltas(monkeypatch, ordered):

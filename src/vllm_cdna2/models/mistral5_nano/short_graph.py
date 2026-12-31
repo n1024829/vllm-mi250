@@ -1,9 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Opt-in short target graph for the ordered Nano 4K profile."""
 
-from vllm_cdna2.models.mistral5_nano.layout import layers
+from collections import Counter
+
+from vllm_cdna2.models.mistral5_nano.layout import layers, schema
 
 FLAG = "VLLM_CDNA2_NANO_SHORT_GRAPH"
+# Signed (output width, input width) products in one complete TP1 decode.
+PANEL_SITES = {(4096, 3072): 36, (3072, 4096): 36, (12288, 3072): 4, (3072, 12288): 4}
+
+
+def _panel_plan():
+    plan = tuple(
+        (key.removesuffix(".weight"), shape) for key, (_, shape, _) in schema() if shape in PANEL_SITES
+    )
+    if Counter(shape for _, shape in plan) != PANEL_SITES or len({name for name, _ in plan}) != len(plan):
+        raise RuntimeError("Unexpected Nano panel inventory")
+    return plan
 
 
 def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
@@ -12,7 +25,7 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
 
     graph = target.decode_graph
     if (
-        value != "1"
+        value not in ("1", "panels")
         or not target.candidate
         or target.draft
         or target.tp != 1
@@ -36,13 +49,15 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
         or cfg.model_config.max_model_len != 4096
     ):
         raise ValueError(f"{FLAG} requires the fused, cached Nano 4K TP1 target graph")
-    return ShortGraph()
+    return ShortGraph(parallel=value == "panels")
 
 
 class ShortGraph:
     """Instance-local dispatch. Only enter during width-128 warm-up and capture."""
 
-    def __init__(self):
+    def __init__(self, *, parallel=False):
+        self.panel_plan = _panel_plan() if parallel else ()
+        self.panel_calls = self.panel_launch_pairs = 0
         self.windows = tuple(f"layers.{i}.attention." for i, kind, _ in layers() if kind == "M")
         self.active = False
         self.calls = self.softmax_calls = 0
@@ -53,10 +68,15 @@ class ShortGraph:
         if self.active:
             raise RuntimeError("Nested Nano short graph")
         self.active = True
+        self.panel_calls = 0
         self.calls = self.softmax_calls = 0
         try:
             result = fn()
-            if self.calls != len(self.windows) or self.softmax_calls != 8:
+            if (
+                self.calls != len(self.windows)
+                or self.softmax_calls != 8
+                or self.panel_calls != len(self.panel_plan)
+            ):
                 raise RuntimeError("Incomplete Nano short graph dispatch")
             if capture:
                 self.captures += 1
@@ -73,6 +93,28 @@ class ShortGraph:
             return self.forward(lambda: fn(x), capture=torch.cuda.is_current_stream_capturing())
 
         return run
+
+    def projector(self, name, weight, original):
+        """Keep activation and MX preparation in the normal dense launcher."""
+        if not self.active or not self.panel_plan or tuple(weight.shape) not in PANEL_SITES:
+            return original
+        if self.panel_calls >= len(self.panel_plan) or self.panel_plan[self.panel_calls] != (
+            name,
+            tuple(weight.shape),
+        ):
+            raise RuntimeError("Unexpected Nano panel order")
+        return self._panel
+
+    def _panel(self, x, weight, scales, ids, out, mode):
+        if not self.active or not self.panel_plan or ids is not scales or out.dtype != x.dtype:
+            raise RuntimeError("Unexpected Nano panel projection")
+        from vllm_cdna2.models.mistral5_nano.parallel_panels import launch
+
+        parts, fold = launch(x, weight, scales, out, mode=mode)
+        if parts.n_spills or fold.n_spills:
+            raise RuntimeError("Parallel Nano projection spilled")
+        self.panel_calls += 1
+        self.panel_launch_pairs += 1
 
     def probabilities(self, score, live):
         if not self.active or self.softmax_calls >= 8:
