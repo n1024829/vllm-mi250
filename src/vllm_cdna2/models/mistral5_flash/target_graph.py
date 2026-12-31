@@ -29,8 +29,18 @@ def fp32(x, w):
     return out
 
 
+def shortcut_rms(x, weight, *, split_root=False):
+    """Optionally round the FP32 root before inversion as in the CPU control."""
+    if not split_root:
+        return cpu.rms(x, weight)
+    x = x.float()
+    root = torch.sqrt(x.square().mean(-1, keepdim=True) + 1e-5)
+    return (x * root.reciprocal() * weight.float()).bfloat16()
+
+
 class FFN:
-    def __init__(self, t, moe, limit, tables):
+    def __init__(self, t, moe, limit, tables, *, split_root=False):
+        self.split_root = split_root
         self.t = {k: v for k, v in t.items() if not k.startswith("attention")}
         self.moe, self.tables = moe, tables
         self.factors = t["ffn_connection.reader.read_logit"].cpu().float().sigmoid().bfloat16().cuda()
@@ -76,9 +86,10 @@ class FFN:
         common = fp32(active, self.second)
         ids = None
         if self.moe:
-            shortcut = cpu.rms(
+            shortcut = shortcut_rms(
                 (before.float() * self.short.float()[:, None]).sum(1).bfloat16(),
                 t["shortcut_moe_pre_norm.weight"],
+                split_root=self.split_root,
             )
             slots, ids, gains = self.experts(shortcut)
             combined = torch.cat((slots.flatten(), common.flatten()))
@@ -121,7 +132,7 @@ def validate(cfg):
 class Target:
     """The host updates only a token and slot metadata. Captures contain all 92 operations."""
 
-    def __init__(self, weights, cfg, rank, *, shard_gdp=False, cache_head=False):
+    def __init__(self, weights, cfg, rank, *, shard_gdp=False, cache_head=False, split_root=False):
         plan = validate(cfg)
         self.rank = rank
         self.embedding = weights["tok_embeddings.weight"]
@@ -150,7 +161,7 @@ class Target:
                 mixer.src = mixer.dst = self.slot
             elif kind == "*":
                 mixer = attention.Attention(t, limit, capture=False)
-            ffn = FFN(t, moe, limit, tables) if moe or kind == "-" else None
+            ffn = FFN(t, moe, limit, tables, split_root=split_root) if moe or kind == "-" else None
             self.layers.append((mixer, ffn))
             if moe:
                 self.route_layers.append(str(i))

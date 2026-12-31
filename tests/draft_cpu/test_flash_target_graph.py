@@ -107,3 +107,16 @@ def test_greedy_feedback_rejects_stale_and_cross_slot_decisions():
     graph.clear()
     with pytest.raises(ValueError):
         graph.advance(1)
+
+
+def test_shortcut_rms_preserves_cpu_rounding():
+    from vllm_cdna2.models.mistral5_flash.target_graph import cpu, shortcut_rms
+
+    rng = torch.Generator().manual_seed(7)
+    x = torch.randn(4, 5632, generator=rng).bfloat16()
+    x[0].zero_()
+    weight = torch.randn(5632, generator=rng).bfloat16()
+    expected = cpu.rms(x, weight)
+    assert torch.equal(shortcut_rms(x, weight), expected)
+    actual = shortcut_rms(x, weight, split_root=True)
+    assert actual.dtype == expected.dtype and torch.equal(actual, expected)
