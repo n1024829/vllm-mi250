@@ -126,7 +126,7 @@ def dispatch_probe(flat):
         want = raw if mode == "bf16" else cpu.mx_input(raw)
         torch.testing.assert_close(x.cpu().view(torch.int16), want.view(torch.int16))
         seen.append((mode, kw.get("repeat", 1)))
-        if mode == "packed" and kw["repeat"] == 10:
+        if mode == "packed" and kw.get("repeat", 1) == 10:
             out.copy_(hidden)
         else:
             out.zero_()
