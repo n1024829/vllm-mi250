@@ -93,6 +93,15 @@ def install(model, config, root):
         and config.speculative_config is None,
         "Expected eager, cache-off, target-only TP1",
     )
+    scheduler = config.scheduler_config
+    require(
+        scheduler.async_scheduling and scheduler.async_scheduling_depth == 2 and scheduler.max_num_seqs == 1,
+        "Expected one active request and one step of lookahead",
+    )
+    save(
+        root / "scheduler.json",
+        {"depth": scheduler.async_scheduling_depth, "max_seqs": scheduler.max_num_seqs},
+    )
     identity()
     control = root / "active.json"
     binaries = {}
@@ -123,6 +132,8 @@ def install(model, config, root):
             active = read(control)
             n = kw["num_actual_tokens"]
             if not active["teacher"] and not (split and n == 1):
+                if active["chat"]:
+                    record(active, prefill=n, seq=kw["cache_seqlens"].item())
                 return
             hashes = []
             if active["arm"] == "q8":

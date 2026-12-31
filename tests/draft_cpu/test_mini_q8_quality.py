@@ -182,3 +182,76 @@ def test_dense_repartition(past, n):
     native = dense(q, k[table].flatten(0, 1)[:seq], v[table].flatten(0, 1)[:seq], bias, seq)
     trial, _ = staged(q, k, v, bias, gate, sinks, torch.empty_like(gate), meta, cpu, str)
     assert torch.equal(trial.view(torch.int16), native.view(torch.int16))
+
+
+def test_terminal_lookahead_and_barrier():
+    answer = dict(prompt_tokens=22, completion_tokens=81, max_tokens=128, finish_reason="stop")
+    prefix = [dict(prefill=22, seq=22)] * 8
+    decode = [dict(n=1, seq=i) for i in range(23, 103) for _ in range(8)]
+    tail = [dict(n=1, seq=103)] * 8
+    fence = [dict(prefill=32, seq=32)] * 8
+    steps, ahead = study.chat_steps(answer, prefix + decode + tail + fence)
+    assert steps == [(1, i) for i in range(23, 104)] and ahead == 1
+    for invalid in (
+        tail + decode,  # 13140 changed the active arm too soon.
+        prefix + tail + decode + fence,
+        prefix + decode + fence,
+        prefix + decode + tail + tail + fence,
+        prefix + decode + tail + fence[:-1],
+        prefix + decode + fence + tail,
+        prefix + decode[1:] + tail + fence,
+    ):
+        with pytest.raises(ValueError, match="coverage"):
+            study.chat_steps(answer, invalid)
+
+
+def test_no_lookahead_past_cap():
+    answer = dict(prompt_tokens=1100, completion_tokens=128, max_tokens=128, finish_reason="length")
+    prefix = [dict(prefill=n, seq=s) for n, s in ((512, 512), (512, 1024), (76, 1100)) for _ in range(8)]
+    decode = [dict(n=1, seq=i) for i in range(1101, 1228) for _ in range(8)]
+    fence = [dict(prefill=32, seq=32)] * 8
+    steps, ahead = study.chat_steps(answer, prefix + decode + fence)
+    assert len(steps) == 127 and not ahead
+    with pytest.raises(ValueError, match="coverage"):
+        study.chat_steps(answer, prefix + decode + [dict(n=1, seq=1228)] * 8 + fence)
+    with pytest.raises(ValueError, match="Short capped"):
+        study.chat_steps(dict(answer, completion_tokens=127), prefix + decode + fence)
+
+
+def test_arm_is_pinned_through_fence(tmp_path, monkeypatch):
+    active = tmp_path / "active.json"
+    runs = []
+
+    def chat(*args, **kwargs):
+        runs.append(read(active)["run"])
+        return [
+            dict(
+                prompt_tokens=22,
+                completion_tokens=1,
+                max_tokens=128,
+                finish_reason="stop",
+                generated_sha256="hash",
+                prompt_sha256="hash",
+                verdict="pass",
+            )
+        ]
+
+    def greedy(prompts, max_tokens):
+        assert prompts == [study.FENCE] and max_tokens == 1
+        control = read(active)
+        assert control["run"] == runs[-1] and control["chat"] and not control["teacher"]
+        q8 = control["arm"] == "q8"
+        step = dict(n=1, seq=23, peak=1, binaries=["reader"] if q8 else [], launches=2 if q8 else 0)
+        from vllm_cdna2.io import save_rows
+
+        save_rows(
+            tmp_path / control["run"] / "events.jsonl",
+            [dict(prefill=22, seq=22)] * 8 + [step] * 8 + [dict(prefill=32, seq=32)] * 8,
+        )
+        return [dict(token_ids=[1])]
+
+    monkeypatch.setattr(study.serve, "application", chat)
+    monkeypatch.setattr(study.serve, "greedy_batch", greedy)
+    study.compare(tmp_path, "confirmation-0", [])
+    assert not active.exists()
+    assert runs == ["confirmation-0-native", "confirmation-0-q8", "confirmation-0-restored"]

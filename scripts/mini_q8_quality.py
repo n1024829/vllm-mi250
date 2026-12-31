@@ -11,6 +11,7 @@ from vllm_cdna2.runtime import build_identity, site_hash
 
 READER = "0575df744dcda8b10b52af53efd2f12e4a56ad72e96995bbb1361cf757deaf46"
 BASE = "5dc2602d8425b3df8fee5a46c6309e1000fbdd0232bd8d9b63435035bac5d5a8"
+FENCE = list(range(2, 34))
 TEACHERS = {
     "calibration": (128, "Track {i} is clear. The next train arrives in {j} minutes."),
     "prose": (384, "At dawn on day {i}, the tide left {j} shells on the bank. By dusk the sand was bare."),
@@ -95,11 +96,41 @@ def verify(events, arm, steps, length):
     )
 
 
+def chunks(length):
+    return [(min(512, length - i), min(length, i + 512)) for i in range(0, length, 512)]
+
+
+def chat_steps(answer, events):
+    """Match the entire single-request trace before changing the reader.
+
+    At depth two, a natural stop below the cap leaves one decode in flight.
+    Its output is discarded. The following one-token request cannot overlap
+    execution on this worker or launch any continuation of its own.
+    """
+    start = answer["prompt_tokens"]
+    count = answer["completion_tokens"]
+    cap = answer["max_tokens"]
+    finish = answer["finish_reason"]
+    require(finish in ("stop", "length") and 0 < count <= cap, "Unexpected chat termination")
+    require(finish == "stop" or count == cap, "Short capped response")
+    ahead = int(count < cap)
+    prefix = chunks(start)
+    require(all(n > 1 for n, _ in prefix), "Ambiguous singleton chat prefill")
+    steps = [(1, start + i) for i in range(1, count + ahead)]
+    expected = [*prefix, *steps, (len(FENCE), len(FENCE))]
+    require(
+        [(e.get("prefill"), e.get("n"), e["seq"]) for e in events]
+        == [(n if n > 1 else None, 1 if n == 1 else None, seq) for n, seq in expected for _ in range(8)],
+        "Chat prefill, decode, lookahead or fence coverage",
+    )
+    return steps, ahead
+
+
 def request(path, name, ids):
     if ids:
         scores, top = serve.teacher([ids], details=True)[0]
         require(len(scores) == len(top) == len(ids) - 1, "Forced token coverage")
-        steps = [(min(512, len(ids) - i), min(len(ids), i + 512)) for i in range(0, len(ids), 512)]
+        steps = chunks(len(ids))
         return (
             (scores, top),
             steps,
@@ -124,10 +155,23 @@ def request(path, name, ids):
         answer["generated_sha256"] and answer["prompt_sha256"] and start > 1 and count >= 1,
         "Missing application output",
     )
+    save(path / "response.json", answer)
+    # A returned HTTP response alone does not drain the worker. Keep the
+    # arm and evidence path stable until the next prefill has completed.
+    (fence,) = serve.greedy_batch([FENCE], max_tokens=1)
+    save(path / "fence.json", fence)
+    steps, ahead = chat_steps(answer, rows(path / "events.jsonl"))
     return (
         answer,
-        [(1, start + i) for i in range(1, count)],
-        dict(tokens=count, prompt_tokens=start, verdict=answer["verdict"], finish=answer["finish_reason"]),
+        steps,
+        dict(
+            tokens=count,
+            prompt_tokens=start,
+            verdict=answer["verdict"],
+            finish=answer["finish_reason"],
+            lookahead=ahead,
+            fence=digest(fence),
+        ),
     )
 
 
@@ -138,10 +182,11 @@ def compare(root, name, ids):
     for arm in arms:
         path = root / f"{name}-{arm}"
         path.mkdir()
-        save(control, dict(run=path.name, arm=arm, teacher=bool(ids)))
+        save(control, dict(run=path.name, arm=arm, teacher=bool(ids), chat=not ids and name != "greedy"))
         try:
             result, steps, metrics = request(path, name, ids)
-            save(path / "response.json", result)
+            if ids or name == "greedy":
+                save(path / "response.json", result)
         finally:
             control.unlink()
         proof = verify(rows(path / "events.jsonl"), arm, steps, len(ids))
@@ -150,8 +195,8 @@ def compare(root, name, ids):
         append(root / "results.jsonl", record)
         print(record, flush=True)
         if baseline is None:
-            baseline = fingerprint
-        require(fingerprint == baseline, "Changed model result")
+            baseline = fingerprint, metrics.get("fence")
+        require((fingerprint, metrics.get("fence")) == baseline, "Changed model or fence result")
 
 
 def run(root, checkpoint):
