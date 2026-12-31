@@ -19,6 +19,10 @@ CLI:
       [--profile 256k-shared] [--tp 2] --model /model --output /evidence
   python -m scripts.mini_mi210_tp2 review-long --attempt ATTEMPT \
       [--profile 256k-shared] [--tp 2] [--sampler greedy|probabilistic] [--output review.json]
+  python -m scripts.mini_mi210_tp2 run-paired --profile 4k|256k-shared \
+      --order ab|ba|both --model /model --output /evidence [--applications FILE]
+  python -m scripts.mini_mi210_tp2 review-paired --profile 4k|256k-shared \
+      --attempt ATTEMPT [--attempt ATTEMPT ...] [--owner-waiver FILE] [--output review.json]
 
 The ``run-long``/``review-long`` commands cover the explicit MI210 TP2
 ``256k-shared`` long-context contract implemented in
@@ -40,6 +44,7 @@ runs remain outside the CPU/offline contract.
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import math
 import os
@@ -229,6 +234,414 @@ def assert_no_token_arrays_file(path):
     else:
         value = [json.loads(line) for line in raw.splitlines() if line.strip()]
     return assert_no_token_arrays(value, str(path))
+
+
+LOCAL_PATH_RE = re.compile(r"(?:/home/|/Users/|[A-Za-z]:\\\\Users\\\\)")
+
+
+def assert_no_local_paths(value, path="evidence"):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if str(key) in ("VLLM_CDNA2_EVIDENCE_DIR", "evidence_dir"):
+                continue
+            assert_no_local_paths(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            assert_no_local_paths(item, f"{path}[{index}]")
+    elif isinstance(value, str):
+        if LOCAL_PATH_RE.search(value):
+            raise ValueError(f"Local path or PII in evidence: {path}")
+    return True
+
+
+def assert_clean_evidence_value(value, path="evidence"):
+    assert_no_token_arrays(value, path)
+    assert_no_local_paths(value, path)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Shared live invalid-request rejection gate for probabilistic serving.
+
+
+REQUEST_VALIDATION_GATE = "mi210-tp2-request-validation"
+REQUEST_VALIDATION_PROFILES = ("4k", "256k-shared")
+REQUEST_VALIDATION_CASE_SPECS = (
+    ("temperature-0", "temperature", {"temperature": 0.0}),
+    ("temperature-0.5", "temperature", {"temperature": 0.5}),
+    ("top-p-0.9", "top_p", {"top_p": 0.9}),
+    ("top-k-10", "top_k", {"top_k": 10}),
+    ("logit-bias", "logit_bias", {"logit_bias": {"0": 1.0}}),
+    ("bad-words", "bad_words", {"bad_words": ["bad"]}),
+    (
+        "structured-outputs",
+        "structured_outputs",
+        {"structured_outputs": {"choice": ["yes", "no"]}},
+    ),
+)
+REQUEST_VALIDATION_CATEGORIES = frozenset(
+    {
+        "temperature",
+        "top_p",
+        "top_k",
+        "logit_bias",
+        "bad_words",
+        "structured_outputs",
+        "sampling-policy",
+        "http-rejected",
+    }
+)
+REQUEST_VALIDATION_ROW_KEYS = frozenset(
+    {
+        "case",
+        "field",
+        "request_sha256",
+        "http_status",
+        "rejected",
+        "error_category",
+        "error_sha256",
+        "completion_token_events",
+    }
+)
+REQUEST_VALIDATION_KEYS = frozenset(
+    {
+        "schema_version",
+        "gate",
+        "profile",
+        "tp",
+        "sampler",
+        "request_seed",
+        "cases",
+        "case_count",
+        "all_rejected",
+        "health_after",
+        "zero_completion_token_events",
+        "slot_admissions_during_validation",
+        "zero_slot_admissions",
+        "status",
+    }
+)
+REQUEST_VALIDATION_SEED = 352
+REQUEST_VALIDATION_PROMPT = mini_long.PromptRecipe(seed=352001, length=16)
+
+
+def request_validation_cases():
+    return [
+        {"case": case, "field": field, "override": dict(override)}
+        for case, field, override in REQUEST_VALIDATION_CASE_SPECS
+    ]
+
+
+def request_validation_body(case, model=serve.MODEL, seed=REQUEST_VALIDATION_SEED):
+    detail = next((item for item in request_validation_cases() if item["case"] == case), None)
+    if detail is None:
+        raise ValueError(f"Unknown request-validation case: {case!r}")
+    prompt = mini_long.recipe_tokens(REQUEST_VALIDATION_PROMPT)
+    body = {
+        "model": serve.MODEL if model is None else model,
+        "prompt": prompt,
+        "max_tokens": 4,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "top_k": -1,
+        "seed": seed,
+        "ignore_eos": True,
+        "stream": True,
+        "add_special_tokens": False,
+        "skip_special_tokens": False,
+        "return_token_ids": True,
+        "stream_options": {"include_usage": True},
+    }
+    body.update(detail["override"])
+    return detail["case"], detail["field"], body
+
+
+def _validation_error_category(field, text):
+    lowered = text.lower()
+    aliases = {
+        "temperature": ("temperature",),
+        "top_p": ("top_p", "top-p", "top p"),
+        "top_k": ("top_k", "top-k", "top k"),
+        "logit_bias": ("logit_bias", "logit bias"),
+        "bad_words": ("bad_words", "bad words"),
+        "structured_outputs": ("structured_outputs", "structured outputs"),
+    }
+    if any(alias in lowered for alias in aliases.get(field, (field,))):
+        return field
+    if any(
+        word in lowered
+        for word in ("sampling", "probabilistic", "requires", "unsupported", "not support", "validation")
+    ):
+        return "sampling-policy"
+    return "http-rejected"
+
+
+def _validation_http_case(base, body, field, timeout=60.0):
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(
+        base + "/v1/completions",
+        json.dumps(body).encode("utf-8"),
+        {"Content-Type": "application/json"},
+    )
+    token_events = 0
+    status = None
+    error_bytes = b""
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            raw_lines = []
+            for line in response:
+                raw_lines.append(line)
+                if len(b"".join(raw_lines)) > 8192:
+                    raw_lines = raw_lines[-16:]
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    continue
+                try:
+                    chunk = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                for choice in chunk.get("choices", []):
+                    if not isinstance(choice, dict):
+                        continue
+                    if choice.get("token_ids"):
+                        token_events += 1
+                    elif isinstance(choice.get("text"), str) and choice["text"]:
+                        token_events += 1
+            if status is not None and not 200 <= status < 300:
+                error_bytes = b"".join(raw_lines)
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            error_bytes = exc.read() or b""
+        except Exception:
+            error_bytes = b""
+    except Exception as exc:
+        error_bytes = f"{type(exc).__name__}: {exc}".encode("utf-8", "replace")
+    text = error_bytes.decode("utf-8", "replace")
+    if status is None or 200 <= status < 300:
+        category = "http-rejected"
+    else:
+        category = _validation_error_category(field, text)
+    return {
+        "http_status": status,
+        "completion_token_events": token_events,
+        "rejected": isinstance(status, int) and 400 <= status < 500 and token_events == 0,
+        "error_category": category,
+        "error_sha256": hashlib.sha256(error_bytes).hexdigest() if error_bytes else None,
+    }
+
+
+def _admitted_slot_count(schedule_dir):
+    schedule_path = Path(schedule_dir) / obs.SCHEDULE
+    if not schedule_path.is_file() or schedule_path.is_symlink():
+        return None
+    count = 0
+    for event in rows(schedule_path):
+        if not isinstance(event, dict) or event.get("returned"):
+            continue
+        for slot in event.get("slots", []):
+            if isinstance(slot, dict) and slot.get("admitted"):
+                count += 1
+    return count
+
+
+def build_request_validation_record(
+    profile,
+    sampler,
+    outcomes,
+    *,
+    health_http_status,
+    slot_admissions_during_validation,
+    request_seed=REQUEST_VALIDATION_SEED,
+):
+    if profile not in REQUEST_VALIDATION_PROFILES:
+        raise ValueError(f"Unsupported request-validation profile: {profile!r}")
+    if sampler != "probabilistic":
+        raise ValueError("Request validation applies only to probabilistic serving")
+    expected = request_validation_cases()
+    if not isinstance(outcomes, list) or len(outcomes) != len(expected):
+        raise ValueError("Incomplete request-validation outcomes")
+    cases = []
+    for expected_case, outcome in zip(expected, outcomes, strict=True):
+        if not isinstance(outcome, dict):
+            raise ValueError("Malformed request-validation outcome")
+        status = outcome.get("http_status")
+        if status is not None and (type(status) is not int or not 100 <= status <= 599):
+            raise ValueError("Invalid request-validation HTTP status")
+        token_events = outcome.get("completion_token_events")
+        if type(token_events) is not int or token_events < 0:
+            raise ValueError("Invalid request-validation token events")
+        category = outcome.get("error_category")
+        if category not in REQUEST_VALIDATION_CATEGORIES:
+            raise ValueError("Invalid request-validation error category")
+        error_sha = outcome.get("error_sha256")
+        if error_sha is not None and (not isinstance(error_sha, str) or HEX64.fullmatch(error_sha) is None):
+            raise ValueError("Invalid request-validation error digest")
+        # The request digest covers the compact request recipe/controls, never raw tokens.
+        request_sha = digest(
+            {
+                "case": expected_case["case"],
+                "field": expected_case["field"],
+                "override": expected_case["override"],
+                "prompt_sha256": mini_long.recipe_digest(REQUEST_VALIDATION_PROMPT),
+                "seed": request_seed,
+            }
+        )
+        rejected = outcome.get("rejected") is True
+        cases.append(
+            {
+                "case": expected_case["case"],
+                "field": expected_case["field"],
+                "request_sha256": request_sha,
+                "http_status": status,
+                "rejected": rejected,
+                "error_category": category,
+                "error_sha256": error_sha,
+                "completion_token_events": token_events,
+            }
+        )
+    health_ok = health_http_status == 200
+    all_rejected = all(item["rejected"] for item in cases)
+    zero_tokens = all(item["completion_token_events"] == 0 for item in cases)
+    zero_slots = slot_admissions_during_validation == 0
+    passed = all_rejected and zero_tokens and zero_slots and health_ok
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "gate": REQUEST_VALIDATION_GATE,
+        "profile": profile,
+        "tp": TP,
+        "sampler": sampler,
+        "request_seed": request_seed,
+        "cases": cases,
+        "case_count": len(cases),
+        "all_rejected": all_rejected,
+        "health_after": {"http_status": health_http_status, "ok": health_ok},
+        "zero_completion_token_events": zero_tokens,
+        "slot_admissions_during_validation": slot_admissions_during_validation,
+        "zero_slot_admissions": zero_slots,
+        "status": "pass" if passed else "fail",
+    }
+
+
+def run_request_validation(
+    base,
+    profile,
+    sampler,
+    *,
+    schedule_dir=None,
+    model=serve.MODEL,
+    seed=REQUEST_VALIDATION_SEED,
+    timeout=60.0,
+):
+    if sampler != "probabilistic":
+        raise ValueError("Request validation applies only to probabilistic serving")
+    if profile not in REQUEST_VALIDATION_PROFILES:
+        raise ValueError(f"Unsupported request-validation profile: {profile!r}")
+    before = None
+    if schedule_dir is not None:
+        before = _admitted_slot_count(schedule_dir)
+        if before is None:
+            raise ValueError("Missing DSpark scheduler schedule for request-validation gate")
+    outcomes = []
+    for case in request_validation_cases():
+        _, field, body = request_validation_body(case["case"], model=model, seed=seed)
+        outcome = _validation_http_case(base, body, field, timeout=timeout)
+        outcomes.append(outcome)
+    after = _admitted_slot_count(schedule_dir) if schedule_dir is not None else before
+    if before is not None and after is not None:
+        admissions = max(0, after - before)
+    else:
+        admissions = 0 if all(item["completion_token_events"] == 0 for item in outcomes) else 1
+    health_status = None
+    try:
+        request = urllib.request.Request(base + "/health")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            health_status = getattr(response, "status", 200)
+    except urllib.error.HTTPError as exc:
+        health_status = exc.code
+    except Exception:
+        health_status = None
+    record = build_request_validation_record(
+        profile,
+        sampler,
+        outcomes,
+        health_http_status=health_status,
+        slot_admissions_during_validation=admissions,
+        request_seed=seed,
+    )
+    if record["status"] == "pass":
+        validate_request_validation_record(record, profile, sampler)
+    return record
+
+
+def validate_request_validation_record(record, profile, sampler, path="request-validation.json"):
+    if profile not in REQUEST_VALIDATION_PROFILES:
+        raise ValueError(f"Unsupported request-validation profile: {profile!r}")
+    if sampler != "probabilistic":
+        raise ValueError("Request validation applies only to probabilistic serving")
+    if not isinstance(record, dict):
+        raise ValueError(f"Missing {path}")
+    assert_clean_evidence_value(record, path)
+    if set(record) != REQUEST_VALIDATION_KEYS:
+        missing = sorted(REQUEST_VALIDATION_KEYS - set(record))
+        extra = sorted(set(record) - REQUEST_VALIDATION_KEYS)
+        raise ValueError(f"Request-validation schema mismatch: missing={missing}, extra={extra}")
+    if (
+        record.get("schema_version") != SCHEMA_VERSION
+        or record.get("gate") != REQUEST_VALIDATION_GATE
+        or record.get("profile") != profile
+        or record.get("tp") != TP
+        or record.get("sampler") != sampler
+    ):
+        raise ValueError("Request-validation profile, sampler or TP mismatch")
+    if type(record.get("request_seed")) is not int or record["request_seed"] < 0:
+        raise ValueError("Invalid request-validation seed")
+    cases = record.get("cases")
+    expected = request_validation_cases()
+    if not isinstance(cases, list) or len(cases) != len(expected):
+        raise ValueError("Missing request-validation cases")
+    if record.get("case_count") != len(expected):
+        raise ValueError("Request-validation case count mismatch")
+    if record.get("all_rejected") is not True:
+        raise ValueError("Request-validation requests were not all rejected")
+    health = record.get("health_after")
+    if health != {"http_status": 200, "ok": True}:
+        raise ValueError("Server health was not 200 after invalid requests")
+    if record.get("zero_completion_token_events") is not True:
+        raise ValueError("Request-validation emitted completion tokens")
+    if (
+        type(record.get("slot_admissions_during_validation")) is not int
+        or record["slot_admissions_during_validation"] != 0
+        or record.get("zero_slot_admissions") is not True
+    ):
+        raise ValueError("Request-validation admitted server slots")
+    if record.get("status") != "pass":
+        raise ValueError("Request-validation status is not pass")
+    for expected_case, row in zip(expected, cases, strict=True):
+        if not isinstance(row, dict) or set(row) != REQUEST_VALIDATION_ROW_KEYS:
+            raise ValueError("Malformed request-validation case record")
+        if row.get("case") != expected_case["case"] or row.get("field") != expected_case["field"]:
+            raise ValueError("Request-validation case order or field mismatch")
+        if not isinstance(row.get("request_sha256"), str) or HEX64.fullmatch(row["request_sha256"]) is None:
+            raise ValueError("Invalid request-validation request digest")
+        if type(row.get("http_status")) is not int or not 400 <= row["http_status"] < 500:
+            raise ValueError(f"Request-validation status for {row['case']} is not a 4xx rejection")
+        if row.get("rejected") is not True:
+            raise ValueError(f"Request-validation case {row['case']} was not rejected")
+        if row.get("error_category") not in REQUEST_VALIDATION_CATEGORIES:
+            raise ValueError(f"Invalid request-validation error category for {row['case']}")
+        if not isinstance(row.get("error_sha256"), str) or HEX64.fullmatch(row["error_sha256"]) is None:
+            raise ValueError(f"Missing request-validation error digest for {row['case']}")
+        if type(row.get("completion_token_events")) is not int or row["completion_token_events"] != 0:
+            raise ValueError(f"Request-validation case {row['case']} emitted completion tokens")
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -2839,7 +3252,7 @@ def _mark_phase(directory, start_id, phase):
     )
 
 
-def run_arm(arm_dir, arm, sampler, model, identity_summary, plan):
+def run_arm(arm_dir, arm, sampler, model, identity_summary, plan, validation_path=None):
     arm_dir = Path(arm_dir)
     if arm_dir.exists():
         raise FileExistsError(f"Use a fresh arm directory: {arm_dir}")
@@ -2898,6 +3311,16 @@ def run_arm(arm_dir, arm, sampler, model, identity_summary, plan):
                 raise ValueError(f"Incomplete request stream in {cohort}")
             if arm == "dspark":
                 obs.wait_for_returns(arm_dir, phase, timeout=60, native_size=len(group))
+            if (
+                cohort == "c1"
+                and arm == "dspark"
+                and sampler == "probabilistic"
+                and validation_path is not None
+            ):
+                validation = run_request_validation(base, PROFILE, sampler, schedule_dir=arm_dir, model=model)
+                save(validation_path, validation)
+                if validation["status"] != "pass":
+                    raise ValueError("Live probabilistic request-validation gate failed")
         time.sleep(GRAPH_DRAIN_SECONDS)
     finally:
         try:
@@ -2925,7 +3348,7 @@ def run_arm(arm_dir, arm, sampler, model, identity_summary, plan):
     return {"timing": timing, "graphs": graphs, "memory": memory, "workers": workers}
 
 
-def run_order(order_dir, order, sampler, model, identity_summary):
+def run_order(order_dir, order, sampler, model, identity_summary, validation_path=None):
     order_dir = Path(order_dir)
     order_dir.mkdir(parents=True)
     plan = request_plan(sampler)
@@ -2942,7 +3365,15 @@ def run_order(order_dir, order, sampler, model, identity_summary):
     )
     arms = {}
     for arm in ORDERS[order]:
-        arms[arm] = run_arm(order_dir / arm, arm, sampler, model, identity_summary, plan)
+        arms[arm] = run_arm(
+            order_dir / arm,
+            arm,
+            sampler,
+            model,
+            identity_summary,
+            plan,
+            validation_path=validation_path,
+        )
     summary = compare_arm_timings(arms["target"]["timing"], arms["dspark"]["timing"])
     save(order_dir / "summary.json", summary)
     return summary
@@ -3059,7 +3490,17 @@ def run_qualification(sampler, order, model, output):
         target_parities = {}
         for selected in selected_orders:
             stage = f"order-{selected}"
-            summary = run_order(orders_dir / selected, selected, sampler, model, identity_summary)
+            kwargs = (
+                {"validation_path": out / "request-validation.json"} if sampler == "probabilistic" else {}
+            )
+            summary = run_order(
+                orders_dir / selected,
+                selected,
+                sampler,
+                model,
+                identity_summary,
+                **kwargs,
+            )
             target_parities[selected] = next(
                 row["output_sha256"]
                 for row in rows(orders_dir / selected / "target" / "requests.jsonl")
@@ -3080,6 +3521,11 @@ def run_qualification(sampler, order, model, output):
         for selected in selected_orders:
             validate_order(orders_dir / selected, selected, sampler, model, validated_identity)
         validate_rollback(out / "rollback", sampler, model, validated_identity, reference)
+        if sampler == "probabilistic":
+            validation_path = out / "request-validation.json"
+            if not validation_path.is_file() or validation_path.is_symlink():
+                raise ValueError("Missing live request-validation evidence")
+            validate_request_validation_record(read(validation_path), PROFILE, sampler)
         identity["status"] = "complete"
         identity["failure"] = None
         append(events, {"event": "complete", "status": "complete"})
@@ -3247,6 +3693,22 @@ def review_attempts(attempt_refs, sampler=None):
                     info["rollback"] = rollback
                 except Exception as exc:
                     failures.append(prefix + str(exc))
+                if attempt_sampler == "probabilistic":
+                    try:
+                        validation_path = evidence / "request-validation.json"
+                        if not validation_path.is_file() or validation_path.is_symlink():
+                            raise ValueError("Missing request-validation.json")
+                        validation = validate_request_validation_record(
+                            read(validation_path), PROFILE, "probabilistic"
+                        )
+                        info["request_validation"] = {
+                            "status": validation["status"],
+                            "profile": validation["profile"],
+                            "sampler": validation["sampler"],
+                            "case_count": validation["case_count"],
+                        }
+                    except Exception as exc:
+                        failures.append(prefix + str(exc))
             else:
                 failures.append(prefix + "Cannot validate rollback without orders")
         attempts.append(info)
@@ -3829,7 +4291,42 @@ def main(argv=None):
     review_long.add_argument("--tp", type=int, choices=(2,), default=2)
     review_long.add_argument("--attempt", type=Path, action="append", required=True)
     review_long.add_argument("--output", type=Path)
+    run_paired = sub.add_parser(
+        "run-paired", help="Run one MI210 TP2 paired greedy-vs-probabilistic qualification attempt"
+    )
+    run_paired.add_argument("--profile", choices=("4k", "256k-shared"), required=True)
+    run_paired.add_argument("--order", choices=("ab", "ba", "both"), default="ab")
+    run_paired.add_argument("--model", type=Path, required=True)
+    run_paired.add_argument("--applications", type=Path)
+    run_paired.add_argument("--output", type=Path, required=True)
+    review_paired = sub.add_parser(
+        "review-paired",
+        help="Review paired MI210 TP2 probabilistic attempts offline without torch or vLLM",
+    )
+    review_paired.add_argument("--profile", choices=("4k", "256k-shared"), required=True)
+    review_paired.add_argument("--attempt", type=Path, action="append", required=True)
+    review_paired.add_argument("--owner-waiver", type=Path)
+    review_paired.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.command in ("run-paired", "review-paired"):
+        from scripts import mini_mi210_tp2_probabilistic as paired_gate
+
+        if args.command == "run-paired":
+            return paired_gate.run_paired_qualification(
+                args.profile,
+                args.order,
+                str(args.model),
+                args.output,
+                applications=args.applications,
+            )
+        result = paired_gate.review_paired_attempts(
+            args.attempt, args.profile, owner_waiver=args.owner_waiver
+        )
+        target = args.output
+        if target is None and len(args.attempt) == 1:
+            _, attempt_root = resolve_evidence(args.attempt[0])
+            target = attempt_root / "review.json"
+        return _emit(result, target)
     if args.command == "run-long":
         from scripts import mini_mi210_tp2_long as long_gate
 

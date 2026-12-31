@@ -261,6 +261,26 @@ def worker_record(arm, rank, identity):
     }
 
 
+def request_validation_record(profile="4k", sampler="probabilistic"):
+    outcomes = [
+        {
+            "http_status": 400,
+            "completion_token_events": 0,
+            "rejected": True,
+            "error_category": case["field"],
+            "error_sha256": "f" * 64,
+        }
+        for case in q.request_validation_cases()
+    ]
+    return q.build_request_validation_record(
+        profile,
+        sampler,
+        outcomes,
+        health_http_status=200,
+        slot_admissions_during_validation=0,
+    )
+
+
 def write_arm(arm_dir, arm, sampler, model, identity, plan):
     arm_dir.mkdir(parents=True)
     command = q.expected_command(arm, sampler, model=model, port=23456)
@@ -455,6 +475,8 @@ def write_attempt(
     (evidence / "events.jsonl").write_text(
         "".join(json.dumps(event, sort_keys=True) + "\n" for event in events), encoding="utf-8"
     )
+    if sampler == "probabilistic":
+        save(evidence / "request-validation.json", request_validation_record())
     plan = q.request_plan(sampler)
     target_parities = []
     for order in orders:
@@ -1498,3 +1520,27 @@ def test_run_tp1_regression_fails_closed_without_allocation(tmp_path, monkeypatc
     assert read(out / "identity.json")["status"] == "failed"
     q.validate_manifest(out, q.TP1_GATE)
     assert q.review_tp1_regression(out)["status"] == "fail"
+
+
+def test_request_validation_gate_required_for_probabilistic_only(tmp_path):
+    attempt = write_attempt(tmp_path, name="validation", sampler="probabilistic")
+    assert q.review_attempt(attempt, sampler="probabilistic")["status"] == "pass"
+    (attempt / "request-validation.json").unlink()
+    rewrite_manifest(attempt)
+    result = q.review_attempt(attempt, sampler="probabilistic")
+    assert result["status"] == "fail"
+    assert any("request-validation" in failure for failure in result["failures"])
+    greedy = write_attempt(tmp_path, name="greedy-validation", sampler="greedy")
+    assert not (greedy / "request-validation.json").exists()
+    assert q.review_attempt(greedy, sampler="greedy")["status"] == "pass"
+    for mutator in (
+        lambda d: d["cases"][0].__setitem__("http_status", 200),
+        lambda d: d["cases"][0].__setitem__("completion_token_events", 1),
+        lambda d: d["cases"].pop(),
+        lambda d: d.__setitem__("profile", "256k-shared"),
+        lambda d: d.__setitem__("sampler", "greedy"),
+    ):
+        attempt = write_attempt(tmp_path, name=f"mutation-{abs(hash(str(mutator)))}", sampler="probabilistic")
+        mutate_json(attempt / "request-validation.json", mutator)
+        rewrite_manifest(attempt)
+        assert q.review_attempt(attempt, sampler="probabilistic")["status"] == "fail"
