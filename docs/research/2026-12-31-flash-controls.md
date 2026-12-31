@@ -1,0 +1,42 @@
+# Flash draft arithmetic and live verification · 31 December 2026
+
+The [earlier failures](2026-12-27-flash-cpu.md) still fail their original exact checks. The vocabulary difference follows the projection operation. The sampled draft also has a platform-dependent attention difference, but both measured hosts reverse the same two experts at the second step. Keep serving disabled.
+
+## Identical full-vocabulary inputs
+
+Use the three frozen CPU hidden rows from the [aligned draft study](2026-12-27-flash-aligned.md), tensor file SHA256 `bd9809744ffefc42947b902d02c8c34a6703f93ce672322de4a980494083b3e2`. Each has 5,632 BF16 words. Score all 262,144 rows at TP8 with the unchanged vocabulary head and independently concatenate FP32 matrix-vector products over 2,048-row chunks. Use FP64 matrix-vector products on the original BF16 operands as a third control.
+
+| Step | Greedy ID | Unequal FP32 scores | Peak difference | Head vs FP64 | Matrix-vector vs FP64 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1380 | 214,764 | 4.769e-6 | 3.775e-6 | 3.190e-6 |
+| 2 | 1110 | 213,397 | 8.584e-6 | 8.779e-6 | 3.188e-6 |
+| 3 | 1061 | 202,193 | 4.292e-6 | 3.397e-6 | 2.539e-6 |
+
+All three methods agreed on all ten ordered winners at each step. For each tile size of 512, 2,048 and 4,096, independently compute both `x.float().mm(tile.float().T)[0]` and `tile.float().mv(x.float()[0])`. Compare concatenated words as int32. All nine matrix-matrix scans exactly reproduced the head. All nine matrix-vector scans exactly reproduced the independent scan. The different FP32 reductions account for the original comparison failure on these inputs. Changing tile size alone had zero effect. The historical bitwise check remains unchanged.
+
+## Sampled prefix
+
+Use the original 1,024-row fixture, seed 512 and token 512. Record both RMS inputs, each dense projection, both MX inputs, the ten slots, gains, ordered IDs and feedback. The second step expects 18 before 509. Both machines returned 509 before 18. The third step below is diagnostic only. The original verifier stops on the first mismatch.
+
+- The EPYC 9534 and 7543 had identical initial BF16 inputs, step-one routes, attention and gains. One of 15,360 expert output words differed by 0.0000076294. The routed normalization, first hidden row, KV and token 1009 matched exactly.
+- The first difference that reached a later decision appeared at step two. With the same queries and the same two chronological keys and values, selecting Zen OpenBLAS on the 9534 reproduced the 7543 output projection, all subsequent captured tensors and the third route. It retained the original 9534 step-one expert output. The two attention reductions are described in the [earlier isolation](2026-12-27-flash-aligned.md#live-draft-repair).
+- On the 9534, switching just flattened attention word 2768 to its adjacent lower BF16 value reproduced all 138 changed output-projection words, then 36 changed normalized words. This sensitivity check is not a correction. The biased score gap for 18 minus 509 moved from −0.00059235 to −0.00099504. The third list ended in 150 on the original host and 463 under Zen. Neither reproduced the locked order.
+- In an independent FP64 dense control, the first different BF16 result occurred at output 5328 of the initial MTP projection. The original FP32 dot was −0.17041014135, the midpoint was −0.17041015625 and the FP64 dot was −0.17041016415. Changing only that projection to FP64 before its BF16 store changed 4,236 first hidden words. The second-step gap became −0.00380385, the same as when recomputing every dense projection in FP64. Reject this as a repair.
+
+The lock contains token and route IDs without intermediate activations. These tests establish causes of drift between measured controls. They cannot identify the original lock-producing arithmetic from IDs alone. No expert is forced or reordered.
+
+## Bounded live draft
+
+Commit `b6a83ac0f2b4e9d747659b54f2b9c832cfe221aa` adds optional `--draft-reference` and `--draft-sha256` to the [stream driver](../../src/vllm_cdna2/models/mistral5_flash/stream.py). Supply the [independently captured controls](2026-12-27-flash-real-draft.md) for the same manifest. Omit both flags to return to target-only streaming.
+
+The target still generates every row greedily. Each depth proposes before the next target call. Only actual target pairs may advance the committed draft cache. Check the first rejection or bonus as rows arrive, replay every rejected prefix to the end without speculation, and compare the emitted sequence against the independent verifier. This is a correctness experiment with no skipped target work.
+
+The four-position oracle emitted 1046, 1638 and 1072 in its original CPU reference. A fresh CPU draft capture verified one rejected single-slot proposal at each requested depth. The continuation is too short for wider proposals. Draft reference SHA256 `8a96a0e0ae004fad3f3d2d223488fa00035040220a588712cd896868e98e4cd4`.
+
+Job 13264 verified the initial code position and stopped at the next position requesting a missing 11,698,176-byte expert range. Every range in the frozen manifest was present. Do not fetch a replacement or claim that this capture passed. The [frozen code and French result](2026-12-28-flash-draft-results.md) remains separate.
+
+## Identity and limits
+
+- Flash revision `418b84aa0a1f4c912fe220f544f515a44b259389`. Runtime SHA256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`. PyTorch 2.13.0+rocm10.1.0, AVX2, one OpenBLAS thread. Two PyTorch threads for full projection and four for the cross-host trace.
+- The paired trace used source `7a084e1`. The completed vocabulary scan and follow-up controls used `b6a83ac`. The installed live candidate wheel SHA256 was `0a8784c04883321fb90dc4c8fc4f5f8decac9df7dcf7bd7f469e9a40670b1036`. All 103 focused CPU tests passed. Job 13264 used the earlier 17f7132 wheel from the frozen result.
+- 13262 ended on signal 9, 13263 stopped during AVX512, and 13265 was cancelled after saving the CPU trace. Full projection counts above come from a separate completed scan. No performance, capacity increase or device qualification follows from the CPU checks.
