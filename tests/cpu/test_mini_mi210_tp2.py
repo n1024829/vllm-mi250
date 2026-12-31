@@ -1522,6 +1522,29 @@ def test_run_tp1_regression_fails_closed_without_allocation(tmp_path, monkeypatc
     assert q.review_tp1_regression(out)["status"] == "fail"
 
 
+def test_request_validation_core_caller_uses_served_model_name():
+    import ast
+
+    tree = ast.parse((ROOT / "scripts" / "mini_mi210_tp2.py").read_text(encoding="utf-8"))
+    calls = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if name == "run_request_validation":
+            calls.append(node)
+    assert calls
+    for call in calls:
+        assert all(keyword.arg != "model" for keyword in call.keywords)
+        assert any(keyword.arg == "schedule_dir" for keyword in call.keywords)
+    for case in q.request_validation_cases():
+        _, _, body = q.request_validation_body(case["case"], model="/model")
+        assert body["model"] == q.mini_long.MODEL_NAME == q.serve.MODEL
+    record = request_validation_record()
+    assert record["request_model"] == q.mini_long.MODEL_NAME
+
+
 def test_request_validation_gate_required_for_probabilistic_only(tmp_path):
     attempt = write_attempt(tmp_path, name="validation", sampler="probabilistic")
     assert q.review_attempt(attempt, sampler="probabilistic")["status"] == "pass"
@@ -1535,10 +1558,14 @@ def test_request_validation_gate_required_for_probabilistic_only(tmp_path):
     assert q.review_attempt(greedy, sampler="greedy")["status"] == "pass"
     for mutator in (
         lambda d: d["cases"][0].__setitem__("http_status", 200),
+        lambda d: d["cases"][0].__setitem__("http_status", 404),
         lambda d: d["cases"][0].__setitem__("completion_token_events", 1),
+        lambda d: d["cases"][0].__setitem__("error_category", "http-rejected"),
+        lambda d: d["cases"][0].__setitem__("error_category", "top_p"),
         lambda d: d["cases"].pop(),
         lambda d: d.__setitem__("profile", "256k-shared"),
         lambda d: d.__setitem__("sampler", "greedy"),
+        lambda d: d.__setitem__("request_model", "/model"),
     ):
         attempt = write_attempt(tmp_path, name=f"mutation-{abs(hash(str(mutator)))}", sampler="probabilistic")
         mutate_json(attempt / "request-validation.json", mutator)

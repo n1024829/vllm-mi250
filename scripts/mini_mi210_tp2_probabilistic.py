@@ -2370,7 +2370,7 @@ def run_paired_arm(arm_dir, profile_name, sampler, order_seed, model, identity_s
             obs.wait_for_returns(arm_dir, phase, timeout=60, native_size=len(group))
             if first_phase and sampler == "probabilistic":
                 validation_record = core.run_request_validation(
-                    base, profile_name, sampler, schedule_dir=arm_dir, model=model
+                    base, profile_name, sampler, schedule_dir=arm_dir
                 )
                 save(arm_dir / REQUEST_VALIDATION, validation_record)
                 if validation_record["status"] != "pass":

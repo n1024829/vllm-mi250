@@ -1438,6 +1438,32 @@ def test_paired_review_is_deterministic_and_cli_import_light(tmp_path):
     assert "review-paired" in core_help.stdout
 
 
+def test_request_validation_callers_use_served_model_name():
+    import ast
+
+    script_paths = (
+        ROOT / "scripts" / "mini_mi210_tp2_probabilistic.py",
+        ROOT / "scripts" / "mini_mi210_tp2_long.py",
+    )
+    for script_path in script_paths:
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        calls = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            if name == "run_request_validation":
+                calls.append(node)
+        assert calls, script_path
+        for call in calls:
+            assert all(keyword.arg != "model" for keyword in call.keywords), script_path
+            assert any(keyword.arg == "schedule_dir" for keyword in call.keywords), script_path
+    for case in core.request_validation_cases():
+        _, _, body = core.request_validation_body(case["case"], model="/model")
+        assert body["model"] == mini_long.MODEL_NAME == core.serve.MODEL
+
+
 def test_request_validation_helper_contract_and_mutations():
     for profile in ("4k", "256k-shared"):
         cases = core.request_validation_cases()
@@ -1474,6 +1500,10 @@ def test_request_validation_helper_contract_and_mutations():
             lambda d: d.__setitem__("zero_completion_token_events", False),
             lambda d: d["cases"][0].__setitem__("error_sha256", "not-a-sha"),
             lambda d: d["cases"][0].__setitem__("error_category", "accepted"),
+            lambda d: d["cases"][0].__setitem__("error_category", "http-rejected"),
+            lambda d: d["cases"][0].__setitem__("http_status", 404),
+            lambda d: d["cases"][0].__setitem__("error_category", "top_p"),
+            lambda d: d.__setitem__("request_model", "/model"),
         ]
         for mutator in mutations:
             bad = copy.deepcopy(record)
@@ -1505,6 +1535,70 @@ def test_request_validation_helper_contract_and_mutations():
         assert failed["status"] == "fail" and failed["all_rejected"] is False
         with pytest.raises(ValueError):
             core.validate_request_validation_record(failed, profile, "probabilistic")
+        # 404/model-not-found is never accepted, even if an outcome claims rejected.
+        not_found = [
+            {
+                "http_status": 404,
+                "completion_token_events": 0,
+                "rejected": True,
+                "error_category": "temperature",
+                "error_sha256": "f" * 64,
+            }
+            for _ in cases
+        ]
+        failed_404 = core.build_request_validation_record(
+            profile,
+            "probabilistic",
+            not_found,
+            health_http_status=200,
+            slot_admissions_during_validation=0,
+        )
+        assert failed_404["status"] == "fail"
+        assert failed_404["all_rejected"] is False
+        assert all(item["rejected"] is False for item in failed_404["cases"])
+        with pytest.raises(ValueError):
+            core.validate_request_validation_record(failed_404, profile, "probabilistic")
+        # Missing/unclassified category is preserved as fail-closed evidence.
+        unclassified = copy.deepcopy(outcomes)
+        unclassified[0]["http_status"] = 400
+        unclassified[0]["rejected"] = False
+        unclassified[0]["error_category"] = None
+        failed_unclassified = core.build_request_validation_record(
+            profile,
+            "probabilistic",
+            unclassified,
+            health_http_status=200,
+            slot_admissions_during_validation=0,
+        )
+        assert failed_unclassified["status"] == "fail"
+        assert failed_unclassified["cases"][0]["error_category"] is None
+        with pytest.raises(ValueError):
+            core.validate_request_validation_record(failed_unclassified, profile, "probabilistic")
+        # Both an expected field category and the specific sampling-policy
+        # category pass for 400/422 rejections with zero tokens.
+        for status in (400, 422):
+            for category_mode in ("field", "sampling-policy"):
+                policy = []
+                for case in cases:
+                    category = case["field"] if category_mode == "field" else "sampling-policy"
+                    policy.append(
+                        {
+                            "http_status": status,
+                            "completion_token_events": 0,
+                            "rejected": True,
+                            "error_category": category,
+                            "error_sha256": "f" * 64,
+                        }
+                    )
+                accepted = core.build_request_validation_record(
+                    profile,
+                    "probabilistic",
+                    policy,
+                    health_http_status=200,
+                    slot_admissions_during_validation=0,
+                )
+                assert accepted["status"] == "pass"
+                core.validate_request_validation_record(accepted, profile, "probabilistic")
 
 
 def test_existing_4k_and_long_reviewers_require_probabilistic_validation(tmp_path):
@@ -1796,7 +1890,14 @@ def test_run_request_validation_live_loopback_helper(tmp_path):
         ],
     }
     (schedule_dir / paired.obs.SCHEDULE).write_text(json.dumps(base_event) + "\n", encoding="utf-8")
-    mode = {"accept": False, "status": 200, "bodies": []}
+    mode = {
+        "accept": False,
+        "status": 200,
+        "bodies": [],
+        "reject_status": 400,
+        "category": "field",
+        "model_check": True,
+    }
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -1826,6 +1927,15 @@ def test_run_request_validation_live_loopback_helper(tmp_path):
                 payload = {"choices": [{"index": 0, "token_ids": [7], "text": "x"}]}
                 self.wfile.write(("data: " + json.dumps(payload) + "\n\ndata: [DONE]\n\n").encode())
                 return
+            if mode["model_check"] and body.get("model") != mini_long.MODEL_NAME:
+                error = json.dumps(
+                    {"error": {"message": f"The model `{body.get('model')}` does not exist"}}
+                ).encode()
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(error)
+                return
             field = "temperature"
             if body.get("top_p") != 1.0:
                 field = "top_p"
@@ -1837,10 +1947,18 @@ def test_run_request_validation_live_loopback_helper(tmp_path):
                 field = "bad_words"
             elif body.get("structured_outputs") is not None:
                 field = "structured_outputs"
-            error = json.dumps(
-                {"error": {"message": f"Mini probabilistic DSpark requires valid {field}"}}
-            ).encode()
-            self.send_response(400)
+            if mode["category"] == "field":
+                message = f"Mini probabilistic DSpark requires valid {field}"
+            elif mode["category"] == "sampling-policy":
+                message = "Mini probabilistic DSpark sampling policy rejects this request"
+            elif mode["category"] == "missing":
+                message = "invalid request"
+            elif mode["category"] == "wrong":
+                message = "invalid top_p setting"
+            else:
+                message = f"The model `{body.get('model')}` does not exist"
+            error = json.dumps({"error": {"message": message}}).encode()
+            self.send_response(mode["reject_status"])
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(error)
@@ -1869,6 +1987,47 @@ def test_run_request_validation_live_loopback_helper(tmp_path):
         ]
         assert all(item["http_status"] == 400 for item in record["cases"])
         assert all(item["completion_token_events"] == 0 for item in record["cases"])
+        assert record["request_model"] == mini_long.MODEL_NAME == core.serve.MODEL
+        assert all(body["model"] == mini_long.MODEL_NAME for body in mode["bodies"])
+        # A legacy checkpoint-path model argument cannot change the request model.
+        legacy = core.run_request_validation(
+            base,
+            "4k",
+            "probabilistic",
+            schedule_dir=schedule_dir,
+            model="/model",
+            timeout=5,
+        )
+        assert legacy["status"] == "pass"
+        assert mode["bodies"][-1]["model"] == mini_long.MODEL_NAME
+        # Expected field, sampling-policy and 422 categories pass with zero tokens.
+        mode["category"] = "sampling-policy"
+        policy = core.run_request_validation(
+            base, "4k", "probabilistic", schedule_dir=schedule_dir, timeout=5
+        )
+        assert policy["status"] == "pass"
+        mode["category"] = "field"
+        mode["reject_status"] = 422
+        unprocessable = core.run_request_validation(
+            base, "4k", "probabilistic", schedule_dir=schedule_dir, timeout=5
+        )
+        assert unprocessable["status"] == "pass"
+        mode["reject_status"] = 400
+        # 404 model-not-found, missing category and wrong field category fail.
+        for bad_mode in (
+            {"reject_status": 404, "category": "missing"},
+            {"reject_status": 400, "category": "missing"},
+            {"reject_status": 400, "category": "wrong"},
+        ):
+            mode.update(bad_mode)
+            failed = core.run_request_validation(
+                base, "4k", "probabilistic", schedule_dir=schedule_dir, timeout=5
+            )
+            assert failed["status"] == "fail", bad_mode
+            assert failed["all_rejected"] is False, bad_mode
+            with pytest.raises(ValueError):
+                core.validate_request_validation_record(failed, "4k", "probabilistic")
+        mode.update({"reject_status": 400, "category": "field"})
         # A 200 + token event response fails closed rather than passing.
         mode["accept"] = True
         accepted = core.run_request_validation(
