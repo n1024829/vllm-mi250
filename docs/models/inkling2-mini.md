@@ -29,8 +29,8 @@ configuration because the pinned connector requires matching draft context KV
 on both endpoints. CPU contract tests cover hashes, namespaces, metrics,
 rollback, direct/combined admission and failure paths using only CPU
 stand-ins. #176 records no device P/D or combined-offload claim for Mini;
-device qualification remains #179, and 256K probabilistic DSpark profiles
-remain contract-admitted without device qualification.
+device qualification is recorded in #179 below, and 256K probabilistic DSpark
+profiles remain contract-admitted without device qualification.
 
 Real device qualification on MI210 is recorded in the
 [Mini Mooncake qualification report](../research/2026-12-28-mini-mooncake-mi210.md).

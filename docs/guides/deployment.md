@@ -42,10 +42,11 @@ The check verifies Store and Transfer Engine imports and construction, `mooncake
 
 For a two-node MI210 prefill/decode deployment over InfiniBand RDMA with
 optional host-DRAM Mooncake Store offload, see the [Mooncake P/D and KV offload
-runbook](mooncake-pd-runbook.md). It covers observed-entitlement pool sizing,
-ports and security, health/metrics checks, failure recovery and rollback, and
-marks combined P/D plus Store and full failure-matrix sections pending the
-corresponding qualification issues. The [Mooncake offload
+runbook](mooncake-pd-runbook.md). It covers qualified direct and combined
+Nano/Mini P/D plus Store results, observed-entitlement pool sizing, ports and
+security, health/metrics checks, failure recovery and rollback, and marks the
+full failure-matrix, numerical/performance, heterogeneous-TP and final-audit
+sections pending the corresponding qualification issues. The [Mooncake offload
 contract](mooncake-offload-contract.md) defines the opt-in connector
 configuration and default-off posture.
 
