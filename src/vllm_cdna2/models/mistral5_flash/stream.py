@@ -11,11 +11,11 @@ from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5 import mistral5_store as store
 from vllm_cdna2.models.mistral5 import mistral5_target as target
 from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
-from vllm_cdna2.models.mistral5_flash import history, replay
+from vllm_cdna2.models.mistral5_flash import history, real_draft, replay, verification
 from vllm_cdna2.models.mistral5_flash.mi210 import _error
 
 
-def inputs(root, folder, expected):
+def inputs(root, folder, expected, *, include_draft=False):
     report = folder / "manifest.json"
     tensor = folder / "history.safetensors"
     if sha(report) != expected:
@@ -27,7 +27,9 @@ def inputs(root, folder, expected):
     cfg, weights, manifest = store.load(root, "flash")
     bank = target.TargetBank(root, "flash", cap=0)
     replay.validate(trace, hidden, cfg, weights, manifest, bank.lock)
-    return cfg, {k: weights[k] for k in store.VOCAB}, bank, trace, hidden
+    if not include_draft:
+        weights = {k: weights[k] for k in store.VOCAB}
+    return cfg, weights, bank, trace, hidden
 
 
 def check_ranges(bank, trace):
@@ -68,7 +70,7 @@ def check_route(label, ids, expected, errors):
     )
 
 
-def generate(data, reference, mode):
+def generate(data, reference, mode, *, draft_controls=None):
     from vllm_cdna2.models.mistral5_flash.ordered import backend
 
     cfg, weights, bank, trace, hidden = data
@@ -82,6 +84,19 @@ def generate(data, reference, mode):
             raise ValueError("Insufficient Flash streaming headroom")
         torch.cuda.reset_peak_memory_stats()
     head = transfer({"output.weight": weights["output.weight"]})["output.weight"]
+    live = None
+    if draft_controls is not None:
+        if mode not in ("cpu", "aligned"):
+            raise ValueError("Live draft requires CPU or aligned target execution")
+        checks, expected_depths = draft_controls
+        draft_ops = cpu if ops is cpu else backend("aligned")
+        required = sum(t.nbytes for k, t in weights.items() if k != "output.weight") + (8 << 30)
+        if ops is not cpu and torch.cuda.mem_get_info()[0] < required:
+            raise ValueError("Insufficient Flash draft headroom")
+        draft_weights = weights if ops is cpu else draft_ops.transfer(weights | {"output.weight": head})
+        live = verification.LiveDraft(
+            trace["prompt_ids"], len(trace["rows"]), draft_weights, cfg, checks, ops=draft_ops
+        )
     core = history.Core(bank)
     plan = list(target.layer_plan(cfg))
     states = {i: [] if kind == "*" else None for i, kind, _ in plan}
@@ -138,6 +153,7 @@ def generate(data, reference, mode):
             max_layer_abs=max(e["max_abs"] for e in errors),
             hidden=_error(f"hidden {pos}", h, hidden[pos : pos + 1]),
         )
+        scores = None
         if pos + 1 >= len(trace["prompt_ids"]):
             scores = vocab.logits(h, head) if ops is cpu else ops.logits(h, head)
             predicted = int(scores.argmax())
@@ -149,6 +165,8 @@ def generate(data, reference, mode):
             if not result["logprob_error"] <= 0.1:
                 raise ValueError(f"Streamed score mismatch at {pos}")
             tokens.append(predicted)
+        if live is not None:
+            live.observe(h, scores)
         results.append(result)
         print("Verified streamed position", pos, flush=True)
     if tokens != trace["tokens"]:
@@ -162,6 +180,17 @@ def generate(data, reference, mode):
         serving=False,
         acceptance_measured=False,
     )
+    if live is not None:
+        depths = live.finish(tokens)
+        if digest(depths) != expected_depths:
+            raise ValueError("Changed live verification rounds or fallback counts")
+        report["live_draft"] = dict(depths=depths, peaks=checks.peaks)
+        if ops is not cpu:
+            calls = draft_ops.report()["dispatch"]
+            proposed = sum(row["summary"]["proposed"] for row in depths.values())
+            if any(calls[k] != proposed for k in ("vocabulary", "attention", "gate", "experts")):
+                raise ValueError("Incomplete streamed draft dispatch")
+            report["live_draft"]["dispatch"] = calls
     if ops is not cpu:
         report.update(ops.report())
     return report
@@ -177,10 +206,17 @@ def main():
     parser.add_argument("--mode", required=True, choices=["capture", "cpu", "ordered", "assisted", "aligned"])
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--sha256")
+    parser.add_argument("--draft-reference", type=Path)
+    parser.add_argument("--draft-sha256")
     args = parser.parse_args()
+    controls = None
+    if args.draft_reference is not None or args.draft_sha256 is not None:
+        if args.mode not in ("cpu", "aligned"):
+            parser.error("Use CPU or aligned execution for live draft verification")
+        controls = real_draft.controls(args.draft_reference, args.draft_sha256, args.manifest)
     if args.output.exists():
         parser.error("Use a fresh private output")
-    data = inputs(args.root, args.history, args.manifest)
+    data = inputs(args.root, args.history, args.manifest, include_draft=controls is not None)
     if args.mode == "capture":
         return capture(data, args.output, args.manifest)
     if not args.reference or not args.sha256 or sha(args.reference) != args.sha256:
@@ -191,7 +227,9 @@ def main():
         if f.metadata() != {"manifest": args.manifest}:
             raise ValueError("Layer reference belongs to another history")
     reference = load_file(str(args.reference), device="cpu")
-    result = generate(data, reference, args.mode)
+    result = generate(data, reference, args.mode, draft_controls=controls)
+    if controls is not None:
+        result["live_draft"]["reference"] = args.draft_sha256
     save(args.output, dict(result, manifest=args.manifest, reference=args.sha256))
 
 

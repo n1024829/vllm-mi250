@@ -334,3 +334,24 @@ def test_cache_only_matches_full_draft_and_rejects_mutable_history():
     with pytest.raises(ValueError, match="Cache-only"):
         replay.draft.prepare(1, h, history, w, cfg, cache_only=True)
     assert len(history) == 0
+
+
+@pytest.mark.parametrize("suffix", [[9, 9, 9], [9] * 7, [9, 11, 12, 12, 12, 13, 14], [9, 9, 11, 12, 13, 14]])
+def test_live_draft_matches_frozen_rounds_without_future_rows(suffix):
+    from vllm_cdna2.models.mistral5_flash import verification
+
+    tokens = [1, 5, *suffix]
+    data, control, result = _real_trace(tokens)
+    trace, hidden, weights, cfg, _ = data
+    checks = verification.Checks(control.values)
+    live = verification.LiveDraft(trace["prompt_ids"], len(hidden), weights, cfg, checks)
+    for i, h in enumerate(hidden):
+        scores = None if i == 0 else replay.vocab.logits(h[None], weights["output.weight"])
+        live.observe(h[None], scores)
+        assert live.tokens == tokens[: max(2, i + 2)]
+        if i == 1:
+            assert "draft.3.2.0.ids" in checks.values and "target.2.logits" not in checks.values
+            with pytest.raises(ValueError, match="Incomplete"):
+                live.finish(tokens)
+    assert live.finish(tokens) == result["depths"]
+    assert max(checks.peaks.values()) == 0

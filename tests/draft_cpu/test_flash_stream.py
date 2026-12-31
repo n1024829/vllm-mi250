@@ -111,3 +111,28 @@ def test_target_study_checks_every_captured_residual(tmp_path):
     reference["1.0"].zero_()
     with pytest.raises(ValueError, match="Changed residual"):
         study.run_target(data, reference)
+
+
+def test_live_draft_is_opt_in_and_bound_to_target_generation(tmp_path):
+    from tests.draft_cpu.test_flash_replay import tiny
+    from vllm_cdna2.models.mistral5_flash import verification
+
+    data, layers = example(tmp_path)
+    cfg, weights, _, trace, hidden = data
+    draft_cfg, draft_weights = tiny()
+    cfg.update({k: v for k, v in draft_cfg.items() if k not in cfg})
+    weights.update(draft_weights)
+    controls = verification.Checks()
+    frozen = verification.verify(trace, hidden, weights, cfg, controls)
+    expected = stream.digest(frozen["depths"])
+    baseline = stream.generate(data, layers, "cpu")
+    result = stream.generate(
+        data, layers, "cpu", draft_controls=(verification.Checks(controls.values), expected)
+    )
+    assert result.pop("live_draft")["depths"] == frozen["depths"]
+    assert result == baseline
+    with pytest.raises(ValueError, match="Changed live verification"):
+        stream.generate(data, layers, "cpu", draft_controls=(verification.Checks(controls.values), "stale"))
+    controls.values["draft.1.2.0.ids"].add_(1)
+    with pytest.raises(ValueError, match="Changed ordered draft route"):
+        stream.generate(data, layers, "cpu", draft_controls=(verification.Checks(controls.values), expected))
