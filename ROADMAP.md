@@ -44,7 +44,7 @@ Profile verified graphs as each component lands. Compare one opt-in change at a 
 
 ### Inkling 2 Mini image input
 
-The [image work queue](https://github.com/n1024829/vllm-mi250/issues/445) extends the [Mini baseline](https://github.com/n1024829/vllm-mi250/milestone/1) with opt-in still images in chat. The existing [4K](configs/mini-4k.yaml), [256K chat](configs/mini-256k.yaml) and [256K shared](configs/mini-shared-256k.yaml) profiles keep their zero-image limit. Text serving remains independent of image qualification.
+The [image work queue](https://github.com/n1024829/vllm-mi250/issues/445) covers opt-in still images in chat under [Mini production targets](https://github.com/n1024829/vllm-mi250/milestone/10). The existing [4K](configs/mini-4k.yaml), [256K chat](configs/mini-256k.yaml) and [256K shared](configs/mini-shared-256k.yaml) profiles keep their zero-image limit. Text serving remains independent of image qualification.
 
 | Workload on one MI210 | Prerequisite | What the test must show |
 |---|---|---|
