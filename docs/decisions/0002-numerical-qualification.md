@@ -36,6 +36,16 @@ Use [ADR 0003](0003-nano-format-quality.md) for a prospective comparison against
 2. **Diagnostic only.** After those checks, a bounded performance screen may precede full quality evaluation. Record failed exact comparisons, errors, workload and timing together. Use this to decide whether to continue. No serving, promotion or end-to-end speedup claim follows from a screen.
 3. **Qualification.** Pass the declared mode's checks before collecting claimable timings. Run two clean passes and uninstrumented comparisons in both launch orders. Report medians and ranges for prefill, time to first token, steady decode, memory and relevant concurrency. Compare against the best qualified control on the same workload. Verify rollback by disabling the candidate, rebuilding affected caches and graphs and rerunning the reference. Keep the reference if gains fall within noise or quality is inconclusive.
 
+### Flash expert layouts
+
+For the [Flash performance studies](../../ROADMAP.md#expert-layouts-and-static-placement), isolate expert placement from changes to the reduction tree. Compare each static map with the default map on the same layout. Compare layouts first on identical inputs and routes, then verify live routing with the candidate enabled.
+
+1. **Check ownership.** Reconstruct each logical expert from its physical weights and scales. For fixed scores, verify the ordered top ten, dispatch to every required shard and exactly one combined contribution per selected expert. Exercise idle ranks, uneven batches and changing routes on consecutive graph replays.
+2. **Check arithmetic.** For split experts, sum the output projection partials in FP32 before BF16 rounding. Apply each routing weight once to the reconstructed expert result in logical route order. Compare with the unsharded control on identical operands. Investigate the first divergence under the declared mode.
+3. **Check capacity and recovery.** Record the highest peak HBM across ranks including graph pools, communication buffers, KV cache and recurrent snapshots. Verify slot reuse, cancellation and official MTP rejection recovery. Restore the default placement, rebuild the flat TP8 graphs and caches and rerun the reference.
+
+Route replay and projected gains can justify an experiment. Use this record’s timing and quality rules for any measured claim, with the same request mix and decoder settings on the best qualified control.
+
 ### Inkling 2 Mini image input
 
 Qualify each [image workload](../../ROADMAP.md#inkling-2-mini-image-input) against an image-conditioned control. Use text-only runs to check regressions and rollback. A successful text run cannot establish that the model used the image.
