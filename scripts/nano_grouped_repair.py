@@ -34,11 +34,16 @@ def estimate(
     N: tl.constexpr,
     REPEAT: tl.constexpr,
     BM: tl.constexpr,
+    STRIPED: tl.constexpr = False,
 ):
     """Use the grouped slot order for both the estimate and its absolute mass."""
     tl.static_assert((K == 768 and REPEAT == 10) or (K == 4096 and REPEAT == 1))
     tl.static_assert(N % 32 == 0 and (BM == 16 or BM == 32))
     block = tl.program_id(0)
+    if STRIPED:
+        # Keep eight neighbouring route blocks in flight across column tiles.
+        # End also masks the last, potentially incomplete, strip.
+        block += 8 * tl.program_id(2)
     if block * BM >= tl.load(End):
         return
     expert = tl.load(Owners + block).to(tl.int64)
