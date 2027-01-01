@@ -150,13 +150,6 @@ def _expert_stream(
 ):
     """Ordered projection with BK=128 loads split to four K groups."""
     token = tl.program_id(0).to(tl.int64)
-    _stream_slot(X, W, S, Ids, Y, token, K, N, REPEAT, B)
-
-
-@triton.jit
-def _stream_slot(
-    X, W, S, Ids, Y, token, K: tl.constexpr, N: tl.constexpr, REPEAT: tl.constexpr, B: tl.constexpr
-):
     rows = tl.program_id(1) * B + tl.arange(0, B)
     expert = tl.load(Ids + token).to(tl.int64)
     names = expert * N + rows[:, None]
