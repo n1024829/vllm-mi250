@@ -148,7 +148,7 @@ def write(root, arms):
 def test_selector_defaults_values_and_memory_cost(monkeypatch):
     monkeypatch.delenv(vocab_head.FLAG, raising=False)
     assert vocab_head.options() == vocab_head.OFF
-    assert vocab_head.MODES == (vocab_head.OFF, vocab_head.CACHED_FP32)
+    assert vocab_head.MODES == (vocab_head.OFF, vocab_head.CACHED_FP32, vocab_head.MTP_CACHED_FP32)
     assert not hasattr(vocab_head, "TILED_BF16")
     assert not hasattr(vocab_head, "tiled_reference")
     for mode in vocab_head.MODES:
@@ -177,7 +177,7 @@ def test_selector_and_review_imports_stay_light():
         "from vllm_cdna2.models.mistral5_nano import vocab_head\n"
         "from scripts import nano_vocab_head as runner\n"
         "assert vocab_head.options() == 'off'\n"
-        "assert vocab_head.MODES == ('off', 'cached_fp32')\n"
+        "assert vocab_head.MODES == ('off', 'cached_fp32', 'mtp_cached_fp32')\n"
         "assert not {'torch', 'triton', 'vllm',\n"
         "    'vllm_cdna2.models.mistral5_nano.vocab_head_kernel'}.intersection(sys.modules)\n"
     )

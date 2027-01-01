@@ -5,7 +5,8 @@ import os
 FLAG = "VLLM_CDNA2_NANO_VOCAB_HEAD"
 OFF = "off"
 CACHED_FP32 = "cached_fp32"
-MODES = (OFF, CACHED_FP32)
+MTP_CACHED_FP32 = "mtp_cached_fp32"
+MODES = (OFF, CACHED_FP32, MTP_CACHED_FP32)
 CACHE_ATTR = "fp32_weight"
 SOURCE_ATTR = "_vocab_head_source"
 FP32_BYTES = 4
@@ -21,14 +22,35 @@ def options():
     """Read the selector once. Absent is the original path; unknown values fail."""
     value = os.getenv(FLAG, OFF)
     if value not in MODES:
-        raise ValueError(f"Expected {FLAG}=off or cached_fp32")
+        raise ValueError(f"Expected {FLAG} in {MODES}")
     return value
 
 
 def check_mode(mode):
     if mode not in MODES:
-        raise ValueError(f"Expected Nano vocab head mode off or cached_fp32, got {mode!r}")
+        raise ValueError(f"Expected Nano vocab head mode in {MODES}, got {mode!r}")
     return mode
+
+
+def check_mtp_profile(cfg, tp):
+    """Match the ordinary depth-one M worker, including its GDP control."""
+    spec = getattr(cfg, "speculative_config", None)
+    if (
+        tp != 1
+        or cfg.num_speculative_tokens != 1
+        or getattr(spec, "method", None) != "mtp"
+        or getattr(spec, "custom_method", None) != "cdna2_nano_mtp"
+        or spec.draft_lm_head_quantization is not None
+        or cfg.model_config.max_model_len != 4096
+        or cfg.scheduler_config.max_num_batched_tokens != 512
+        or cfg.scheduler_config.max_num_seqs != 2
+        or os.getenv("VLLM_CDNA2_NANO_4K") != "1"
+        or os.getenv("VLLM_CDNA2_NANO_MTP_GRAPH") != "1"
+        or os.getenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP") != "1"
+        or os.getenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "0") != "0"
+        or os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+    ):
+        raise ValueError("Nano cached MTP head requires the TP1 depth-one 4096/512 verification profile")
 
 
 def cache_bytes(shape):
@@ -175,6 +197,15 @@ def _cached(head, weight):
     return cache
 
 
+def mtp_cache(model):
+    """Both shared modules must come from the same immutable target load."""
+    head = model.lm_head
+    source = getattr(model.model.embed_tokens, SOURCE_ATTR, None)
+    if source is None or source is not getattr(head, SOURCE_ATTR, None):
+        raise RuntimeError("Missing or stale Nano MTP vocabulary binding, restart the engine")
+    return _cached(head, head.weight)
+
+
 def receipt(head):
     """Summarise the prepared head state for qualification evidence."""
     weight = getattr(head, "weight", None)
@@ -206,7 +237,7 @@ def _original(hidden_states, weight):
     return torch.cat([F.linear(x, tile.float()) for tile in weight.split(4096)], -1)
 
 
-def logits(hidden_states, head, mode):
+def logits(hidden_states, head, mode, *, model=None):
     """Project hidden rows to vocabulary logits while retaining the original fallback."""
     check_mode(mode)
     weight = getattr(head, "weight", None)
@@ -214,5 +245,10 @@ def logits(hidden_states, head, mode):
         return _original(hidden_states, weight)
     torch = _check_weight(weight)
     _check_hidden(hidden_states, weight)
+    if mode == MTP_CACHED_FP32:
+        if model is None or model.lm_head is not head:
+            raise RuntimeError("Expected a shared Nano MTP vocabulary binding")
+        # Identical tile boundaries and reduction shapes. float() is a no-op on FP32.
+        return _original(hidden_states, mtp_cache(model))
     cache = _cached(head, weight)
     return torch.nn.functional.linear(hidden_states.float(), cache)

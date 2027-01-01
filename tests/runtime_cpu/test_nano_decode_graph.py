@@ -373,3 +373,176 @@ def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
     with pytest.raises(ValueError, match="MXFP4 stream"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+def mtp_vocab_config(monkeypatch, *, tp=1, depth=1):
+    from vllm_cdna2.models.mistral5_nano import vocab_head
+
+    monkeypatch.setenv(vocab_head.FLAG, vocab_head.MTP_CACHED_FP32)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
+    cfg = binding_config(monkeypatch, "0", "1", depth, "0", tp=tp)
+    # Pinned SpeculativeConfig normalizes registered methods to their base.
+    cfg.speculative_config = NS(method="mtp", custom_method="cdna2_nano_mtp", draft_lm_head_quantization=None)
+    return cfg
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["tp", "depth", "draft", "quantized", "chunk", "slots", "length", "graph", "gdp", "zero", "index"],
+)
+def test_mtp_vocab_profile(monkeypatch, change):
+    from vllm_cdna2.models.mistral5_nano import integration
+
+    cfg = mtp_vocab_config(monkeypatch, tp=2 if change == "tp" else 1, depth=2 if change == "depth" else 1)
+    if change == "draft":
+        cfg.speculative_config.custom_method = None
+    elif change == "quantized":
+        cfg.speculative_config.draft_lm_head_quantization = "fp8"
+    elif change == "chunk":
+        cfg.scheduler_config.max_num_batched_tokens = 256
+    elif change == "slots":
+        cfg.scheduler_config.max_num_seqs = 1
+    elif change == "length":
+        cfg.model_config.max_model_len = 2048
+    elif change == "graph":
+        monkeypatch.delenv("VLLM_CDNA2_NANO_MTP_GRAPH")
+    elif change == "gdp":
+        monkeypatch.delenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP")
+    elif change == "zero":
+        monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "1")
+    elif change == "index":
+        monkeypatch.setenv("VLLM_CDNA2_NANO_INDEX", "mfma")
+    for cls in (integration.CDNA2NanoForCausalLM, integration.CDNA2NanoMTP):
+        with pytest.raises(ValueError, match="cached MTP head"):
+            cls(vllm_config=cfg)
+
+
+def shared_vocab(monkeypatch, weight, *, cached=True):
+    from vllm.v1.worker.gpu.spec_decode.eagle import utils
+
+    from vllm_cdna2.models.mistral5_nano import candidate, integration, vocab_head, weights
+
+    cfg = mtp_vocab_config(monkeypatch)
+    if not cached:
+        monkeypatch.delenv(vocab_head.FLAG)
+    monkeypatch.setattr(integration, "Bank", lambda device, *args: weights.Bank("cpu", *args))
+    monkeypatch.setattr(candidate, "Ordered", lambda *args, **kwargs: NS())
+    monkeypatch.setattr(weights.Bank, "load", lambda bank, data: bank.values.update(data))
+    target = integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+    draft = integration.CDNA2NanoMTP(vllm_config=cfg, prefix="draft")
+    target.load_weights({"output.weight": weight, "tok_embeddings.weight": weight.clone()})
+    draft.load_weights({})
+    assert draft.lm_head is None and draft.model.embed_tokens is None
+    assert target.model.batch_mtp_gdp and not draft.model.batch_mtp_gdp
+    assert target.decode_graph.rows == 2 and draft.decode_graph is None
+    monkeypatch.setattr(utils, "in_single_pp_stage", lambda: True)
+    utils.maybe_share_target_embed(draft, draft.model, target.model)
+    utils.share_target_lm_head(draft, utils.get_target_lm_head(target, target), None)
+    assert draft.lm_head is target.lm_head and draft.lm_head.weight is weight
+    assert draft.model.embed_tokens is target.model.embed_tokens
+    return target, draft
+
+
+def test_mtp_vocab_projection_uses_cache_tiles(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import vocab_head
+
+    target, draft = shared_vocab(monkeypatch, torch.randn(4103, 32).bfloat16())
+    cache = vocab_head.mtp_cache(target)
+    linear = torch.nn.functional.linear
+    calls = []
+
+    def record(x, tile):
+        assert tile.untyped_storage().data_ptr() == cache.untyped_storage().data_ptr()
+        calls.append((len(x), len(tile), tile.storage_offset()))
+        return linear(x, tile)
+
+    monkeypatch.setattr(torch.nn.functional, "linear", record)
+    hidden = torch.randn(2, 32).bfloat16()
+    target.compute_logits(hidden)
+    assert calls == [(1, 4096, 0), (1, 7, 4096 * 32)] * 2
+    calls.clear()
+    target._logits(hidden)
+    assert calls == [(2, 4096, 0), (2, 7, 4096 * 32)]
+    calls.clear()
+    draft.compute_logits(hidden)
+    assert calls == [(2, 4096, 0), (2, 7, 4096 * 32)]
+
+
+def test_mtp_vocab_shared_load_and_rollback(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import vocab_head
+
+    weight = torch.randn(4103, 32).bfloat16()
+    original = weight.clone()
+    monkeypatch.setattr(vocab_head, "device_free_bytes", lambda w: w.numel() * 4 - 1)
+    with pytest.raises(MemoryError):
+        shared_vocab(monkeypatch, weight)
+    monkeypatch.setattr(vocab_head, "device_free_bytes", lambda w: w.numel() * 4)
+    control = shared_vocab(monkeypatch, weight, cached=False)
+    target, draft = shared_vocab(monkeypatch, weight)
+    cache = vocab_head.mtp_cache(target)
+    assert cache is vocab_head.mtp_cache(draft)
+    assert cache.numel() * cache.element_size() == vocab_head.receipt(target.lm_head)["cache_bytes"]
+    assert torch.equal(cache, original.float())
+    assert vocab_head.receipt(draft.lm_head)["persistent_excluded"]
+    hidden = torch.randn(2, 32).bfloat16()
+    for model, baseline in zip((target, draft), control, strict=True):
+        for x in (hidden[:1], hidden, hidden.flip(0)):
+            expected = baseline.compute_logits(x)
+            assert torch.equal(model.compute_logits(x).view(torch.int32), expected.view(torch.int32))
+    fresh, _ = shared_vocab(monkeypatch, weight.clone())
+    draft.lm_head = fresh.lm_head
+    with pytest.raises(RuntimeError, match="binding"):
+        draft.compute_logits(hidden)
+    draft.lm_head = target.lm_head
+    vocab_head.release(target.lm_head)
+    vocab_head.prepare(target.lm_head, vocab_head.MTP_CACHED_FP32)
+    for model in (target, draft):
+        with pytest.raises(RuntimeError, match="binding"):
+            model.compute_logits(hidden)
+    rollback = shared_vocab(monkeypatch, weight, cached=False)
+    for model, baseline in zip(rollback, control, strict=True):
+        assert not vocab_head.receipt(model.lm_head)["cache_present"]
+        assert torch.equal(model.compute_logits(hidden), baseline.compute_logits(hidden))
+    assert torch.equal(original, weight)
+
+
+@pytest.mark.parametrize("fault", ["weight", "cache", "release", "restart"])
+def test_mtp_vocab_checks_before_graph_replay(monkeypatch, fault):
+    from unittest.mock import Mock
+
+    from vllm_cdna2.models.mistral5_nano import vocab_head
+    from vllm_cdna2.models.mistral5_nano.ordered_graph import address
+
+    weight = torch.randn(12, 8).bfloat16()
+    target, draft = shared_vocab(monkeypatch, weight)
+    graph = target.decode_graph
+    stream = Mock()
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device: stream)
+    monkeypatch.setattr(graph, "eligible_shape", lambda x: True)
+    graph.owner = stream
+    graph.identity = (target.model, target.model.ordered, address(weight))
+    graph.pending_head = True
+    hidden = torch.randn(2, 8).bfloat16()
+    # Captured calls don't invoke Python again.
+    graph.head = Mock()
+    graph.head.run.return_value = target._logits(hidden)
+    target.compute_logits(hidden)
+    assert graph.mtp_weight is vocab_head.mtp_cache(draft)
+    if fault == "weight":
+        weight.add_(1)
+    elif fault == "cache":
+        graph.mtp_weight.zero_()
+    elif fault == "release":
+        vocab_head.release(draft.lm_head)
+    else:
+        fresh, _ = shared_vocab(monkeypatch, weight)
+        target.lm_head = fresh.lm_head
+        target.model.embed_tokens = fresh.model.embed_tokens
+    graph.pending_head = True
+    with pytest.raises(RuntimeError, match="stale|changed"):
+        target.compute_logits(hidden)
+    assert graph.failed and graph.head.run.call_count == 1
+    graph.invalidate()
+    stream.synchronize.assert_called_once()
+    assert graph.mtp_weight is None

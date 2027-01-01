@@ -194,7 +194,9 @@ class Nano(nn.Module):
         from vllm_cdna2.models.mistral5_nano import vocab_head
 
         self.vocab_head_mode = vocab_head.options()
-        if self.vocab_head_mode != vocab_head.OFF and (self.tp != 1 or cfg.num_speculative_tokens):
+        if self.vocab_head_mode == vocab_head.MTP_CACHED_FP32:
+            vocab_head.check_mtp_profile(cfg, self.tp)
+        elif self.vocab_head_mode != vocab_head.OFF and (self.tp != 1 or cfg.num_speculative_tokens):
             raise ValueError("Nano cached vocabulary head requires TP1 without speculation")
         flag = os.getenv("VLLM_CDNA2_NANO_4K", "0")
         if flag not in ("0", "1"):
@@ -402,8 +404,12 @@ class Nano(nn.Module):
 
             self.model.embed_tokens = Vocabulary(self.model["tok_embeddings.weight"])
             self.lm_head = Vocabulary(self.model["output.weight"])
-            if self.vocab_head_mode == vocab_head.CACHED_FP32:
+            if self.vocab_head_mode != vocab_head.OFF:
                 vocab_head.prepare(self.lm_head, self.vocab_head_mode)
+                if self.vocab_head_mode == vocab_head.MTP_CACHED_FP32:
+                    # vLLM shares both modules with the native draft. Bind their
+                    # lifetimes without registering the cache a second time.
+                    self.model.embed_tokens._vocab_head_source = self.lm_head._vocab_head_source
             if self.candidate or self.ordered_tp2:
                 from vllm_cdna2.models.mistral5_nano.candidate import Ordered
 
@@ -445,7 +451,7 @@ class Nano(nn.Module):
         if (
             (self.candidate or self.ordered_tp2)
             and len(hidden_states) > 1
-            and self.vocab_head_mode == vocab_head.OFF
+            and self.vocab_head_mode != vocab_head.CACHED_FP32
         ):
             return torch.cat([self._logits(row) for row in hidden_states.split(1)])
         return self._logits(hidden_states)
@@ -453,6 +459,8 @@ class Nano(nn.Module):
     def _logits(self, hidden_states):
         from vllm_cdna2.models.mistral5_nano import vocab_head
 
+        if self.vocab_head_mode == vocab_head.MTP_CACHED_FP32:
+            return vocab_head.logits(hidden_states, self.lm_head, self.vocab_head_mode, model=self)
         if self.vocab_head_mode == vocab_head.OFF:
             x = hidden_states.float()
             return torch.cat([F.linear(x, tile.float()) for tile in self.lm_head.weight.split(4096)], -1)

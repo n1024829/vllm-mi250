@@ -3,7 +3,7 @@
 
 import torch
 
-from vllm_cdna2.models.mistral5_nano import model
+from vllm_cdna2.models.mistral5_nano import model, vocab_head
 from vllm_cdna2.models.mistral5_nano.layout import layers
 from vllm_cdna2.models.mistral5_nano.ordered_graph import (
     Buffers,
@@ -110,6 +110,7 @@ class DecodeGraph:
         self.failed = False
         self.pending_head = False
         self.inputs = self.body = self.head = None
+        self.mtp_weight = None
         self.owner = self.identity = None
         self.after_step = None
 
@@ -126,6 +127,7 @@ class DecodeGraph:
             # Don't release captured addresses until the last submission drains.
             self.owner.synchronize()
         self.inputs = self.body = self.head = None
+        self.mtp_weight = None
         self.owner = self.identity = None
         self.after_step = None
         self.pending_head = False
@@ -245,6 +247,13 @@ class DecodeGraph:
         ):
             return target._eager_logits(hidden)
         self.failed = True
+        # Replay bypasses Python projection checks. Pin the captured storage
+        # through invalidate() and recheck both aliases and versions every time.
+        if getattr(target, "vocab_head_mode", None) == vocab_head.MTP_CACHED_FP32:
+            weight = vocab_head.mtp_cache(target)
+            if self.mtp_weight is not None and weight is not self.mtp_weight:
+                raise RuntimeError("Nano MTP projection changed during replay")
+            self.mtp_weight = weight
         logits = self.head.run(target._eager_logits if self.rows == 4 else target._logits, hidden)
         self.failed = False
         return logits

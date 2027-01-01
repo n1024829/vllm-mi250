@@ -232,7 +232,7 @@ def test_vocab_head_modes_are_opt_in_and_keep_head_weight(binding, monkeypatch):
     expected = torch.cat(
         [torch.nn.functional.linear(hidden.float(), tile.float()) for tile in weight.split(4096)], -1
     )
-    for mode in vocab_head.MODES:
+    for mode in (vocab_head.OFF, vocab_head.CACHED_FP32):
         monkeypatch.setenv(vocab_head.FLAG, mode)
         c = cfg(1 if mode == vocab_head.OFF else 0)
         target = binding.CDNA2NanoForCausalLM(vllm_config=c)
