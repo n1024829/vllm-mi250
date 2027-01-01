@@ -84,7 +84,13 @@ def check_projection_tiles(monkeypatch, target):
             x = torch.empty(count, 768, device="meta")
             holder.linear(x, "test")
             enabled = count > 16 and target.mv_tile > 1
-            if name in ("wide16", "wide16_expert128", "wide16_expert128_qkv", "wide16_expert128_recurrent"):
+            if name in (
+                "wide16",
+                "wide16_expert128",
+                "wide16_expert128_qkv",
+                "wide16_expert128_recurrent",
+                "wide16_expert128_recurrent_sparse",
+            ):
                 assert target.mv_tile == 16
                 enabled = enabled and width >= 128
             expected = {"tile_tokens": target.mv_tile} if enabled else {}
@@ -224,7 +230,9 @@ def test_qkv_prefill_dispatch(monkeypatch, kernel):
             project.assert_called_with(x, w, **options)
 
 
-@pytest.mark.parametrize("kernel", ["wide16_expert128", "wide16_expert128_recurrent"])
+@pytest.mark.parametrize(
+    "kernel", ["wide16_expert128", "wide16_expert128_recurrent", "wide16_expert128_recurrent_sparse"]
+)
 def test_four_prefill_dispatch_and_weight_binding(monkeypatch, kernel):
     monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
     monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
@@ -254,7 +262,7 @@ def test_four_prefill_dispatch_and_weight_binding(monkeypatch, kernel):
     assert projector.call_args.kwargs["prefill_stream"] and not projector.call_args.kwargs["prefill_panel"]
     check_projection_tiles(monkeypatch, ordered)
 
-    if kernel == "wide16_expert128_recurrent":
+    if kernel != "wide16_expert128":
         monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128")
         with pytest.raises(ValueError, match="changed during weight loading"):
             candidate.Ordered(bank, prefill=False)
@@ -266,20 +274,27 @@ def test_four_prefill_dispatch_and_weight_binding(monkeypatch, kernel):
     assert restored.mv_tile == 1 and not restored.prefill and not projector.call_args.kwargs["prefill_stream"]
 
 
-def test_recurrence_requires_four_slots(monkeypatch):
-    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128_recurrent")
+@pytest.mark.parametrize("kernel", [candidate.C4_RECURRENT, candidate.C4_SPARSE])
+def test_recurrence_requires_four_slots(monkeypatch, kernel):
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, kernel)
     with pytest.raises(ValueError, match="four-slot"):
         candidate.prefill_kernel(True, (0, 0), None, 16, False)
 
 
-@pytest.mark.parametrize("kernel", ["wide16_expert128", "wide16_expert128_recurrent"])
-def test_four_prefill_requires_the_isolated_pair(monkeypatch, kernel):
+@pytest.mark.parametrize(
+    "kernel", ["wide16_expert128", "wide16_expert128_recurrent", "wide16_expert128_recurrent_sparse"]
+)
+def test_four_prefill_requires_isolation(monkeypatch, kernel):
     args = (False, (0, 0), None, 16, False)
     monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
     monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
     for other in (*candidate.MV_TILES, "panel2", "expert128"):
-        if other not in ("wide16_expert128", "wide16_expert128_recurrent"):
+        if other not in (
+            "wide16_expert128",
+            "wide16_expert128_recurrent",
+            "wide16_expert128_recurrent_sparse",
+        ):
             monkeypatch.setenv(candidate.PREFILL_KERNEL, other)
             with pytest.raises(ValueError):
                 candidate.prefill_kernel(*args)
