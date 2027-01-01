@@ -76,8 +76,26 @@ The 4K file is a plain target baseline. The two 256K profiles use probabilistic 
 
 Set VLLM_CDNA2_PROFILE=untuned for grouped control. VLLM_CDNA2_ENABLE=0 skips registration entirely. Use an upstream-supported model and stock flags for this comparison. Stock vLLM may reject plugin-specific architectures and quantisation. Compare identical workloads in both launch orders.
 
+## Nano native MTP check
+
+Use an isolated offline worker for the [short greedy comparison](../models/mistral5-nano.md#official-mtp-for-short-prompts). Keep the serving configuration target-only. Start with a clean environment and the [pinned image and fixtures](../research/2026-12-29-nano-target-baseline.md#configuration). Use vLLM 0.35.0+rocm101 and the [verified checkpoint and tokenizer mounts](../../src/vllm_cdna2/models/mistral5_nano/qualification.py). Before importing PyTorch set
+
+~~~sh
+export ATEN_CPU_CAPABILITY=avx2 VLLM_ENABLE_V1_MULTIPROCESSING=0
+export VLLM_PLUGINS=vllm_cdna2 VLLM_ROCM_USE_AITER=0 VLLM_USE_RUST_FRONTEND=0
+export VLLM_CDNA2_ENABLE=1 VLLM_CDNA2_PROFILE=default VLLM_CDNA2_NANO=1
+export VLLM_CDNA2_NANO_4K=1 VLLM_CDNA2_NANO_INDEX=scalar
+export VLLM_CDNA2_NANO_PREFILL_4K=0 VLLM_CDNA2_NANO_GRAPH_4K=0
+export VLLM_CDNA2_NANO_MTP_GRAPH=1 VLLM_CDNA2_NANO_MTP_BATCH_GDP=1
+~~~
+
+1. Verify the complete snapshot with `qualification.inputs(kit, model, verify=True)`, check the tokenizer mount and verify the MI210 runtime. Use [the benchmark helper](../../scripts/nano_short_baseline.py) from the current checkout. Pass `native_settings(model)` unchanged to `LLM`. It rejects extra CDNA2 switches, including short replay, cached vocabulary and target fusions. It selects `method="cdna2_nano_mtp"` and `num_speculative_tokens=1`, eager BF16, TP1, PP1, two slots, 4,096 context, 512 chunk budget, memory fraction 0.94, seed 121818 and no prefix cache.
+2. Run the five sealed controls before and after the two fixtures. Use `nano_full.clear_state(engine, target, draft=draft_layer)` and require 73 cleared cache tensors before each request. For each of `english` and `code`, use the prompt and sampling parameters returned by `native_request(engine, target, runner, case)` with the pinned [#91 runner](https://github.com/n1024829/vllm-mi250/blob/27d3e5a/scripts/nano_profiling.py). This checks an idle worker, the resolved native draft and two-row verification graph, then supplies one greedy sequence with EOS enabled, a 64-token cap and two logprobs. These guards apply to this benchmark only.
+3. Require exact IDs and stops and at most 0.10 nat chosen-score error against the sealed reference. Repeat with the [step observer](../../src/vllm_cdna2/models/mistral5_nano/step_cost.py) outside timing. Require unchanged scores and top two, the [recorded](../research/2026-12-30-nano-native-short.md#depth-one-progress) draft calls, graph replays and committed progress. Stop on any mismatch or fallback and retain the failing receipt.
+4. For rollback, discard the worker and its caches. Launch a fresh [target-only worker](../models/mistral5-nano.md#opt-in-short-graph) with both MTP switches unset and `qualification.settings(model, 0)`. Require zero speculative tokens and no draft cache. Repeat the controls and both histories before using any target timings. Keep production on its existing route.
+
 ## Other models
 
 The [Nano 4K qualification guide](../research/2026-12-20-nano-4k.md) describes the experimental TP1 profile, offline checks and the time-limited launcher. The same [GPU access policy](#gpu-access) applies to Nano.
 
-Nano is opt-in via VLLM_CDNA2_NANO=1 and still requires independent rollback evidence. Flash, Small and Ergo have no qualified serving command. See the [roadmap](../../ROADMAP.md) for current priorities. Use the [Apptainer](../../deploy/apptainer/README.md) or [Charliecloud](../../deploy/charliecloud/README.md) instructions when Docker is unavailable.
+Nano is opt-in via VLLM_CDNA2_NANO=1. Deployment rollback remains unverified. Flash, Small and Ergo have no qualified serving command. See the [roadmap](../../ROADMAP.md) for current priorities. Use the [Apptainer](../../deploy/apptainer/README.md) or [Charliecloud](../../deploy/charliecloud/README.md) instructions when Docker is unavailable.
