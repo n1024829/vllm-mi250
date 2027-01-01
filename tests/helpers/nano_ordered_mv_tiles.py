@@ -6,7 +6,13 @@ from vllm_cdna2.models.mistral5_nano.ordered_device import OPTS
 from vllm_cdna2.models.mistral5_nano.ordered_mv import ordered_mv, ordered_mv_tiled
 
 torch.manual_seed(67)
-for tokens, outputs, width, tile in [(17, 9, 768, 2), (19, 7, 64, 4), (512, 8, 16, 8), (17, 9, 64, 16)]:
+for tokens, outputs, width, tile in [
+    (4, 8, 3072, 4),
+    (17, 9, 768, 2),
+    (19, 7, 64, 4),
+    (512, 8, 16, 8),
+    (17, 9, 64, 16),
+]:
     x = torch.randn(tokens, width).bfloat16()
     w = torch.randn(outputs, width).bfloat16()
     # Cancellation across lanes makes a changed reduction order observable.

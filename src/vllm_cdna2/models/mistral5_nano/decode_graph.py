@@ -94,7 +94,13 @@ def single_row(x):
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self, *, verify=False, medium=False, batch_reads=False, zero=False, four=False):
+    def __init__(
+        self, *, verify=False, medium=False, batch_reads=False, zero=False, four=False, shared_reads=False
+    ):
+        if shared_reads and not four:
+            raise ValueError("Shared reads require four-slot replay")
+        self.shared_reads = shared_reads
+        self.shared_bodies = self.shared_replays = 0
         if four and (verify or zero):
             raise ValueError("Four-slot replay requires target only")
         self.four = four
@@ -195,7 +201,17 @@ class DecodeGraph:
             self.invalidate()
             return eager()
 
+        share = self.shared_reads and rows == 4 and limit == 128
+
         def forward(buf):
+            if share:
+                from vllm_cdna2.models.mistral5_nano.four_reads import FourReads
+
+                reads = FourReads(bank)
+                result = model.target(bank, buf, prepared.__getitem__, target.reduce, four=reads)
+                reads.finish()
+                self.shared_bodies += 1
+                return result
             return model.target(bank, buf, prepared.__getitem__, target.reduce)
 
         fusion = getattr(bank.ordered, "fusion", None)
@@ -218,6 +234,8 @@ class DecodeGraph:
         output = self.body.run(forward, x)
         delta = self.body.calls - before
         self.replay_count += delta
+        if share:
+            self.shared_replays += delta
         if grouped:
             short.replays += delta
         if selected:
