@@ -258,3 +258,51 @@ def test_projector_stream_dispatch_and_guards():
     ):
         with pytest.raises(ValueError):
             ordered_mx.projector(**bad)
+
+
+def test_installed_stream_only_inside_short_expert_blocks():
+    import torch
+
+    from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+    from vllm_cdna2.models.mistral5_nano import ordered_mx
+    from vllm_cdna2.models.mistral5_nano.short_graph import ShortGraph
+    from vllm_cdna2.models.mistral5_nano.weights import Bank
+
+    short = ShortGraph(parallel=True, residual=True, stream=True)
+    bank = Bank("meta", 0, 1, False)
+    baseline = Counter()
+    bank.ordered = SimpleNamespace(
+        short_graph=short,
+        expert_routes=lambda ids: None,
+        project=ordered_mx.projector(experts=True, four=True, expert_dispatch=baseline),
+    )
+    for prefix in short.experts:
+        for name, n, k in (("w1", 4096, 768), ("w2", 768, 4096)):
+            key = prefix + "experts." + name + ".weight"
+            bank.values[key] = torch.empty(512, n, k // 2, dtype=torch.uint8, device="meta")
+            bank.values[key + "_scale"] = torch.empty(512, n, k // 32, dtype=torch.uint8, device="meta")
+    x = torch.empty(1, 768, dtype=torch.bfloat16, device="meta")
+    ids = torch.empty(1, 10, dtype=torch.int32, device="meta")
+    gains = torch.empty(1, 10, device="meta")
+
+    def forward():
+        short.calls, short.softmax_calls, short.panel_calls = 32, 8, 80
+        short.residual_counts = (72, 101, 72)
+        for prefix in short.experts:
+            assert bank.partial(x, ids, gains, prefix).shape == x.shape
+
+    with (
+        patch.object(torch.Tensor, "is_cuda", True),
+        patch.object(launch, "prepare"),
+        patch.object(launch.ops, "combine"),
+        patch.object(ordered_mx, "_expert_stream") as stream,
+        patch.object(ordered_mx, "_expert_four") as stock,
+    ):
+        bank.partial(x, ids, gains, short.experts[0])
+        for capture in (False, True):
+            short.forward(forward, capture=capture)
+            assert short.stream_dispatch == {"stream": 56}
+        bank.partial(x, ids, gains, short.experts[0])
+        assert baseline == {"tile16": 4} and stock.__getitem__.call_count == 4
+        calls = stream.__getitem__.return_value.call_args_list
+        assert [c.args[5:9] for c in calls] == [(768, 4096, 10, 16), (4096, 768, 1, 16)] * 56
