@@ -4,6 +4,93 @@ On one 64 GiB MI210, two independent histories each reused 262,144 cached tokens
 
 [Study](../research/2026-12-19-mi210-results.md) · [Roadmap](../../ROADMAP.md)
 
+## Experimental one-image chat at 4K
+
+The [image profile](../../configs/mini-image-4k.yaml) is under
+[qualification](https://github.com/n1024829/vllm-mi250/pull/453).
+On one MI210 it targets a single still image per request, TP1, BF16 KV,
+512-token prefill chunks and decode graphs. Keep speculation and prefix
+caching off. The 4K and 256K text profiles still accept zero images.
+
+Each side must be at most 640 pixels. Count one marker plus
+`ceil(width / 40) × ceil(height / 40)` visual positions in the 4,096-token
+budget, alongside the rendered chat text and the requested output.
+A 480×320 image costs 97 positions and a 640×640 image costs 257.
+The processor pads incomplete tiles. Resize oversized inputs before sending.
+
+### Vision comparison on 1 January 2027
+
+MI210 job 13306 at `079d0ce` verified all 422 locked BF16 visual tensors,
+including the fused Q/K/V slices, and ran 23 non-causal
+`flash_attn_varlen_func` calls per image. The
+[independent reference](../../tests/helpers/mini_image_reference.py) used
+dense attention and separate projections. Normalized patches matched exactly.
+The merge preserved fixed normalized text and marker rows and placed all
+projected rows exactly. The table gives worst per-row relative L2 errors
+against the reference, with a predeclared limit of 0.05.
+
+| Input (height × width) | Visual positions | Encoder | Projection | Merged input |
+|---|---:|---:|---:|---:|
+| 41 × 81 | 6 | 0.02208 | 0.02161 | 0.02161 |
+| 640 × 640 | 256 | 0.00920 | 0.00797 | 0.00797 |
+
+Peak PyTorch allocation in this component test was 2,670,123,520 bytes.
+Live answer quality, total serving memory and throughput remain unverified.
+
+### Reproduce the colour comparison
+
+Use the [MI210 quick start](../guides/hpc-quickstart.md) with a build of
+this branch and the locked Mini checkpoint. In the isolated compute job,
+select `mini-image-4k.yaml` in the server command and pass
+`--env VLLM_MAX_IMAGE_PIXELS=409600` to Apptainer before the SIF name.
+Once healthy, run this Python client with Pillow in the same job, passing
+the server URL and served model name as arguments. For example, save it as
+`colour.py` and run `python colour.py "$url" "$model"` in the health-check
+branch before the server exits.
+
+~~~python
+import base64
+import io
+import json
+import sys
+import urllib.request
+
+from PIL import Image, ImageDraw
+
+url, model = sys.argv[1:]
+question = "What color is the square? Answer with one color word."
+for colour in ("red", "blue"):
+    image = Image.new("RGB", (480, 320), "white")
+    ImageDraw.Draw(image).rectangle((115, 35, 364, 284), fill=colour)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    data = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    parts = [
+        {"type": "image_url", "image_url": {"url": data}},
+        {"type": "text", "text": question},
+    ]
+    body = dict(
+        model=model, messages=[dict(role="user", content=parts)],
+        temperature=0, seed=447, reasoning_effort="none",
+        max_tokens=64, return_token_ids=True,
+    )
+    request = urllib.request.Request(
+        url + "/v1/chat/completions", json.dumps(body).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:
+        choice, = json.load(response)["choices"]
+    answer = choice["message"]["content"]
+    print(colour, answer, choice["finish_reason"])
+    assert answer.strip().casefold() == colour and choice["finish_reason"] == "stop"
+~~~
+
+To roll back, stop the test server, remove the pixel override and restart
+with [mini-4k.yaml](../../configs/mini-4k.yaml). Verify the encoder is absent,
+the image request returns HTTP 400 and the greedy text control repeats its
+original token IDs and stop. The control asks “What is 2 + 3? Reply with
+only the digit.” with the same generation settings.
+
 ## Mooncake offload contract and MI210 qualification
 
 Off default. [The shared Mooncake contract](../guides/mooncake-offload-contract.md)
