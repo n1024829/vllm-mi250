@@ -2,7 +2,7 @@
 
 The [20 December MI210 run](../research/2026-12-20-nano-4k-mi210.md) passed eager TP1 target checks on two fresh engines and HTTP checks at the 4,096-token limit. Both engines repeated 320 decisions against the extended CPU reference. The synthetic 4K boundary has no independent long-context oracle.
 
-The [4K qualification plan](../research/2026-12-20-nano-4k.md) covers two text requests and a separate depth-one MTP comparison. The [profile](../../configs/nano-4k.yaml) remains experimental and opt-in. MTP, native draft rollback and deployment rollback remain unverified. Keep production on Mini. For short prompts, see the [opt-in short graph](#opt-in-short-graph).
+The [4K qualification plan](../research/2026-12-20-nano-4k.md) covers two text requests and a separate depth-one MTP comparison. The [profile](../../configs/nano-4k.yaml) remains experimental and opt-in. The [official MTP check](#official-mtp-for-short-prompts) covers short greedy requests and rejection recovery. Deployment rollback remains unverified. Keep production on Mini. For short prompts, see the [opt-in short graph](#opt-in-short-graph).
 
 [4K results](#what-passed-at-4k) · [Performance](#performance-on-one-mi210) · [Optimisation work](#optimisation-work) · [Roadmap](../../ROADMAP.md)
 
@@ -58,6 +58,21 @@ The single request with 4,088 input tokens and 8 outputs took **134.89 s to firs
 | Code | 2.744 (2.731–2.766) | 2.403 (2.359–2.696) |
 
 The [earlier graph study](../research/2026-12-19-nano-ordered-mi210.md) used one request and at most 128 positions. The corrected 4K target ran in eager mode throughout the December 20 tests.
+
+## Official MTP for short prompts
+
+**Opt-in, offline, greedy depth one only.** Use the [locked](../../src/vllm_cdna2/data/models.lock.json) `mistralai/NemoChonk-Nano-95B-A7B-Preview` revision `734979ee6f2e51b194a223139ce58b00f7a6dde2` for both networks. The [native draft](../../src/vllm_cdna2/models/mistral5_nano/model.py) combines the target embedding and hidden state through the checkpoint’s MTP projection and single draft layer. It shares the target embedding and output projection, preserving publisher weights, scales and rounding. The target seeds generation and verifies each proposal. A match permits a bonus token. A rejection commits only the target correction. Resume from the committed prefix and exclude terminal windows and pipeline lookahead from acceptance.
+
+The supported comparison is one live request on one MI210, TP1, with the two raw [#104 fixtures](../../scripts/nano_short_baseline.py). Two scheduler slots and a 4,096-token engine limit do **not** establish concurrent or 4K MTP coverage. Keep sampling, longer inputs, streaming, tools, prefix reuse, offload, TP2 and depths two and three outside this baseline. Keep speculation off for the #104 target-only rate and [#377 prefill](../research/2026-12-31-nano-prefill-benchmark.md).
+
+| Raw prompt | Input / output tokens | Accepted / reached | Corrections | Max chosen-score error (nat) |
+|---|---:|---:|---:|---:|
+| English | 6 / 64 | 24 / 38 | 14 | 0.00024725 |
+| Code | 7 / 64 | 25 / 36 | 11 | 0.00021849 |
+
+Both [installed checks](../research/2026-12-29-nano-target-baseline.md) in jobs 12885 and 12892 matched the five eight-token controls and both 64-token histories. Errors above round up against a 0.10 nat limit. EOS was enabled and both prompts stopped at the length cap. The [separate unmodified B arm](../research/2026-12-29-nano-mtp-verification.md) in 12852 checked a one-token natural stop. This does not cover EOS after a speculative round. Keep the rejected #157 fusion disabled. [Short serial traces](../research/2026-12-24-nano-decode.md) matched committed state through seven rejections. [Verification traces](../research/2026-12-29-nano-mtp-verification.md#reproduction-and-correctness) checked proposals, routes, sparse history, convolution and recurrent snapshots. Deployment failover still needs a separate drill.
+
+[Job 13039](../research/2026-12-30-nano-native-short.md#delivery-time-and-memory) repeated both histories, scores, acceptance counts and stops in M1 and M2. Across H1 → M1 and M2 → H2, median unscored decode was **13.296–14.039 tokens/s** for MTP versus **27.958–28.024** for the experimental fused target. Peak allocation was 56,285.86 versus 57,668.06 MiB. H2 reproduced the target state. The linked report gives each median, range, TTFT and build identity. H used different fusions and a cached FP32 head, so the comparison measures the complete configurations. Use the [worker settings and rollback procedure](../guides/deployment.md#nano-native-mtp-check) to reproduce M separately.
 
 ## Opt-in short graph
 

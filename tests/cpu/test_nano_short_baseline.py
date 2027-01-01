@@ -80,3 +80,52 @@ def test_exact_replays(warmup, candidate, n, startup):
                 check({**after, name: corrupted})
         with pytest.raises(ValueError):
             check({k: v for k, v in after.items() if k != name})
+
+
+def set_native(monkeypatch):
+    for key in list(baseline.os.environ):
+        if key.startswith("VLLM_CDNA2_"):
+            monkeypatch.delenv(key)
+    for key, value in baseline.NATIVE_ENV.items():
+        monkeypatch.setenv(key, value)
+
+
+def test_native_worker_only(monkeypatch):
+    set_native(monkeypatch)
+    options = baseline.native_settings("model")
+    assert options["speculative_config"] == dict(method="cdna2_nano_mtp", num_speculative_tokens=1)
+    assert options["tensor_parallel_size"] == options["pipeline_parallel_size"] == 1
+    assert options["max_num_seqs"] == 2 and not options["enable_prefix_caching"]
+    assert options["max_model_len"] == 4096 and options["max_num_batched_tokens"] == 512
+    assert options["dtype"] == "bfloat16" and options["enforce_eager"]
+    for key in baseline.NATIVE_ENV:
+        with monkeypatch.context() as patch:
+            patch.delenv(key)
+            with pytest.raises(ValueError, match="native Nano profile"):
+                baseline.native_settings("model")
+
+
+@pytest.mark.parametrize(
+    "flag,value",
+    [
+        ("4K", "0"),
+        ("MTP_DEPTH", "2"),
+        ("INDEX", "tiled"),
+        ("MTP_BATCH_GDP", "0"),
+        ("MTP_GRAPH", "0"),
+        ("GRAPH_4K", "1"),
+        ("PREFILL_4K", "1"),
+        ("SHORT_GRAPH", "1"),
+        ("CONV_SILU", "1"),
+        ("GATED_RMS", "1"),
+        ("FUSED_ROUTER", "1"),
+        ("VOCAB_HEAD", "cached_fp32"),
+        ("LONG_CONTEXT", "1"),
+        ("C4_EAGER", "1"),
+    ],
+)
+def test_native_rejects_mixed_profile(monkeypatch, flag, value):
+    set_native(monkeypatch)
+    monkeypatch.setenv("VLLM_CDNA2_NANO_" + flag, value)
+    with pytest.raises(ValueError, match="native Nano profile"):
+        baseline.native_settings("model")

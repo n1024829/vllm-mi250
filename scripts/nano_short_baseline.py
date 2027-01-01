@@ -6,11 +6,12 @@ Use a fresh worker per arm. No model or sampling functions are replaced.
 """
 
 import math
+import os
 from statistics import median
 
 from vllm_cdna2.io import digest, sha
+from vllm_cdna2.models.mistral5_nano import layout, performance, qualification, qualification_worker
 from vllm_cdna2.models.mistral5_nano import nano_full as nf
-from vllm_cdna2.models.mistral5_nano import performance, qualification, qualification_worker
 from vllm_cdna2.models.mistral5_nano.nano_full import require
 
 RUNNER = "95270a802cc6e5c628cf670a44e3f754d79087fb7129c0b4988b3b4baa3cb868"
@@ -31,6 +32,80 @@ def fixture(runner, case):
         "Changed short fixture",
     )
     return prompt
+
+
+# The separate scored M worker from #104/#324. Keep measure() target-only.
+NATIVE_ENV = {
+    "VLLM_CDNA2_ENABLE": "1",
+    "VLLM_CDNA2_PROFILE": "default",
+    "VLLM_CDNA2_NANO": "1",
+    "VLLM_CDNA2_NANO_4K": "1",
+    "VLLM_CDNA2_NANO_INDEX": "scalar",
+    "VLLM_CDNA2_NANO_GRAPH_4K": "0",
+    "VLLM_CDNA2_NANO_PREFILL_4K": "0",
+    "VLLM_CDNA2_NANO_MTP_GRAPH": "1",
+    "VLLM_CDNA2_NANO_MTP_BATCH_GDP": "1",
+}
+
+
+def native_settings(model):
+    """Call after checkpoint admission, before constructing the isolated M worker."""
+    flags = {k: v for k, v in os.environ.items() if k.startswith("VLLM_CDNA2_")}
+    require(flags == NATIVE_ENV, "Expected only the short native Nano profile")
+    return qualification.settings(model, 1)
+
+
+def native_request(engine, target, runner, case):
+    """Admit one scored, greedy request. The caller owns an exclusive worker."""
+    require(case in PROMPTS and sha(runner.__file__) == RUNNER, "Use the pinned short workload")
+    cfg = engine.vllm_config
+    model = cfg.model_config
+    spec = cfg.speculative_config
+    require(
+        spec is not None
+        and spec.method == "mtp"
+        and spec.custom_method == "cdna2_nano_mtp"
+        and spec.num_speculative_tokens == cfg.num_speculative_tokens == 1
+        and spec.model == spec.draft_model_config.model == model.model
+        and spec.draft_model_config.hf_config.architectures == [layout.DRAFT]
+        and model.hf_config.architectures == [layout.TARGET]
+        and spec.draft_lm_head_quantization is None,
+        "Expected the checkpoint's own depth-one Nano MTP",
+    )
+    require(
+        target.tp
+        == cfg.parallel_config.tensor_parallel_size
+        == spec.draft_parallel_config.tensor_parallel_size
+        == 1
+        and model.max_model_len == 4096
+        and cfg.scheduler_config.max_num_seqs == 2
+        and cfg.scheduler_config.max_num_batched_tokens == 512
+        and cfg.scheduler_config.enable_chunked_prefill
+        and not cfg.cache_config.enable_prefix_caching
+        and not engine.has_unfinished_requests(),
+        "Expected idle single-request Nano MTP worker",
+    )
+    graph = target.decode_graph
+    ordered = target.model.ordered
+    layers = cfg.compilation_config.static_forward_context.values()
+    require(
+        sum(bool(getattr(layer, "is_draft_layer", False)) for layer in layers) == 1
+        and not target.draft
+        and not target.prefill
+        and target.vocab_head_mode == "off"
+        and target.model.batch_mtp_gdp
+        and target.model.serial_projections
+        and ordered is not None
+        and not getattr(ordered, "fusion", None)
+        and not getattr(ordered, "experiments", None)
+        and not getattr(target, "short_graph", None)
+        and graph is not None
+        and graph.rows == 2
+        and not graph.failed
+        and not graph.after_step,
+        "Expected ordinary vocabulary and two-row Nano verification graph",
+    )
+    return fixture(runner, case), qualification_worker.sampling(64)
 
 
 def rate(row):

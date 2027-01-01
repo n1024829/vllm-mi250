@@ -373,3 +373,73 @@ def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
     with pytest.raises(ValueError, match="MXFP4 stream"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+def test_native_short_request(monkeypatch):
+    from scripts import nano_short_baseline as bench
+    from vllm_cdna2.models.mistral5_nano import integration as api
+
+    for key, value in bench.NATIVE_ENV.items():
+        monkeypatch.setenv(key, value)
+    cfg = binding_config(monkeypatch, "0", "1", 1, "0")
+    cfg.parallel_config.tensor_parallel_size = 1
+    cfg.model_config.model = "model"
+    cfg.model_config.hf_config = NS(architectures=["CDNA2NanoForCausalLM"])
+    draft = NS(model="model", hf_config=NS(architectures=["CDNA2NanoMTP"]))
+    spec = cfg.speculative_config = NS(
+        method="mtp",
+        custom_method="cdna2_nano_mtp",
+        num_speculative_tokens=1,
+        model="model",
+        draft_model_config=draft,
+        draft_parallel_config=NS(tensor_parallel_size=1),
+        draft_lm_head_quantization=None,
+    )
+    target = api.CDNA2NanoForCausalLM(vllm_config=cfg)
+    proposal = api.CDNA2NanoMTP(vllm_config=cfg)
+    assert not proposal.has_own_embed_tokens and not proposal.has_own_lm_head
+    assert proposal.decode_graph is None and not proposal.model.batch_mtp_gdp
+    assert not proposal.is_unused_checkpoint_weight("mtp_linear.weight")
+    assert target.is_unused_checkpoint_weight("mtp_linear.weight")
+    target.model.ordered = NS()
+    target.model.serial_projections = True
+    engine = NS(vllm_config=cfg, has_unfinished_requests=lambda: False)
+    monkeypatch.setattr(bench, "sha", lambda path: bench.RUNNER)
+
+    def request(case):
+        ids = bench.nf.CASES[case][1]
+        info = dict(prompt_length=len(ids), prompt_digest=bench.digest(ids), cap=64, ignore_eos=False)
+        runner = NS(__file__="runner", workload_prompt=lambda key: (ids, info))
+        return bench.native_request(engine, target, runner, case)
+
+    for name in ("english", "code"):
+        prompt, params = request(name)
+        assert prompt == bench.nf.CASES[name][1]
+        assert params.temperature == 0 and params.n == 1 and params.max_tokens == 64
+        assert not params.ignore_eos and params.stop_token_ids == [2] and params.logprobs == 2
+
+    with pytest.raises(ValueError, match="pinned short"):
+        request("maths")
+    for obj, attr, value in (
+        (engine, "has_unfinished_requests", lambda: True),
+        (cfg, "speculative_config", None),
+        (spec, "custom_method", None),
+        (spec, "method", "ngram"),
+        (spec, "num_speculative_tokens", 2),
+        (spec, "draft_lm_head_quantization", "int8"),
+        (draft, "model", "external"),
+        (draft.hf_config, "architectures", ["Other"]),
+        (spec.draft_parallel_config, "tensor_parallel_size", 2),
+        (cfg.parallel_config, "tensor_parallel_size", 2),
+        (cfg.model_config, "max_model_len", 8192),
+        (cfg.cache_config, "enable_prefix_caching", True),
+        (cfg.scheduler_config, "max_num_seqs", 4),
+        (cfg.compilation_config, "static_forward_context", {}),
+        (target.model, "batch_mtp_gdp", False),
+        (target, "vocab_head_mode", "cached_fp32"),
+        (target.decode_graph, "failed", True),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(obj, attr, value)
+            with pytest.raises(ValueError):
+                request("english")
