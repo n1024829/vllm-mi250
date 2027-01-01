@@ -16,14 +16,14 @@ def mark(directory, start_id, phase):
 def worker_evidence(worker, directory):
     """Return this worker's single-writer evidence directory, rank and TP size.
 
-    TP1 keeps the historical root paths. TP2 writes only under rank-{rank}/
-    and fails closed if the process rank cannot be established.
+    TP1 keeps the historical root paths. TP2/TP4 write only under rank-{rank}/
+    and fail closed if the process rank cannot be established.
     """
     spec = getattr(worker, "speculative_config", None)
     tp = getattr(getattr(spec, "target_parallel_config", None), "tensor_parallel_size", 1)
     directory = Path(directory)
     if type(tp) is not int or tp not in ALLOWED_TP:
-        raise ValueError("Mini DSpark evidence supports TP1 or TP2")
+        raise ValueError("Mini DSpark evidence supports TP1, TP2 or TP4")
     if tp == 1:
         return directory, None, tp
     try:
@@ -57,7 +57,7 @@ def worker_directories(directory, tp=None):
     """Validate and return the stream directories for TP1 or per-rank evidence.
 
     TP1 stays at the evidence root and must not contain rank directories.
-    TP2 keeps every worker stream under rank-{rank}/ and never mixes TP1 files
+    TP2/TP4 keep every worker stream under rank-{rank}/ and never mix TP1 files
     at the root. When ``tp`` is omitted, infer it from complete rank dirs.
     """
     directory = Path(directory)
@@ -78,7 +78,7 @@ def worker_directories(directory, tp=None):
             raise ValueError("Incomplete per-rank DSpark evidence")
         tp = len(ranks)
     if type(tp) is not int or tp not in ALLOWED_TP:
-        raise ValueError("Mini DSpark evidence supports TP1 or TP2")
+        raise ValueError("Mini DSpark evidence supports TP1, TP2 or TP4")
     if tp == 1:
         if rank_dirs:
             raise ValueError("Unexpected per-rank evidence for TP1")

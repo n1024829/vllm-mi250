@@ -87,11 +87,12 @@ def configure_admission(spec):
         or spec.draft_load_config is not None
         or spec.draft_model_config.max_model_len != target.max_model_len
         or getattr(parallel, "data_parallel_size", 1) != 1
-        or tp not in (1, 2)
+        or tp not in mini_profiles.ALLOWED_TP
         or getattr(parallel, "pipeline_parallel_size", 1) != 1
         or getattr(parallel, "decode_context_parallel_size", 1) != 1
         or getattr(parallel, "prefill_context_parallel_size", 1) != 1
-        or getattr(spec, "draft_tensor_parallel_size", tp) != tp
+        or type(getattr(spec, "draft_tensor_parallel_size", None)) is not int
+        or spec.draft_tensor_parallel_size != tp
         or (
             tp > 1
             and (
@@ -151,8 +152,8 @@ def validate_sampling(params):
 def settings(spec=None):
     tp = _tp(spec)
     if direct(spec):
-        if tp not in (1, 2):
-            raise ValueError("Mini DSpark direct serving supports TP1 or TP2")
+        if tp not in mini_profiles.ALLOWED_TP:
+            raise ValueError("Mini DSpark direct serving supports TP1, TP2 or TP4")
         if tp > 1 and ARM is not None:
             raise ValueError("Packed Mini DSpark benchmark paths require TP1")
         _spec_profile(spec)
@@ -200,7 +201,7 @@ def validate_draft(spec, capture):
         or mini_width.schedule(spec) is not None
         or getattr(spec, "dspark_draft_topk", None) is not None
         or getattr(spec, "draft_lm_head_quantization", None) is not None
-        or tp not in (1, 2)
+        or tp not in mini_profiles.ALLOWED_TP
         or (tp > 1 and (ARM is not None or "VLLM_CDNA2_MINI_INT8_KV" in os.environ))
     ):
         raise ValueError("Expected full-vocabulary bundled Mini DSpark with fixed width")
@@ -382,7 +383,7 @@ def validate_target(config):
     parallel = config.parallel_config
     tp = parallel.tensor_parallel_size
     if (
-        tp not in (1, 2)
+        tp not in mini_profiles.ALLOWED_TP
         or getattr(parallel, "pipeline_parallel_size", 1) != 1
         or getattr(parallel, "decode_context_parallel_size", 1) != 1
         or getattr(parallel, "prefill_context_parallel_size", 1) != 1
@@ -398,7 +399,7 @@ def validate_target(config):
             "auto",
             "bfloat16",
         ) or getattr(config.cache_config, "kv_cache_dtype_skip_layers", None):
-            raise ValueError("Mini DSpark TP2 requires BF16 KV")
+            raise ValueError("Mini DSpark TP2/TP4 requires BF16 KV")
     # Apply the ordinary wheel's geometry and precision rules to the target
     # alone. The separate draft above never uses the target's INT8 allocator.
     mini_kv.validate(
@@ -498,15 +499,15 @@ def layout(arm, tp_size=1):
     Derived from pinned vLLM 0.35 page unification. Target/draft attention
     pages hold ``(8 // tp) * 32 * 256`` BF16 elements. Inkling2 conv states
     replicate the hidden streams across ranks (``hidden_size * tp``), keeping
-    the packed head width at 1024/2048 for TP1/TP2; with the 4-token kernel
+    the packed head width at 1024/2048/4096 for TP1/TP2/TP4. With the 4-token kernel
     window their pages hold ``(8 // tp) * 4 * head_width`` elements. Unifying
-    to the larger page gives 128 KiB pages at TP1 and 64 KiB pages at TP2,
+    to the larger page gives 128 KiB pages at TP1 and 64 KiB pages at TP2/TP4,
     scaling the smaller page's block size by the integer ratio.
     """
     if arm not in ("bf16", "int8"):
         raise ValueError("Unknown target KV format")
-    if tp_size not in mini_profiles.ALLOWED_TP:
-        raise ValueError("Mini DSpark supports TP1 or TP2")
+    if type(tp_size) is not int or tp_size not in mini_profiles.ALLOWED_TP:
+        raise ValueError("Mini DSpark supports TP1, TP2 or TP4")
     heads = 8 // tp_size
     if arm == "int8":
         if tp_size != 1:

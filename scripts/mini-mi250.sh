@@ -4,6 +4,7 @@
 # Usage:
 #   bash scripts/mini-mi250.sh inventory
 #   bash scripts/mini-mi250.sh tp2
+#   bash scripts/mini-mi250.sh tp4
 #
 # Run from a clean checkout at HEAD_SHA. Required environment:
 #   HEAD_SHA       full 40-hex commit whose git archive is SOURCE_TAR
@@ -15,9 +16,9 @@
 #   WHEEL_SHA256   SHA-256 of WHEEL
 #   WEIGHTS        verified Mini/MTP snapshot directory (mounted read-only)
 #   ATTEMPT_ROOT   existing writable private root for fresh attempt directories
-# Required for tp2:
+# Required for tp2 and tp4:
 #   INVENTORY_EVIDENCE  reviewed inventory attempt/evidence directory mounted read-only
-# Optional for tp2:
+# Required for tp4, optional for tp2:
 #   TP1_REFERENCE  supplied TP1 greedy reference artifact mounted read-only
 #
 # The payload verifies the allocation, archived commit, artifact digests and
@@ -43,11 +44,11 @@ die() {
     exit 2
 }
 
-[[ $# == 1 ]] || die 'Usage: mini-mi250.sh inventory|tp2'
+[[ $# == 1 ]] || die 'Usage: mini-mi250.sh inventory|tp2|tp4'
 gate=$1
 case "$gate" in
-inventory | tp2) ;;
-*) die 'Unsupported MI250 gate; expected inventory or tp2' ;;
+inventory | tp2 | tp4) ;;
+*) die 'Unsupported MI250 gate; expected inventory, tp2 or tp4' ;;
 esac
 
 has_unique_gpu_ids() {
@@ -95,12 +96,16 @@ case "$gate" in
             fi
         done
         ;;
-    tp2)
-        [[ ${SLURM_GPUS_ON_NODE:-} == 2 ]] ||
-            die "Expected two allocated GPUs: got '${SLURM_GPUS_ON_NODE:-}', expected '2'"
+    tp2 | tp4)
+        count=${gate#tp}
+        [[ ${SLURM_GPUS_ON_NODE:-} == "$count" ]] ||
+            die "Expected $count allocated GPUs: got '${SLURM_GPUS_ON_NODE:-}'"
         job_mask=${SLURM_JOB_GPUS:-}
-        has_unique_gpu_ids "$job_mask" 2 ||
-            die "Expected two-GPU Slurm job mask: got '$job_mask', expected two unique GPU IDs in 0..7"
+        has_unique_gpu_ids "$job_mask" "$count" ||
+            die "Expected $count unique Slurm GPU IDs in 0..7, got '$job_mask'"
+        if [[ $gate == tp4 && -z ${TP1_REFERENCE:-} ]]; then
+            die 'TP4 requires a TP1 reference artifact'
+        fi
         for key in SLURM_STEP_GPUS ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL; do
             if [[ -v $key && ${!key} != "$job_mask" ]]; then
                 die "Ambiguous or narrowed $key mask: got '${!key}', expected '$job_mask'"
@@ -133,12 +138,12 @@ attempt_root=$(realpath -e "$ATTEMPT_ROOT") || die 'Missing attempt root'
     die 'Need readable source/SIF/wheel/weights and writable attempt root'
 reference=''
 if [[ -n ${TP1_REFERENCE:-} ]]; then
-    [[ $gate == tp2 ]] || die 'TP1_REFERENCE is only valid for the TP2 gate'
+    [[ $gate != inventory ]] || die 'TP1_REFERENCE is only valid for a TP gate'
     reference=$(realpath -e "$TP1_REFERENCE") || die 'Missing TP1 reference artifact'
     [[ -f $reference ]] || die 'Missing TP1 reference artifact'
 fi
 inventory=''
-if [[ $gate == tp2 ]]; then
+if [[ $gate != inventory ]]; then
     [[ -n ${INVENTORY_EVIDENCE:-} ]] ||
         die 'Set INVENTORY_EVIDENCE to the reviewed inventory attempt or evidence directory'
     inventory=$(realpath -e "$INVENTORY_EVIDENCE") || die 'Missing inventory evidence directory'
@@ -226,7 +231,7 @@ export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
 unset VLLM_CDNA2_FUSION VLLM_CDNA2_DSPARK_FUSION VLLM_CDNA2_DSPARK_VARIANT || true
 
 case "$gate" in
-    inventory | tp2) ;;
+    inventory | tp2 | tp4) ;;
     *) echo "Unsupported gate $gate" >&2; exit 2 ;;
 esac
 [[ $(sha256sum <"/wheel/$wheel_name") == "$wheel_sha  -" ]] || { echo 'Wheel changed' >&2; exit 2; }

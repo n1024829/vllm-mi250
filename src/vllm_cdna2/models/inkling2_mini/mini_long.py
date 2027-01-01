@@ -703,7 +703,7 @@ def validate_request_geometry(
 def kv_layout_geometry(tp):
     """Per-rank BF16 page/block/token geometry from the verified TP layout."""
     _strict_int(tp, "tp")
-    if tp not in mini_profiles.ALLOWED_TP:
+    if tp not in mini_profiles.LONG_TP:
         raise ValueError(f"Unsupported Mini DSpark TP{tp}")
     return _page_geometry(tp)
 

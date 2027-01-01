@@ -294,7 +294,7 @@ def direct_tp(tmp_path, monkeypatch, tp, *, sampler="probabilistic", arm=None):
     return spec
 
 
-@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("tp", [1, 2, 4])
 @pytest.mark.parametrize("kv", ["auto", "bfloat16"])
 def test_tp_admission(monkeypatch, tmp_path, tp, kv):
     spec = direct_tp(tmp_path, monkeypatch, tp)
@@ -308,7 +308,7 @@ def test_tp_admission(monkeypatch, tmp_path, tp, kv):
     assert spec.target_model_config.logits_processors == [joint.POLICY]
 
 
-@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("tp", [1, 2, 4])
 def test_direct_greedy_tp_admission(monkeypatch, tmp_path, tp):
     spec = direct_tp(tmp_path, monkeypatch, tp, sampler="greedy")
     capture = (5, 23, 41, 48)
@@ -329,7 +329,7 @@ def test_direct_greedy_tp_admission(monkeypatch, tmp_path, tp):
     "change",
     [
         ("tp", 3),
-        ("tp", 4),
+        ("tp", 4.0),
         ("tp", 8),
         ("tp", 16),
         ("pp", 2),
@@ -438,14 +438,15 @@ def test_width_diagnostic_tp1(monkeypatch, tmp_path):
         mini_width.configure(spec, "seven", (5, 23, 41, 48))
 
 
-def test_tp_rejects_int8_and_mixed_kv(monkeypatch, tmp_path):
+@pytest.mark.parametrize("tp", [2, 4])
+def test_tp_rejects_int8_and_mixed_kv(monkeypatch, tmp_path, tp):
     capture = (5, 23, 41, 48)
     for kv in ("int8", "fp8"):
-        spec = direct_tp(tmp_path, monkeypatch, 2)
+        spec = direct_tp(tmp_path, monkeypatch, tp)
         spec.kv_cache_dtype = kv
         with pytest.raises(ValueError):
             joint.validate_draft(spec, capture)
-    spec = direct_tp(tmp_path, monkeypatch, 2)
+    spec = direct_tp(tmp_path, monkeypatch, tp)
     joint.validate_draft(spec, capture)
     joint.configure_admission(spec)
     patch_target(monkeypatch)
@@ -485,9 +486,9 @@ def test_mini_kv_ordinary_tp1_guard():
     for tp in (2, 4):
         with pytest.raises(ValueError, match="ordinary Mini TP1"):
             mini_kv.validate(config(tp), "1")
-    for tp in (1, 2):
+    for tp in (1, 2, 4):
         mini_kv.validate(config(tp), "1", dspark=True)
-    for tp in (0, 3, 4, 8, 16):
+    for tp in (0, 3, 4.0, 8, 16):
         with pytest.raises(ValueError):
             mini_kv.validate(config(tp), "1", dspark=True)
     for key, value in (
@@ -514,6 +515,7 @@ def test_layout_tp():
     expected = {
         1: (("bfloat16", (8, 32, 256)), ("bfloat16", (8, 8, 1024))),
         2: (("bfloat16", (4, 32, 256)), ("bfloat16", (4, 4, 2048))),
+        4: (("bfloat16", (2, 64, 256)), ("bfloat16", (2, 4, 4096))),
     }
     for tp, (attn, conv) in expected.items():
         got = joint.layout("bf16", tp)
@@ -528,7 +530,7 @@ def test_layout_tp():
         conv=("bfloat16", (8, 8, 1024)),
     )
     assert joint.layout("int8") == joint.layout("int8", 1) == int8
-    for tp in (0, 3, 4, 8, 16):
+    for tp in (0, 3, 4.0, 8, 16):
         with pytest.raises(ValueError):
             joint.layout("bf16", tp)
     with pytest.raises(ValueError, match="TP1 only"):
@@ -564,7 +566,7 @@ def cache_layers(arm, tp):
     return layers, NS(model=NS(layers=drafts))
 
 
-@pytest.mark.parametrize("arm,tp", [("bf16", 1), ("bf16", 2), ("int8", 1)])
+@pytest.mark.parametrize("arm,tp", [("bf16", 1), ("bf16", 2), ("bf16", 4), ("int8", 1)])
 def test_check_caches_tp(arm, tp):
     layers, draft = cache_layers(arm, tp)
     assert sum(joint.check_caches(layers, draft, arm, tp).values()) == 99
@@ -579,7 +581,7 @@ def test_check_caches_tp(arm, tp):
 def test_record_caches_tp(monkeypatch, tmp_path):
     monkeypatch.setenv("VLLM_CDNA2_EVIDENCE_DIR", str(tmp_path))
     sampler = dict(target="bf16", sampler="probabilistic", rejection="standard", logits_shape=[4, 7, 200058])
-    for tp in (1, 2):
+    for tp in (1, 2, 4):
         layers, draft = cache_layers("bf16", tp)
         worker = NS(
             model=draft,
@@ -641,7 +643,7 @@ class DraftWorker(DraftExecution, StockDraft):
     pass
 
 
-@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("tp", [1, 2, 4])
 def test_worker_evidence_paths_tp(monkeypatch, tmp_path, tp):
     root = tmp_path / "evidence"
     root.mkdir()
@@ -693,7 +695,7 @@ def test_worker_evidence_paths_tp(monkeypatch, tmp_path, tp):
 
 
 @pytest.mark.parametrize("sampler", ["greedy", "probabilistic"])
-@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("tp", [1, 2, 4])
 def test_direct_worker_evidence_receipt(monkeypatch, tmp_path, sampler, tp):
     import importlib.util
     import logging
@@ -877,11 +879,11 @@ def test_worker_evidence_rank_fails_closed(monkeypatch, tmp_path, stub):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("tp", [0, 3, 4, 8, 16, True, "2", None])
+@pytest.mark.parametrize("tp", [0, 3, 4.0, 8, 16, True, "2", None])
 def test_worker_evidence_invalid_tp_fails_closed(tmp_path, tp):
     spec = direct_spec(tmp_path)
     spec.target_parallel_config.tensor_parallel_size = spec.draft_tensor_parallel_size = tp
-    with pytest.raises(ValueError, match="TP1 or TP2"):
+    with pytest.raises(ValueError, match="TP1, TP2 or TP4"):
         worker_evidence(NS(speculative_config=spec), tmp_path)
 
 
@@ -942,7 +944,7 @@ def test_worker_directories_tp1_tp2(tmp_path):
     assert draft_evidence.worker_directories(root, 2) == [root / "rank-0", root / "rank-1"]
     with pytest.raises(ValueError, match="Unexpected per-rank evidence for TP1"):
         draft_evidence.worker_directories(root, 1)
-    with pytest.raises(ValueError, match="TP1 or TP2"):
+    with pytest.raises(ValueError, match="TP1, TP2 or TP4"):
         draft_evidence.worker_directories(root, 3)
 
 
@@ -959,7 +961,7 @@ def test_worker_directories_rejects_mixed_root_files(tmp_path, name):
         draft_evidence.worker_directories(root, 2)
 
 
-def test_worker_directories_rejects_incomplete_malformed_and_tp4(tmp_path):
+def test_worker_directories_rejects_incomplete_malformed_and_tp8(tmp_path):
     incomplete = tmp_path / "incomplete"
     incomplete.mkdir()
     (incomplete / "rank-0").mkdir()
@@ -980,10 +982,13 @@ def test_worker_directories_rejects_incomplete_malformed_and_tp4(tmp_path):
     tp4.mkdir()
     for rank in range(4):
         (tp4 / f"rank-{rank}").mkdir()
-    with pytest.raises(ValueError, match="TP1 or TP2"):
+    expected = [tp4 / f"rank-{rank}" for rank in range(4)]
+    assert draft_evidence.worker_directories(tp4) == expected
+    assert draft_evidence.worker_directories(tp4, 4) == expected
+    for rank in range(4, 8):
+        (tp4 / f"rank-{rank}").mkdir()
+    with pytest.raises(ValueError, match="TP1, TP2 or TP4"):
         draft_evidence.worker_directories(tp4)
-    with pytest.raises(ValueError, match="TP1 or TP2"):
-        draft_evidence.worker_directories(tp4, 4)
 
 
 def write_draft_evidence(directory, start, *, measured_extra=0):
@@ -1032,15 +1037,16 @@ def test_verify_calls_tp1_root_compatible(tmp_path):
     )
 
 
-def test_verify_calls_tp2_per_rank_and_fail_closed(tmp_path):
+@pytest.mark.parametrize("tp", [2, 4])
+def test_verify_calls_per_rank_and_fail_closed(tmp_path, tp):
     root = tmp_path / "evidence"
     start = "start"
     root.mkdir()
     save(root / "draft-phase.json", dict(start_id=start, phase="measured-0"))
-    for rank in range(2):
+    for rank in range(tp):
         write_draft_evidence(root / f"rank-{rank}", start)
-    result = draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8, tp=2)
-    assert result["ranks"] == 2 and len(result["rank_summaries"]) == 2
+    result = draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8, tp=tp)
+    assert result["ranks"] == tp and len(result["rank_summaries"]) == tp
     assert result["measured_serial"] == 1
     assert result["calls_sha256"] == sha(root / "rank-0" / "draft-calls.jsonl")
     assert result["rank_summaries"][1]["calls_sha256"] == sha(root / "rank-1" / "draft-calls.jsonl")
@@ -1048,16 +1054,16 @@ def test_verify_calls_tp2_per_rank_and_fail_closed(tmp_path):
     with pytest.raises(ValueError, match="Unexpected per-rank evidence for TP1"):
         draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8)
     with pytest.raises(ValueError, match="TP1 only"):
-        draft_evidence.verify_versioned(root, start, "decode-graph", 1, 0, 1, 8, version=2, tp=2)
-    write_draft_evidence(root / "rank-1", start, measured_extra=1)
+        draft_evidence.verify_versioned(root, start, "decode-graph", 1, 0, 1, 8, version=2, tp=tp)
+    write_draft_evidence(root / f"rank-{tp - 1}", start, measured_extra=1)
     with pytest.raises(ValueError, match="Inconsistent per-rank DSpark verification"):
-        draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8, tp=2)
+        draft_evidence.verify_calls(root, start, "decode-graph", 1, 0, 1, 8, tp=tp)
     incomplete = tmp_path / "incomplete"
     incomplete.mkdir()
     save(incomplete / "draft-phase.json", dict(start_id=start, phase="measured-0"))
     write_draft_evidence(incomplete / "rank-0", start)
     with pytest.raises(ValueError, match="Incomplete per-rank"):
-        draft_evidence.verify_calls(incomplete, start, "decode-graph", 1, 0, 1, 8, tp=2)
+        draft_evidence.verify_calls(incomplete, start, "decode-graph", 1, 0, 1, 8, tp=tp)
 
 
 def test_observe_drains_all_ranks(tmp_path):
@@ -1215,7 +1221,7 @@ def test_fail_closed(monkeypatch):
 
 
 @pytest.mark.parametrize("sampler", ["greedy", "probabilistic"])
-@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("tp", [1, 2, 4])
 def test_mini_dspark_command_tp(sampler, tp):
     argv = serve.mini_dspark_command(sampler, 4096, tp=tp)
     assert argv[argv.index("--tensor-parallel-size") + 1] == str(tp)
@@ -1244,15 +1250,16 @@ def test_mini_dspark_command_tp1_default(bundled):
     assert argv[argv.index("--tensor-parallel-size") + 1] == "1"
 
 
-@pytest.mark.parametrize("tp", [0, 3, 4, 8, 16, True, "4", None])
+@pytest.mark.parametrize("tp", [0, 3, 4.0, 8, 16, True, "4", None])
 def test_mini_dspark_command_rejects_tp(tp):
-    with pytest.raises(ValueError, match="TP1 or TP2"):
+    with pytest.raises(ValueError, match="TP1, TP2 or TP4"):
         serve.mini_dspark_command("greedy", 4096, tp=tp)
 
 
-def test_mini_dspark_command_rejects_long_tp():
+@pytest.mark.parametrize("tp", [2, 4])
+def test_mini_dspark_command_rejects_long_tp(tp):
     with pytest.raises(ValueError, match="4096-token profile"):
-        serve.mini_dspark_command("greedy", serve.MINI_256K, tp=2)
+        serve.mini_dspark_command("greedy", serve.MINI_256K, tp=tp)
 
 
 @pytest.mark.parametrize("width", joint.WIDTHS)
