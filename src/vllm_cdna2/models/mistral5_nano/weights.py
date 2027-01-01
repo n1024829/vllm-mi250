@@ -199,6 +199,10 @@ class Bank(nn.Module):
         short = getattr(self.ordered, "short_graph", None)
         if short is not None:
             projector = short.projector(name, raw, projector)
+        # Only dense, repeat-one projections reach this launcher. Keep MX
+        # input preparation and the shared W2 activation in linear().
+        if 384 <= len(x) <= 512 and (signed := getattr(self.ordered, "signed_panels", None)):
+            projector = signed.get(name, projector)
         out = x.new_empty((len(x), len(raw)))
         linear(
             x.contiguous(),
