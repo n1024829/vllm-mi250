@@ -60,7 +60,7 @@ def profile():
         ("prefill_kernel", "wide16"),
     ],
 )
-@pytest.mark.parametrize("value", ["1", "panels", "residual", "stream", "fold"])
+@pytest.mark.parametrize("value", ["1", "panels", "residual", "stream", "fold", "gdp32"])
 def test_require_cached_router_profile(key, bad, value):
     options = profile()
     options["value"] = value
@@ -262,3 +262,23 @@ def test_fold_requires_stream_and_all_ordered_routes():
     with pytest.raises(RuntimeError, match="stream dispatch"):
         short.forward(lambda: short.expert_projector(short.experts[0], None, None, None, None), capture=True)
     assert not short.captures and not short.active
+
+
+def test_prefetch_requires_complete_folded_graph():
+    with pytest.raises(ValueError, match="folded router"):
+        ShortGraph(gdp32=True)
+    short = configure(**{**profile(), "value": "gdp32"})
+    assert short.gdp32 and short.fold and short.residual and len(short.experts) == 28
+    assert not configure(**{**profile(), "value": "fold"}).gdp32
+
+    def incomplete():
+        short.calls, short.softmax_calls = 32, 8
+        short.panel_calls = 80
+        short.residual_counts = (72, 101, 72)
+        short.expert_calls = short.router_calls = 28
+        short.stream_dispatch["stream"] = 56
+        short.prefetch_calls = 31
+
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        short.forward(incomplete, capture=True)
+    assert not short.active and not short.captures
