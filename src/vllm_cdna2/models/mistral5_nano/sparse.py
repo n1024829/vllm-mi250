@@ -73,8 +73,8 @@ class Paged:
         self.p = cache.shape[1]
         self.draft = draft
         self.index_mode = os.environ.get("VLLM_CDNA2_NANO_INDEX", "scalar")
-        if self.index_mode not in ("scalar", "mfma"):
-            raise ValueError("Expected VLLM_CDNA2_NANO_INDEX=scalar or mfma")
+        if self.index_mode not in ("scalar", "mfma", "prepared"):
+            raise ValueError("Expected VLLM_CDNA2_NANO_INDEX=scalar, mfma or prepared")
         raw = cache.flatten(1)
         self.keys = raw[:, : 128 * self.p].view(len(raw), self.p, 128)
         self.scales = raw[:, 128 * self.p : 132 * self.p].view(torch.float32)
@@ -177,6 +177,13 @@ class Paged:
         if m.maximum <= TOP:
             pos = torch.arange(TOP, device=device, dtype=torch.int32)
             return torch.where(pos < m.ends[:, None], pos, result)
+        # Prepare before both loops. Scratch belongs to this selection only,
+        # including on graph replay after a slot or history change.
+        prepared = self.cache.is_cuda and self.index_mode == "prepared"
+        if prepared:
+            from vllm_cdna2.models.mistral5_nano.ops import prepare_index
+
+            q = prepare_index(q)
         for i in range(0, n, 16):
             sl = slice(i, i + 16)
             part = Batch(m.table, m.slots[sl], m.requests[sl], m.ends[sl], m.maximum)
@@ -200,6 +207,7 @@ class Paged:
                         start,
                         self.p,
                         self.index_mode == "mfma",
+                        prepared=prepared,
                     )
                 else:
                     out = self._cpu_scores(part, q[sl], weights[sl], start, width)

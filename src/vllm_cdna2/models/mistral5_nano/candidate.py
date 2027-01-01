@@ -421,8 +421,10 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
         raise ValueError(f"{PREFILL_KERNEL} requires the default expert layout")
     from vllm_cdna2.models.mistral5_nano import arithmetic
 
+    # Query preparation keeps the ordered projections and scalar reduction.
+    allowed_index = ("scalar", "prepared") if prefill else ("scalar",)
     if (
-        os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+        os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") not in allowed_index
         or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
         or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
         or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"

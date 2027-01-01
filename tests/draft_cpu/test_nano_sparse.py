@@ -25,7 +25,7 @@ def test_index_opt_in(monkeypatch):
         sparse.Paged(pages, False)
 
 
-@pytest.mark.parametrize("mode", ["scalar", "mfma"])
+@pytest.mark.parametrize("mode", ["scalar", "mfma", "prepared"])
 def test_index_dispatch_and_ties_across_tiles(monkeypatch, mode):
     # Follow the device branch on CPU with scores keyed by the global position.
     # The first 2047 keys win. Two keys in different tiles tie for last place.
@@ -34,7 +34,17 @@ def test_index_dispatch_and_ties_across_tiles(monkeypatch, mode):
     cache.cache = SimpleNamespace(is_cuda=True)
     calls = []
 
-    def score(_, q, w, table, req, ends, out, start, page, mfma):
+    packs = []
+
+    def prepare(q):
+        assert q.shape == (17, 4, 128) and not q.is_contiguous()
+        packs.append(torch.arange(len(q), dtype=torch.uint8)[:, None].repeat(1, 528))
+        return packs[-1]
+
+    def score(_, q, w, table, req, ends, out, start, page, mfma, *, prepared):
+        assert prepared == (mode == "prepared")
+        if prepared:
+            assert q.data_ptr() == packs[-1][0 if len(q) == 16 else 16].data_ptr()
         assert page == 16 and mfma == (mode == "mfma")
         assert q.is_contiguous() and w.is_contiguous()
         calls.append((len(q), start, out.shape[1]))
@@ -45,13 +55,50 @@ def test_index_dispatch_and_ties_across_tiles(monkeypatch, mode):
         out.masked_fill_(pos[None] >= ends[:, None], -torch.inf)
 
     monkeypatch.setitem(
-        sys.modules, "vllm_cdna2.models.mistral5_nano.ops", SimpleNamespace(launch_index=score)
+        sys.modules,
+        "vllm_cdna2.models.mistral5_nano.ops",
+        SimpleNamespace(launch_index=score, prepare_index=prepare),
     )
     m = sparse.Batch(ints([[0]]), torch.arange(17), ints([0] * 16 + [-1]), ints([4111] * 16 + [0]), 4111)
     ids = cache.select(m, torch.ones(17, 4, 256)[:, :, ::2], torch.ones(17, 8)[:, ::2])
+    assert len(packs) == int(mode == "prepared")
     assert calls == [(16, 0, 4096), (16, 4096, 16), (1, 0, 4096), (1, 4096, 16)]
     assert (ids[:16, :2047] == torch.arange(2047)).all()
     assert (ids[:16, -1] == 4095).all() and (ids[16] == -1).all()
+
+
+@pytest.mark.parametrize("length", [2048, 2049, 4095, 4096])
+def test_preparation_follows_live_selection(monkeypatch, length):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_INDEX", "prepared")
+    pages = sparse.Paged(torch.zeros(2, 16, 660, dtype=torch.uint8), False)
+    pages.cache = SimpleNamespace(is_cuda=True)
+    calls = []
+
+    def prepare(q):
+        calls.append(q[0, 0, 0].item())
+        return q.contiguous()
+
+    def score(_, q, w, table, req, ends, out, start, page, mfma, *, prepared):
+        assert prepared and not mfma and start == 0
+        out.zero_()
+        out[:, length:] = -torch.inf
+        out[0, length - 1] = q[0, 0, 0]
+
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_cdna2.models.mistral5_nano.ops",
+        SimpleNamespace(launch_index=score, prepare_index=prepare),
+    )
+    batch = sparse.Batch(ints([[0]]), torch.tensor([0]), ints([0]), ints([length]), length)
+    q = torch.ones(1, 4, 128, dtype=cpu.BF)
+    weights = torch.ones(1, 4, dtype=cpu.BF)
+    direct = list(range(2048))
+    first = pages.select(batch, q, weights)
+    assert first[0].tolist() == (direct if length == 2048 else [length - 1, *range(2047)])
+    batch.slots.fill_(1)
+    q.neg_()
+    assert pages.select(batch, q, weights)[0].tolist() == direct
+    assert calls == ([] if length == 2048 else [1, -1])
 
 
 @pytest.mark.parametrize("draft", [False, True])

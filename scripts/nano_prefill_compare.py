@@ -40,7 +40,7 @@ COLD_TRIALS = 1
 DECISIONS = 64
 CAP = 8
 ROUTED_LAYERS = 28
-INDEX_MODES = ("scalar", "mfma")
+INDEX_MODES = ("scalar", "mfma", "prepared")
 REMOVED_TILE_FLAG = "VLLM_CDNA2_NANO_PREFILL_TILE"
 INDEX_FLAG = "VLLM_CDNA2_NANO_INDEX"
 FUSION_FLAGS = ("VLLM_CDNA2_NANO_CONV_SILU", "VLLM_CDNA2_NANO_GATED_RMS")
@@ -68,7 +68,7 @@ def require(ok, reason):
 
 
 def validate_config(candidate_index="scalar", graph=1):
-    require(candidate_index in INDEX_MODES, "Expected candidate index scalar or mfma")
+    require(candidate_index in INDEX_MODES, "Expected candidate index scalar, mfma or prepared")
     require(type(graph) is int and graph in (0, 1), "Expected graph flag 0 or 1")
     return {"candidate_index": candidate_index, "graph": graph}
 
