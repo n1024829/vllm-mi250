@@ -30,6 +30,12 @@ Defer custom weight quantisation at load time or offline, calibration tooling, c
 
 For example, measure how much of Nano's decode time the BF16 vocabulary projection takes. Converting that projection to INT8 changes the weights even if the MXFP4 experts stay untouched. Keep that conversion out of routine parity runs.
 
+### Nano verifier and packed experts
+
+Share an immutable vocabulary projection between the target and the publisher’s draft only when both use the same source values and prescribed computation. Check aliases, rounding and lifetime across capture, restart and rollback. Include every live copy and graph pool in peak memory. The INT8 experiment below applies only to the target.
+
+For [expert scheduling](https://github.com/n1024829/vllm-mi250/issues/474), retain MXFP4 codes, block scales, the clamped activation and MXFP8 preparation at both routed projections. A fused kernel may hold already rounded operands in BF16. Bypassing preparation changed routing and recurrent state in [the direct-input screen](https://github.com/n1024829/vllm-mi250/pull/442). Preserve the [tail stress failures](https://github.com/n1024829/vllm-mi250/pull/421) when testing new schedules.
+
 ## Nano research exception
 
 [ADR 0003](0003-nano-format-quality.md) scopes one derived INT8 weight experiment to Nano’s final target vocabulary projection. Preserve the original BF16 tensor, embeddings and checkpoint. Charge all copies to the candidate. The [measured head cost](../research/2026-12-30-nano-panel-residual-profile.md) and [cache storage comparison](../research/2026-12-31-nano-head-layout.md) motivate a fresh screen. They establish no INT8 gain.
