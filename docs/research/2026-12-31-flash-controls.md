@@ -105,3 +105,87 @@ For the sensitivity check, substitute only the other build's BF16 output at one 
 - Changing 4785 or 5034 alone left the first hidden row and the second-step order unchanged on both builds.
 
 The tiny projection difference propagated through four changed MX input words and 3,973 changed first hidden words in the native runs. The lock-matching dot was farther from FP64 at this coordinate. Keep both CPU controls and the exact failure. No coordinate substitution, route override or backend change belongs in inference. The full-vocabulary live histories above remain separate.
+
+## Extending the code history · 1 January 2027
+
+At `0b243085cae0ca4a9a67dc0fc0d443b8b04e8a43` the verifier accepts ten target positions. With a reserved bonus, the latest speculative query can attend to eight pairs. The last two teacher pairs are only appended. Both frozen and incremental verification still rebuild committed KV and replay each rejected prefix to the end. Use the existing eight-position manifest to restore the previous workload.
+
+The aligned target needs the entire chronological prefix. At `180ded1bd99509084037072a517a12d14b0fceb6`, pad nine or ten scores to two vectors of eight lanes, mask all padding and run the unchanged shared softmax. On the EPYC 9534 with the pinned AVX2 runtime and two threads, the FP32 scores, probabilities and accumulated values and the stored BF16 output matched the native CPU calculation exactly in all 256 comparisons. For each length 7 through 10 and each seed 0 through 31, draw a 32 × 256 BF16 query and a length × 512 BF16 cache from FP32 standard normals in order. Test the cache converted directly to FP32 and again after the FP8 row round trip. Split it into strided key and value views. Compare with `((q @ k.T) / 16).softmax(-1) @ v` on FP32 operands. All 114 focused tests passed.
+
+### One new target decision
+
+CPU job 13308 used the first revision above. The original code manifest `b629e468971f7171375f76e028626a54a6d9f5247825f9976969085b6ae8c620` covers eight positions. Restore its private journal (identity `9f499217b3d16d4352c9c2a3d8105a6f154dcd1439ec8e6947f09f7793251fe0`) with its original generation settings. Verify the tokens, rows, hidden words and all existing range hashes against the history. Feed token 1046 to `Flash.step` at zero-based position 8. Keep schema 1 and six PyTorch threads.
+
+Attempts 13299 and 13302 stopped on signal 9. Job 13307 restored the prefix but could not resolve the checkpoint host. For 13308 an external CPU stager served the 52 additional requested expert ranges (608,305,152 bytes). Check requested offsets against hash-verified headers for the pinned revision, validate partial responses and hash the resulting bytes. Keep the original history unchanged.
+
+All 56 new block outputs agreed exactly between prepared and chronological execution, including the 36 ordered routes. Both full vocabulary scans selected **1049**. The chosen log probabilities were −1.3657488823 and −1.3657491234. Maximum absolute error over the vocabulary was 0.000004056 against 0.0001. The seven greedy IDs after the prompt were 1049, 1046, 1049, 1046, 1049, 1046, 1049.
+
+- Nine-position manifest SHA256 `f481ad1478466093e7bc53a9b673401828ce5a583f06aef27d37aac82049f165`.
+- Hidden tensor file SHA256 `670f1b3aec1fc251d41629488fbbe7124cbf1d07e74c346bb52328fe7707f691`.
+- Native CPU draft capture SHA256 `409f858c77af20da8277d443d99e1fbe4f15f0e3480e16da6e42e3faff2cf870`. Retain this cross-host failure separately.
+
+### First eligible third proposal on the code history
+
+Job 13308 compared the frozen verifier with independent prepared and mutable sparse replay. The committed draft cache contained nine pairs. Each depth rejected its first two rounds. The three-proposal windows were 1860 / 1032 / 1048, 1032 / 1050 / 1046 and 1046 / 1049 / 1046. The first two corrections were 1046 and 1049. All three final proposals matched, so the final target decision 1049 served as the bonus.
+
+| Depth | Accepted / proposed per round | Eligible by slot | Rejected prefixes rebuilt |
+| --- | --- | --- | ---: |
+| 1 | 0/1, 0/1, 1/1, 1/1 | 4 | 2 |
+| 2 | 0/2, 0/2, 2/2 | 3, 1 | 2 |
+| 3 | 0/3, 0/3, 3/3 | 3, 1, 1 | 2 |
+
+### Cross-host draft discrepancy
+
+Compare all 75 tensors in the earlier eight-position code control, SHA256 `8de7f58de68a07b0659d4d9f79356d0b01e34e2bc48f6ed1558b530f2f27d989`, against the identically named entries in 13308, taking the first eight rows of teacher KV. The 17 ordered routes, all 23 greedy decisions, six target logit rows and the committed cache agreed exactly. Fourteen draft hidden rows, fourteen logit rows and six provisional caches changed. Peak hidden relative L2 was **0.0325258** at draft depth 3, position 4, slot 2 (zero-based slot). Maximum absolute logit difference was **0.262064** at depth 3, position 3, slot 2. Both exceed the original limits of 0.01 and 0.10. Preserve the failure even though the greedy output agreed.
+
+Job 13311 at `180ded1` consumed the nine frozen target rows incrementally through `LiveDraft`. The proposals, target-only tail at depth two, corrections, bonus, six recovery paths and final cache reproduced the native capture. The 84 checks had zero numerical error. Comparison against the older control then stopped at `draft.1.4.0.hidden` with relative L2 0.01276362 and maximum absolute error 0.1875. This job failed. The cross-host maxima above came from separately scanning the saved tensors.
+
+### Replaying the same four KV rows
+
+Job 13312 used the same `180ded1` source. The first proposal at depth two, position three agreed exactly across hosts. Feed that proposal's token 1860, hidden state and KV into the next proposal. Use identical input weights, native experts and vocabulary head. Compare native attention against `pinned_cpu.Arithmetic.attention` on the same query and four KV rows. Just **two BF16 attention outputs** differed. Native arithmetic reproduced the new hidden vector exactly, 4,740 words away from the earlier capture. Changing only the attention reduction restored every earlier hidden word. Both routes and KV matched in all three trials, including the additional trial with pinned expert arithmetic.
+
+Run the following on the manifest-verified nine-row data, with `previous` the first return value from `real_draft.controls` using the original code digests above. The short excerpt shows the arithmetic and comparison. No saved proposal tensors enter the calculation.
+
+~~~python
+import torch
+from vllm_cdna2.models.mistral5 import mistral5_vocab
+from vllm_cdna2.models.mistral5_flash import pinned_cpu, verification
+
+class PinnedDraft(pinned_cpu.PinnedCPU):
+    logits = staticmethod(mistral5_vocab.logits)
+
+trial = verification.Checks()
+result = verification.verify(*data[:4], trial, ops=PinnedDraft)
+for key, expected in previous.reference.items():
+    actual = trial.values[key]
+    if key == "teacher.kv":
+        actual = actual[:8]
+    assert torch.equal(actual, expected)
+~~~
+
+The pinned calculation reproduced all 75 earlier tensors exactly. On all nine rows it reproduced the new capture's ordered IDs, target scores, greedy decisions, teacher KV and verification summary digest. The new pinned control file with 84 tensors has SHA256 `979c7009dd19b2805575f688e3200962427a48db1a0f1656c4522014265977fd`. Keep both controls. These are CPU draft results on frozen target states.
+
+The subsequent pinned target check in 13312 failed. Starting from the original eight-position journal, the ninth step requested an extra 11,698,176 bytes outside the verified offline cache. No missing expert was downloaded.
+
+### Separating target drift from missing data
+
+CPU job 13314 restored the journal and retained the original state of each chronological mixer. Native execution first reproduced the new hidden tensor exactly with the expected digest of all routes and the complete verified range set, offline. The saved 828 layer tensors comprise 736 earlier tensors from 13273 and 92 new ones. File SHA256 `7ae9d7bba7797cd798b5fb6626b358ad466b0b78370d72f3c5c7af8b8a59ee18`. This is a continuation from eight previously verified positions. A single native host did not regenerate all nine positions from scratch.
+
+In the diagnostic comparison, recompute each pinned gate from its own propagated residual and stop before loading experts on the first order change. The aligned short attention matched pinned CPU attention at layer 5. One BF16 attention output differed from native execution, with no change in that block's residual. The first changed residual came at layer 7 with 377 changed words and relative L2 0.00032549. Relative L2 reached 0.00771977 at layer 9 and failed at layer 14 with 0.01805003. Continuing only to inspect the first changed list, the top ten at 16 had identical membership. The 485 minus 275 score gap moved from +0.00237113 to −0.00123197, moving 275 from ninth to seventh. Maximum absolute score change was 0.00943303. Stop here. The later offline cache miss cannot explain this earlier divergence.
+
+### Layer 7 on the ninth position
+
+Job 13316 isolated the block using its native saved input, restored mixer state, verified weights and the ten selected experts. With native arithmetic everywhere except the pinned expert projections the 377 changed words and relative L2 reproduced exactly. With native experts and pinned arithmetic elsewhere the residual matched the native capture bit for bit.
+
+All 71,680 W1 outputs and all 71,680 quantized W2 inputs agreed. Of 15,360 W2 outputs only **slot 0, expert 371, output 689** changed. The native value was −0.0111083984375 and the pinned value was −0.01104736328125. The mixed word at 689 moved from −0.01220703125 to −0.01214599609375. The FP64 dot on the original operands was −0.011077879869844764, about 9.90e-10 above the BF16 midpoint −0.011077880859375.
+
+On the EPYC 9534 repeat the isolated projection with the same PyTorch build, AVX2 ATen capability, two threads and a single OpenBLAS thread. Both `OPENBLAS_CORETYPE=SkylakeX` and `Zen` reproduced the pinned value. Then isolate the [packed CPU BF16 matrix product](../../src/vllm_cdna2/kernels/common/reference/packed_cpu.py). Decode W2 rows 512 through 767, run `torch.bmm(w[None], x[:, :, None])` on BF16 operands and inspect row 177. In fresh processes set both `ONEDNN_MAX_CPU_ISA` and `DNNL_MAX_CPU_ISA` to the limit below. On one and two threads the results agreed.
+
+| CPU instruction limit | PyTorch MKLDNN enabled | Disabled |
+| --- | ---: | ---: |
+| AVX2 | −0.0111083984375 | −0.0111083984375 |
+| AVX512_CORE_BF16 | −0.01104736328125 | −0.0111083984375 |
+
+The input and tile byte hashes matched in both processes, respectively `fc670ca67ba52422d8f4f054be84b8e9b4a601b2cfc35654f6b25eed1c866281` and `2b12ba85f48cb5f0be02c6d53c744eba0223635d0842b24a5c3a7bb17a51984e`. Only this one output differed from the pinned panel control in the three failing combinations. These settings are diagnostic. Do not select an expert or a reduction based on the position.
+
+The jobs in this section used CPU only, source imports without an installed project wheel, checkpoint `418b84aa0a1f4c912fe220f544f515a44b259389`, runtime SHA256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`, PyTorch 2.13.0+rocm10.1.0, six PyTorch threads and one OpenBLAS thread unless noted otherwise. The new nine-position CPU continuation is diagnostic. Keep the eight-position code control for rollback. Generate a separate, consistent nine-position reference on a host matching the original attention and BF16 reductions before claiming aligned target agreement. One-MI210 replay and production qualification remain open. No new GPU timing, memory or serving claim.
