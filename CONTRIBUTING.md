@@ -71,6 +71,18 @@ Routine isolated AMD Slurm tests require no per-job approval or separate pre-run
 
 Automatic repairs are permitted within the assigned outcome. On the login host, use at most 16 logical CPUs in total across all sessions. Run at nice +15 or lower priority and obey stricter site limits. Use compute allocations or CI for heavy builds, tests and checkpoint preparation. Keep private data on permitted infrastructure. Verify the installed controller's limits and repair setting. If unsuitable, use the direct development loop without changing shared settings.
 
+### Slurm node isolation
+
+Both contributors must coordinate across all accounts, sessions and models. Keep separate CPU-only and GPU allocations off the same node for their entire lifetimes, including builds, diagnostics and cleanup. CPU work inside the GPU allocation is fine.
+
+1. **Before submission**, check running and pending jobs for both contributors with `squeue`. Include CPU-only jobs and check the nodes available to each partition. Request `sbatch --exclusive` for GPU benchmarks wherever site policy permits. Preserve the approved GPU count, partition and resource budget.
+2. **Separate conflicting jobs.** Use disjoint node sets or serialise with `--dependency=afterany:<jobid>[:<jobid>...]` covering every conflicting allocation. Verify the submitted dependency and placement constraints with `scontrol show job`. A queue snapshot alone cannot prevent a later collision. If isolation is unavailable, defer the job. Keep any existing success dependencies in force.
+3. **Verify the run.** Check actual placement at startup. Afterwards use `sacct` to compare node lists, start and end times, states and exit codes across allocations, including CPU jobs. Record the job IDs and isolation evidence on the PR. Reject overlapping or unverifiable runs as evidence of isolated performance.
+
+If a job receives SIGKILL within a few seconds of another allocation ending on the same node, flag a **suspected infrastructure failure**. Record the time gap and check for timeout, memory and cancellation evidence. Timing alone cannot identify the cause. Keep the original failure and partial records separate.
+
+Where the run protocol permits, changing to verified isolation is sufficient for a fresh retry. Record the placement change before submission. Restart from clean workers and caches with the same revision, inputs, settings, numerical checks, timing criteria, stop conditions and rollback. Never pool interrupted samples, retry a numerical failure on this basis or bypass a retry limit or sealed evaluation.
+
 ## Review and merge
 
 For each ready PR, the contributor chooses one independent model reviewer. Use a separate session that did not implement the change. Any model or tool is eligible, including a Codex subagent such as Sol or Terra. No specific GitHub account is required. If no independent reviewer is available, leave review pending.

@@ -27,6 +27,10 @@ Follow [ADR 0002](docs/decisions/0002-numerical-qualification.md) for Nano, Flas
 
 Use [the AMD Slurm rules](CONTRIBUTING.md#gpu-access). Submit project GPU work to **MI210 only**. No routine per-run approval or independent review is required for isolated development jobs. MI250 availability never gates MI210 work. Defer only MI250-specific claims. Use direct Slurm submissions when the installed controller cannot express the test. Never start a mixed or MI250-pinned batch.
 
+**[Isolate Slurm jobs](CONTRIBUTING.md#slurm-node-isolation) across both contributors, all sessions and every model.** Never place a separate CPU-only allocation on a GPU job's node. Request `--exclusive` for GPU benchmarks where permitted. Use disjoint nodes or verified `afterany` dependencies for conflicting jobs. Check placement at startup and accounting afterwards.
+
+Treat SIGKILL within a few seconds of another allocation ending on the same node as a suspected infrastructure failure. Preserve the failed run. A fresh isolated retry may change placement only and must keep the original gates and retry limits.
+
 Automatic scoped repairs are allowed. On the login host, use at most 16 logical CPUs in total across all sessions. Run at nice +15 or lower priority and obey stricter site limits. Run heavy work on compute nodes or CI. Never run GPUs on the login host.
 
 ## GPU qualification before merge
