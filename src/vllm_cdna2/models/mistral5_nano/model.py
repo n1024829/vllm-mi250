@@ -250,9 +250,9 @@ def gdp(w, p, x, pool, meta):
     return y
 
 
-def block(w, p, kind, moe, streams, cache, meta, reduce):
+def block(w, p, kind, moe, streams, cache, meta, reduce, *, residual=None):
     routes = None
-    math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
+    math = residual or getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
 
     def read(reader, norm):
         return math.wide_read(streams, w[p + reader + ".read_logit"], w[p + norm + ".weight"], 1.0e-5)
@@ -284,11 +284,21 @@ def block(w, p, kind, moe, streams, cache, meta, reduce):
 
 
 def target(w, embeddings, lookup, reduce):
+    math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
+    short = getattr(math, "short_graph", None)
+    residual = None
+    if short is not None and short.active and short.residual:
+        from vllm_cdna2.models.mistral5_nano.short_residual import ResidualChain
+
+        # A failed or invalidated capture cannot leave a tensor on the next pass.
+        math = residual = ResidualChain(w)
     streams = embeddings[:, None, :].expand(-1, 3, -1)
     for i, kind, moe in layers():
         pool, meta = lookup(i) if kind != "-" else (None, None)
-        streams = block(w, f"layers.{i}.", kind, moe, streams, pool, meta, reduce)
-    math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
-    return math.wide_read(
+        streams = block(w, f"layers.{i}.", kind, moe, streams, pool, meta, reduce, residual=residual)
+    output = math.wide_read(
         streams, w["wide_residual_readout.read_logit"], w["norm.weight"], config()["norm_eps"]
     )
+    if residual is not None:
+        short.residual_counts = residual.finish()
+    return output

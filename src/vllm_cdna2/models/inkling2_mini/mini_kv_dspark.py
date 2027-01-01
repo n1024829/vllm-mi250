@@ -518,6 +518,14 @@ def layout(arm, tp_size=1):
             draft=bf16,
             conv=("bfloat16", (heads, 8, 1024)),
         )
+    return bf16_page_geometry(tp_size)
+
+
+def bf16_page_geometry(tp_size):
+    """Page arithmetic only. Live cache admission stays in layout()."""
+    if type(tp_size) is not int or tp_size not in (1, 2, 4):
+        raise ValueError("Unsupported Mini page geometry")
+    heads = 8 // tp_size
     raw_conv_width = 2 * 128 + 2 * ((2304 * tp_size) // 8)
     conv_width = 1 << (raw_conv_width - 1).bit_length()
     attn_page = heads * 32 * 256 * 2

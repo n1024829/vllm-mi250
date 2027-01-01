@@ -41,9 +41,10 @@ def test_window_selection_and_restoration(monkeypatch, four):
     with study.prefill(target, engine):
         for n in (1, 2, 3, 4, 16):
             assert ops._mix(range(3), range(n), None) is original.return_value
-        for n in (17, 128, 448, 504, 511, 512):
+        widths = (17, 128, 384, 448, 504, 511, 512)
+        for n in widths:
             assert ops._mix(range(3), range(n), None, release=not four) is fused.return_value
-        assert original.call_count == 5 and fused.call_count == 6
+        assert original.call_count == 5 and fused.call_count == len(widths)
         for h, n, release in ((2, 17, not four), (3, 513, not four), (3, 128, four)):
             with pytest.raises(ValueError, match="window"):
                 ops._mix(range(h), range(n), None, release=release)

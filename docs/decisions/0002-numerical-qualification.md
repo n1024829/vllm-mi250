@@ -19,6 +19,10 @@ Declare the comparison before running it. Keep the strict path available as the 
 
 Use the reference rules for existing qualifications and experiments that promise equivalence. Never relabel a failed reference run. A separately declared performance comparison can reuse its evidence with the original verdict intact.
 
+### Separate Nano research comparison
+
+Use [ADR 0003](0003-nano-format-quality.md) for a prospective comparison against emulated Blackwell formats when an experiment changes a specified cast or permits bounded output divergence. Keep this record’s Reference and Performance verdicts, including the [registered Nano checks](../research/2026-12-28-nano-quality.md), unchanged. A new comparison needs its own controls and fresh inputs. It cannot replace a failed gate, qualify a deployment or change Flash or Mini tolerances.
+
 ### Invariants in both modes
 
 - Preserve publisher codes, scales, decoded weights, specified casts, activation semantics and routing rules. Keep FP32 accumulation for these trials. Changing weight or cache precision needs separate justification.
@@ -31,6 +35,15 @@ Use the reference rules for existing qualifications and experiments that promise
 1. Pin the build, inputs and reference. Verify dispatch, shapes, finite outputs and applicable invariants. For a changed reduction, compare identical operands with the reference and locate the first difference. Stop on an unexplained discrepancy or a failed invariant.
 2. **Diagnostic only.** After those checks, a bounded performance screen may precede full quality evaluation. Record failed exact comparisons, errors, workload and timing together. Use this to decide whether to continue. No serving, promotion or end-to-end speedup claim follows from a screen.
 3. **Qualification.** Pass the declared mode's checks before collecting claimable timings. Run two clean passes and uninstrumented comparisons in both launch orders. Report medians and ranges for prefill, time to first token, steady decode, memory and relevant concurrency. Compare against the best qualified control on the same workload. Verify rollback by disabling the candidate, rebuilding affected caches and graphs and rerunning the reference. Keep the reference if gains fall within noise or quality is inconclusive.
+
+### Inkling 2 Mini image input
+
+Qualify each [image workload](../../ROADMAP.md#inkling-2-mini-image-input) against an image-conditioned control. Use text-only runs to check regressions and rollback. A successful text run cannot establish that the model used the image.
+
+1. **Check the inputs.** Pin the image bytes, question, expected answers and grading rules. Verify padding, patch order, placeholder positions and token counts exactly. Compare the encoder and projected embeddings with an independent reference under bounds declared before testing. Record which non-causal attention implementation ran.
+2. **Check the answers.** Hold the question fixed and swap images whose correct answers differ. Grade both outputs. For multiple images, reverse their order and check an order-sensitive answer. For long histories, vary image position and test a warm follow-up. Repeat with interleaved requests and after cancellation to detect stale image or cache state.
+3. **Check the serving mode.** Compare official DSpark with the same image-enabled target without speculation. Apply the greedy and sampling checks above, including the first token after image prefill. Reject malformed and over-budget requests cleanly. Confirm the next valid request succeeds.
+4. **Record capacity and rollback.** Count visual tokens in the context budget and include encoder workspace in peak memory. Separate preprocessing and encoding from decoder prefill and decode. Restore the original zero-image profile, verify image rejection and repeat the existing text checks.
 
 ## Performance quality evaluation
 

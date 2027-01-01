@@ -81,7 +81,7 @@ def replace(out, result, failure):
     native.copy_(result)
 
 
-def install(model, config, root):
+def install(model, config, root, *, direct=None):
     from scripts.mini_reader_device import identity
     from vllm_cdna2.models.inkling2.backend import attention
     from vllm_cdna2.models.inkling2_mini import q8_reader
@@ -137,15 +137,20 @@ def install(model, config, root):
                 return
             hashes = []
             if active["arm"] == "q8":
-                result, hashes = staged(q, k, v, bias, gate, sinks, out, kw, q8_reader.decode, check)
-                replace(out, result, root / active["run"] / "difference.json")
+                failure = root / active["run"] / "difference.json"
+                if direct is not None:
+                    hashes = direct(q, k, v, bias, gate, sinks, out, kw, failure)
+                else:
+                    result, hashes = staged(q, k, v, bias, gate, sinks, out, kw, q8_reader.decode, check)
+                    replace(out, result, failure)
             require(torch.isfinite(out[:n]).all(), "Nonfinite native attention")
             record(
                 active,
                 n=n,
                 seq=kw["cache_seqlens"].item(),
                 launches=len(hashes),
-                binaries=sorted(set(hashes)),
+                binaries=hashes if direct else sorted(set(hashes)),
+                direct=direct is not None,
                 peak=torch.cuda.max_memory_allocated(),
             )
 
