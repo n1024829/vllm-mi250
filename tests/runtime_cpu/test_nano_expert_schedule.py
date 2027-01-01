@@ -9,22 +9,23 @@ import pytest
 
 
 @pytest.mark.parametrize("k,n,repeat", [(768, 4096, 10), (4096, 768, 1)])
-@pytest.mark.parametrize("arm", ["ordered", "sorted", "grouped", "striped"])
+@pytest.mark.parametrize("arm", ["ordered", "sorted", "grouped"])
 def test_compile_schedule(k, n, repeat, arm):
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from scripts.nano_expert_schedule import _sorted_stream, estimate
+    from scripts.nano_expert_schedule import _sorted_stream
+    from scripts.nano_grouped_repair import estimate
     from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_stream
 
     args = dict(X="*bf16", W="*u8", S="*u8")
     constants = dict(K=k, N=n, REPEAT=repeat)
-    grouped = arm in ("grouped", "striped")
+    grouped = arm == "grouped"
     if grouped:
         fn = estimate
         args.update(Sorted="*i32", Owners="*i32", End="*i32", Out="*bf16", Flag="*u8", R="i32")
-        constants.update(BM=32, STRIPED=arm == "striped")
+        constants.update(BM=32)
     else:
         args.update(Ids="*i32", Y="*bf16")
         if arm == "ordered":
@@ -45,7 +46,7 @@ def test_compile_schedule(k, n, repeat, arm):
     assert ("v_mfma" in isa) == grouped
 
 
-@pytest.mark.parametrize("width", [384, 504, 512])
+@pytest.mark.parametrize("width", [384, 504])
 def test_isolated_width(width):
     import torch
 
@@ -53,7 +54,8 @@ def test_isolated_width(width):
 
     control, original, ordered = Mock(), Mock(), Mock()
     assert scheduled_block(control, original, ordered) is control
-    for bad in (1, 16, 511, True, 512.0):
+    # Job 13324 rejected 512 at W1 word zero (15488 vs ordered 15489).
+    for bad in (1, 16, 511, 512, True, 512.0):
         with pytest.raises(ValueError):
             scheduled_block(control, original, ordered, width=bad)
     run = scheduled_block(control, original, ordered, width=width)
@@ -72,8 +74,6 @@ def test_isolated_width(width):
         with pytest.raises(ValueError, match="uncaptured"):
             run(*args, projector=ordered)
         original.assert_not_called()
-        if width == 512:
-            return
         cap.return_value = False
         run(*args, projector=ordered)
         layout = original.call_args.kwargs["routing"]
@@ -102,7 +102,8 @@ def test_interpreter():
 if __name__ == "__main__":
     import torch
 
-    from scripts.nano_expert_schedule import _sorted_stream, estimate
+    from scripts.nano_expert_schedule import _sorted_stream
+    from scripts.nano_grouped_repair import estimate
     from vllm_cdna2.models.mistral5_nano.ordered_mx import _expert_stream
 
     torch.manual_seed(474)
@@ -119,7 +120,7 @@ if __name__ == "__main__":
         _sorted_stream[(16, 2, 10)](x, w, s, ids, b, slots, 128, 32, repeat, num_warps=1, **opts)
         assert torch.isfinite(b).all() and torch.equal(a.view(torch.int16), b.view(torch.int16))
 
-    # Nine padded blocks span two strips. Exercise the guard on seven excess programs.
+    # Keep the fixed grouped control under skew with padding and unused programs.
     owners = torch.arange(9, dtype=torch.int32)
     order = torch.full((9, 32), 160, dtype=torch.int32)
     for i in range(9):
@@ -129,16 +130,10 @@ if __name__ == "__main__":
     x = torch.randn(16, 768).bfloat16()
     w = torch.randint(0, 256, (9, 32, 384), dtype=torch.uint8)
     s = torch.full((9, 32, 24), 127, dtype=torch.uint8)
-    outputs = []
-    for striped, grid in ((False, (9, 1)), (True, (8, 1, 2))):
-        y = torch.full_like(a, torch.nan)
-        flag = torch.full_like(a, 255, dtype=torch.uint8)
-        estimate[grid](
-            x, w, s, order, owners, end, y, flag, 160, 768, 32, 10, 32, striped, num_warps=2, **opts
-        )
-        assert torch.isfinite(y).all() and flag.max() <= 1
-        outputs.append((y.view(torch.int16), flag))
-    assert all(torch.equal(a, b) for a, b in zip(*outputs, strict=True))
+    y = torch.full_like(a, torch.nan)
+    flag = torch.full_like(a, 255, dtype=torch.uint8)
+    estimate[(16, 1)](x, w, s, order, owners, end, y, flag, 160, 768, 32, 10, 32, num_warps=2, **opts)
+    assert torch.isfinite(y).all() and flag.max() <= 1
 
     # Keep both real K loops and the split-lane cancellation witness from #421.
     # A single 16-slot strip crosses a W1 token boundary.
