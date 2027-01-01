@@ -335,6 +335,23 @@ class Nano(nn.Module):
         elif any(experiments):
             raise ValueError("Nano experiments require the ordered 4K target")
         selected_prefill = prefill_kernel(self.prefill, tiles, single, tile, reuse)
+        packed = os.getenv("VLLM_CDNA2_NANO_PACKED_DECODE", "0")
+        if packed != "0":
+            # QKV admission already excludes C4, alternate indexers, arithmetic
+            # experiments, fusion and cached heads. Pin the scheduler here too.
+            if (
+                packed != "1"
+                or selected_prefill != "wide16_expert128_qkv"
+                or self.decode_graph is None
+                or cfg.model_config.max_model_len != 4096
+                or cfg.scheduler_config.max_num_seqs != 1
+                or cfg.scheduler_config.max_num_batched_tokens != 512
+                or cfg.scheduler_config.enable_chunked_prefill is not True
+                or cfg.cache_config.enable_prefix_caching
+                or getattr(cfg, "kv_transfer_config", None) is not None
+            ):
+                raise ValueError("VLLM_CDNA2_NANO_PACKED_DECODE requires the single-slot 4K QKV graph")
+            self.decode_graph.packed_decode = True
         short = os.getenv("VLLM_CDNA2_NANO_SHORT_GRAPH", "0")
         if short != "0":
             from vllm_cdna2.models.mistral5_nano.short_graph import configure

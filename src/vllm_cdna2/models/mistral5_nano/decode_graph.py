@@ -106,6 +106,7 @@ class DecodeGraph:
         if verify not in (0, 1, 2):
             raise ValueError("Unsupported verification depth")
         self.rows = int(verify) + 1
+        self.packed_decode = False
         self.replay_count = 0
         self.failed = False
         self.pending_head = False
@@ -197,6 +198,9 @@ class DecodeGraph:
 
         def forward(buf):
             return model.target(bank, buf, prepared.__getitem__, target.reduce)
+
+        if self.packed_decode and limit == 4096:
+            forward = bank.ordered.bind_packed_decode(forward)
 
         fusion = getattr(bank.ordered, "fusion", None)
         experiments = getattr(bank.ordered, "experiments", None)

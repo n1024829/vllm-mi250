@@ -373,3 +373,55 @@ def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
     with pytest.raises(ValueError, match="MXFP4 stream"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+@pytest.mark.parametrize("value", [None, "0", "1", "yes", ""])
+def test_packed_decode_binding(monkeypatch, value):
+    from vllm_cdna2.models.mistral5_nano import candidate, integration
+
+    cfg = binding_config(monkeypatch, "1", "1", 0, "1", slots=1)
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128_qkv")
+    flag = "VLLM_CDNA2_NANO_PACKED_DECODE"
+    if value is None:
+        monkeypatch.delenv(flag, raising=False)
+    else:
+        monkeypatch.setenv(flag, value)
+    if value not in (None, "0", "1"):
+        with pytest.raises(ValueError, match=flag):
+            integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+        return
+    target = integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+    monkeypatch.setenv(flag, "0" if value == "1" else "1")
+    assert target.decode_graph.packed_decode is (value == "1")
+    assert target.model.prefill_kernel == "wide16_expert128_qkv"
+
+
+@pytest.mark.parametrize(
+    "section,key,value",
+    [
+        ("model_config", "max_model_len", 2048),
+        ("scheduler_config", "max_num_batched_tokens", 256),
+        ("scheduler_config", "max_num_seqs", 2),
+        ("scheduler_config", "enable_chunked_prefill", False),
+        ("cache_config", "enable_prefix_caching", True),
+        (None, "kv_transfer_config", NS()),
+        (None, "num_speculative_tokens", 1),
+        ("env", "PREFILL_KERNEL", "wide16_expert128"),
+        ("env", "GRAPH_4K", "0"),
+        ("env", "INDEX", "mfma"),
+        ("env", "SHORT_GRAPH", "1"),
+        ("env", "BATCH_READS", "1"),
+    ],
+)
+def test_packed_decode_rejects_other_profiles(monkeypatch, section, key, value):
+    from vllm_cdna2.models.mistral5_nano import candidate, integration
+
+    cfg = binding_config(monkeypatch, "1", "1", 0, "1", slots=1)
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128_qkv")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PACKED_DECODE", "1")
+    if section == "env":
+        monkeypatch.setenv("VLLM_CDNA2_NANO_" + key, value)
+    else:
+        setattr(getattr(cfg, section) if section else cfg, key, value)
+    with pytest.raises(ValueError, match="Nano|NANO"):
+        integration.CDNA2NanoForCausalLM(vllm_config=cfg)
