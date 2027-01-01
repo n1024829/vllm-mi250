@@ -35,7 +35,43 @@ against the reference, with a predeclared limit of 0.05.
 | 640 × 640 | 256 | 0.00920 | 0.00797 | 0.00797 |
 
 Peak PyTorch allocation in this component test was 2,670,123,520 bytes.
-Live answer quality, total serving memory and throughput remain unverified.
+
+### Chat results on 1 January 2027
+
+MI210 job 13320 used the same `079d0ce` build as the vision comparison.
+Two fresh image servers each answered all eight synthetic 480×320 PNGs
+correctly. Each pair kept the question and rendered prompt IDs fixed.
+Only the pixels changed. The worker encoded 96 BF16 rows for each graded
+image. Each prompt had one marker followed by 96 image positions.
+
+| Question | First answer | Second answer |
+|---|---|---|
+| Square colour | red | Blue |
+| Printed word | MINT | PLUM |
+| Dashboard status | READY | BUSY |
+| Taller bar | A | B |
+
+All eight answers stopped naturally within 64 tokens and repeated with
+identical output IDs. Scoring ignored case and surrounding whitespace.
+The request set `reasoning_effort="none"`. The rendered effort was zero,
+but both profiles still returned a separate reasoning field. Budget for
+those tokens as well as the visible answer.
+
+Corrupt data, two images, a 641-pixel side and excess context each returned
+HTTP 400. Text requests after each rejection and between images answered
+`5` with the same 51 output IDs and stop as the original text server.
+On both passes the scheduler aborted an interrupted stream, the worker
+released slot 0 and the next request reused it. Repeating blue then red
+reproduced both answers and IDs. A fresh text server loaded no encoder,
+rejected the image and repeated the control.
+
+Device memory sampled every 100 ms peaked at 59.45 GiB with images and
+59.23 GiB on the text control. PyTorch reported 58.35 GiB allocated and
+58.60 GiB reserved at peak with images. These instrumented, sequential
+checks establish no throughput or concurrency result. Full 4K admission
+with the maximum image size remains under test. See the
+[qualification log](https://github.com/n1024829/vllm-mi250/pull/453)
+for build identities and fixture hashes.
 
 ### Reproduce the colour comparison
 
