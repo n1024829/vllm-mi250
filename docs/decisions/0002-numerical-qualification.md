@@ -45,6 +45,10 @@ Qualify each [image workload](../../ROADMAP.md#inkling-2-mini-image-input) again
 3. **Check the serving mode.** Compare official DSpark with the same image-enabled target without speculation. Apply the greedy and sampling checks above, including the first token after image prefill. Reject malformed and over-budget requests cleanly. Confirm the next valid request succeeds.
 4. **Record capacity and rollback.** Count visual tokens in the context budget and include encoder workspace in peak memory. Separate preprocessing and encoding from decoder prefill and decode. Restore the original zero-image profile, verify image rejection and repeat the existing text checks.
 
+For [larger images and drawings](0004-mini-image-resolution.md), pin source regions and answer keys across resolutions. Score exact values, signs, decimal points, units, tolerances and the feature each label refers to. Report wrong answers, omissions and abstentions separately. For overlapping crops, also count duplicates and coverage gaps. Include a deliberately wrong decimal and a misplaced label to verify the scorer.
+
+Use identical pixels for arithmetic comparisons. Compare batched crops with independent serial encodes and warm embedding hits with uncached execution. Test changed content at the same location, different sessions, eviction and cancellation. Report per-request peak memory and latency as well as total visual tokens and elapsed time for the full drawing.
+
 ## Performance quality evaluation
 
 Before testing a finalist, pin representative held-out inputs, workload slices, sample counts, near-tie margins, acceptable regressions and uncertainty estimates for that model. Calibrate against control variation on separate data. Publish the limits before examining candidate results. Missing limits or insufficient coverage leave the result diagnostic.

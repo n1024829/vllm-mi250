@@ -16,6 +16,8 @@ Apply the same checkpoint rules to the [vision encoder and merge adapter](../../
 
 Keep the zero-image path free of encoder allocation. If vision attention needs a different implementation on CDNA2, qualify its arithmetic under [ADR 0002](0002-numerical-qualification.md#inkling-2-mini-image-input) with the same weights.
 
+Record the exact rendered input for each [resolution or crop](0004-mini-image-resolution.md). Resampling changes the input. Use identical pixels when comparing kernels and retain the reference embedding dtype when testing reuse. Keep the original drawing available to the client for new renders.
+
 ## Why
 
 We need a stable reference to distinguish implementation errors from changes in model behaviour. The [Nano MI210 study](../research/2026-12-19-nano-ordered-mi210.md) matched all 40 greedy decisions, but the independent reference covered only eight decisions per prompt. A new weight representation that changes the values would need a separate assessment of model quality, in addition to the existing parity and performance checks.
