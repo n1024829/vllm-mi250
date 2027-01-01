@@ -30,6 +30,16 @@ Use [ADR 0003](0003-nano-format-quality.md) for a prospective comparison against
 - Stop on unexpected nonfinite values, invalid indices, incorrect masks, lost updates, stale graph replay or cross-request leakage. Verify cache ownership, cancellation, refill and rollback against the same execution mode. Check recurrent drift across chunks, turns and the first decode step.
 - Use only the [official decoder](../../ROADMAP.md#roadmap). Keep the target verifier, acceptance and rejection rules and committed state correct. With a fixed target, compare greedy speculative output and stops with target-only execution. For sampling, verify distribution and rejection recovery against that target using the actual proposal probabilities. Never use draft acceptance alone as evidence of quality.
 
+### Nano multi-GPU qualification
+
+For [milestone 11](../../ROADMAP.md#mistral-5-nano-multi-gpu-performance), compare each width with TP1 on identical histories. Verify rank coverage, local state slices, global logits and tie handling, routes, gains, greedy IDs and stops. Check sampling against the complete distribution. Locate the first divergence on identical layer inputs. Exercise the first decode after prefill, every supported MTP commit length, cancellation, slot reuse, rank failure, restart and rollback.
+
+Prove simultaneous residency, physical rank placement, actual collective execution and graph replay with changing inputs. Sequential rank replay and two-MI210 tests qualify only what ran. For full-node claims report the slowest rank, maximum per-rank memory and exposed communication time. Overlapping waits must not be added across ranks.
+
+- **One request.** Use [#104](https://github.com/n1024829/vllm-mi250/issues/104) with prefix reuse off. Divide delivered tokens after the first by the first-to-last delivery interval. Require one qualified multi-GPU profile to meet the target on both fixtures in both orders and passes.
+- **Eight requests.** Fix arrivals, prompts and budgets across layouts. Sum tokens delivered after each client’s first token. Divide by the interval from the earliest first token to the latest finish on one clock. Require all eight valid completions and one layout that meets the target in both orders and passes. Report individual rates and stalls, worst first-token latency and full elapsed throughput. Never add isolated worker rates.
+- **Separate measurements.** Keep speculation off for both required targets. Compare official MTP with its matched target and exclude discarded lookahead. Measure [4K prefill](https://github.com/n1024829/vllm-mi250/issues/391) separately. Reuse [#472](https://github.com/n1024829/vllm-mi250/issues/472) and [#484](https://github.com/n1024829/vllm-mi250/issues/484) before advertising an endpoint.
+
 ### When to time a candidate
 
 1. Pin the build, inputs and reference. Verify dispatch, shapes, finite outputs and applicable invariants. For a changed reduction, compare identical operands with the reference and locate the first difference. Stop on an unexplained discrepancy or a failed invariant.

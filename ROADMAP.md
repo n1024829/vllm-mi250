@@ -19,6 +19,7 @@ Use [ADR 0002](docs/decisions/0002-numerical-qualification.md) alongside [publis
 - [Inkling 2 Mini - production targets](https://github.com/n1024829/vllm-mi250/milestone/10)
 - [Mistral 5 Nano — production baseline](https://github.com/n1024829/vllm-mi250/milestone/2)
 - [Mistral 5 Nano — performance targets](https://github.com/n1024829/vllm-mi250/milestone/3)
+- [Mistral 5 Nano — multi-GPU performance](https://github.com/n1024829/vllm-mi250/milestone/11)
 - [Mistral 5 Flash — production baseline](https://github.com/n1024829/vllm-mi250/milestone/4)
 - [Mistral 5 Flash — performance targets](https://github.com/n1024829/vllm-mi250/milestone/5)
 - [vLLM 0.36.0 upgrade](https://github.com/n1024829/vllm-mi250/milestone/6)
@@ -40,6 +41,29 @@ Each milestone description holds its objective and exit criteria. No milestone h
 | Which costs justify additional risk? | Only pursue narrower recurrent storage in [#410](https://github.com/n1024829/vllm-mi250/issues/410) or TP2 transfers in [#411](https://github.com/n1024829/vllm-mi250/issues/411) if profiling shows a material opportunity. |
 
 Keep the [production baseline](https://github.com/n1024829/vllm-mi250/milestone/2) independent. Use [#391](https://github.com/n1024829/vllm-mi250/issues/391) for 4K prefill, [#389](https://github.com/n1024829/vllm-mi250/issues/389) for long retrieval and [#392](https://github.com/n1024829/vllm-mi250/issues/392) for official MTP. The existing projection, fusion and graph comparisons stay under [#97](https://github.com/n1024829/vllm-mi250/issues/97), [#79](https://github.com/n1024829/vllm-mi250/issues/79) and [#80](https://github.com/n1024829/vllm-mi250/issues/80).
+
+### Mistral 5 Nano multi-GPU performance
+
+[Milestone 11](https://github.com/n1024829/vllm-mi250/milestone/11) asks which layout gives the fastest reply and which serves eight users best on four MI250 modules (eight GCDs). These are targets for one node. Keep the single-MI210 objectives in [#109](https://github.com/n1024829/vllm-mi250/issues/109) and [#391](https://github.com/n1024829/vllm-mi250/issues/391) independent.
+
+| Workload | Configurations to compare | Target-only goal | Official MTP stretch goal |
+|---|---|---:|---:|
+| [One request](https://github.com/n1024829/vllm-mi250/issues/500) | TP1 control, then TP2, TP4 and TP8 on each short [#104](https://github.com/n1024829/vllm-mi250/issues/104) fixture | ≥100 tokens/s | 150 tokens/s |
+| [Eight simultaneous requests](https://github.com/n1024829/vllm-mi250/issues/501) | Eight independent TP1 replicas versus four TP2 replicas with two requests each | ≥400 tokens/s aggregate | 600 tokens/s aggregate |
+
+**Start in parallel.** Check the rank layout and logical replay in [#489](https://github.com/n1024829/vllm-mi250/issues/489). Capture Nano TP2 with RCCL on two MI210s in [#490](https://github.com/n1024829/vllm-mi250/issues/490) against the [eager control](https://github.com/n1024829/vllm-mi250/pull/163). Develop the replica benchmark in [#494](https://github.com/n1024829/vllm-mi250/issues/494) independently. Use the [Flash TP8 work](https://github.com/n1024829/vllm-mi250/issues/185) where the interfaces match. Pin the revisions used and validate each adaptation with Nano weights and histories.
+
+| Nano experiment | Flash work to reuse | What changes for Nano |
+|---|---|---|
+| Recurrent projections and state [#491](https://github.com/n1024829/vllm-mi250/issues/491) | [#238](https://github.com/n1024829/vllm-mi250/pull/238) and [#255](https://github.com/n1024829/vllm-mi250/pull/255) | Partition 24 heads, including all three updates per head. |
+| Vocabulary [#492](https://github.com/n1024829/vllm-mi250/issues/492) | [#241](https://github.com/n1024829/vllm-mi250/pull/241) and [#253](https://github.com/n1024829/vllm-mi250/pull/253) | Score 262,144 rows of width 3,072. Check global ties and sampling separately. |
+| Collective latency [#493](https://github.com/n1024829/vllm-mi250/issues/493) | [#226](https://github.com/n1024829/vllm-mi250/pull/226) and [#228](https://github.com/n1024829/vllm-mi250/pull/228) | Measure waits exposed by graph replay. Keep wire precision fixed. |
+| Shared and dense feed-forward layers [#495](https://github.com/n1024829/vllm-mi250/issues/495) | [#231](https://github.com/n1024829/vllm-mi250/pull/231) and [#233](https://github.com/n1024829/vllm-mi250/pull/233) | Preserve Nano ranking, gains and MXFP8 preparation. |
+| Sparse attention [#496](https://github.com/n1024829/vllm-mi250/issues/496) | [#243](https://github.com/n1024829/vllm-mi250/pull/243) and [#250](https://github.com/n1024829/vllm-mi250/pull/250) | Split 16 query heads. Keep index selection and packed pages replicated. |
+
+Test passing components one at a time in [#498](https://github.com/n1024829/vllm-mi250/issues/498) using the [Flash integration checks](https://github.com/n1024829/vllm-mi250/pull/245). Compare [distributed official MTP](https://github.com/n1024829/vllm-mi250/issues/499) with the same target after [#392](https://github.com/n1024829/vllm-mi250/issues/392). Retain the [numerical and timing controls](docs/decisions/0002-numerical-qualification.md#nano-multi-gpu-qualification). Publish measured profiles, limits and rollback in [#502](https://github.com/n1024829/vllm-mi250/issues/502).
+
+**Hardware scope.** Use offline checks and [MI210-only Slurm submissions](CONTRIBUTING.md#gpu-access) for development. Full-node claims require separate Nano authorisation and actual MI250 results. The Flash exception in [#195](https://github.com/n1024829/vllm-mi250/issues/195) covers Flash only.
 
 ### Mistral 5 Flash
 
