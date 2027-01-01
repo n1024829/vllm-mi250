@@ -120,9 +120,26 @@ def test_mini_inline_image_limits_and_recovery():
     image = loader.load_bytes(_png(Image.fromarray(pixels)))
     with pytest.raises(ValueError, match="Failed to load image"):
         loader.load_bytes(b"corrupt")
-    for images in ([image, image], [Image.new("RGB", (641, 1))], [Image.new("RGB", (1, 641))]):
+    animation = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(
+        animation, format="GIF", save_all=True, append_images=[Image.new("RGB", (8, 8), "red")]
+    )
+    for images in (
+        [image, image],
+        [Image.new("RGB", (641, 1))],
+        [Image.new("RGB", (1, 641))],
+        [loader.load_bytes(animation.getvalue())],
+    ):
         with pytest.raises(VLLMValidationError):
             info.parse_mm_data({"image": images})
+
+    maximum = loader.load_bytes(_png(Image.new("RGB", (640, 640))))
+    inputs = ProcessorInputs(prompt=[IMAGE_MARKER_ID], mm_data_items=info.parse_mm_data({"image": [maximum]}))
+    out = processor.apply(inputs, TimingContext(enabled=False))
+    assert out["prompt_token_ids"] == [IMAGE_MARKER_ID] + [IMAGE_PAD_ID] * 256
+    assert out["mm_kwargs"].get_data()["vision_grid_thw"].tolist() == [[1, 16, 16]]
+    dummy = processor.get_dummy_inputs(4096, {"image": 1}, config.limit_per_prompt)
+    assert dummy.mm_data_items["image"].get_image_size(0) == (640, 640)
 
     engine = SimpleNamespace(model_config=model, supports_mm_inputs=True, skip_prompt_length_check=False)
     for length in (4097, 4096, 4095):

@@ -176,7 +176,14 @@ def test_mini_target_profile(tmp_path, monkeypatch, profile):
         args.max_num_seqs,
     ) == (1, 4096, 512, 4)
     assert not args.speculative_config and not args.enable_prefix_caching
-    for changes in (dict(tp=2), dict(method="dspark", mtp="/mtp"), dict(prefix_cache=True)):
+    for changes in (
+        dict(tp=2),
+        dict(tp=True),
+        dict(kv_cache_dtype="fp8"),
+        dict(method="dspark", mtp="/mtp"),
+        dict(num_speculative_tokens=7),
+        dict(prefix_cache=True),
+    ):
         with pytest.raises(ValueError):
             serve.serve_command(settings | changes)
     with pytest.raises(ValueError):

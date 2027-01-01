@@ -480,9 +480,12 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
             or spec
             or trial.get("model", MINI) != MINI
             or trial.get("runtime") != "plugin"
+            or type(trial.get("tp")) is not int
             or trial.get("tp") != 1
             or trial.get("prefix_cache") is not False
             or trial.get("mode") != "decode-graph"
+            or trial.get("kv_cache_dtype", "auto") not in ("auto", "bfloat16")
+            or trial.get("num_speculative_tokens", 0) != 0
             or trial.get("max_seqs", 4) != 4
             or trial.get("chunk_budget", 512) != 512
         ):
