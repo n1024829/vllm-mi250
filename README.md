@@ -19,33 +19,41 @@ expert kernels, speculative decoding and optional Mooncake KV cache offload.
 | Mini | One client, greedy DSpark, normal scheduling | [**63.24–63.32 tokens/s** decode, **66.25–66.38** with opt-in fusion A](docs/research/2026-12-23-mini-fusion.md) |
 | Mini | Four clients, greedy DSpark, normal scheduling | [**91.33–91.69 tokens/s** aggregate, **94.56–95.51** with fusion A](docs/research/2026-12-23-mini-fusion.md) |
 | Mini | Two independent warm 256K chats, probabilistic DSpark, 512 output tokens each | [**45.05–45.09 tokens/s** aggregate](docs/research/2026-12-23-mini-histories.md) on the final turn, including first-token latency |
-| Nano | Installed [opt-in short graph](docs/models/mistral5-nano.md#opt-in-short-graph), one request, 6 or 7 input tokens and 64 outputs | [**22.67–22.71 tokens/s** unscored](https://github.com/n1024829/vllm-mi250/blob/04df300f92425667cd0697201ca6357301c642a2/docs/research/2026-12-29-nano-target-baseline.md) · [**22.45–22.48 tokens/s** with scoring](docs/research/2026-12-29-nano-installed-short.md) |
-| Nano | **Experimental** combined short graph, one request, 6 or 7 input tokens and 64 outputs | [**27.93–27.94 tokens/s** unscored](https://github.com/n1024829/vllm-mi250/blob/2d43e9a1661ed0e4a8bcefe1636165ac2f766607/docs/research/2026-12-30-nano-router-fold.md#short-target-only-graph) in a custom worker only |
+| Nano | Target-only short graph, one request, 6 or 7 input tokens and 64 outputs | [**31.84–32.08 tokens/s** with `narrow`, **22.63–22.70** with mode `1`](docs/research/2026-12-31-nano-narrow-two-pass.md) |
 | Nano | Ordered prefill, 4,088 input tokens and 8 output tokens | [**25.8 s** to first token, down from 47.8–47.9 s](docs/research/2026-12-28-nano-prefill-integrated.md) |
+| Nano | Diagnostic 4K prefill with grouped experts and fused convolution, 4,088 inputs and 8 outputs | [**12.40 s** to first token, **329.78–329.81 prompt tokens/s**](docs/research/2026-12-31-nano-combined-prefill-conv.md) |
 
-The ranges cover both launch orders. Mini’s [short DSpark graph test](docs/research/2026-12-22-mini-untuned-resolution.md#integrated-full-check--job-12000) measured 104.45 and 119.11 tokens/s in the two orders. The normal scheduling study above used 12 application prompts. Fusion A remains off by default.
+The ranges cover both launch orders. Serving defaults are unchanged. Mini’s normal scheduling study used 12 application prompts. Its [short DSpark graph test](docs/research/2026-12-22-mini-untuned-resolution.md#integrated-full-check--job-12000) measured 104.45 and 119.11 tokens/s in the two orders. Fusion A remains off by default.
 
-With scoring and speculation off, Nano’s short graph improved decode by **15.26–15.64%** and cut time to first token by **63.42–64.08%** against the same fused configuration with short replay disabled. The ordered prefill row uses a separate configuration.
+### Nano short decode and 4K prefill
 
-The **experimental 27.94 tokens/s** result required a custom worker combining parallel MXFP8 panels, fused residual operations, ordered MXFP4 streaming and a fused router. The installed profile measured **22.67–22.71 tokens/s** on the same short prompts. Both tests used target-only decode.
+For the [short graph setup](docs/models/mistral5-nano.md#opt-in-short-graph), set `VLLM_CDNA2_NANO_SHORT_GRAPH=narrow` before starting the worker. Keep the cached FP32 vocabulary head and disable speculation and prefix reuse. Restore `1` and restart to roll back.
 
-In separate experiments, parallel MXFP8 panels reached [24.17–24.28 tokens/s](docs/research/2026-12-29-nano-parallel-panels.md) on short prompts without scoring. Fused decode with packed attention reached [14.38–14.41 tokens/s](docs/research/2026-12-30-nano-4k-fusion.md) after 3,968 input tokens. Serving defaults remain unchanged.
+Two independent passes measured unscored decode over 63 intervals per completion. Peak allocation stayed at **56.316 GiB** in both modes. Generated IDs, stops, scored warm-ups, cancellation, refill and rollback checks passed. The [earlier custom worker](docs/research/2026-12-30-nano-router-fold.md#short-target-only-graph) reached 27.93–27.94 tokens/s in a separate experiment.
+
+The 4K diagnostic used a separate prefill graph. Fusing convolution reduced median time to first token by 11.27–11.62% on 3,968- and 4,088-token inputs. Decode regressed by up to 1.01% on the 3,968-token input. [Expert computation](docs/research/2026-12-31-nano-conv-profile.md) remains the largest measured prefill cost. Both inputs fell short of the 500 prompt tokens/s target.
 
 ## Model support
 
-- [Inkling 2 Mini](docs/models/inkling2-mini.md) has a [target-only 4K baseline](configs/mini-4k.yaml) and experimental DSpark results at 4K and 256K. In a [greedy TP1 replay test](docs/research/2027-01-01-mini-tp1-dspark.md) on one MI210, native Q8v matched Q16 on 352 full-attention visits and preserved all 256 output tokens and four length stops.
+- [Inkling 2 Mini](docs/models/inkling2-mini.md) has a [target-only 4K baseline](configs/mini-4k.yaml) and experimental DSpark results at 4K and 256K. Existing profiles remain text-only while [image qualification](ROADMAP.md#inkling-2-mini-image-input) is underway.
 - [Mistral 5 Nano](docs/models/mistral5-nano.md) is experimental and opt-in. It serves two concurrent requests of up to 4,096 tokens each, including output. A [synthetic consistency check](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) reached 64K. [Independent 16K retrieval](docs/research/2026-12-29-nano-retrieval-pairs.md) remains unqualified.
-- [Mistral 5 Flash](docs/models/mistral5-flash.md) is under evaluation. Serving is disabled.
+- [Mistral 5 Flash](docs/models/mistral5-flash.md) is under evaluation for [GPU-resident inference](ROADMAP.md#mistral-5-flash).
 
-**Mini Q8v reader.** On one MI210 with a 4K limit, both the [sliced reader](docs/research/2026-12-31-mini-q8-quality.md) and [native TP1 reader with live merge](docs/research/2026-12-31-mini-native-q8.md) matched Q16 before and after rollback on all 3,968 full-vocabulary rows and 16 greedy decisions. All arms passed four of six chat prompts. JSON tool description and long recall reached the 128-token cap without a final answer. Q16 remains the default.
+### MI210 checks through 1 January 2027
 
-Peak PyTorch allocation was 59.20 GiB. The study did not measure throughput or test native TP2 or 256K serving. Q16 remains the default.
+**Mini keeps Q16 as the default.** At 4K, the [sliced Q8v reader](docs/research/2026-12-31-mini-q8-quality.md) and [native TP1 reader](docs/research/2026-12-31-mini-native-q8.md) matched Q16 on 3,968 full-vocabulary rows and 16 greedy decisions, including rollback. Peak allocation was 59.20 GiB. All configurations passed four of six chat prompts. JSON tool description and long recall hit the 128-token cap without a final answer.
 
-In a separate [Mini TP1 timing diagnostic](docs/research/2027-01-01-mini-tp1-timing.md) on one MI210, native Q8v matched Q16 on all 48 greedy streams including rollback. Median decode throughput rose by 0.36–0.77% across both launch orders, below the 5% threshold at every prefix length.
+- [Attention alone](docs/research/2026-12-31-mini-scratch.md) took 56.72 µs per call, down from 350.35 µs, when the live merge skipped clearing the value buffer. This synthetic test used two 4K requests in a 256K reservation.
+- [Target-only decode](docs/research/2027-01-01-mini-tp1-timing.md) matched all 48 greedy streams. Median throughput rose just 0.36–0.77% across both orders, below the 5% threshold at every prefix length.
+- [Greedy DSpark replay](docs/research/2027-01-01-mini-tp1-dspark.md) matched Q16 on all 352 full-attention visits. Three short prompts and one repeat reproduced all 256 target token IDs and four length stops.
 
-In a separate [single-MI210 attention test](docs/research/2026-12-31-mini-scratch.md), two 4K requests with a 256K reservation took **56.72 µs per call**, down from **350.35 µs**. Both arms used the [live-length merge](docs/research/2026-12-31-mini-live-merge.md). Skipping the value-buffer reset preserved bitwise Q16 output across 11 synthetic fixtures. This measures a single attention call.
+**Nano’s [packed BF16 head](https://github.com/n1024829/vllm-mi250/pull/433) remains in draft.** In a [single diagnostic pass](https://github.com/n1024829/vllm-mi250/blob/81042c774809a0c9fdf55a78c9ab33516a50c3fa/docs/research/2026-12-31-nano-packed-head.md), the packed head reached 34.26–34.28 tokens/s with 1.656 GiB less peak allocation than the cached FP32 head. Token IDs matched, with up to 0.000063 nat of top-two score drift. The [calibration check](https://github.com/n1024829/vllm-mi250/issues/430#issuecomment-8278390704) stopped on a rounding difference in the host verifier and passed unchanged in the job environment. Held-out quality and two clean passes remain outstanding.
 
-With opt-in Mooncake offload, [Mini](docs/research/2026-12-28-mini-mooncake-mi210.md) and [Nano](docs/research/2026-12-28-nano-mooncake-cross-node-mi210.md) loaded prefixes written on the other node in single qualification runs over two MI210 nodes sharing a configured 535.86 GiB host-DRAM pool. Mooncake is off by default; the [Milestone 7 evidence audit](docs/research/2026-12-28-mooncake-milestone-7-audit.md) records tested profiles, transport, limits and non-claims. No performance claim is made.
+**Flash serving remains disabled.** On two short histories (code and French), [live MTP replay](https://github.com/n1024829/vllm-mi250/blob/a35e36e3a28cb06494f63e6a2072c0e5089618dc/docs/research/2026-12-31-flash-controls.md#live-code-and-french--job-13273) matched 12 target decisions, 840 layer outputs and all ten fallback prefixes. No round reached an eligible third draft slot. Serving capacity and throughput remain unverified.
+
+### Mooncake offload
+
+With opt-in Mooncake offload, [Mini](docs/research/2026-12-28-mini-mooncake-mi210.md) and [Nano](docs/research/2026-12-28-nano-mooncake-cross-node-mi210.md) loaded prefixes written on the other node in single qualification runs over two MI210 nodes sharing a configured 535.86 GiB host-DRAM pool. Mooncake is off by default. The [Milestone 7 evidence audit](docs/research/2026-12-28-mooncake-milestone-7-audit.md) records tested profiles, transport, limits and non-claims. No performance claim is made.
 
 ## Start on CPU
 
