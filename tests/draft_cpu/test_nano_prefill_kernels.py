@@ -319,3 +319,8 @@ def test_four_prefill_limits():
         with pytest.raises(ValueError, match="four-slot"):
             candidate.check_four_prefill(cfg)
         setattr(section, key, current)
+
+
+def test_tiled_index_keeps_ordered_prefill(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_INDEX", "tiled")
+    assert candidate.prefill_kernel(True, (0, 0), None, 16, False) == "wide16_expert128"

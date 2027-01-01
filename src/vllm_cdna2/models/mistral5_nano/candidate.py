@@ -422,7 +422,7 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
     from vllm_cdna2.models.mistral5_nano import arithmetic
 
     if (
-        os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+        os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") not in (("scalar", "tiled") if prefill else ("scalar",))
         or os.getenv("VLLM_CDNA2_NANO_VOCAB_HEAD", "off") != "off"
         or os.getenv("VLLM_CDNA2_NANO_GRAPH_512", "0") != "0"
         or os.getenv("VLLM_CDNA2_NANO_BATCH_READS", "0") != "0"

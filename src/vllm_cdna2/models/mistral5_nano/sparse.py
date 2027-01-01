@@ -73,8 +73,8 @@ class Paged:
         self.p = cache.shape[1]
         self.draft = draft
         self.index_mode = os.environ.get("VLLM_CDNA2_NANO_INDEX", "scalar")
-        if self.index_mode not in ("scalar", "mfma"):
-            raise ValueError("Expected VLLM_CDNA2_NANO_INDEX=scalar or mfma")
+        if self.index_mode not in ("scalar", "mfma", "tiled"):
+            raise ValueError("Expected VLLM_CDNA2_NANO_INDEX=scalar, mfma or tiled")
         raw = cache.flatten(1)
         self.keys = raw[:, : 128 * self.p].view(len(raw), self.p, 128)
         self.scales = raw[:, 128 * self.p : 132 * self.p].view(torch.float32)
@@ -177,6 +177,10 @@ class Paged:
         if m.maximum <= TOP:
             pos = torch.arange(TOP, device=device, dtype=torch.int32)
             return torch.where(pos < m.ends[:, None], pos, result)
+        tiled = self.cache.is_cuda and self.index_mode == "tiled" and not self.draft
+        if tiled:
+            from vllm_cdna2.models.mistral5_nano.ops import sparse_topk
+
         for i in range(0, n, 16):
             sl = slice(i, i + 16)
             part = Batch(m.table, m.slots[sl], m.requests[sl], m.ends[sl], m.maximum)
@@ -185,6 +189,7 @@ class Paged:
 
                 queries, coeff = q[sl].contiguous(), weights[sl].contiguous()
             best, ids = None, None
+            previous = None
             for start in range(0, m.maximum, TILE):
                 width = min(TILE, (m.maximum - start + 7) // 8 * 8)
                 if self.cache.is_cuda:
@@ -203,13 +208,24 @@ class Paged:
                     )
                 else:
                     out = self._cpu_scores(part, q[sl], weights[sl], start, width)
+                if tiled:
+                    final = start + width >= m.maximum
+                    output = result[sl] if final else torch.empty_like(result[sl], dtype=torch.int64)
+                    sparse_topk[(len(out),)](
+                        out, part.ends, previous, output, start, width, FINAL=final, num_warps=8
+                    )
+                    previous = output
+                    continue
                 pos = torch.arange(start, start + width, device=device, dtype=torch.int32).expand(
                     len(out), -1
                 )
                 if best is not None:
                     out, pos = torch.cat((best, out), 1), torch.cat((ids, pos), 1)
                 best, ids = merge(out, pos)
-            result[sl] = ids
+            if not tiled:
+                result[sl] = ids
+        if tiled:
+            torch._assert_async((result[:, 0] != -2).all(), "Invalid Nano sparse score or mask")
         return result
 
     def forward(self, m, q, kv, iq, key, weights, *, stable_cpu=False):
