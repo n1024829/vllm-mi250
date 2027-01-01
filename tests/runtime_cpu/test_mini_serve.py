@@ -23,14 +23,23 @@ from vllm_cdna2.models.inkling2_mini import dspark_config
 from vllm_cdna2.plugin import METHOD
 
 
-@pytest.mark.parametrize("profile", ["4k", "shared", "chats"])
-def test_serve_minimal_json(tmp_path, monkeypatch, profile):
+@pytest.mark.parametrize(
+    ("profile", "sampler"),
+    [
+        ("4k", "probabilistic"),
+        ("shared", "probabilistic"),
+        ("chats", "probabilistic"),
+        ("image", "greedy"),
+        ("image", "probabilistic"),
+    ],
+)
+def test_serve_minimal_json(tmp_path, monkeypatch, profile, sampler):
     import vllm.config
 
     from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
     root = Path(__file__).resolve().parents[2]
-    long = profile != "4k"
+    long = profile in ("shared", "chats")
     if long:
         options = [
             "--config",
@@ -39,18 +48,23 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile):
     else:
         options = [
             "--config",
-            str(root / "configs/mini-4k.yaml"),
+            str(root / ("configs/mini-image-4k.yaml" if profile == "image" else "configs/mini-4k.yaml")),
             "--speculative-config",
-            '{"method":"dspark","draft_sample_method":"probabilistic"}',
+            json.dumps(dict(method="dspark", draft_sample_method=sampler)),
         ]
     args = make_arg_parser(FlexibleArgumentParser()).parse_args([str(tmp_path), *options])
     validate_parsed_serve_args(args)
     assert args.model_tag == str(tmp_path) and args.enable_prefix_caching is long
-    assert args.limit_mm_per_prompt == {"image": 0}
-    expected = {"4k": (4096, 512, 4), "shared": (262928, 4096, 4), "chats": (262928, 4096, 2)}[profile]
+    if profile == "image":
+        assert args.limit_mm_per_prompt == {"image": dict(count=1, width=640, height=640)}
+        assert args.tensor_parallel_size == 1 and args.enable_chunked_prefill
+        assert args.kv_cache_dtype == "bfloat16" and args.block_size == 32
+    else:
+        assert args.limit_mm_per_prompt == {"image": 0}
+    expected = {"shared": (262928, 4096, 4), "chats": (262928, 4096, 2)}.get(profile, (4096, 512, 4))
     assert (args.max_model_len, args.max_num_batched_tokens, args.max_num_seqs) == expected
     assert args.override_generation_config == dict(temperature=1, top_p=1, top_k=-1)
-    assert args.speculative_config["draft_sample_method"] == "probabilistic"
+    assert args.speculative_config["draft_sample_method"] == sampler
     if profile == "chats":
         assert args.scheduler_cls is None and args.async_scheduling and args.enable_chunked_prefill
         assert args.prefix_cache_retention_interval == 0 and args.gpu_memory_utilization == 0.92
@@ -123,6 +137,11 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile):
     assert spec.num_speculative_tokens == 7 and spec.attention_backend.name == "TRITON_ATTN"
     assert spec.draft_model_config.quantization is spec.quantization is None and target.quantization == METHOD
     assert type(spec.speculator_config) is dspark_config.MiniDSparkConfig
+    assert spec.draft_sample_method == sampler and spec.rejection_sample_method == "standard"
+    assert joint.settings(spec) == sampler
+    if sampler == "greedy":
+        assert target.logits_processors is None
+        return
     validate = build_custom_logits_processors_params_validator(target.logits_processors)
     validate(SamplingParams(temperature=1, top_p=1, top_k=-1, bad_words=[]))
     with pytest.raises(VLLMValidationError, match="temperature"):
