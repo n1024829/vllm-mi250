@@ -51,3 +51,15 @@ Job 13279 compared the original grouping with a stable sort and segment gather a
 | Original 2 | 224.08 (215.68–248.00) | 222.08 (213.28–243.52) | 590.40 (583.36–606.40) | 592.48 (585.76–600.48) |
 
 Isolated grouping was variable. Combined replay slowed in both orders. Removed the experiment and restored the exact source and tests from 13275. Long contexts, held-out workloads and integrated time to first token remain open.
+
+## Cancellation and full pages · 1 January 2027
+
+At `aee57b2645e2d933f1e2528a868379cab6671a3f`, add a third `--history` for the four-row oracle, manifest SHA256 `cf550859e375507a8cc9e50fe51a11e6c07563b60e8b60a025f01e5a734eef34`, layer file SHA256 `73adb440808b053063741023021055718ff6d73a3b015471985f58898a3639ad`. Keep the initial five launches. Prefill French again in slot one, prefill and cancel code in slot zero, then reuse slot zero for the oracle. Decode both slots after the replacement. Omit the third history to restore the original schedule.
+
+At `85cda09621314ef68f4d4277be760bfac26817bc` the scheduler accepts up to sixteen positions per history in eight-row chunks. The first decode occupies the last position. Component timing still covers only the first prefill chunk. A synthetic CPU check with three full pages exercised sixteen launches, including a cancellation after 8 + 7 rows. Final recurrent state and all page bytes matched fresh one-row processing in both slots. Appending a seventeenth row failed. All 39 focused tests passed.
+
+CPU job 13309 ran the first revision above with the three real histories, two threads, AVX2, one OpenBLAS thread, the runtime and checkpoint above and source imports without an installed project wheel. All eleven groupings agreed with the independent compact layout. The cancelled seven-row code prefill used 32 groups. The replacement chunks used 10, 16 and 10 groups. Final recurrent memory and packed FP8 pages matched independent chronological reconstruction, including the zero KV tail. The replacement finished at four rows with 27 distinct experts and the neighboring French request at seven with 43.
+
+Job 13315 repeated the CPU experiment at `85cda09` with the extended native code history from [PR 96](https://github.com/n1024829/vllm-mi250/pull/96), manifest SHA256 `f481ad1478466093e7bc53a9b673401828ce5a583f06aef27d37aac82049f165` and layer file SHA256 `7ae9d7bba7797cd798b5fb6626b358ad466b0b78370d72f3c5c7af8b8a59ee18`. All 35 live rows across 11 launches, including repeats, matched an independent chronological reconstruction of GDP outputs, recurrent state, causal attention and packed pages. Padding produced zero GDP and attention output. Grouping matched the independent layout, including 32 groups for a full eight-row bucket and ten for the following single decode row. Reusing the slot after all eight prefill rows preserved both final requests exactly.
+
+These are CPU component controls on teacher inputs. They do not resolve the separate ninth-position pinned target route failure in PR 96. The new schedules still need one-MI210 graph replay, W1 verification, pool and timing measurements and integrated time to first token. No new GPU memory or speed claims.
