@@ -8,6 +8,16 @@ from vllm_cdna2.models.mistral5 import mistral5_spec as spec
 from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
 from vllm_cdna2.models.mistral5_flash.mi210 import _error
 
+# At position p the first proposal attends to p pairs. Reserving a bonus
+# caps width at positions - p - 1, so the last attention sees at most
+# positions - 2 pairs. The final two teacher pairs only append KV.
+MAX_DRAFT_ATTENTION = 8
+
+
+def _check_window(start, positions, cfg):
+    if not 1 <= start <= positions - 2 or positions > MAX_DRAFT_ATTENTION + 2 or cfg["mtp"]["depth"] != 3:
+        raise ValueError("Expected a bounded Flash target history")
+
 
 class Checks:
     """Capture CPU results, or compare the candidate without feeding it any reference outputs."""
@@ -137,8 +147,7 @@ def _summary(rounds, depth, tail, fallbacks, committed):
 def verify(trace, hidden, weights, cfg, checks, *, ops=cpu):
     """Score the target-only continuation, then verify all draft depths against those decisions."""
     start = len(trace["prompt_ids"])
-    if not 1 <= start <= len(hidden) - 2 or len(hidden) > 8 or cfg["mtp"]["depth"] != 3:
-        raise ValueError("Expected a bounded Flash target history")
+    _check_window(start, len(hidden), cfg)
     head = vocab.logits if ops is cpu else ops.logits
     hidden = hidden.to(weights["output.weight"].device)
     tokens = list(trace["prompt_ids"])
@@ -170,8 +179,7 @@ class LiveDraft:
     """Follow a single greedy target stream at three depths. Never speculate into target state."""
 
     def __init__(self, prompt, positions, weights, cfg, checks, *, ops=cpu):
-        if not 1 <= len(prompt) <= positions - 2 or positions > 8 or cfg["mtp"]["depth"] != 3:
-            raise ValueError("Expected a bounded Flash target history")
+        _check_window(len(prompt), positions, cfg)
         self.start = len(prompt)
         self.tokens = list(prompt)
         self.positions = positions

@@ -355,3 +355,42 @@ def test_live_draft_matches_frozen_rounds_without_future_rows(suffix):
                 live.finish(tokens)
     assert live.finish(tokens) == result["depths"]
     assert max(checks.peaks.values()) == 0
+
+
+@pytest.mark.parametrize("final", [12, 13])
+@pytest.mark.parametrize("positions", [9, 10])
+def test_last_two_teacher_pairs_only_append_kv(monkeypatch, final, positions):
+    from vllm_cdna2.models.mistral5_flash import verification
+
+    # Immediate rejections until the last three-slot window, then a bonus or correction.
+    prefix = [9, 10, 11] if positions == 9 else [8, 9, 10, 11]
+    tokens = [1, 5, *prefix, 12, 12, 12, final, 14]
+    original = replay.draft.prepare
+    lengths = []
+
+    def observe(token, hidden, cache, *args, **kwargs):
+        if not kwargs.get("cache_only"):
+            lengths.append(1 if cache is None else len(cache) + 1)
+        return original(token, hidden, cache, *args, **kwargs)
+
+    monkeypatch.setattr(replay.draft, "prepare", observe)
+    data, control, result = _real_trace(tokens)
+    trace, hidden, weights, cfg, _ = data
+    assert max(lengths) == positions - 2
+    assert len(control.values["teacher.kv"]) == positions
+    lengths.clear()
+    live = verification.LiveDraft(tokens[:2], positions, weights, cfg, verification.Checks(control.values))
+    for i, h in enumerate(hidden):
+        scores = None if i == 0 else replay.vocab.logits(h[None], weights["output.weight"])
+        live.observe(h[None], scores)
+    depths = live.finish(tokens)
+    assert max(lengths) == positions - 2
+    assert depths == result["depths"]
+    assert depths["3"]["rounds"][-1] == (3, 3 if final == 12 else 2)
+    assert depths["3"]["eligible"][2] == 1
+    assert depths["3"]["fallbacks"] == len(prefix) + (final != 12)
+    assert all(row["committed"] == positions for row in depths.values())
+    with pytest.raises(ValueError, match="bounded"):
+        verification.LiveDraft(tokens[:2], 11, weights, cfg, verification.Checks())
+    with pytest.raises(ValueError, match="bounded"):
+        verification.verify(trace, hidden.new_empty(11, hidden.size(1)), weights, cfg, verification.Checks())
