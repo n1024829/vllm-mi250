@@ -152,7 +152,12 @@ def test_direct_image_admission(tmp_path, monkeypatch, sampler):
         get_limit_per_prompt=lambda modality: image.count,
         limit_per_prompt={"image": image},
         enable_mm_embeds=False,
+        mm_processor_cache_gb=0,
     )
+    with monkeypatch.context() as patch, pytest.raises(ValueError, match="--mm-processor-cache-gb 0"):
+        patch.setattr(mm, "mm_processor_cache_gb", 4)
+        joint.configure_admission(spec)
+    assert target.logits_processors is None
     joint.configure_admission(spec)
     assert target.logits_processors == [joint.GREEDY_IMAGE_POLICY if sampler == "greedy" else joint.POLICY]
     for obj, key, bad in (

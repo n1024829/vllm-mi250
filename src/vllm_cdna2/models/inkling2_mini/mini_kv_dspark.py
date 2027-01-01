@@ -89,6 +89,10 @@ def _sampling_policy(spec, target):
             or (image.count, image.width, image.height) != (1, 640, 640)
         ):
             raise ValueError("Use bundled Mini DSpark with the one-image TP1 4K profile")
+        # Rendering can cache an image before sampler rejection prevents delivery
+        # to the engine. A later sender cache hit would omit the missing pixels.
+        if mm.mm_processor_cache_gb != 0:
+            raise ValueError("Mini image DSpark requires --mm-processor-cache-gb 0")
         if spec.draft_sample_method == "greedy":
             return GREEDY_IMAGE_POLICY
     return POLICY if spec.draft_sample_method == "probabilistic" else None

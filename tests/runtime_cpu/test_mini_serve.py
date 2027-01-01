@@ -54,6 +54,8 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile, sampler):
             "--speculative-config",
             json.dumps(dict(method="dspark", draft_sample_method=sampler)),
         ]
+    if profile == "image":
+        options.extend(["--mm-processor-cache-gb", "0"])
     args = make_arg_parser(FlexibleArgumentParser()).parse_args([str(tmp_path), *options])
     validate_parsed_serve_args(args)
     assert args.model_tag == str(tmp_path) and args.enable_prefix_caching is long
@@ -88,7 +90,9 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile, sampler):
         max_model_len=args.max_model_len,
         quantization=METHOD,
         logits_processors=None,
-        multimodal_config=MultiModalConfig(limit_per_prompt=args.limit_mm_per_prompt),
+        multimodal_config=MultiModalConfig(
+            limit_per_prompt=args.limit_mm_per_prompt, mm_processor_cache_gb=args.mm_processor_cache_gb
+        ),
         dtype=torch.bfloat16,
         seed=0,
         tokenizer=args.model_tag,
@@ -153,6 +157,15 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile, sampler):
     with pytest.raises(VLLMValidationError, match="presence_penalty"):
         validate(SamplingParams(temperature=temperature, presence_penalty=0.5))
     if profile == "image":
+        from vllm.multimodal.cache import engine_receiver_cache_from_config, processor_cache_from_config
+
+        model = NS(supports_multimodal_inputs=True, get_multimodal_config=lambda: target.multimodal_config)
+        config = NS(model_config=model)
+        assert processor_cache_from_config(config) is None
+        assert engine_receiver_cache_from_config(config) is None
+        target.multimodal_config = MultiModalConfig(limit_per_prompt=args.limit_mm_per_prompt)
+        with pytest.raises(ValueError, match="--mm-processor-cache-gb 0"):
+            joint.configure_admission(spec)
         for image in (1, dict(count=2, width=640, height=640), dict(count=1, width=640, height=641)):
             target.multimodal_config = MultiModalConfig(limit_per_prompt={"image": image})
             with pytest.raises(ValueError, match="one-image"):
