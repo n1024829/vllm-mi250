@@ -20,6 +20,14 @@ Keep the zero-image path free of encoder allocation. If vision attention needs a
 
 We need a stable reference to distinguish implementation errors from changes in model behaviour. The [Nano MI210 study](../research/2026-12-19-nano-ordered-mi210.md) matched all 40 greedy decisions, but the independent reference covered only eight decisions per prompt. A new weight representation that changes the values would need a separate assessment of model quality, in addition to the existing parity and performance checks.
 
+### Nano tensor partitions
+
+Apply these checks to each sharded replica used for [multi-GPU Nano](../../ROADMAP.md#mistral-5-nano-multi-gpu-performance). The partition sizes below describe candidate splits without requiring a particular TP width. Each TP1 replica retains the full publisher weights.
+
+Prove that the rank loader reconstructs every publisher tensor, including packed weight codes, block scales and vocabulary offsets. Record which tensors are replicated. Verify lossless slices before profiling. At TP2, TP4 and TP8 each rank owns 12, 6 and 3 complete recurrent heads respectively when sharding GDP. Keep each head’s gates, decay, convolution history and recurrent snapshots together.
+
+Preserve the specified casts and the order of activation, routing and gain application. Combine FP32 output partials before the required rounding. A changed reduction tree needs the Performance checks in [ADR 0002](0002-numerical-qualification.md). Reuse Flash implementations only after checking shapes, scale boundaries and routing semantics on Nano. Preserve a runnable unsharded control.
+
 ## What to optimise now
 
 - Repack codes and scales losslessly for CDNA 2. Check that unpacking reproduces the original codes and scales.

@@ -28,6 +28,12 @@ Verify both implementations against independently computed vectors for signed ze
 - The sole weight exception is a temporary per-output INT8 view of the final target vocabulary matrix for [#407](https://github.com/n1024829/vllm-mi250/issues/407). Keep the source BF16 tensor unchanged, including any embedding aliases. Leave the MTP head untouched. Measure the current head cost and memory first. Compare against the cached and uncached paths. Count scales, outliers, conversion and every live copy. Discard the view on rollback. No checkpoint export, general loader change or persistent cache.
 - Treat approximate index shortlisting, reduced recurrent storage and compressed activation transfers as independent experiments. Preserve masks, final attention arithmetic, cache ownership and rank order. Keep FP32 state updates and collective reductions. Never reuse state across formats. Other weight changes, KV recoding and changes to the official decoder require separate decisions.
 
+## Distributed Nano controls
+
+Fix the topology, rank order, collective schedule and graph layout when studying [compressed TP2 transfers](https://github.com/n1024829/vllm-mi250/issues/411). Use [uncompressed traces](https://github.com/n1024829/vllm-mi250/issues/493) to identify exposed wait first. Charge packing, scales, synchronisation and unpacking to the candidate. Changing rank count, recurrent storage or vocabulary precision in the same trial would confound that comparison.
+
+Keep the [multi-GPU qualification](0002-numerical-qualification.md#nano-multi-gpu-qualification) on the publisher-format path. This research decision grants no wider precision exception for sharding, collectives or the draft.
+
 ## What can pass
 
 1. **Register first.** Use separate calibration data and unseen paired prompts per candidate. Freeze the changes, controls, exposure counts, route margins, slice definitions, error limits, grading rules, confidence procedure and stopping rules before evaluation. Exclude earlier draws. Count a prompt toward a new shape only if it exercised that shape. Verify controls with deliberate faults and a clean rollback.
