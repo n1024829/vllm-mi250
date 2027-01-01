@@ -3,6 +3,7 @@ from collections import Counter
 
 import pytest
 
+from scripts import nano_register_conflicts as conflicts
 from scripts import nano_register_placement as reg
 from vllm_cdna2.io import digest
 
@@ -60,3 +61,65 @@ def test_unexpected_changes_rejected(position):
 def test_truncated_placement():
     with pytest.raises(ValueError):
         reg.fixtures(Register(lambda ids: ids.pop()))
+
+
+def test_conflicts_keep_bays_and_requested_entry_fixed():
+    tokenizer = Register()
+    cases = conflicts.fixtures(tokenizer)
+    assert tuple(cases) == (
+        "727_before",
+        "727_after",
+        "748_after",
+        "748_before",
+        "762_before",
+        "762_after",
+        "791_after",
+        "791_before",
+    )
+    keys, values = set(), set()
+    for i, (unit, bay, answer, *_) in enumerate(conflicts.CASES):
+        before, after = [text.splitlines() for text in tokenizer.texts[2 * i : 2 * i + 2]]
+        assert Counter(before) == Counter(after)
+        assert before[0] == after[0] and before[1158:] == after[1158:]
+        a, b = before[1:1158], after[1:1158]
+        assert [j for j in range(1157) if a[j] != b[j]] == [20, 49, 220, 249]
+        assert (a[20], a[49]) == (b[220], b[249])
+        assert all(
+            x.split(" |")[0].split(",")[1] == y.split(" |")[0].split(",")[1]
+            for x, y in zip(a, b, strict=True)
+        )
+        assert a[115] == b[115] == f"Unit {unit}, bay {bay:02} | parcel code {answer}"
+        for arm, lines, positions in (("before", a, [20, 49]), ("after", b, [])):
+            assert [j for j, line in enumerate(lines[:115]) if line.startswith(f"Unit {unit},")] == positions
+            case = cases[f"{unit}_{arm}"]
+            assert case["offset"] == 1648 and case["answer"] == answer
+            assert case["sha256"] == digest(case["prompt"])
+            assert case["prompt"][1648:1650] == [1000 + int(answer[:3]), 1000 + int(answer[3:])]
+        for line in a:
+            key, code = line.split(" | parcel code ")
+            assert key not in keys and code not in values
+            keys.add(key)
+            values.add(code)
+        assert sum(f"bay {bay:02} " in line for line in a) > 1
+    assert len(keys) == len(values) == 4628
+
+
+@pytest.mark.parametrize("position", [0, 27, 307, 713, 1648, 3107, 3513, -1])
+def test_conflict_pair_rejects_changed_tokens(position):
+    def corrupt(ids):
+        ids[position] += 1
+
+    with pytest.raises(ValueError):
+        conflicts.fixtures(Register(corrupt))
+
+
+def test_conflicts_reject_duplicate_and_truncated_prompts():
+    with pytest.raises(ValueError):
+        conflicts.fixtures(Register(lambda ids: ids.pop()))
+
+    class Duplicate(Register):
+        def apply_chat_template(self, *args, **kwargs):
+            return [1] + [10] * 16255
+
+    with pytest.raises(ValueError, match="Duplicate"):
+        conflicts.fixtures(Duplicate())
