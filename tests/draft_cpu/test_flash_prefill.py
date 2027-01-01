@@ -103,3 +103,55 @@ def test_private_pools(monkeypatch):
         graphs["b"].pool.return_value = invalid
         with pytest.raises(ValueError, match="distinct private"):
             private_pools(graphs)
+
+
+def _samples():
+    return [{key: value[:n] for key, value in fixture(n).items()} for n in (8, 7, 4)]
+
+
+def test_cancellation_replays_replacement_and_neighbor_against_fresh_slots():
+    from vllm_cdna2.models.mistral5_flash.check_prefill import checked_chunks
+
+    samples = _samples()
+    actual = p.State("cpu")
+    reports = [report for _, report in checked_chunks(actual, samples)]
+    assert len(reports) == 11
+    assert [r["count"] for r in reports[:5]] == [7, 1, 1, 5, 1]
+    assert [(r["slot"], r["history"], r["start"], r["count"]) for r in reports[5:]] == [
+        (1, 1, 0, 6),
+        (0, 0, 0, 7),
+        (0, 2, 0, 1),
+        (0, 2, 1, 2),
+        (1, 1, 6, 1),
+        (0, 2, 3, 1),
+    ]
+    clean = p.State("cpu")
+    for slot, sample in enumerate([samples[2], samples[1]]):
+        for i in range(len(sample["ids"])):
+            clean.append(slot, 1, chunk(sample, i, 1))
+    assert clean.lengths == actual.lengths == [4, 7]
+    assert torch.equal(actual.memory, clean.memory)
+    assert torch.equal(actual.pages.cache, clean.pages.cache)
+    assert len(list(checked_chunks(p.State("cpu"), samples[:2]))) == 5
+
+
+@pytest.mark.parametrize("damage", ["memory", "page", "neighbor", "position"])
+def test_cancellation_rejects_stale_or_cross_slot_state(damage):
+    from vllm_cdna2.models.mistral5_flash.check_prefill import checked_chunks
+
+    class Broken(p.State):
+        def reset(self, slot):
+            cancelled = slot == 0 and self.lengths[0] == 7
+            super().reset(slot)
+            if cancelled:
+                if damage == "memory":
+                    self.memory[slot].fill_(1)
+                elif damage == "page":
+                    self.pages.cache[slot, 6].fill_(1)
+                elif damage == "neighbor":
+                    self.memory[1 - slot].zero_()
+                else:
+                    self.lengths[slot] = 1
+
+    with pytest.raises(ValueError, match="Stale|inactive|position"):
+        list(checked_chunks(Broken("cpu"), _samples()))

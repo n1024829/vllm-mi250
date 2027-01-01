@@ -105,44 +105,78 @@ def error(label, actual, expected):
     return relative
 
 
-def verify(graph, samples, weights):
+def schedule(samples):
+    """Keep the original two histories. Optionally cancel and reuse a busy slot."""
+    if len(samples) not in (2, 3) or any(not 3 <= len(s["ids"]) <= p.BUCKET for s in samples):
+        raise ValueError("Expected two or three bounded Flash histories")
+    a, b = (len(sample["ids"]) for sample in samples[:2])
+    yield 0, 0, 0, a - 1
+    yield 0, 0, a - 1, 1
+    yield 1, 1, 0, 1
+    yield 1, 1, 1, b - 2
+    yield 1, 1, b - 1, 1
+    if len(samples) == 3:
+        c = len(samples[2]["ids"])
+        # Leave slot one live across cancellation and both replacement chunks.
+        yield 1, 1, 0, b - 1
+        yield 0, 0, 0, a - 1
+        yield 0, 2, 0, 1
+        yield 0, 2, 1, c - 2
+        yield 1, 1, b - 1, 1
+        yield 0, 2, c - 1, 1
+
+
+def checked_chunks(graph, samples):
     control = p.State("cpu")
+    for slot, index, start, size in schedule(samples):
+        other = graph.memory[1 - slot].clone()
+        if start == 0:
+            control.reset(slot)
+            graph.reset(slot)
+            if graph.memory[slot].any() or graph.pages.cache[slot].any():
+                raise ValueError("Stale Flash state after reset")
+        if graph.lengths != control.lengths or graph.lengths[slot] != start:
+            raise ValueError("Changed Flash prefill position")
+        data = bucket(samples[index], start, size)
+        expected = control.append(slot, size, data)
+        y, attn, groups = graph.append(slot, size, {k: v.to(graph.memory.device) for k, v in data.items()})
+        if any(not torch.equal(a.cpu(), b) for a, b in zip(groups, expected[2], strict=True)):
+            raise ValueError("Changed Flash expert grouping")
+        if not torch.equal(other, graph.memory[1 - slot]):
+            raise ValueError("Changed inactive Flash memory")
+        if not torch.equal(graph.pages.cache.cpu(), control.pages.cache):
+            raise ValueError("Changed Flash FP8 page")
+        if graph.lengths != control.lengths:
+            raise ValueError("Changed Flash committed length")
+        yield (
+            data,
+            dict(
+                slot=slot,
+                history=index,
+                start=start,
+                count=size,
+                gdp=error("GDP", y, expected[0]),
+                attention=error("attention", attn, expected[1]),
+                state=error("state", graph.memory, control.memory),
+            ),
+        )
+
+
+def verify(graph, samples, weights):
+    if not graph.memory.is_cuda:
+        raise ValueError("Expected device-resident Flash state")
     reports = []
-    for slot, sample in enumerate(samples):
-        graph.reset(slot)
-        total = len(sample["ids"])
-        sizes = (total - 1, 1) if slot == 0 else (1, total - 2, 1)
-        for size in sizes:
-            start = control.lengths[slot]
-            data = bucket(sample, start, size)
-            other = graph.memory[1 - slot].clone()
-            expected = control.append(slot, size, data)
-            y, attn, groups = graph.append(slot, size, {k: v.cuda() for k, v in data.items()})
-            if any(not torch.equal(a.cpu(), b) for a, b in zip(groups, expected[2], strict=True)):
-                raise ValueError("Changed Flash expert grouping")
-            if not torch.equal(other, graph.memory[1 - slot]):
-                raise ValueError("Changed inactive Flash memory")
-            if not torch.equal(graph.pages.cache.cpu(), control.pages.cache):
-                raise ValueError("Changed Flash FP8 page")
-            prepared = cpu.mx_input(data["latent"])
-            if not torch.equal(graph.prepared.cpu(), prepared):
-                raise ValueError("Changed expert operands")
-            ref = torch.zeros_like(graph.projected, device="cpu")
-            for j, e in enumerate(data["ids"][:size].flatten().tolist()):
-                key = f"mtp_layers.0.experts.{e}.w1.weight"
-                w = fast._decode_pairs(weights[key][: p.WIDTH], weights[key + "_scale"][: p.WIDTH])
-                ref[j] = (w.float() @ prepared[j // p.SLOTS].float()).bfloat16()
-            reports.append(
-                dict(
-                    slot=slot,
-                    start=start,
-                    count=size,
-                    gdp=error("GDP", y, expected[0]),
-                    attention=error("attention", attn, expected[1]),
-                    state=error("state", graph.memory, control.memory),
-                    w1=error("W1", graph.projected, ref),
-                )
-            )
+    for data, report in checked_chunks(graph, samples):
+        size = report["count"]
+        prepared = cpu.mx_input(data["latent"])
+        if not torch.equal(graph.prepared.cpu(), prepared):
+            raise ValueError("Changed expert operands")
+        ref = torch.zeros_like(graph.projected, device="cpu")
+        for j, e in enumerate(data["ids"][:size].flatten().tolist()):
+            key = f"mtp_layers.0.experts.{e}.w1.weight"
+            w = fast._decode_pairs(weights[key][: p.WIDTH], weights[key + "_scale"][: p.WIDTH])
+            ref[j] = (w.float() @ prepared[j // p.SLOTS].float()).bfloat16()
+        reports.append(dict(report, w1=error("W1", graph.projected, ref)))
     return reports
 
 
@@ -201,8 +235,8 @@ def timings(graph, sample):
 def run(root, histories):
     if not torch.version.hip or torch.cuda.device_count() != 1 or "MI210" not in torch.cuda.get_device_name():
         raise ValueError("Expected one MI210")
-    if len(histories) != 2 or histories[0][1] == histories[1][1]:
-        raise ValueError("Expected distinct histories")
+    if len(histories) not in (2, 3) or len({h[1] for h in histories}) != len(histories):
+        raise ValueError("Expected two distinct histories and an optional third for slot reuse")
     cfg, w, lock = store.load(root, "flash")
     raw = load(root, model.fixture("flash")[1])
     samples = [inputs(*args, cfg, w, lock, raw) for args in histories]
@@ -233,7 +267,12 @@ if __name__ == "__main__":
     cli.add_argument("root", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument(
-        "--history", action="append", nargs=4, required=True, metavar=("FOLDER", "SHA", "LAYERS", "LAYER_SHA")
+        "--history",
+        action="append",
+        nargs=4,
+        required=True,
+        metavar=("FOLDER", "SHA", "LAYERS", "LAYER_SHA"),
+        help="Repeat twice, or add a third held-out history for cancellation and slot reuse",
     )
     args = cli.parse_args()
     if args.output.exists():
