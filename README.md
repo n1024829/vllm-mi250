@@ -33,9 +33,17 @@ In separate experiments, parallel MXFP8 panels reached [24.17–24.28 tokens/s](
 
 ## Model support
 
-- [Inkling 2 Mini](docs/models/inkling2-mini.md) has a [target-only 4K baseline](configs/mini-4k.yaml) and experimental DSpark results at 4K and 256K.
+- [Inkling 2 Mini](docs/models/inkling2-mini.md) has a [target-only 4K baseline](configs/mini-4k.yaml) and experimental DSpark results at 4K and 256K. In a [greedy TP1 replay test](docs/research/2027-01-01-mini-tp1-dspark.md) on one MI210, native Q8v matched Q16 on 352 full-attention visits and preserved all 256 output tokens and four length stops.
 - [Mistral 5 Nano](docs/models/mistral5-nano.md) is experimental and opt-in. It serves two concurrent requests of up to 4,096 tokens each, including output. A [synthetic consistency check](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) reached 64K. [Independent 16K retrieval](docs/research/2026-12-29-nano-retrieval-pairs.md) remains unqualified.
 - [Mistral 5 Flash](docs/models/mistral5-flash.md) is under evaluation. Serving is disabled.
+
+**Mini Q8v reader.** On one MI210 with a 4K limit, both the [sliced reader](docs/research/2026-12-31-mini-q8-quality.md) and [native TP1 reader with live merge](docs/research/2026-12-31-mini-native-q8.md) matched Q16 before and after rollback on all 3,968 full-vocabulary rows and 16 greedy decisions. All arms passed four of six chat prompts. JSON tool description and long recall reached the 128-token cap without a final answer. Q16 remains the default.
+
+Peak PyTorch allocation was 59.20 GiB. The study did not measure throughput or test native TP2 or 256K serving. Q16 remains the default.
+
+In a separate [Mini TP1 timing diagnostic](docs/research/2027-01-01-mini-tp1-timing.md) on one MI210, native Q8v matched Q16 on all 48 greedy streams including rollback. Median decode throughput rose by 0.36–0.77% across both launch orders, below the 5% threshold at every prefix length.
+
+In a separate [single-MI210 attention test](docs/research/2026-12-31-mini-scratch.md), two 4K requests with a 256K reservation took **56.72 µs per call**, down from **350.35 µs**. Both arms used the [live-length merge](docs/research/2026-12-31-mini-live-merge.md). Skipping the value-buffer reset preserved bitwise Q16 output across 11 synthetic fixtures. This measures a single attention call.
 
 With opt-in Mooncake offload, [Mini](docs/research/2026-12-28-mini-mooncake-mi210.md) and [Nano](docs/research/2026-12-28-nano-mooncake-cross-node-mi210.md) loaded prefixes written on the other node in single qualification runs over two MI210 nodes sharing a configured 535.86 GiB host-DRAM pool. Mooncake is off by default; the [Milestone 7 evidence audit](docs/research/2026-12-28-mooncake-milestone-7-audit.md) records tested profiles, transport, limits and non-claims. No performance claim is made.
 

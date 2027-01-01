@@ -3,7 +3,7 @@
 This module is pure CPU and import-light: importing it never imports torch, vLLM
 or transformers. It defines the profile-aware server command/environment,
 deterministic prompt recipe/digest, request geometry and capacity arithmetic
-contracts for the explicit 256K shared/chat profiles. None of these helpers
+contracts for 256K and the offline 1M shared candidate. None of these helpers
 makes a device, capacity or performance claim.
 """
 
@@ -18,7 +18,32 @@ from dataclasses import dataclass
 from vllm_cdna2.models.inkling2_mini import mini_profiles
 
 PROFILE_ENV = mini_profiles.PROFILE_ENV
-LONG_PROFILES = tuple(name for name, item in mini_profiles.PROFILES.items() if item.max_model_len > 4096)
+# Kept outside the serving registry until worker admission and device qualification.
+ONE_M = mini_profiles.MiniDSparkProfile(
+    name="1m-shared",
+    max_model_len=1048576,
+    input_tokens=1047776,
+    suffix_tokens=512,
+    reply_tokens=256,
+    in_flight_tokens=32,
+    slots=2,
+    tp_slots=((2, 1), (4, 2)),
+    batch_tokens=4096,
+    prefix_caching=True,
+    allowed_tp=(2, 4),
+    implicit_tp=(),
+    retention_interval=16384,
+    scheduler_cls=mini_profiles.SHARED_SCHEDULER,
+    async_scheduling=True,
+    async_depth=2,
+    replay_boundary=1047776,
+    caveat=(
+        "The publisher limit includes 512 suffix, 256 reply and 32 in-flight positions. "
+        "A full 1,048,576-token input plus a reply requires separate position-extension qualification."
+    ),
+)
+_PROFILES = {**mini_profiles.PROFILES, ONE_M.name: ONE_M}
+LONG_PROFILES = tuple(name for name, item in _PROFILES.items() if item.max_model_len > 4096)
 SAMPLERS = ("greedy", "probabilistic")
 MODEL_NAME = "mini-campaign"
 DEFAULT_MODEL = "/model"
@@ -67,6 +92,8 @@ KV_CACHE_COUNTS = {"full": 8, "local": 40, "draft": 3, "conv": 48}
 DTYPE_BYTES = {"bfloat16": 2}
 CONV_WINDOW_TOKENS = 4
 CAPACITY_CAUTION_CONFIGS = {
+    (1048576, 2, 1): "TP2 1M×1",
+    (1048576, 4, 2): "TP4 1M×2",
     (262928, 2, 2): "TP2 256K×2",
 }
 NO_DEVICE_CLAIM = (
@@ -88,17 +115,7 @@ def _strict_finite(value, name):
 
 
 def _long_profile(value):
-    if isinstance(value, mini_profiles.MiniDSparkProfile):
-        profile = value
-        if mini_profiles.PROFILES.get(profile.name) is not profile:
-            raise ValueError("Expected a registered Mini DSpark profile")
-    elif isinstance(value, str):
-        try:
-            profile = mini_profiles.profile(value)
-        except ValueError:
-            raise ValueError(f"Unknown Mini DSpark profile: {value!r}") from None
-    else:
-        raise ValueError("Expected a Mini DSpark profile name")
+    profile = _profile(value)
     if profile.max_model_len <= 4096:
         raise ValueError("Expected an explicit long-context Mini DSpark profile")
     if profile.name not in LONG_PROFILES:
@@ -109,14 +126,14 @@ def _long_profile(value):
 def _profile(value):
     if isinstance(value, mini_profiles.MiniDSparkProfile):
         profile = value
-        if mini_profiles.PROFILES.get(profile.name) is not profile:
+        if _PROFILES.get(profile.name) is not profile:
             raise ValueError("Expected a registered Mini DSpark profile")
         return profile
     if not isinstance(value, str):
         raise ValueError("Expected a Mini DSpark profile name")
     try:
-        return mini_profiles.profile(value)
-    except ValueError:
+        return _PROFILES[value]
+    except KeyError:
         raise ValueError(f"Unknown Mini DSpark profile: {value!r}") from None
 
 
@@ -580,7 +597,9 @@ def prompt_limit(profile_name, role="producer"):
     raise ValueError(f"Unknown prompt role: {role!r}")
 
 
-def _geometry_error(_profile, message):
+def _geometry_error(profile, message):
+    if profile.caveat:
+        raise ValueError(f"{message}. {profile.caveat}")
     raise ValueError(message)
 
 
@@ -686,9 +705,13 @@ def kv_layout_geometry(tp):
     _strict_int(tp, "tp")
     if tp not in mini_profiles.ALLOWED_TP:
         raise ValueError(f"Unsupported Mini DSpark TP{tp}")
+    return _page_geometry(tp)
+
+
+def _page_geometry(tp):
     from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
 
-    layout = joint.layout("bf16", tp)
+    layout = joint.bf16_page_geometry(tp)
     result = {}
     for kind in ("full", "local", "draft", "conv"):
         dtype, shape = layout[kind]
@@ -741,7 +764,7 @@ def kv_capacity(
     if not 0 < utilization <= 1:
         raise ValueError("Invalid utilization")
 
-    geometry = kv_layout_geometry(tp)
+    geometry = _page_geometry(tp) if profile is ONE_M else kv_layout_geometry(tp)
     for kind, count in KV_CACHE_COUNTS.items():
         if geometry[kind]["count"] != count:
             raise ValueError("Unexpected Mini KV cache counts")
