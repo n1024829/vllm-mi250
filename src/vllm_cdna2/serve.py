@@ -470,6 +470,35 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
         raise ValueError("Unsupported Mini context length")
     if type(retention) is not int or retention < 0 or retention % 64:
         raise ValueError("Expected a nonnegative, block-aligned retention interval")
+    if "target_profile" in trial:
+        profile = trial["target_profile"]
+        if (
+            profile not in ("mini-4k", "mini-image-4k")
+            or max_model_len != 4096
+            or retention
+            or response_policy is not None
+            or spec
+            or trial.get("model", MINI) != MINI
+            or trial.get("runtime") != "plugin"
+            or trial.get("tp") != 1
+            or trial.get("prefix_cache") is not False
+            or trial.get("mode") != "decode-graph"
+            or trial.get("max_seqs", 4) != 4
+            or trial.get("chunk_budget", 512) != 512
+        ):
+            raise ValueError("Expected a Mini TP1 target-only 4K profile")
+        # Let the selected YAML own the multimodal limit, including text rollback.
+        return [
+            "vllm",
+            "serve",
+            str(trial.get("checkpoint", "/model")),
+            "--config",
+            f"configs/{profile}.yaml",
+            "--served-model-name",
+            MODEL,
+            "--port",
+            "18080",
+        ]
     scan = max_model_len in MINI_SCAN_LENGTHS
     chat = max_model_len == MINI_CHAT_LEN
     expected_cache = not scan
@@ -747,6 +776,8 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         response_policy=os.environ.get("VLLM_CDNA2_MINI_RESPONSE_POLICY"),
     )
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
+    if trial.get("target_profile") == "mini-image-4k":
+        env["VLLM_MAX_IMAGE_PIXELS"] = "409600"
     env.pop("VLLM_CDNA2_DSPARK_VARIANT", None)
     env.pop("VLLM_CDNA2_MINI_WIDTH", None)
     env.pop("VLLM_CDNA2_CONV_TAIL", None)

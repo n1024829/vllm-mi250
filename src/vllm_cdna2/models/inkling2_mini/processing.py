@@ -1,0 +1,27 @@
+"""Restrict the looped Mini image path before allocating padded patches."""
+
+from vllm.exceptions import VLLMValidationError
+from vllm.models.inkling2.processing import Inkling2ProcessingInfo
+from vllm.multimodal.parse import ImageProcessorItems
+
+MAX_SIDE = 640
+
+
+class MiniProcessingInfo(Inkling2ProcessingInfo):
+    def get_supported_mm_limits(self):
+        return {"image": 1}
+
+    def parse_mm_data(self, mm_data, *, validate=True):
+        items = super().parse_mm_data(mm_data, validate=validate)
+        images = items.get("image")
+        if validate and isinstance(images, ImageProcessorItems):
+            for i in range(len(images)):
+                if images.get(i) is None:  # Cached item without new pixels.
+                    continue
+                width, height = images.get_image_size(i)
+                if not (0 < width <= MAX_SIDE and 0 < height <= MAX_SIDE):
+                    raise VLLMValidationError(
+                        f"Mini requires a still image up to {MAX_SIDE} by {MAX_SIDE} pixels.",
+                        parameter="image",
+                    )
+        return items
