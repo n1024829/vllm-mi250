@@ -79,6 +79,7 @@ def configure_admission(spec):
     target = spec.target_model_config
     parallel = spec.target_parallel_config
     tp = _tp(spec)
+    draft_tp = getattr(spec, "draft_tensor_parallel_size", 1)
     selected = _spec_profile(spec)
     if selected is not None and ARM not in (None, "bf16"):
         raise ValueError("Packed Mini DSpark benchmark paths require TP1")
@@ -91,8 +92,8 @@ def configure_admission(spec):
         or getattr(parallel, "pipeline_parallel_size", 1) != 1
         or getattr(parallel, "decode_context_parallel_size", 1) != 1
         or getattr(parallel, "prefill_context_parallel_size", 1) != 1
-        or type(getattr(spec, "draft_tensor_parallel_size", None)) is not int
-        or spec.draft_tensor_parallel_size != tp
+        or type(draft_tp) is not int
+        or draft_tp != tp
         or (
             tp > 1
             and (

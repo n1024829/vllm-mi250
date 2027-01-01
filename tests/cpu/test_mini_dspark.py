@@ -361,6 +361,17 @@ def test_tp_rejected(monkeypatch, tmp_path, change):
         joint.configure_admission(spec)
 
 
+def test_tp4_requires_matching_draft_width(monkeypatch, tmp_path):
+    spec = direct_tp(tmp_path, monkeypatch, 4)
+    for width in (1, 2, 4.0, 8):
+        spec.draft_tensor_parallel_size = width
+        with pytest.raises(ValueError):
+            joint.configure_admission(spec)
+    del spec.draft_tensor_parallel_size
+    with pytest.raises(ValueError):
+        joint.configure_admission(spec)
+
+
 def test_tp_target_parallel_rejected(monkeypatch, tmp_path):
     spec = direct_tp(tmp_path, monkeypatch, 2)
     capture = (5, 23, 41, 48)

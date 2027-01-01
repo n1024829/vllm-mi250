@@ -175,6 +175,15 @@ class RuntimeTests(unittest.TestCase):
             save(root / "worker-1.json", dict(row, rank=1))
             with self.assertRaisesRegex(ValueError, "Unexpected worker evidence file worker-1.json"):
                 worker_evidence(dict(trial, tp=1), root, formats, version)
-            for bad in (None, 0, -1, True, "2", 3, 4, 8):
+            four = dict(trial, tp=4)
+            save(root / "worker-2.json", dict(row, rank=2))
+            with self.assertRaises(FileNotFoundError):
+                worker_evidence(four, root, formats, version)
+            save(root / "worker-3.json", dict(row, rank=3, formats=formats[::-1]))
+            with self.assertRaisesRegex(ValueError, "worker 3"):
+                worker_evidence(four, root, formats, version)
+            save(root / "worker-3.json", dict(row, rank=3))
+            self.assertEqual(len(worker_evidence(four, root, formats, version)), 4)
+            for bad in (None, 0, -1, True, "2", 3, 4.0, 8):
                 with self.assertRaisesRegex(ValueError, "Expected Mini tensor-parallel size"):
                     worker_evidence(dict(trial, tp=bad), root, formats, version)
