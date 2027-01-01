@@ -329,7 +329,7 @@ Supported modes are mutually exclusive and strictly validated:
 | Mode | Top-level `kv_connector` | Allowed roles and children |
 |---|---|---|
 | Store offload (existing) | `CDNA2MooncakeStoreConnector` | `kv_producer`, `kv_consumer` or `kv_both`; optional `lookup_timeout_s`; `reuse_pd_transfer_engine` rejected standalone. |
-| Direct P/D | `MooncakeConnector` | `kv_producer` on P or `kv_consumer` on D only (no `kv_both`); `kv_connector_module_path` must be unset; extras limited to `bootstrap_server_address`, `kv_lease_duration`, `num_workers`, `mooncake_protocol` (`rdma`/`tcp`), `device_name`. |
+| Direct P/D | `MooncakeConnector` | `kv_producer` on P or `kv_consumer` on D only (no `kv_both`); `kv_connector_module_path` must be unset; extras limited to `bootstrap_server_address`, `kv_lease_duration`, `num_workers`, `mooncake_protocol` (`rdma`/`tcp`), `device_name`, optional `peer_tp_size`. |
 | Combined P/D + Store | `MultiConnector` | Top-level `kv_producer` or `kv_consumer`; exactly two ordered dict children: child 0 `MooncakeConnector` with the same role as top-level, child 1 `CDNA2MooncakeStoreConnector` (the project Store wrapper). P Store child role `kv_producer` or `kv_both`; D Store child role `kv_consumer`. Top-level extra contains only `connectors`. Child `engine_id`, child `kv_load_failure_policy`, unknown child keys, stock `MooncakeStoreConnector` child, reversed/unordered children and unknown extras fail closed. |
 
 In combined mode the Store child accepts `namespace` (required),
@@ -351,6 +351,27 @@ blocks; both children still receive every save/finish hook from
 `MultiConnector`, with the first positive child (`MooncakeConnector`) chosen
 for load when both match.
 
+Heterogeneous tensor-parallel direct P/D (#306) adds an optional
+`peer_tp_size` to the same direct `MooncakeConnector` extras (and MultiConnector
+child 0 extras). When omitted, local-only admission is unchanged. When declared
+on both role endpoints it must be a positive integer and fails closed on a
+non-divisible ratio, unsupported TP size, or unsupported family/profile:
+Nano admits only target-only (depth 0) direct P/D between TP1 and TP2
+(`peer_tp_size=1` on TP2, `peer_tp_size=2` on TP1); Nano heterogeneous MTP
+depth 1/2 and heterogeneous combined `MultiConnector`/Store mode are rejected.
+Mini remains TP1-only and rejects any declared TP2 or heterogeneous peer.
+Same-TP declarations keep the existing Nano TP1/TP2 and combined rules. The
+project wrapper marks the contracted Nano replicated KV cache (Mamba
+`tp_replicated=True`, sparse attention `max_tp_shards=1`) for pinned
+`MooncakeConnector` sender planning and requires equal P/D region payload byte
+lengths, so pinned upstream's TP1->TP2 sender offset path cannot mis-slice the
+single full replicated producer block while TP2->TP1 keeps single-rank dedup.
+The project Store layout fingerprint and `tp_rank` keys remain TP-local: cross-TP
+Store entries are not loadable and heterogeneous combined offload stays
+unsupported; combined mode remains same-TP only. Rollback is omitting the
+declaration/disabling the opt-in flags and returning to the TP1 P/D or
+non-disaggregated reference path; no serving default changes.
+
 `engine_id` is optional at top level; vLLM generates one if absent and the
 proxy discovers P's actual value from the bootstrap `/query` response. If
 provided it must be a 1-128 character whitespace-free token and is inherited
@@ -369,6 +390,7 @@ variables and extras:
 | `VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT` | `480` | Positive integer seconds; P block expiry/pull wait bound. |
 | `bootstrap_server_address` | unset | Optional `host:port` (IPv6 bracketed) in MooncakeConnector extras; disables the embedded P bootstrap server. |
 | `kv_lease_duration` | unset | Optional positive finite seconds in MooncakeConnector extras; set the same value on P and D (D renews, P enforces). |
+| `peer_tp_size` | unset | Optional positive integer declaration in direct P/D or MultiConnector child 0 extras; Nano heterogeneous TP1/TP2 requires target-only depth 0 direct P/D, Mini rejects any peer TP>1, and heterogeneous combined Store mode is rejected. |
 | `lookup_timeout_s` | `1.0` | Positive finite seconds in Store extras; circuit breaker remains fixed at 3 failures / 30 s cooldown with this probe window. |
 | `kv_load_failure_policy` | `fail` | `fail` or `recompute`, validated on the top-level transfer config. |
 
@@ -771,6 +793,7 @@ missing/evicted store entries are misses).
 | Direct P/D or MultiConnector config with unsupported role, extra, child order/name, child `engine_id`, Store option, unsupported Mini profile/state or malformed model family | Reject at model/connector admission before upstream construction; missing `mooncake.engine`, `mooncake.store`, `MOONCAKE_CONFIG_PATH`, DSpark `speculator_config`/lookahead interface or upstream interface fails closed. |
 | Mini P and D with different profile/DSpark drafter or target-only vs DSpark mismatch | Reject at transfer preparation/alignment (`requires_draft_context_kv`/layer mismatch); no silent fallback to a mismatched layout. |
 | Invalid timeout/bootstrap/lease/engine-id/lookup-timeout value or standalone Store `reuse_pd_transfer_engine` | Reject before construction; fixed lookup circuit breaker thresholds cannot be overridden. |
+| Declared heterogeneous TP ratio non-divisible/unsupported, Nano heterogeneous depth != 0 or combined Store mode, or Mini TP != 1 | Reject at model/connector admission before upstream construction; runtime sender planning also rejects unequal replicated region payload lengths and unsupported/non-divisible TP sizes. |
 | Missing upstream `MooncakeConnector`/`MultiConnector` registry entries or required API | Opt-in plugin registration fails closed; default-off leaves upstream registry untouched. |
 
 ## Evidence
