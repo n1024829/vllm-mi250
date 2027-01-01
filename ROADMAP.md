@@ -42,6 +42,18 @@ Warm up before capture. Keep buffer addresses stable and vary inputs, routes, le
 
 Profile verified graphs as each component lands. Compare one opt-in change at a time against the same graph workload under [ADR 0002](docs/decisions/0002-numerical-qualification.md). Separate capture cost, prefill, first-token latency and steady decode. Keep MI210 component timings diagnostic. Set [production performance targets](https://github.com/n1024829/vllm-mi250/issues/108) from measured resident replica results in both launch orders with medians, ranges and peak memory. Current [Slurm submissions](CONTRIBUTING.md#gpu-access) remain MI210-only.
 
+### Inkling 2 Mini image input
+
+The [image work queue](https://github.com/n1024829/vllm-mi250/issues/445) covers opt-in still images in chat under [Mini production targets](https://github.com/n1024829/vllm-mi250/milestone/10). The existing [4K](configs/mini-4k.yaml), [256K chat](configs/mini-256k.yaml) and [256K shared](configs/mini-shared-256k.yaml) profiles keep their zero-image limit. Text serving remains independent of image qualification.
+
+| Workload on one MI210 | Prerequisite | What the test must show |
+|---|---|---|
+| [One image at 4K](https://github.com/n1024829/vllm-mi250/issues/447) | Target only | The encoder runs and answers change correctly when only the pixels change. Test recognition, OCR, screenshots and charts. |
+| [Official DSpark at 4K](https://github.com/n1024829/vllm-mi250/issues/448) | One image at 4K | Verify proposals against the same image-conditioned target and recover correctly after rejection. |
+| [Multiple images at 4K](https://github.com/n1024829/vllm-mi250/issues/449) | One image at 4K | Preserve image order and keep requests isolated with speculation off. |
+| [One image in 256K chat](https://github.com/n1024829/vllm-mi250/issues/450) | DSpark at 4K | Retrieve visual details across long histories and warm turns within the measured memory budget. |
+
+Preserve [vision weights](docs/decisions/0001-preserve-publisher-precision.md#inkling-2-mini-vision-weights) and apply the [image checks](docs/decisions/0002-numerical-qualification.md#inkling-2-mini-image-input) to each combination separately. Publish tested limits, example requests and rollback in the [Mini guide](docs/models/inkling2-mini.md). Keep untested combinations disabled.
 
 ## Retired objectives
 

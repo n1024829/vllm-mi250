@@ -10,6 +10,12 @@ Use the publisher's weights, scales and specified rounding rules as the referenc
 
 [ADR 0002](0002-numerical-qualification.md) separates checkpoint fidelity from the order in which a kernel sums products. Reference and opt-in performance experiments use the same publisher weights and scales. Both preserve specified rounding. A CPU library's incidental reduction order is a reference control unless the publisher requires it.
 
+### Inkling 2 Mini vision weights
+
+Apply the same checkpoint rules to the [vision encoder and merge adapter](../../src/vllm_cdna2/models/inkling2/backend/vision.py). When images are enabled, verify that the [loader](../../src/vllm_cdna2/models/inkling2/backend/model.py) consumes the locked visual tensors at their specified precision. Check fused query, key and value slices against the separate checkpoint tensors. Preserve the publisher’s pixel normalisation and cast order through projection into the text embedding space.
+
+Keep the zero-image path free of encoder allocation. If vision attention needs a different implementation on CDNA2, qualify its arithmetic under [ADR 0002](0002-numerical-qualification.md#inkling-2-mini-image-input) with the same weights.
+
 ## Why
 
 We need a stable reference to distinguish implementation errors from changes in model behaviour. The [Nano MI210 study](../research/2026-12-19-nano-ordered-mi210.md) matched all 40 greedy decisions, but the independent reference covered only eight decisions per prompt. A new weight representation that changes the values would need a separate assessment of model quality, in addition to the existing parity and performance checks.
