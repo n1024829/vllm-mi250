@@ -8,6 +8,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 from vllm.config import LoadConfig, SpeculativeConfig
+from vllm.config.multimodal import MultiModalConfig
 from vllm.entrypoints.common.cli_args import make_arg_parser, validate_parsed_serve_args
 from vllm.exceptions import VLLMValidationError
 from vllm.model_executor.model_loader import weight_utils
@@ -26,6 +27,7 @@ from vllm_cdna2.plugin import METHOD
 @pytest.mark.parametrize(
     ("profile", "sampler"),
     [
+        ("4k", "greedy"),
         ("4k", "probabilistic"),
         ("shared", "probabilistic"),
         ("chats", "probabilistic"),
@@ -86,6 +88,7 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile, sampler):
         max_model_len=args.max_model_len,
         quantization=METHOD,
         logits_processors=None,
+        multimodal_config=MultiModalConfig(limit_per_prompt=args.limit_mm_per_prompt),
         dtype=torch.bfloat16,
         seed=0,
         tokenizer=args.model_tag,
@@ -139,13 +142,21 @@ def test_serve_minimal_json(tmp_path, monkeypatch, profile, sampler):
     assert type(spec.speculator_config) is dspark_config.MiniDSparkConfig
     assert spec.draft_sample_method == sampler and spec.rejection_sample_method == "standard"
     assert joint.settings(spec) == sampler
-    if sampler == "greedy":
+    if sampler == "greedy" and profile == "4k":
         assert target.logits_processors is None
         return
     validate = build_custom_logits_processors_params_validator(target.logits_processors)
-    validate(SamplingParams(temperature=1, top_p=1, top_k=-1, bad_words=[]))
+    temperature = 0 if sampler == "greedy" else 1
+    validate(SamplingParams(temperature=temperature, top_p=1, top_k=-1, bad_words=[]))
     with pytest.raises(VLLMValidationError, match="temperature"):
-        validate(SamplingParams(temperature=0))
+        validate(SamplingParams(temperature=1 - temperature))
+    with pytest.raises(VLLMValidationError, match="presence_penalty"):
+        validate(SamplingParams(temperature=temperature, presence_penalty=0.5))
+    if profile == "image":
+        for image in (1, dict(count=2, width=640, height=640), dict(count=1, width=640, height=641)):
+            target.multimodal_config = MultiModalConfig(limit_per_prompt={"image": image})
+            with pytest.raises(ValueError, match="one-image"):
+                joint.configure_admission(spec)
 
 
 def test_snapshot_files_opened(tmp_path, monkeypatch):

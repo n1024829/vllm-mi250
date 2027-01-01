@@ -26,6 +26,7 @@ CHAT_CONTENDED = _256K_CHAT.long_prefill_threshold
 CHAT_SLOTS = _256K_CHAT.slots_for(1)
 CHAT_MEMORY = _256K_CHAT.gpu_memory_utilization
 POLICY = "vllm_cdna2.models.inkling2_mini.dspark_config:MiniSamplingPolicy"
+GREEDY_IMAGE_POLICY = "vllm_cdna2.models.inkling2_mini.dspark_config:MiniImageGreedyPolicy"
 
 
 def direct(spec):
@@ -75,6 +76,24 @@ def _spec_profile(spec):
     return mini_profiles.selected_profile()
 
 
+def _sampling_policy(spec, target):
+    mm = getattr(target, "multimodal_config", None)
+    if mm is not None and mm.get_limit_per_prompt("image"):
+        image = mm.limit_per_prompt.get("image")
+        if (
+            _tp(spec) != 1
+            or target.max_model_len != _4K.max_model_len
+            or spec.model != target.model
+            or mm.enable_mm_embeds
+            or image is None
+            or (image.count, image.width, image.height) != (1, 640, 640)
+        ):
+            raise ValueError("Use bundled Mini DSpark with the one-image TP1 4K profile")
+        if spec.draft_sample_method == "greedy":
+            return GREEDY_IMAGE_POLICY
+    return POLICY if spec.draft_sample_method == "probabilistic" else None
+
+
 def configure_admission(spec):
     target = spec.target_model_config
     parallel = spec.target_parallel_config
@@ -111,23 +130,26 @@ def configure_admission(spec):
         )
     ):
         raise ValueError("Use one local BF16 draft with a supported Mini context profile")
-    if spec.draft_sample_method == "probabilistic":
+    policy = _sampling_policy(spec, target)
+    if policy:
         from importlib.metadata import entry_points
 
+        sampler = spec.draft_sample_method
         if os.environ.get("VLLM_USE_RUST_FRONTEND", "0") != "0":
-            raise ValueError("Mini probabilistic DSpark requires the Python frontend for request validation")
-        if (target.logits_processors and target.logits_processors != [POLICY]) or entry_points(
+            raise ValueError(f"Mini {sampler} DSpark requires the Python frontend for request validation")
+        if (target.logits_processors and target.logits_processors != [policy]) or entry_points(
             group="vllm.logits_processors"
         ):
-            raise ValueError("Mini probabilistic DSpark cannot combine custom logits processors")
+            raise ValueError(f"Mini {sampler} DSpark cannot combine custom logits processors")
         # InputProcessor reads this list after the speculative config is resolved.
-        target.logits_processors = [POLICY]
+        target.logits_processors = [policy]
 
 
-def validate_sampling(params):
+def validate_sampling(params, *, greedy=False):
     """Reject incompatible requests in the frontend, before allocating a worker slot."""
+    sampler = "greedy" if greedy else "probabilistic"
     defaults = dict(
-        temperature=1.0,
+        temperature=0.0 if greedy else 1.0,
         top_p=1.0,
         min_p=0.0,
         presence_penalty=0.0,
@@ -137,15 +159,15 @@ def validate_sampling(params):
     )
     for name, value in defaults.items():
         if getattr(params, name) != value:
-            raise ValueError(f"Mini probabilistic DSpark requires {name}={value}")
+            raise ValueError(f"Mini {sampler} DSpark requires {name}={value}")
     if params.top_k not in (-1, 0):
-        raise ValueError("Mini probabilistic DSpark requires top_k disabled (0 or -1)")
+        raise ValueError(f"Mini {sampler} DSpark requires top_k disabled (0 or -1)")
     for name in ("allowed_token_ids", "logit_bias", "bad_words", "watermarking"):
         if getattr(params, name):
-            raise ValueError(f"Mini probabilistic DSpark does not support {name}")
+            raise ValueError(f"Mini {sampler} DSpark does not support {name}")
     for name in ("structured_outputs", "thinking_token_budget", "trace_decode_token_ids"):
         if getattr(params, name) is not None:
-            raise ValueError(f"Mini probabilistic DSpark does not support {name}")
+            raise ValueError(f"Mini {sampler} DSpark does not support {name}")
 
 
 def settings(spec=None):
@@ -421,8 +443,9 @@ def validate_target(config):
         selected = mini_profiles.selected_profile()
         if selected is not None and (selected.max_model_len != length or tp not in selected.allowed_tp):
             raise ValueError("Mini DSpark profile does not match context or TP")
-        if spec.draft_sample_method == "probabilistic" and config.model_config.logits_processors != [POLICY]:
-            raise ValueError("Missing Mini probabilistic request validation")
+        policy = _sampling_policy(spec, config.model_config)
+        if policy and config.model_config.logits_processors != [policy]:
+            raise ValueError(f"Missing Mini {spec.draft_sample_method} request validation")
         if length == _4K.max_model_len:
             if selected is not None and selected.name != _4K.name:
                 raise ValueError("Selected Mini DSpark profile requires its own context length")

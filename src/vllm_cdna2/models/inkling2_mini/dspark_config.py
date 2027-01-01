@@ -21,6 +21,14 @@ class MiniSamplingPolicy(LogitsProcessor):
         return logits
 
 
+class MiniImageGreedyPolicy(MiniSamplingPolicy):
+    """Keep the one-image greedy profile on an unmodified greedy target."""
+
+    @staticmethod
+    def validate_params(params):
+        joint.validate_sampling(params, greedy=True)
+
+
 class MiniDSparkConfig(Inkling2DSparkSpeculatorConfig):
     speculator_class = "vllm_cdna2.models.inkling2_mini.dspark_worker.MiniDSparkSpeculator"
 
