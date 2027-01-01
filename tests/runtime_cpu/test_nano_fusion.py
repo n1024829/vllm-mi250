@@ -1,6 +1,7 @@
 """Offline compilation and interpretation of the opt-in GDP bookends."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +31,9 @@ def test_fusion_gfx90a():
             options=f.OPTS,
         )
         assert compiled.asm["hsaco"]
+        if fn is f._conv_silu:
+            assert compiled.metadata.shared == 0
+            assert re.search(r"\.amdhsa_private_segment_fixed_size\s+0\b", compiled.asm["amdgcn"])
 
 
 def test_fusion_interpreter():
