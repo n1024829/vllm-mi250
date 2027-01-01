@@ -38,6 +38,18 @@ apptainer exec --cleanenv vllm-cdna2-0.2.0.sif \
 
 The check verifies Store and Transfer Engine imports and construction, `mooncake_master --help`, HIP runtime loading and shared-library resolution. It does not require a GPU, RDMA device, model or network. The [Mooncake runtime note](../research/2026-12-28-mooncake-runtime-image.md) records the tested combination, hashes and remaining limits.
 
+## Two-node Mooncake P/D and offload runbook
+
+For a two-node MI210 prefill/decode deployment over InfiniBand RDMA with
+optional host-DRAM Mooncake Store offload, see the [Mooncake P/D and KV offload
+runbook](mooncake-pd-runbook.md). It covers qualified direct and combined
+Nano/Mini P/D plus Store results, observed-entitlement pool sizing, ports and
+security, health/metrics checks, failure recovery and rollback, and marks the
+full failure-matrix, numerical/performance, heterogeneous-TP and final-audit
+sections pending the corresponding qualification issues. The [Mooncake offload
+contract](mooncake-offload-contract.md) defines the opt-in connector
+configuration and default-off posture.
+
 ## GPU access
 
 Project GPU jobs on the AMD Slurm cluster need no per-run approval ([GPU access](../../CONTRIBUTING.md#gpu-access)). Run the commands below inside the assigned allocation; other GPU runs need individual approval.

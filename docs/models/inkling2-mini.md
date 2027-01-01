@@ -29,8 +29,8 @@ configuration because the pinned connector requires matching draft context KV
 on both endpoints. CPU contract tests cover hashes, namespaces, metrics,
 rollback, direct/combined admission and failure paths using only CPU
 stand-ins. #176 records no device P/D or combined-offload claim for Mini;
-device qualification remains #179, and 256K probabilistic DSpark profiles
-remain contract-admitted without device qualification.
+device qualification is recorded in #179 below, and 256K probabilistic DSpark
+profiles remain contract-admitted without device qualification.
 
 Real device qualification on MI210 is recorded in the
 [Mini Mooncake qualification report](../research/2026-12-28-mini-mooncake-mi210.md).
@@ -80,4 +80,6 @@ checks (largest gap below 0.02 nat). P/D-only, offload-only and Mooncake-off
 reference rollbacks, observed host-DRAM pool budget, bounded memory, clean
 shutdown and artifact cleanup all passed. Mini 256K/probabilistic profiles,
 TP2/heterogeneous-TP Mini, failure/capacity matrices, GPU-direct, TCP and
-performance claims remain outside this qualification.
+performance claims remain outside this qualification. See the [two-node
+Mooncake P/D and KV offload runbook](../guides/mooncake-pd-runbook.md) for the
+deployment profile and operator procedures.

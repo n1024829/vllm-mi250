@@ -227,4 +227,6 @@ Mamba-required token, zero local prefix hits) with exact parity. P/D-only,
 offload-only and Mooncake-off reference rollbacks, sealed 5×8/5×64 checks,
 bounded memory, clean shutdown and artifact cleanup all passed. Nano MTP depth
 1/2 device P/D, Mini combined mode, failure/capacity matrices, GPU-direct, TCP
-and performance claims remain outside this qualification.
+and performance claims remain outside this qualification. See the [two-node
+Mooncake P/D and KV offload runbook](../guides/mooncake-pd-runbook.md) for
+deployment, pool sizing, operational checks and runbook limits.
