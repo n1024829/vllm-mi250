@@ -73,3 +73,35 @@ All ten fallback prefixes and the final committed draft KV matched the clean ref
 | --- | --- | --- |
 | Code | `f7264d67c9c8dbdcde21ca799a98e9685c75afea346f523eb96434fd90607e28` | `6259107abd5b00a03dff87f81adae263a4c096d1ab770dae73941123f4f0dd4a` |
 | French | `c52bc6b59e283fd1dabf3c7a3ef0f50327a0f60e70421abf97e393ca46178e2c` | `af715f7b4f9ea4bbce3248ae945fef430c6c06a1203641d3a2ad51be8bc2aebb` |
+
+## Reproducing the sampled lock on CPU · 1 January 2027
+
+The unchanged [sampled draft probe](../../src/vllm_cdna2/models/mistral5/mistral5_probe.py) at `a35e36e3a28cb06494f63e6a2072c0e5089618dc` reproduced **all 30 ordered expert IDs** with PyTorch 2.16.0+cpu and MKL 2026.2. It emitted 1009 three times, grew the cache from one to three rows and checked each prior prefix. The pinned OpenBLAS runtime above still fails at step two. This isolates a cause of the disagreement between two measured runs. No intermediate tensors survive from the original lock capture.
+
+Both runs used the same EPYC 9534, two PyTorch threads, AVX2, seed and input ID 512, the original 1,024 vocabulary rows and the same Flash revision. Use the source checkout on both builds with the same staged ranges. Set `MKL_ENABLE_INSTRUCTIONS=AVX2` for the CPU build. Use a fresh private output file each time.
+
+~~~sh
+export PYTHONPATH=src ATEN_CPU_CAPABILITY=avx2 OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=2 OMP_NUM_THREADS=2
+python -m vllm_cdna2.models.mistral5.mistral5_probe flash "$FLASH" "$report" --draft
+~~~
+
+The draft lock SHA256 was `11eeb4a1a568f94051f1f47c5a7a4a738cfbb3760728572220c0867aebbddc1c`. The unmodified MKL probe report SHA256 was `3922a81464cd2419c3dfab1b17ab9f16c545903ea11aa127b9a8d5de395c44f0`. These CPU tests used source imports without an installed project wheel or GPU.
+
+### Which rounding difference reached the router?
+
+The seed and both input normalizations matched exactly. The first BF16 differences were outputs 4078 and 4663 of the initial MTP projection. Exchanging them individually or together left both first hidden rows unchanged. First-step attention has just one value per head, so the differing queries also produced identical attention inputs to the output projection.
+
+For that projection, multiply the first value row repeated across 32 heads by the 5,632 × 8,192 BF16 output matrix using the usual FP32 matrix-vector operation. Three BF16 outputs differed. Only **output 802** affected the next selection. The FP64 dot on the same operands was −0.09643548714166172. Its neighboring BF16 values have midpoint −0.096435546875.
+
+| CPU build | FP32 dot at 802 | BF16 output | BF16 residual | Step-two score 18 minus 509 | Tenth minus eleventh |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OpenBLAS | −0.09643551707 | −0.09619140625 | 0.337890625 | −0.00059235 | 0.03164864 |
+| MKL | −0.09643558413 | −0.0966796875 | 0.3359375 | +0.00382435 | 0.01723182 |
+
+For the sensitivity check, substitute only the other build's BF16 output at one coordinate of the **first** `attention.wo` call. Recompute the residual, normalization, gates, expert projections and hidden feedback normally. Do not inject a route, gain or token. The check continues past a failed order only to inspect its consequences.
+
+- Changing 802 alone in either direction reproduced the other build's five changed normalized words and reversed the second-step order without changing membership. The score gap became +0.00611794 on OpenBLAS and −0.00058472 on MKL. The first hidden row then differed from the other build by one word and zero words respectively. The third ordered list also switched in both directions.
+- Changing 4785 or 5034 alone left the first hidden row and the second-step order unchanged on both builds.
+
+The tiny projection difference propagated through four changed MX input words and 3,973 changed first hidden words in the native runs. The lock-matching dot was farther from FP64 at this coordinate. Keep both CPU controls and the exact failure. No coordinate substitution, route override or backend change belongs in inference. The full-vocabulary live histories above remain separate.
