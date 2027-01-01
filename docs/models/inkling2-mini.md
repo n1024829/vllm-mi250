@@ -6,9 +6,8 @@ On one 64 GiB MI210, two independent histories each reused 262,144 cached tokens
 
 ## Experimental one-image chat at 4K
 
-The [image profile](../../configs/mini-image-4k.yaml) is under
-[qualification](https://github.com/n1024829/vllm-mi250/pull/453).
-On one MI210 it targets a single still image per request, TP1, BF16 KV,
+The opt-in [image profile](../../configs/mini-image-4k.yaml) was tested
+on one MI210 with one still image per request, TP1, BF16 KV,
 512-token prefill chunks and decode graphs. Keep speculation and prefix
 caching off. The 4K and 256K text profiles still accept zero images.
 
@@ -67,9 +66,29 @@ rejected the image and repeated the control.
 
 Device memory sampled every 100 ms peaked at 59.45 GiB with images and
 59.23 GiB on the text control. PyTorch reported 58.35 GiB allocated and
-58.60 GiB reserved at peak with images. These instrumented, sequential
-checks establish no throughput or concurrency result. Full 4K admission
-with the maximum image size remains under test. See the
+58.60 GiB reserved at peak with images.
+
+### Full context on 1 January 2027
+
+MI210 job 13323 repeated the chat suite on the same build. Both fresh
+image servers matched all graded answers, token IDs and stops from 13320.
+Each then encoded a 640×640 PNG into 256 BF16 rows. The marker and 256
+visual positions left 3,838 positions for rendered text with one output
+token reserved.
+
+| Rendered prompt including image | Requested output | Result on both servers |
+|---:|---:|---|
+| 4,095 | 1 | One token, length limit reached |
+| 4,096 | 1 | HTTP 400 |
+| 4,095 | 1 | Identical prompt and output IDs on retry |
+
+The forced token checks capacity only. Peak sampled device memory rose
+to 60.04 GiB on both passes. PyTorch peaks were 58.71 GiB allocated and
+59.19 GiB reserved. After the last response and slot release on the first
+server, EngineCore logged a cancelled worker wait during SIGTERM shutdown.
+The scheduler had zero running or waiting requests. The second server and
+text rollback completed successfully. These sequential, instrumented runs
+do not establish throughput, concurrency or graph replay. See the
 [qualification log](https://github.com/n1024829/vllm-mi250/pull/453)
 for build identities and fixture hashes.
 
