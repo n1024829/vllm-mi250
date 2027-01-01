@@ -54,3 +54,21 @@ Before testing a finalist, pin representative held-out inputs, workload slices, 
 - Retain Nano's 0.10 nat chosen-token check and Mini's strict teacher gap below 0.02 nat for reference runs. Report both models against their own bounds in performance diagnostics. A new quality comparison cannot waive a stricter deployment or integration requirement.
 
 Reuse the [existing model work](../../ROADMAP.md#numerical-qualification) and dated evidence. Qualify each claimed workload separately. Changing a default still requires review and an explicit decision.
+
+## Production chat API
+
+A model can pass numerical checks and still return an empty answer or an unusable tool call. [Mini's earlier failures](../research/2026-12-17-readiness.md) illustrate both risks. Apply these checks alongside the arithmetic rules to each [production profile](../../ROADMAP.md#tool-calls-and-reasoning-effort).
+
+**Define the contract first.** Pin the installed build, checkpoint, tokenizer, template, parsers, sampling, seed, input fixtures, budgets and expected outcomes. List each publisher-supported mode and its endpoint mapping, including defaults and aliases. Document unsupported combinations with evidence and test their rejection. Silent fallback, broken advertised behaviour or missing coverage blocks the affected claim. Keep the original verdict when a different budget or effort succeeds.
+
+**P0 · Full 4K checks.** Exercise streamed and complete responses through the same OpenAI-compatible endpoint used for deployment.
+
+- Check ordinary answers with no tools and with tool choice disabled. Test automatic selection with prompts that do and do not need a tool. Test required and named choices. Include a distractor so forced selection is observable. Reassemble deltas by call index. Validate names, IDs, JSON arguments against the schema and expected values, and finish reasons. Return a synthetic result tied to the call ID and verify the final answer uses it. Never execute a generated call.
+- Check every supported reasoning effort, the omitted default and invalid values. Verify the effective setting in the rendered input or runtime. Check that reasoning stays separate from visible text and tool arguments. Distinguish an expected length stop under a deliberately tight budget from a missing answer on a normal case.
+- Reject malformed or over-limit inputs. Cancel mid-stream, reuse the slot and check the next valid request. Interleave different tools and efforts where concurrency is supported. Change one setting at a time on a warm prefix and compare with a cold control. Fail on stale arguments, leaked state or ignored settings.
+
+**Profile regressions.** Repeat a streamed call and simulated follow-up, a complete no-call control, an effort change, warm-prefix isolation and cancellation recovery at each claimed length and concurrency. Include framing and replies in the context budget. Run target-only and supported official DSpark or MTP paths. Verify dispatch and apply the [greedy and sampling rules](#invariants-in-both-modes), including rejection recovery. Compare the same cases across runtime upgrades and rollback. CPU parser tests alone cannot qualify serving.
+
+**P1 · Broader workloads.** Measure selection among larger tool sets, long multi-turn tasks and parallel calls where supported. Verify distinct IDs, argument assembly and result association for parallel calls. Any advertised capability must pass its contract before release.
+
+**Report by effort and profile.** On matched held-out tasks report sample counts, answer accuracy, tool selection and argument accuracy, reasoning and visible token counts, budget exhaustion rate, time to first visible answer and total latency. Count invalid and truncated outcomes. Separate tool-only turns from missing answers and mark unavailable measurements explicitly. Keep raw reasoning private. Assess quality against predeclared limits across prompts. Higher effort need not improve every answer. Keep these latencies separate from benchmark time to first token. Record tested settings, failures, limits and verified rollback.
