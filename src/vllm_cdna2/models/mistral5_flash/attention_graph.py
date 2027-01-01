@@ -97,6 +97,8 @@ def norm(y, t):
 
 
 class Attention:
+    heads = 32
+
     def __init__(self, t, limit, *, capture=True):
         self.t = {k: v.cuda() for k, v in t.items()}
         self.factors = t[KEY + ".reader.read_logit"].cpu().float().sigmoid().bfloat16().cuda()
@@ -128,6 +130,14 @@ class Attention:
             self.outputs = self.step()
         torch.cuda.current_stream().wait_stream(stream)
 
+    def readout(self, x):
+        from vllm_cdna2.models.mistral5 import mistral5_launch as launch
+
+        w = self.t["attention.wo.weight"]
+        out = x.new_empty((1, len(w)))
+        launch.project(x, w, x, x, out, "bf16")
+        return out
+
     def step(self):
         from vllm_cdna2.models.mistral5 import mistral5_launch as launch
         from vllm_cdna2.models.mistral5_nano.ops import attend
@@ -140,15 +150,15 @@ class Attention:
 
         read = (self.streams.float() * self.factors.float()[:, None]).sum(1).bfloat16()
         x = cpu.rms(read, self.t["attention_norm.weight"])
-        q = project(x, "wq").view(32, 256)
+        q = project(x, "wq").view(self.heads, 256)
         kv = torch.cat([project(x, p) for p in ("wk", "wv")], -1)
         key = norm(project(x, "indexer.wk"), self.t)
         m = self.batch
         self.pages.write(m, key, kv)
-        # One query per launch. Each call consumes the original 16-head Nano layout.
+        # One query only. The Nano row stride is unused at query index zero.
         y = torch.empty_like(q)
-        for group, dest in zip(q.chunk(2), y.chunk(2), strict=True):
-            attend[(1, 16)](
+        for group, dest in zip(q.split(16), y.split(16), strict=True):
+            attend[(1, len(group))](
                 self.pages.cache,
                 group,
                 m.table,
@@ -164,7 +174,7 @@ class Attention:
                 B=8,
                 **launch.OPTIONS,
             )
-        out = ordered_fp32.write(self.streams, project(y.view(1, -1), "wo"), self.gains)
+        out = ordered_fp32.write(self.streams, self.readout(y.view(1, -1)), self.gains)
         return q, kv, key, y, out
 
     def apply(self, x, slot, pos):
@@ -185,9 +195,10 @@ def write_expected(cache, slot, pos, key, kv):
     cache.kv[slot, pos].copy_(cpu.fp8_rows(kv)[0])
 
 
-def verify(graph, samples):
+def verify(graph, samples, *, saved=None):
     checks = []
-    saved = {}
+    if saved is None:
+        saved = {}
     for order in ((0, 1), (1, 0)):
         graph.pages.cache.zero_()
         expected = sparse.Paged(torch.zeros_like(graph.pages.cache, device="cpu"), False)
