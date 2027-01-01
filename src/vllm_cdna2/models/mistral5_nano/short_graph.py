@@ -8,13 +8,18 @@ from vllm_cdna2.models.mistral5_nano.layout import layers, schema
 FLAG = "VLLM_CDNA2_NANO_SHORT_GRAPH"
 # Signed (output width, input width) products in one complete TP1 decode.
 PANEL_SITES = {(4096, 3072): 36, (3072, 4096): 36, (12288, 3072): 4, (3072, 12288): 4}
+NARROW_SITES = {(256, 3072): 16, (512, 3072): 8}
+NARROW_KEYS = (".attention.wk.weight", ".attention.wv.weight", ".attention.indexer.wq_b.weight")
 
 
-def _panel_plan():
+def _panel_plan(narrow=False):
+    sites = PANEL_SITES | NARROW_SITES if narrow else PANEL_SITES
     plan = tuple(
-        (key.removesuffix(".weight"), shape) for key, (_, shape, _) in schema() if shape in PANEL_SITES
+        (key.removesuffix(".weight"), shape)
+        for key, (_, shape, _) in schema()
+        if shape in PANEL_SITES or (narrow and shape in NARROW_SITES and key.endswith(NARROW_KEYS))
     )
-    if Counter(shape for _, shape in plan) != PANEL_SITES or len({name for name, _ in plan}) != len(plan):
+    if Counter(shape for _, shape in plan) != sites or len({name for name, _ in plan}) != len(plan):
         raise RuntimeError("Unexpected Nano panel inventory")
     return plan
 
@@ -25,7 +30,7 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
 
     graph = target.decode_graph
     if (
-        value not in ("1", "panels", "residual", "stream", "fold", "gdp32")
+        value not in ("1", "panels", "residual", "stream", "fold", "gdp32", "narrow")
         or not target.candidate
         or target.draft
         or target.tp != 1
@@ -51,17 +56,23 @@ def configure(value, target, cfg, *, experiments, fusion, prefill_kernel):
         raise ValueError(f"{FLAG} requires the fused, cached Nano 4K TP1 target graph")
     return ShortGraph(
         parallel=value != "1",
-        residual=value in ("residual", "stream", "fold", "gdp32"),
-        stream=value in ("stream", "fold", "gdp32"),
-        fold=value in ("fold", "gdp32"),
-        gdp32=value == "gdp32",
+        residual=value in ("residual", "stream", "fold", "gdp32", "narrow"),
+        stream=value in ("stream", "fold", "gdp32", "narrow"),
+        fold=value in ("fold", "gdp32", "narrow"),
+        gdp32=value in ("gdp32", "narrow"),
+        narrow=value == "narrow",
     )
 
 
 class ShortGraph:
     """Instance-local dispatch. Only enter during width-128 warm-up and capture."""
 
-    def __init__(self, *, parallel=False, residual=False, stream=False, fold=False, gdp32=False):
+    def __init__(
+        self, *, parallel=False, residual=False, stream=False, fold=False, gdp32=False, narrow=False
+    ):
+        if narrow and not gdp32:
+            raise ValueError("Narrow Nano panels require GDP prefetch")
+        self.narrow = narrow
         if gdp32 and not fold:
             raise ValueError("Nano GDP prefetch requires the folded router")
         self.gdp32 = gdp32
@@ -78,7 +89,7 @@ class ShortGraph:
             raise ValueError("Nano residual fusion requires parallel panels")
         self.residual = residual
         self.residual_counts = None
-        self.panel_plan = _panel_plan() if parallel else ()
+        self.panel_plan = _panel_plan(narrow) if parallel else ()
         self.panel_calls = self.panel_launch_pairs = 0
         self.windows = tuple(f"layers.{i}.attention." for i, kind, _ in layers() if kind == "M")
         self.active = False
@@ -125,11 +136,16 @@ class ShortGraph:
 
     def projector(self, name, weight, original):
         """Keep activation and MX preparation in the normal dense launcher."""
-        if not self.active or not self.panel_plan or tuple(weight.shape) not in PANEL_SITES:
+        if not self.active or not self.panel_plan:
+            return original
+        shape = tuple(weight.shape)
+        if shape not in PANEL_SITES and not (
+            self.narrow and shape in NARROW_SITES and (name + ".weight").endswith(NARROW_KEYS)
+        ):
             return original
         if self.panel_calls >= len(self.panel_plan) or self.panel_plan[self.panel_calls] != (
             name,
-            tuple(weight.shape),
+            shape,
         ):
             raise RuntimeError("Unexpected Nano panel order")
         return self._panel
@@ -137,7 +153,10 @@ class ShortGraph:
     def _panel(self, x, weight, scales, ids, out, mode):
         if not self.active or not self.panel_plan or ids is not scales or out.dtype != x.dtype:
             raise RuntimeError("Unexpected Nano panel projection")
-        from vllm_cdna2.models.mistral5_nano.parallel_panels import launch
+        if self.narrow and tuple(weight.shape) in NARROW_SITES:
+            from vllm_cdna2.models.mistral5_nano.parallel_panels import launch_narrow as launch
+        else:
+            from vllm_cdna2.models.mistral5_nano.parallel_panels import launch
 
         parts, fold = launch(x, weight, scales, out, mode=mode)
         if parts.n_spills or fold.n_spills:

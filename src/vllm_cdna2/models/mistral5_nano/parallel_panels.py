@@ -7,6 +7,7 @@ import triton.language as tl
 
 from vllm_cdna2.kernels.common.mxfp4.weights import _weights
 from vllm_cdna2.models.mistral5_nano.ordered_panel import _add16, panel_sizes
+from vllm_cdna2.models.mistral5_nano.short_graph import NARROW_SITES
 from vllm_cdna2.models.mistral5_nano.short_graph import PANEL_SITES as SITES
 
 OPTIONS = dict(num_warps=1, num_stages=1, enable_fp_fusion=False)
@@ -52,7 +53,21 @@ def geometry(n, k):
     return prefix, tail
 
 
+def narrow_geometry(n, k):
+    if (n, k) not in NARROW_SITES or panel_sizes(k) != (320,) * 8 + (256, 256):
+        raise ValueError("Unexpected Nano attention panel shape")
+    return 8, 256
+
+
+def launch_narrow(x, w, codes, out, *, mode):
+    return _launch(x, w, codes, out, mode, narrow_geometry)
+
+
 def launch(x, w, codes, out, *, mode):
+    return _launch(x, w, codes, out, mode, geometry)
+
+
+def _launch(x, w, codes, out, mode, layout):
     """Use only the validated signed matrix and codes from the existing Nano projector."""
     if (
         mode != "trunc_signed"
@@ -69,7 +84,7 @@ def launch(x, w, codes, out, *, mode):
     ):
         raise ValueError("Expected one Nano row and a validated signed projection")
     n, k = w.shape
-    prefix, tail = geometry(n, k)
+    prefix, tail = layout(n, k)
     count = prefix + 2
     scratch = torch.empty((count, n), dtype=torch.float32, device=x.device)
     parts = _partials[(n // 16, count)](x, w, codes, scratch, n, k, prefix, tail, **OPTIONS)

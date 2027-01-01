@@ -60,7 +60,7 @@ def profile():
         ("prefill_kernel", "wide16"),
     ],
 )
-@pytest.mark.parametrize("value", ["1", "panels", "residual", "stream", "fold", "gdp32"])
+@pytest.mark.parametrize("value", ["1", "panels", "residual", "stream", "fold", "gdp32", "narrow"])
 def test_require_cached_router_profile(key, bad, value):
     options = profile()
     options["value"] = value
@@ -282,3 +282,50 @@ def test_prefetch_requires_complete_folded_graph():
     with pytest.raises(RuntimeError, match="Incomplete"):
         short.forward(incomplete, capture=True)
     assert not short.active and not short.captures
+
+
+def test_narrow_scope_and_order(monkeypatch):
+    import sys
+
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+
+    with pytest.raises(ValueError, match="GDP prefetch"):
+        ShortGraph(narrow=True)
+    graph = configure(**{**profile(), "value": "narrow"})
+    base = configure(**{**profile(), "value": "gdp32"})
+    small = [(name, shape) for name, shape in graph.panel_plan if shape[0] <= 512]
+    assert len(graph.panel_plan) == 104
+    assert tuple(row for row in graph.panel_plan if row not in small) == base.panel_plan
+    assert small == [
+        (f"layers.{i}.attention.{key}", (n, 3072))
+        for i, kind, _ in layers()
+        if kind == "*"
+        for key, n in (("wk", 256), ("wv", 256), ("indexer.wq_b", 512))
+    ]
+    seen = []
+
+    def record(kind):
+        def run(*args, **kwargs):
+            seen.append(kind)
+            return Box(n_spills=0), Box(n_spills=0)
+
+        return run
+
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_cdna2.models.mistral5_nano.parallel_panels",
+        Box(launch=record("wide"), launch_narrow=record("narrow")),
+    )
+    graph.active = base.active = True
+    assert graph.projector("layers.5.gate", Box(shape=(512, 3072)), None) is None
+    with pytest.raises(RuntimeError, match="order"):
+        graph.projector(small[0][0], Box(shape=small[0][1]), None)
+    for name, shape in graph.panel_plan:
+        weight = Box(shape=shape)
+        if shape[0] <= 512:
+            assert base.projector(name, weight, None) is None
+        row = Box(dtype="bf16")
+        codes = object()
+        graph.projector(name, weight, None)(row, weight, codes, codes, row, "trunc_signed")
+        assert seen[-1] == ("narrow" if shape[0] <= 512 else "wide")
+    assert graph.panel_calls == 104 and seen.count("narrow") == 24
