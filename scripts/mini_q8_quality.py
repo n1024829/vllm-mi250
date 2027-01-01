@@ -28,7 +28,7 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def stage(root, reader):
+def stage(root, reader, *, direct=False):
     """Only modify an unpacked git archive in the private wheel build."""
     root = root.resolve()
     module = root / "src/vllm_cdna2/models/inkling2_mini"
@@ -42,8 +42,9 @@ def stage(root, reader):
     marker = "        if directory:\n            import torch\n"
     text = target.read_text()
     require(text.count(marker) == 1, "Missing worker hook")
+    module_name = "mini_native" if direct else "mini_q8_worker"
     new = marker + (
-        "            from scripts.mini_q8_worker import install as install_quality\n"
+        f"            from scripts.{module_name} import install as install_quality\n"
         "            install_quality(self, vllm_config, Path(directory))\n"
     )
     # Archives since #349 already contain the reader. Never overwrite it.
@@ -73,7 +74,7 @@ def prompts():
         yield name, ids
 
 
-def verify(events, arm, steps, length):
+def verify(events, arm, steps, length, *, direct=False):
     """Require coverage of all four full layers, with three passes through the middle two."""
     calls = [e for e in events if "n" in e]
     require(
@@ -81,7 +82,15 @@ def verify(events, arm, steps, length):
         "Missing or unexpected attention calls",
     )
     for e in calls:
+        require(e.get("direct", False) is direct, "Unexpected reader mode")
         expected = 2 * ((e["n"] + 7) // 8) if arm == "q8" else 0
+        if direct:
+            expected = 1 + int(e["n"] == 1) if arm == "q8" else 0
+            require(
+                len(e["binaries"]) == expected
+                and all(len(pair) == 2 and all(len(h) == 64 for h in pair) for pair in e["binaries"]),
+                "Missing kernel pair",
+            )
         require(e["launches"] == expected and bool(e["binaries"]) == bool(expected), "Dispatch")
     scores = [e for e in events if "rows" in e]
     require(
@@ -175,7 +184,7 @@ def request(path, name, ids):
     )
 
 
-def compare(root, name, ids):
+def compare(root, name, ids, *, direct=False):
     control = root / "active.json"
     baseline = None
     arms = ("native", "repeat") if name == "calibration" else ("native", "q8", "restored")
@@ -189,7 +198,7 @@ def compare(root, name, ids):
                 save(path / "response.json", result)
         finally:
             control.unlink()
-        proof = verify(rows(path / "events.jsonl"), arm, steps, len(ids))
+        proof = verify(rows(path / "events.jsonl"), arm, steps, len(ids), direct=direct)
         fingerprint = digest([result, proof["logits"]])
         record = dict(case=name, arm=arm, **metrics, **proof, sha256=fingerprint)
         append(root / "results.jsonl", record)
@@ -199,7 +208,7 @@ def compare(root, name, ids):
         require((fingerprint, metrics.get("fence")) == baseline, "Changed model or fence result")
 
 
-def run(root, checkpoint):
+def run(root, checkpoint, *, direct=False):
     from vllm_cdna2.models.inkling2.dspark import verify_draft
 
     root.mkdir()
@@ -226,8 +235,8 @@ def run(root, checkpoint):
         cases = dict(prompts())
         save(root / "prompts.json", cases)
         for name, ids in cases.items():
-            compare(root, name, ids)
-        compare(root, "greedy", [])
+            compare(root, name, ids, direct=direct)
+        compare(root, "greedy", [], direct=direct)
         for name in (
             "confirmation-0",
             "confirmation-1",
@@ -236,7 +245,7 @@ def run(root, checkpoint):
             "screening-4",
             "screening-6",
         ):
-            compare(root, name, [])
+            compare(root, name, [], direct=direct)
     records = rows(root / "results.jsonl")
     require(any(r["launches"] for r in records if r.get("verdict")), "Missing chat decode")
     print("Q8v model comparison and rollback complete")
@@ -247,5 +256,6 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=("stage", "run"))
     parser.add_argument("root", type=Path)
     parser.add_argument("source", type=Path)
+    parser.add_argument("--direct", action="store_true", help="Native TP1 live merge and mass-only reset")
     args = parser.parse_args()
-    (stage if args.action == "stage" else run)(args.root, args.source)
+    (stage if args.action == "stage" else run)(args.root, args.source, direct=args.direct)
