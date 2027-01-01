@@ -73,6 +73,10 @@ Automatic repairs are permitted within the assigned outcome. On the login host, 
 
 ## Review and merge
 
+For each ready PR, the contributor chooses one independent model reviewer. Use a separate session that did not implement the change. Any model or tool is eligible, including a Codex subagent such as Sol or Terra. No specific GitHub account is required. If no independent reviewer is available, leave review pending.
+
+Give the reviewer the base, head SHA and evidence. Ask for a read-only review of the diff, tests, qualification and rollback. Record the reviewer, head SHA, findings and explicit verdict (accept or request changes) in the PR description or a comment. Resolve blockers and have the same reviewer check any updated head before merge. Acceptance by the independent reviewer satisfies the independent review step. It does not grant GitHub approval, waive branch protections or authorise a merge.
+
 Require the CPU, draft, lint, import, build, hygiene and pinned API checks plus one reviewer before squash merge. Follow [GPU qualification before merge](AGENTS.md#gpu-qualification-before-merge). For performance claims compare matched inputs, pass the applicable [numerical checks](docs/decisions/0002-numerical-qualification.md) first and report both launch orders, medians, spread, regressions and rollback. Label any earlier timing diagnostic. Keep main wheel-buildable. Separate mechanical moves, numerical changes and formatting.
 
 For a formatting-only or move-only PR, add the full SHA of the resulting squash commit on main to `.git-blame-ignore-revs` in the next relevant outcome PR. Include a comment describing the change. Leave mixed commits visible so blame retains functional changes. Verify the file with `git blame --ignore-revs-file .git-blame-ignore-revs -- CONTRIBUTING.md`.

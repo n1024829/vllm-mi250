@@ -53,6 +53,7 @@ class MiniDSparkProfile:
     tp_slots: tuple[tuple[int, int], ...] = ()
     probabilistic_only: bool = False
     position_limit: int = POSITION_LIMIT
+    caveat: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name:
@@ -95,11 +96,21 @@ class MiniDSparkProfile:
             ):
                 raise ValueError("Invalid long-context profile reserve geometry")
 
+        offline = self.name == "1m-shared"
+        if offline and (
+            self.max_model_len != POSITION_LIMIT
+            or not isinstance(self.caveat, str)
+            or not self.caveat.strip()
+            or self.allowed_tp != (2, 4)
+            or self.implicit_tp
+        ):
+            raise ValueError("Expected explicit 1M geometry and position-limit caveat")
+        supported = (2, 4) if offline else ALLOWED_TP
         if (
             not self.allowed_tp
-            or any(type(tp) is not int or tp not in ALLOWED_TP for tp in self.allowed_tp)
+            or any(type(tp) is not int or tp not in supported for tp in self.allowed_tp)
             or len(set(self.allowed_tp)) != len(self.allowed_tp)
-            or not self.implicit_tp
+            or (not offline and not self.implicit_tp)
             or any(type(tp) is not int or tp not in self.allowed_tp for tp in self.implicit_tp)
         ):
             raise ValueError("Invalid profile TP admission")
