@@ -43,7 +43,7 @@ def inputs(folder, checksum, layers, expected, cfg, weights, lock, raw):
         streams = torch.cat([f.get_tensor(f"{i}.4") for i in range(len(trace["rows"]))])
     hidden = load_file(str(tensor))["hidden"]
     count = len(hidden)
-    if not 3 <= count <= p.BUCKET or count != len(trace["tokens"]) - 1 or count != len(streams):
+    if not 3 <= count <= p.PAGE or count != len(trace["tokens"]) - 1 or count != len(streams):
         raise ValueError("Expected one bounded Flash history")
     zero, five = (sub(raw, f"layers.{i}.") for i in (0, 5))
     a = sub(zero, "attention.")
@@ -107,23 +107,31 @@ def error(label, actual, expected):
 
 def schedule(samples):
     """Keep the original two histories. Optionally cancel and reuse a busy slot."""
-    if len(samples) not in (2, 3) or any(not 3 <= len(s["ids"]) <= p.BUCKET for s in samples):
+    if len(samples) not in (2, 3) or any(not 3 <= len(s["ids"]) <= p.PAGE for s in samples):
         raise ValueError("Expected two or three bounded Flash histories")
-    a, b = (len(sample["ids"]) for sample in samples[:2])
-    yield 0, 0, 0, a - 1
-    yield 0, 0, a - 1, 1
-    yield 1, 1, 0, 1
-    yield 1, 1, 1, b - 2
-    yield 1, 1, b - 1, 1
+
+    def prefill(slot, index, *, split=False):
+        # Reserve the last row for the first decode after all prefill chunks.
+        end = len(samples[index]["ids"]) - 1
+        if split:
+            yield slot, index, 0, 1
+        for start in range(int(split), end, p.BUCKET):
+            yield slot, index, start, min(end - start, p.BUCKET)
+
+    def decode(slot, index):
+        return slot, index, len(samples[index]["ids"]) - 1, 1
+
+    yield from prefill(0, 0)
+    yield decode(0, 0)
+    yield from prefill(1, 1, split=True)
+    yield decode(1, 1)
     if len(samples) == 3:
-        c = len(samples[2]["ids"])
-        # Leave slot one live across cancellation and both replacement chunks.
-        yield 1, 1, 0, b - 1
-        yield 0, 0, 0, a - 1
-        yield 0, 2, 0, 1
-        yield 0, 2, 1, c - 2
-        yield 1, 1, b - 1, 1
-        yield 0, 2, c - 1, 1
+        # Keep slot one live across cancellation and every replacement chunk.
+        yield from prefill(1, 1)
+        yield from prefill(0, 0)
+        yield from prefill(0, 2, split=True)
+        yield decode(1, 1)
+        yield decode(0, 2)
 
 
 def checked_chunks(graph, samples):
@@ -197,7 +205,7 @@ def private_pools(graphs):
 
 def timings(graph, sample):
     """Time one checked prefill chunk, restoring state outside every event pair."""
-    count = len(sample["ids"]) - 1
+    count = min(p.BUCKET, len(sample["ids"]) - 1)
     graph.reset(0)
     graph.append(0, count, {k: v.cuda() for k, v in bucket(sample, 0, count).items()})
     target = graph.memory[0].clone()

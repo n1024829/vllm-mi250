@@ -155,3 +155,28 @@ def test_cancellation_rejects_stale_or_cross_slot_state(damage):
 
     with pytest.raises(ValueError, match="Stale|inactive|position"):
         list(checked_chunks(Broken("cpu"), _samples()))
+
+
+def test_multi_bucket_cancel_and_decode_at_last_page_row():
+    from vllm_cdna2.models.mistral5_flash.check_prefill import checked_chunks
+
+    samples = [fixture(191), fixture(192), fixture(193)]
+    graph = p.State("cpu")
+    reports = [report for _, report in checked_chunks(graph, samples)]
+    assert [r["count"] for r in reports] == [8, 7, 1, 1, 8, 6, 1, 8, 7, 8, 7, 1, 8, 6, 1, 1]
+    assert graph.lengths == [16, 16]
+    clean = p.State("cpu")
+    for slot, sample in enumerate([samples[2], samples[1]]):
+        for i in range(p.PAGE):
+            clean.append(slot, 1, chunk(sample, i, 1))
+    assert torch.equal(graph.memory, clean.memory)
+    assert torch.equal(graph.pages.cache, clean.pages.cache)
+    with pytest.raises(ValueError, match="interval"):
+        graph.append(0, 1, chunk(samples[0], 0, 1))
+
+
+def test_history_must_fit_one_page():
+    from vllm_cdna2.models.mistral5_flash.check_prefill import schedule
+
+    with pytest.raises(ValueError, match="bounded"):
+        list(schedule([fixture(1), {"ids": torch.empty(p.PAGE + 1, 10)}]))
