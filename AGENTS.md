@@ -20,6 +20,7 @@ Follow [ADR 0002](docs/decisions/0002-numerical-qualification.md) for Nano, Flas
 
 - **Reference is the default.** Preserve existing model limits, exact checks and failure records. Keep the reference runnable for rollback.
 - **Opt-in performance experiments** may change reduction order with FP32 accumulation. Preserve publisher precision, routing semantics, cache isolation and target verification. Check dispatch and invariants first. Stop on unexplained drift or a broken invariant.
+- For Nano experiments outside these modes, follow [ADR 0003](docs/decisions/0003-nano-format-quality.md). Register a separate software comparison before opening fresh results. Preserve all prior verdicts. A research pass cannot satisfy a production gate or establish hardware equivalence.
 - Label early timings **diagnostic** and record differences alongside them. Before claiming a gain, pass the declared quality checks on held-out workloads, including long histories where relevant. Never turn an exact failure into a pass by changing the threshold afterwards.
 
 ## GPU access
