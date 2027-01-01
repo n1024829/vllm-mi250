@@ -122,7 +122,13 @@ class Tables:
             linear = w.linear
 
         short = getattr(self, "short_graph", None)
-        grouped = short.project(w, a, x) if short is not None and short.active else None
+        reads = getattr(self, "verification_reads", None)
+        if reads is not None:
+            if not verify or len(x) != 2:
+                raise RuntimeError("Expected two ordered Nano verification rows")
+            grouped = reads.project(w, a, x)
+        else:
+            grouped = short.project(w, a, x) if short is not None and short.active else None
         raw = (
             grouped[0]
             if grouped is not None

@@ -726,3 +726,68 @@ def test_short_graph_only_groups_the_small_width(engine, monkeypatch):
     assert sequence == [True, True, False, False, True, True]
     assert (short.warmups, short.captures, short.replays) == (2, 2, 4)
     assert graph.replay_count == ops.fusion.replays == ops.experiments.replays == 6
+
+
+def test_shared_gdp_capture_is_complete_and_local(engine, monkeypatch):
+    t = engine
+    g = dg.DecodeGraph(verify=1, shared_gdp=True)
+    reads = g.verification_reads
+    flags = {"capturing": False}
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: flags["capturing"])
+    monkeypatch.setattr(g, "eligible_shape", lambda x: x.shape == (2, 1))
+    monkeypatch.setattr(g, "new_replay", lambda: CaptureReplay(warmup=True, flags=flags))
+    t.pool = (torch.zeros(4, 4, 1), torch.zeros(4, 1))
+    t.m = NS(
+        num_prefills=0,
+        non_spec_state_indices_tensor=None,
+        spec_query_start_loc=torch.tensor([0, 2]),
+        spec_token_indx=torch.tensor([0, 1]),
+        spec_state_indices_tensor=torch.tensor([[1, 2]]),
+        num_accepted_tokens=torch.tensor([1]),
+    )
+    t.s.ends = torch.tensor([9, 10], dtype=torch.int32)
+    t.s.requests = torch.zeros(2, dtype=torch.int32)
+    t.s.slots = torch.cat((t.s.slots - 1, t.s.slots))
+    t.model.ordered = NS()
+    t.model.batch_mtp_gdp = True
+    projections = Mock()
+    monkeypatch.setitem(sys.modules, candidate.__package__ + ".verify_gdp", NS(project=projections))
+    windows = list(reads.windows)
+
+    def forward(bank, x, lookup, reduce):
+        if bank.observer:
+            assert bank.ordered.verification_reads is None
+            return x
+        assert bank.ordered.verification_reads is reads
+        for prefix in windows:
+            reads.project(MockBank(), prefix, x)
+        return x
+
+    class MockBank:
+        def __getitem__(self, key):
+            return key
+
+    monkeypatch.setattr(model, "target", forward)
+    x = torch.ones(2, 1)
+    for _ in range(3):
+        g(t, x)
+        assert t.model.ordered.verification_reads is None
+    assert (reads.warmups, reads.captures, g.replay_count) == (1, 1, 2)
+    assert projections.call_count == 64
+    for i, call in enumerate(projections.call_args_list):
+        names = ("wq", "wk", "wv", "w_beta", "w_decay", "wo_gate")
+        assert call.args == (x, [windows[i % 32] + name + ".weight" for name in names], 32)
+    t.model.observer = object()
+    g(t, x)
+    assert projections.call_count == 64
+    t.model.observer = None
+    g.invalidate()
+    windows.pop()
+    with pytest.raises(RuntimeError, match="Incomplete shared"):
+        g(t, x)
+    assert t.model.ordered.verification_reads is None and g.failed
+    with pytest.raises(RuntimeError, match="restart"):
+        g(t, x)
+    with pytest.raises(RuntimeError, match="Unexpected shared"):
+        reads.run(t.model, lambda x: reads.project(MockBank(), windows[1], x), x)
+    assert t.model.ordered.verification_reads is None
