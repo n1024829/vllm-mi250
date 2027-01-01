@@ -87,3 +87,34 @@ The combined control restored all residuals through layer two. Layer five still 
 The standalone target check exposes the combined experiment with `--ordered-prefix`. It reuses Nano's eight-lane FP32 kernel for the two contiguous key panels and each local dense W2 before the first MoE. Round keys after adding the two panels and dense W2 after the existing reduction. Keep weights and routing rules intact. Omit the flag and rebuild the graph to roll back.
 
 The pinned CPU Triton interpreter matched an independent NumPy FP32 cumulative sum for eight output rows per panel around 8326 and per rank around 2687. The key sum was 30.9375 and both W2 sums were 0.0100402841344. No GPU ran this change. The earlier unpanelled six-layer device experiment 12837.19 still failed on code position one. Keep the candidate opt-in pending graph dispatch, all positions, eight-rank reductions, reset and the original numerical checks. No capacity or timing claim.
+
+## Accumulation before layers 58 and 65 · 1 January 2027
+
+CPU job 13310 used source `cfd56c8682ef5ce77970d8d1c29272545e6d428e`, two threads, the same pinned runtime, checkpoint, trace and failure manifests as the first-token experiment above. Source imports only. Native execution from the reference input reproduced every stored output in the two windows. All 76 accessed ranges matched the four-position history.
+
+Start independently at each block listed below, with its exact three input streams and fresh state for token 1. Propagate the decode lane simulation through the block preceding the gate under study. Compare both logical TP8 summation orders. Recompute the route before loading the selected experts. Stop a trajectory on the first changed list or residual relative L2 over 0.01. No trajectory changed an earlier route. Serial and pairwise sums gave identical entries in this table.
+
+| Gate | Starting layer | Changed residual words | Residual relative L2 | Normalized relative L2 | Peak score error | Tenth ID | Reference winner minus distributed replacement |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 58 | 49 | 7,100 | 0.002241 | 0.004090 | 0.011726 | 441 | −0.002633 |
+| 58 | 51 | 5,207 | 0.001707 | 0.002895 | 0.005142 | 422 | +0.000653 |
+| 58 | 53, 55, 56 | 0 | 0 | 0 | 0 | 422 | +0.002271 |
+| 65 | 58, 60 | 19 | 0.000104 | 0.000273 | 0.000450 | 395 | +0.004136 |
+| 65 | 62, 63 | 424 | 0.000301 | 0.000670 | 0.000847 | 395 | +0.003658 |
+
+At 58 the original CPU ranks ten through thirteen were 422, 441, 93 and 407. The gap between 422 and 441 was 0.000762. The last column compares 422 to 407 at 58 and 395 to 120 at 65. Starting at 49 reversed the 422 versus 407 comparison but **441** won the last slot. This is a new failed order. Neither distributed membership change was reproduced. The window for 65 starts with the original input to 58 and its original route. It cannot establish the downstream consequences of the distributed substitution.
+
+### Isolating layer 49
+
+Job 13313 repeated the serial comparison using the same build and settings, verifying 45 ranges. On native inputs five projections changed BF16 words. For each, substitute just that projection into the native block, then repeat in reverse by restoring just that projection in the simulated block. In both tests use the serial simulation from layer 51 onward. Preserve all exact route checks.
+
+Only the recurrent key projection changed the layer-49 output. The simulated key alone changed 1,170 residual words (relative L2 0.001133) and reproduced the 7,100 changes at 58. The score gap for 422 minus 441 was −0.002923. Restoring only the key projection restored the exact layer-49 residual and the original layer-58 ordered list with gap +0.002744. The residual at 58 still differed in 5,207 words. The routed down projection, query, value and output projection each had no effect on that choice in either direction.
+
+A separate two-thread CPU check of the same key operands with eight lanes and a restart at column 4096 reproduced all 15,360 native BF16 words. The ordinary decode simulation changed two.
+
+| Output | FP64 control | Native BF16 | Simulated BF16 |
+| ---: | ---: | ---: | ---: |
+| 5175 | −0.00000308118945 | −0.00000298023224 | −0.00000312924385 |
+| 6475 | −0.26660156567 | −0.267578125 | −0.265625 |
+
+The existing `--ordered-prefix` ends before the first MoE. These results do not extend its coverage to layer 49. Compare the actual key and convolution outputs and all rank residuals before attributing the 407 or 120 substitutions to this mechanism. No GPU ran these CPU diagnostics. There is no new peak HBM, latency or serving claim.
