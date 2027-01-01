@@ -62,12 +62,56 @@ def linear(x, weight):
     return y
 
 
+def ordered_partial(x, weight):
+    """Keep eight FP32 lanes and defer rounding until after the panel or rank sum."""
+    from vllm_cdna2.models.mistral5_nano.ordered_mv import ordered_mv
+
+    n, k = weight.shape
+    if (
+        x.shape != (1, k)
+        or k % 8
+        or not x.is_contiguous()
+        or not weight.is_contiguous()
+        or x.dtype != cpu.BF
+        or weight.dtype != cpu.BF
+        or x.device != weight.device
+    ):
+        raise ValueError("Expected one contiguous BF16 projection")
+    out = x.new_empty((1, n), dtype=torch.float32)
+    ordered_mv[((n + 7) // 8, 1)](
+        x.view(torch.uint16),
+        weight.view(torch.uint16),
+        out,
+        n,
+        k,
+        num_warps=1,
+        num_stages=1,
+        enable_fp_fusion=False,
+    )
+    return out
+
+
+class OrderedKeys:
+    """Pack key panels once. Queries and values keep their original GEMV."""
+
+    def __init__(self, q, k, v):
+        if k.shape[1] != DIM:
+            raise ValueError("Expected full Flash input width")
+        self.q, self.v = q, v
+        self.left, self.right = (part.contiguous() for part in k.split(4096, dim=1))
+
+    def __call__(self, x):
+        a, b = x.split(4096, dim=1)
+        key = ordered_partial(a, self.left) + ordered_partial(b, self.right)
+        return torch.cat((linear(x, self.q), key.bfloat16(), linear(x, self.v)), dim=1)
+
+
 class LayerZero:
     heads = HEADS
     parts = PARTS
     readout = staticmethod(linear)
 
-    def __init__(self, t, cfg, *, fused, capture=True):
+    def __init__(self, t, cfg, *, fused, capture=True, ordered_keys=False):
         validate(cfg)
         self.fused = fused
         self.factors = t["attention_connection.reader.read_logit"].cpu().float().sigmoid().bfloat16().cuda()
@@ -78,7 +122,11 @@ class LayerZero:
             cfg["residual"]["wide_residual"]["retention"]["max_forget"],
         ).cuda()
         a = sub(t, "attention.")
-        self.qkv = torch.cat([a["w" + p + ".weight"] for p in "qkv"]).cuda()
+        weights = [a["w" + p + ".weight"] for p in "qkv"]
+        if ordered_keys:
+            self.qkv = OrderedKeys(*(w.cuda() for w in weights))
+        else:
+            self.qkv = torch.cat(weights).cuda()
         self.kernel = torch.cat([a[p + "_conv1d.weight"] for p in "qkv"]).cuda()
         self.weights = {
             k: v.cuda()
@@ -117,7 +165,8 @@ class LayerZero:
         t = self.weights
         read = (self.streams.float() * self.factors.float()[:, None]).sum(1).bfloat16()
         x = cpu.rms(read, self.norm)
-        window = torch.cat((self.conv.index_select(0, self.src)[0], linear(x, self.qkv)))
+        qkv = self.qkv(x) if isinstance(self.qkv, OrderedKeys) else linear(x, self.qkv)
+        window = torch.cat((self.conv.index_select(0, self.src)[0], qkv))
         if self.fused:
             mixed = fusion.conv_silu(window, self.kernel, flash=True)
         else:

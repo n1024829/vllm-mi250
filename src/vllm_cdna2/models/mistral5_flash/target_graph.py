@@ -39,7 +39,8 @@ def shortcut_rms(x, weight, *, split_root=False):
 
 
 class FFN:
-    def __init__(self, t, moe, limit, tables, *, split_root=False):
+    def __init__(self, t, moe, limit, tables, *, split_root=False, ordered_w2=False):
+        self.ordered_w2 = ordered_w2
         self.split_root = split_root
         self.t = {k: v for k, v in t.items() if not k.startswith("attention")}
         self.moe, self.tables = moe, tables
@@ -83,7 +84,7 @@ class FFN:
         up = gdp.linear(x, self.first)
         active = torch.empty_like(up)
         launch.prepare(up, self.tables[0], active, activate=True, mx=False)
-        common = fp32(active, self.second)
+        common = (gdp.ordered_partial if self.ordered_w2 else fp32)(active, self.second)
         ids = None
         if self.moe:
             shortcut = shortcut_rms(
@@ -132,7 +133,9 @@ def validate(cfg):
 class Target:
     """The host updates only a token and slot metadata. Captures contain all 92 operations."""
 
-    def __init__(self, weights, cfg, rank, *, shard_gdp=False, cache_head=False, split_root=False):
+    def __init__(
+        self, weights, cfg, rank, *, shard_gdp=False, cache_head=False, split_root=False, ordered_prefix=False
+    ):
         plan = validate(cfg)
         self.rank = rank
         self.embedding = weights["tok_embeddings.weight"]
@@ -153,15 +156,21 @@ class Target:
         for i, kind, moe in plan:
             t = sub(weights, f"layers.{i}.")
             mixer = None
+            # Only the dense prefix before the first routed block is under test.
+            ordered = ordered_prefix and not self.route_layers and not moe
             if kind == "M":
                 if shard_gdp:
-                    mixer = gdp_tp8.Sharded(t, cfg, rank, capture=False)
+                    mixer = gdp_tp8.Sharded(t, cfg, rank, capture=False, ordered_keys=ordered)
                 else:
-                    mixer = gdp.LayerZero(t, cfg, fused=False, capture=False)
+                    mixer = gdp.LayerZero(t, cfg, fused=False, capture=False, ordered_keys=ordered)
                 mixer.src = mixer.dst = self.slot
             elif kind == "*":
                 mixer = attention.Attention(t, limit, capture=False)
-            ffn = FFN(t, moe, limit, tables, split_root=split_root) if moe or kind == "-" else None
+            ffn = (
+                FFN(t, moe, limit, tables, split_root=split_root, ordered_w2=ordered)
+                if moe or kind == "-"
+                else None
+            )
             self.layers.append((mixer, ffn))
             if moe:
                 self.route_layers.append(str(i))

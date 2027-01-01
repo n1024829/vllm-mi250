@@ -120,3 +120,68 @@ def test_shortcut_rms_preserves_cpu_rounding():
     assert torch.equal(shortcut_rms(x, weight), expected)
     actual = shortcut_rms(x, weight, split_root=True)
     assert actual.dtype == expected.dtype and torch.equal(actual, expected)
+
+
+def test_ordered_keys_pack_once_and_round_after_panel_addition(monkeypatch):
+    from vllm_cdna2.models.mistral5_flash import gdp_graph as gdp
+
+    x = torch.ones(1, gdp.DIM, dtype=torch.bfloat16)
+    q = x.repeat(2, 1)
+    v = -x
+    k = x.new_zeros((3, gdp.DIM))
+    k[:, 0] = 1
+    k[:, 4095] = 2**-10
+    k[:, 4096] = -1
+    calls = []
+
+    def partial(row, weight):
+        assert weight.is_contiguous() and row.is_contiguous()
+        calls.append((weight.data_ptr(), weight.shape[1]))
+        return row.float() @ weight.float().T
+
+    monkeypatch.setattr(gdp, "ordered_partial", partial)
+    monkeypatch.setattr(gdp, "linear", lambda row, w: (row.float() @ w.float().T).bfloat16())
+    op = gdp.OrderedKeys(q, k, v)
+    for row in (x, -x):
+        expected = (row.float() @ torch.cat((q, k, v)).float().T).bfloat16()
+        assert torch.equal(op(row), expected)
+    assert calls[:2] == calls[2:]
+    assert [width for _, width in calls[:2]] == [4096, 1536]
+    with pytest.raises(ValueError, match="width"):
+        gdp.OrderedKeys(q, k[:, :-1], v)
+
+
+@pytest.mark.parametrize("ordered", [False, True])
+def test_dense_prefix_reduces_fp32_before_rounding(monkeypatch, ordered):
+    from types import SimpleNamespace
+
+    from vllm_cdna2.models import mistral5
+    from vllm_cdna2.models.mistral5_flash import target_graph as tg
+
+    def prepare(x, table, active, **kwargs):
+        active.copy_(x)
+
+    def project(x, weight):
+        return torch.full_like(x, 1 + 2**-10, dtype=torch.float32)
+
+    def reduce(partial):
+        assert partial.dtype == torch.float32
+        partial.sub_(1)
+
+    def unexpected(*args):
+        pytest.fail("Wrong dense W2 dispatch")
+
+    monkeypatch.setattr(mistral5, "mistral5_launch", SimpleNamespace(prepare=prepare), raising=False)
+    monkeypatch.setattr(tg.gdp, "linear", lambda x, w: x)
+    monkeypatch.setattr(tg.gdp, "ordered_partial", project if ordered else unexpected)
+    monkeypatch.setattr(tg, "fp32", unexpected if ordered else project)
+    monkeypatch.setattr(tg.dist, "all_reduce", reduce)
+    monkeypatch.setattr(tg.ordered_fp32, "write", lambda streams, update, gains: update)
+    ffn = tg.FFN.__new__(tg.FFN)
+    ffn.ordered_w2, ffn.moe = ordered, False
+    ffn.tables, ffn.factors = [None], torch.ones(3)
+    ffn.first = ffn.second = ffn.gains = None
+    ffn.t = {"ffn_norm.weight": torch.ones(8)}
+    update, ids = ffn.step(None, torch.ones(1, 3, 8).bfloat16())
+    assert ids is None and update.dtype == torch.bfloat16
+    assert (update == 2**-10).all()

@@ -267,7 +267,7 @@ def run(args):
         raise RuntimeError("Expected eight ROCm devices")
     checkpoint = Checkpoint(args.root)
     args.output.mkdir()
-    options = dict(shard_gdp=args.shard_gdp, cache_head=args.cache_head)
+    options = dict(shard_gdp=args.shard_gdp, cache_head=args.cache_head, ordered_prefix=args.ordered_prefix)
     with TemporaryDirectory() as tmp:
         uri = (Path(tmp) / "store").as_uri()
         torch.multiprocessing.spawn(worker, (checkpoint, samples, args.output, uri, options), nprocs=RANKS)
@@ -283,4 +283,7 @@ if __name__ == "__main__":
     cli.add_argument("--history", nargs=2, action="append", required=True)
     cli.add_argument("--shard-gdp", action="store_true")
     cli.add_argument("--cache-head", action="store_true")
+    cli.add_argument(
+        "--ordered-prefix", action="store_true", help="Order GDP keys and dense W2 before the first MoE"
+    )
     run(cli.parse_args())

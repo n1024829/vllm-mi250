@@ -56,3 +56,34 @@ The independent [layer-five reduction check](https://github.com/n1024829/vllm-mi
 On 1 January 2027 job 13280 changed only the shortcut RMS operation to FP32 square root followed by a separate reciprocal. The component replay called `shortcut_rms(..., split_root=True)` from `b94dabf589c3d2efd66a97c3dfdf0dce596014b6`, wheel SHA256 `4d43673b06511ce1a306fa2e133604e88403b7432ad2a4289540635a616d4b75`. All 43 focused CPU tests passed. The same MI210, runtime, graph stages, seven rows and repeated layer 7 gave identical normalized BF16 words and ordered IDs in all eight replays. Maximum layer-seven gain error dropped to 8.941e-8. Worst gain error across layers was 2.683e-7 at 51 against the original 1e-6 limit. Memory peaks matched 13278.
 
 Only this isolated arithmetic failure is resolved. The integrated `Target` constructor keeps `split_root=False` for rollback. No distributed execution or throughput claim follows from the replay.
+
+## Propagating the first-token error · 1 January 2027
+
+A CPU experiment reproduced the exact layer-seven order reported by all eight ranks in 12837. **Changing just one projection at layer two was sufficient.** The stored rank reports lack the distributed intermediate operands. This experiment identifies a mechanism that can produce the swap. Verifying its role in the device failure still requires those operands.
+
+Use source `8f8ca9942a67b158cf668612968b68416cb10004`, the runtime and checkpoint above, two CPU threads, AVX2 and one OpenBLAS thread. The trace and failure manifests above were unchanged. Match each mapped range against the four-position history (`cf550859e375507a8cc9e50fe51a11e6c07563b60e8b60a025f01e5a734eef34`). Replay token 1 with fresh state. Require the native chronological control to reproduce every stored residual through layer five and all 512 layer-seven scores exactly.
+
+For the comparison, replace each unscaled BF16 projection in the first six blocks with FP32 products accumulated by column modulo the [decode kernel width](../../src/vllm_cdna2/models/mistral5/mistral5.py). Use 128 lanes when the width divides evenly by 128 and 64 otherwise. Sum lanes with CPU PyTorch. For logical TP8, split the GDP output and dense and shared W2 inputs and weights into eight contiguous pieces before choosing the lane count. Sum FP32 partials before rounding, either in rank order or by pairing adjacent ranks recursively. Keep chronological attention, recurrent updates, gates, packed experts and writes on the CPU control. Recompute the layer-five decision, requiring its original order, then score layer seven on the resulting residual.
+
+### Two rounding boundaries
+
+- **Layer two, recurrent key output 8326.** On identical normalized input the native dot was 30.9375, exactly the BF16 midpoint. The lane sum was 30.9374961853 and the FP64 control was 30.9374953373. BF16 stored 31 versus 30.875. This was the only changed key word. Changing only this projection and returning to native arithmetic for every subsequent projection changed 17 residual words at layer two, 544 at three, 1,027 at four and 6,400 at five. The layer-seven score gap for 432 minus 82 became −0.00116813. Changing only query or value left the layer-two residual exact. Restoring only the key projection in the unsharded lane comparison restored the layer-seven order.
+- **Layer one, dense W2 output 2687.** With identical local projections, adding the eight contributions in rank order gave 0.0100402841344. Pairwise addition gave 0.010040283203125, exactly a BF16 midpoint. The stored values were 0.01007080078125 and 0.010009765625. Only the second residual stream changed at that coordinate. The altered layer-two input changed its key even with the native projection.
+
+### Component comparison
+
+The table gives the signed layer-seven score gap. A negative sign reproduces the complete failed list with 82 ahead of 432. A positive sign retained the complete CPU list. The native gap was +0.00066209.
+
+| Projection order before the first MoE | Serial TP8 | Pairwise TP8 |
+| --- | ---: | ---: |
+| Decode lane simulation | −0.00114620 | −0.00160372 |
+| Eight key lanes without a panel restart | −0.00114620 | −0.00160372 |
+| Eight key lanes with a restart at column 4096 | +0.00068545 | −0.00160372 |
+| Eight lanes for each dense W2 partial alone | −0.00114942 | −0.00114942 |
+| Key restart and ordered dense W2 partials together | +0.00068545 | +0.00068545 |
+
+The combined control restored all residuals through layer two. Layer five still had 2,280 changed BF16 words and relative L2 0.00032542 for both orders. The maximum absolute layer-seven score error was 0.00235009. Independently starting each preceding block at its exact reference input kept all three orders at layers 7, 58 and 65. The projected layer-63 residual differed in 424 words, moving the 395 versus 120 gap from 0.00410336 to 0.00365788. The two later membership failures remain open.
+
+The standalone target check exposes the combined experiment with `--ordered-prefix`. It reuses Nano's eight-lane FP32 kernel for the two contiguous key panels and each local dense W2 before the first MoE. Round keys after adding the two panels and dense W2 after the existing reduction. Keep weights and routing rules intact. Omit the flag and rebuild the graph to roll back.
+
+The pinned CPU Triton interpreter matched an independent NumPy FP32 cumulative sum for eight output rows per panel around 8326 and per rank around 2687. The key sum was 30.9375 and both W2 sums were 0.0100402841344. No GPU ran this change. The earlier unpanelled six-layer device experiment 12837.19 still failed on code position one. Keep the candidate opt-in pending graph dispatch, all positions, eight-rank reductions, reset and the original numerical checks. No capacity or timing claim.
