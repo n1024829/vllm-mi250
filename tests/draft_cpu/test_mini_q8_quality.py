@@ -255,3 +255,18 @@ def test_arm_is_pinned_through_fence(tmp_path, monkeypatch):
     study.compare(tmp_path, "confirmation-0", [])
     assert not active.exists()
     assert runs == ["confirmation-0-native", "confirmation-0-q8", "confirmation-0-restored"]
+
+
+def test_direct_hook_is_explicit(archive):
+    root, target, source, _ = archive
+    study.stage(root, source, direct=True)
+    assert "from scripts.mini_native import install" in target.read_text()
+
+
+def test_direct_requires_both_compact_and_wide_singleton_receipts():
+    pair = ["a" * 64, "b" * 64]
+    row = dict(n=1, seq=129, peak=1, binaries=[pair, pair], launches=2, direct=True)
+    assert study.verify([row] * 8, "q8", [(1, 129)], 0, direct=True)["launches"] == 16
+    for change in (dict(direct=False), dict(binaries=[pair]), dict(launches=1)):
+        with pytest.raises(ValueError):
+            study.verify([dict(row, **change)] * 8, "q8", [(1, 129)], 0, direct=True)
