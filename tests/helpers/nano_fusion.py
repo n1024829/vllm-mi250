@@ -62,7 +62,7 @@ def readout(rows, heads, table):
 
 torch.manual_seed(211)
 table = torch.nn.functional.silu(torch.arange(65536).short().view(torch.bfloat16).float())
-for width, heads, lengths in [(16896, 24, [1]), (128, 1, [512, 504, 1])]:
+for width, heads, lengths in [(16896, 24, [1]), (128, 1, [512, 504, 1]), (128, 1, [512, 384, 1])]:
     stream = torch.randn(3 + sum(lengths), width).bfloat16()
     taps = torch.randn(width, 4).bfloat16()
     # (a+b)+(c+d) drops the last 1. The ordered left fold keeps it.
