@@ -75,6 +75,11 @@ def test_isa(n, k):
 
     signature = dict(X="*bf16", W="*u8", S="*u8", Scratch="*fp32")
     isa = build(_partials, signature, N=n, K=k, PREFIX=p, TAIL=tail)
+    if n <= 512:
+        from vllm_cdna2.models.mistral5_nano.parallel_panels import _pair_fold, _pair_partials
+
+        assert "mul_f32" in build(_pair_partials, signature, N=n, K=k, PREFIX=p, TAIL=tail)
+        build(_pair_fold, dict(Scratch="*fp32", Y="*bf16"), N=n, COUNT=p + 2)
     assert "mul_f32" in isa
     for out in ("*fp32", "*bf16"):
         build(_fold, dict(Scratch="*fp32", Y=out), N=n, COUNT=p + 2)
@@ -131,6 +136,20 @@ if __name__ == "__main__":
     assert torch.equal(part.view(torch.int32), observed.view(torch.int32))
     assert torch.equal(expected.view(torch.int32), actual.view(torch.int32))
 
+    from vllm_cdna2.models.mistral5_nano.parallel_panels import _pair_fold, _pair_partials
+
+    pair = torch.stack((x, x.flip(0)))
+    second = torch.empty_like(part)
+    second_out = torch.empty_like(expected)
+    _partials[(n // 16, 3)](pair[1], raw, codes, second, n, k, 1, 224)
+    _fold[(1,)](second, second_out, n, 3)
+    partials = torch.full((2, 3, n), torch.nan)
+    results = torch.full((2, n), torch.nan)
+    _pair_partials[(n // 16, 3, 2)](pair, raw, codes, partials, n, k, 1, 224)
+    _pair_fold[(1, 2)](partials, results, n, 3)
+    assert torch.equal(torch.stack((part, second)).view(torch.int32), partials.view(torch.int32))
+    assert torch.equal(torch.stack((expected, second_out)).view(torch.int32), results.view(torch.int32))
+
 
 def test_bank_keeps_mx_preparation_and_falls_back_outside_capture(monkeypatch):
     from types import SimpleNamespace
@@ -181,3 +200,81 @@ def test_bank_keeps_mx_preparation_and_falls_back_outside_capture(monkeypatch):
         Bank.linear(bank, x, name, activate=True)
     assert calls[1::2] == ["original", "parallel", "original"]
     assert short.panel_calls == 1
+
+
+def test_verification_dispatch_preserves_preparation_and_serial_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    from vllm_cdna2.models.mistral5 import mistral5_launch
+    from vllm_cdna2.models.mistral5_nano import parallel_panels
+    from vllm_cdna2.models.mistral5_nano.layout import layers
+    from vllm_cdna2.models.mistral5_nano.mtp_panels import VerificationPanels
+    from vllm_cdna2.models.mistral5_nano.weights import MX, Bank
+
+    class Input(torch.Tensor):
+        is_cuda = True
+
+    panels = VerificationPanels()
+    calls = []
+    prepared = []
+    names = [f"layers.{i}.attention." for i, kind, _ in layers() if kind == "*"]
+    assert [key for key, _ in panels.plan] == [
+        name + site for name in names for site in ("wk", "wv", "indexer.wq_b")
+    ]
+    shapes = dict(panels.plan)
+    shapes[names[0] + "indexer.wk"] = (128, 3072)
+
+    class TestBank:
+        stable_cpu = precise_bf16 = False
+        serial_projections = batch_mtp_gdp = True
+        linear = Bank.linear
+
+        def __getitem__(self, key):
+            n, k = shapes[key.removesuffix(".weight")]
+            return MX(
+                torch.empty((n, k), device="meta", dtype=torch.uint8),
+                torch.empty((n, k // 32), device="meta", dtype=torch.uint8),
+                "trunc_signed",
+            )
+
+    def prepare(value, table, scratch, *, activate, mx):
+        assert not activate and mx and value is table
+        prepared.append(scratch)
+
+    def launch(value, raw, scales, out, *, mode):
+        assert value is prepared[-1] and value is not x and mode == "trunc_signed"
+        assert out.shape == (2, len(raw)) and scales.shape == (len(raw), 96)
+        calls.append("pair")
+        return (SimpleNamespace(n_spills=0),) * 2
+
+    bank = TestBank()
+    bank.ordered = SimpleNamespace(project=lambda *a: calls.append("serial"))
+    x = torch.empty((2, 3072), device="meta", dtype=torch.bfloat16).as_subclass(Input)
+    monkeypatch.setattr(mistral5_launch, "prepare", prepare)
+    monkeypatch.setattr(parallel_panels, "launch_verification", launch)
+
+    def run(rows):
+        for name, _ in panels.plan:
+            bank.linear(rows, name)
+        bank.linear(rows, names[0] + "indexer.wk")
+
+    bank.linear(x, panels.plan[0][0])
+    for capture in (False, True):
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capture)
+        panels.forward(bank, run, x)
+        assert bank.mtp_panels is None
+    assert panels.captures == panels.warmups == 1
+    assert calls == ["serial"] * 2 + (["pair"] * 24 + ["serial"] * 2) * 2
+    for pattern, fn in (
+        ("order", lambda rows: bank.linear(rows, panels.plan[1][0])),
+        ("Incomplete", lambda rows: None),
+        ("two Nano", lambda rows: bank.linear(rows[:1], panels.plan[0][0])),
+        ("binding", lambda rows: panels.forward(bank, run, rows)),
+    ):
+        with pytest.raises(RuntimeError, match=pattern):
+            panels.forward(bank, fn, x)
+        assert bank.mtp_panels is None
+    bank.linear(x, panels.plan[0][0])
+    assert calls[-2:] == ["serial", "serial"]

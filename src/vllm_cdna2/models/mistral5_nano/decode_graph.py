@@ -106,6 +106,7 @@ class DecodeGraph:
         if verify not in (0, 1, 2):
             raise ValueError("Unsupported verification depth")
         self.rows = int(verify) + 1
+        self.mtp_panels = None
         self.replay_count = 0
         self.failed = False
         self.pending_head = False
@@ -195,8 +196,13 @@ class DecodeGraph:
             self.invalidate()
             return eager()
 
-        def forward(buf):
+        panels = self.mtp_panels if limit == 128 else None
+
+        def body(buf):
             return model.target(bank, buf, prepared.__getitem__, target.reduce)
+
+        def forward(buf):
+            return panels.forward(bank, body, buf) if panels is not None else body(buf)
 
         fusion = getattr(bank.ordered, "fusion", None)
         experiments = getattr(bank.ordered, "experiments", None)
@@ -218,6 +224,8 @@ class DecodeGraph:
         output = self.body.run(forward, x)
         delta = self.body.calls - before
         self.replay_count += delta
+        if panels is not None:
+            panels.replays += delta
         if grouped:
             short.replays += delta
         if selected:

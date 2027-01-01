@@ -373,3 +373,53 @@ def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
     with pytest.raises(ValueError, match="MXFP4 stream"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+def test_mtp_panels_require_ordinary_depth_one_control(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import integration as api
+
+    key = "VLLM_CDNA2_NANO_MTP_PANELS"
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
+
+    def build(depth=1):
+        return check_binding(monkeypatch, "0", "1", depth, True, "0", verify=True)
+
+    assert build().decode_graph.mtp_panels is None
+    monkeypatch.setenv(key, "1")
+    target = build()
+    assert target.model.batch_mtp_gdp and len(target.decode_graph.mtp_panels.plan) == 24
+    assert not hasattr(target, "short_graph")
+    cfg = binding_config(monkeypatch, "0", "1", 1, "0")
+    assert api.CDNA2NanoMTP(vllm_config=cfg).decode_graph is None
+    for name, value in (
+        ("MTP_PANELS", "true"),
+        ("MTP_BATCH_GDP", "0"),
+        ("MTP_GRAPH", "0"),
+        ("MTP_ZERO_GRAPH", "1"),
+        ("MTP_SHARED_GDP", "1"),
+        ("INDEX", "mfma"),
+        ("SHORT_GRAPH", "narrow"),
+        ("VOCAB_HEAD", "cached_fp32"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setenv("VLLM_CDNA2_NANO_" + name, value)
+            with pytest.raises(ValueError, match="MTP_PANELS|MTP panels|SHORT_GRAPH|vocabulary"):
+                build()
+    with monkeypatch.context() as patch:
+        patch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", "2")
+        with pytest.raises(ValueError, match="MTP panels"):
+            build(2)
+    for section, name, value in (
+        ("model_config", "max_model_len", 2048),
+        ("scheduler_config", "max_num_batched_tokens", 256),
+        ("scheduler_config", "max_num_seqs", 1),
+        ("cache_config", "enable_prefix_caching", True),
+    ):
+        cfg = binding_config(monkeypatch, "0", "1", 1, "0")
+        setattr(getattr(cfg, section), name, value)
+        expected = "no prefix cache" if name == "enable_prefix_caching" else "MTP panels"
+        with pytest.raises(ValueError, match=expected):
+            api.CDNA2NanoForCausalLM(vllm_config=cfg)
+    monkeypatch.setenv(key, "0")
+    assert build().decode_graph.mtp_panels is None

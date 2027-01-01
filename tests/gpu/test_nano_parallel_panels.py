@@ -1,4 +1,4 @@
-"""One-row ordered products on the four signed Nano projection shapes."""
+"""Ordered Nano panel products for target decode and depth-one verification."""
 
 import pytest
 
@@ -54,3 +54,61 @@ def test_parallel_panels(n, k):
         launch(x, w, codes, out, mode="lookup")
     with pytest.raises(ValueError):
         launch(x.repeat(2, 1), w, codes, out.repeat(2, 1), mode="trunc_signed")
+
+
+@pytest.mark.parametrize("n", [256, 512])
+def test_verification_panels(n):
+    import torch
+
+    from vllm_cdna2.models.mistral5 import mistral5_launch
+    from vllm_cdna2.models.mistral5_nano import ordered_panel
+    from vllm_cdna2.models.mistral5_nano import parallel_panels as panels
+
+    k = 3072
+    rng = torch.Generator(device="cuda").manual_seed(468)
+    opts = dict(device="cuda", generator=rng)
+    x = torch.randn(2, k, **opts).bfloat16()
+    raw = torch.randint(0, 127, (n, k), dtype=torch.uint8, **opts)
+    raw |= torch.randint(0, 2, raw.shape, dtype=torch.uint8, **opts) << 7
+    codes = torch.randint(121, 131, (n, k // 32), dtype=torch.uint8, **opts)
+    saved = raw.clone(), codes.clone()
+    prepared = torch.empty_like(x)
+    guard = torch.full((2 * n + 2,), -1, device=x.device, dtype=torch.int16)
+    out = guard[1:-1].view(2, n).view(torch.bfloat16)
+    parts = torch.empty((2, 10, n), dtype=torch.float32, device=x.device)
+
+    def launch():
+        mistral5_launch.prepare(x, x, prepared)
+        panels._pair_partials[(n // 16, 10, 2)](prepared, raw, codes, parts, n, k, 8, 256, **panels.OPTIONS)
+        first, final = panels.launch_verification(prepared, raw, codes, out, mode="trunc_signed")
+        assert first.n_spills == final.n_spills == 0
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        launch()
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        launch()
+    for delta in (0, 1, -2):
+        x[1].add_(delta)
+        graph.replay()
+        for row in range(2):
+            values = x[row : row + 1]
+            single = torch.empty_like(values)
+            mistral5_launch.prepare(values, values, single)
+            expected = torch.empty_like(out[:1])
+            ordered_panel.project(single, raw, codes, codes, expected, "trunc_signed")
+            assert torch.isfinite(expected).all()
+            assert torch.equal(out[row].view(torch.int16), expected[0].view(torch.int16))
+            assert torch.equal(prepared[row].view(torch.int16), single[0].view(torch.int16))
+            partials = torch.empty_like(parts[row])
+            panels._partials[(n // 16, 10)](single, raw, codes, partials, n, k, 8, 256, **panels.OPTIONS)
+            assert torch.equal(parts[row].view(torch.int32), partials.view(torch.int32))
+        assert guard[0].item() == guard[-1].item() == -1
+    assert torch.equal(raw, saved[0]) and torch.equal(codes, saved[1])
+    with pytest.raises(ValueError):
+        panels.launch_verification(x[:1], raw, codes, out[:1], mode="trunc_signed")
+    with pytest.raises(ValueError):
+        panels.launch_verification(x, raw, codes, out, mode="lookup")

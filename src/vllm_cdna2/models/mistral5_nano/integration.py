@@ -371,6 +371,38 @@ class Nano(nn.Module):
         batch = os.getenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "0")
         if batch not in ("0", "1") or (batch == "1" and (flag != "1" or not cfg.num_speculative_tokens)):
             raise ValueError("Batched Nano GDP requires ordered speculative decoding")
+        panels = os.getenv("VLLM_CDNA2_NANO_MTP_PANELS", "0")
+        if panels not in ("0", "1"):
+            raise ValueError("Expected VLLM_CDNA2_NANO_MTP_PANELS=0 or 1")
+        if panels == "1" and not self.draft:
+            from vllm_cdna2.models.mistral5_nano import arithmetic
+            from vllm_cdna2.models.mistral5_nano.mtp_panels import VerificationPanels
+
+            if (
+                verify_graph != "1"
+                or batch != "1"
+                or zero != "0"
+                or cfg.num_speculative_tokens != 1
+                or cfg.model_config.max_model_len != 4096
+                or cfg.scheduler_config.max_num_batched_tokens != 512
+                or cfg.scheduler_config.max_num_seqs != 2
+                or cfg.cache_config.enable_prefix_caching
+                or getattr(cfg, "kv_transfer_config", None) is not None
+                or self.vocab_head_mode != vocab_head.OFF
+                or os.getenv("VLLM_CDNA2_NANO_INDEX", "scalar") != "scalar"
+                or os.getenv("VLLM_CDNA2_NANO_MTP_SHARED_GDP", "0") != "0"
+                or any(fusion)
+                or any(experiments)
+                or stream
+                or arithmetic.selected()
+                or any(tiles)
+                or single is not None
+                or tile != 16
+                or reuse
+                or finalist != "off"
+            ):
+                raise ValueError("Nano MTP panels require the ordered depth-one 4K verification profile")
+            self.decode_graph.mtp_panels = VerificationPanels()
         paired = os.getenv("VLLM_CDNA2_NANO_TP2_BATCH_VERIFY", "0")
         if paired not in ("0", "1") or (
             paired == "1" and (rows != "1" or ordered != "1" or cfg.num_speculative_tokens != 1)
