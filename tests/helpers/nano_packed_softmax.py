@@ -20,3 +20,16 @@ for length in (7, 8, 2047, 2048):
     _softmax[(16,)](score, live, actual, 2048, _HIGH, _LOW, _POLY, allow_flush_denorm=False, **OPTS)
     assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
     assert not actual.masked_select(~live[:, None, :]).any()
+
+# Distinct masks on adjacent rows check the row // 16 lookup at a slice tail.
+live = torch.arange(2048)[None, :] < torch.tensor([2048, 7, 8, 1025])[:, None]
+score = torch.randn((4, 16, 2048), generator=gen)
+score[:, 0] = 0
+score[:, 1, :6] = torch.tensor([0.0, -88.0, -100.0, -103.0, -104.0, -105.0])
+score[:, 1, 6:] = -1e30
+score.masked_fill_(~live[:, None, :], torch.nan)
+expected = vector_softmax(score, live)
+actual = torch.full_like(score, torch.nan)
+_softmax[(64,)](score, live, actual, 2048, _HIGH, _LOW, _POLY, allow_flush_denorm=False, **OPTS)
+assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+assert 0 < actual[0, 1, 2] < torch.finfo(torch.float32).tiny

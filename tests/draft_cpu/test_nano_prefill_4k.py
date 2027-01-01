@@ -208,3 +208,42 @@ def test_batched_gdp_selects_one_window_with_all_snapshots(ordered, monkeypatch,
     assert calls[1:] == [(1, False)] * width
     for actual, ref in zip(result, expected, strict=True):
         assert torch.equal(actual, ref)
+
+
+def test_prefill_softmax_dispatch(monkeypatch, ordered):
+    calls = []
+
+    def chunk(pages, batch, q, ids, count, lut, *, fused_softmax=False):
+        calls.append((len(q), count, fused_softmax))
+        return q
+
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=chunk))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
+    monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
+    ordered.prefill_kernel = "wide16_expert128_qkv"
+
+    def run(n, maximum):
+        batch = NS(maximum=maximum, slots=range(n))
+        pages = NS(draft=False, write=lambda *args: None, select=lambda *args: range(n))
+        q = torch.zeros(1).expand(n, 16, 256)
+        ordered.attend(pages, batch, q, None, None, None, None)
+
+    run(512, 2048)
+    ordered.prefill_softmax = True
+    for width in (64, 128, 256, 512, 1024):
+        run(17, width)
+    run(17, 1025)
+    run(65, 2048)
+    run(512, 4096)
+    run(16, 4096)
+    run(1, 4096)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    run(512, 4096)
+    assert calls == [
+        (512, 2048, False),
+        *((17, width, False) for width in (64, 128, 256, 512, 1024)),
+        (17, 2048, True),
+        (65, 2048, True),
+        (512, 2048, True),
+    ]
+    assert ordered.prefill_count == len(calls)

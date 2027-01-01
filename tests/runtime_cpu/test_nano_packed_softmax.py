@@ -70,3 +70,49 @@ def test_no_short_or_cpu_launch():
     for n, width in [(1, 128), (2, 2048), (1, 2048)]:
         with pytest.raises(ValueError, match="one contiguous"):
             probabilities(torch.empty(n, 16, width), torch.empty(n, width, dtype=torch.bool), None)
+
+
+def test_prefill_launch(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import short_softmax as module
+
+    score = torch.empty(64, 16, 2048)
+    live = torch.empty(64, 2048, dtype=torch.bool)
+    with pytest.raises(ValueError, match="probability"):
+        module.prefill_probabilities(score, live)
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+
+    class Grid:
+        def __getitem__(self, grid):
+            def launch(x, mask, out, width, high, low, poly, **options):
+                assert grid == (len(x) * 16,)
+                assert width == 2048 and mask.shape == (len(x), width)
+                assert out.shape == x.shape and out.data_ptr() != x.data_ptr()
+                assert options == dict(
+                    num_warps=1, num_stages=1, enable_fp_fusion=False, allow_flush_denorm=False
+                )
+                return NS(n_spills=spills)
+
+            return launch
+
+    monkeypatch.setattr(module, "_softmax", Grid())
+    spills = 0
+    for n in (1, 17, 56, 64):
+        module.prefill_probabilities(score[:n], live[:n])
+    for x, mask in (
+        (score[:0], live[:0]),
+        (score[:, :, :128], live[:, :128]),
+        (score[::2], live[:32]),
+        (score[:32], live[::2]),
+        (score[:1].half(), live[:1]),
+        (score, live.float()),
+        (score, live[:1]),
+    ):
+        with pytest.raises(ValueError, match="probability"):
+            module.prefill_probabilities(x, mask)
+    spills = 1
+    with pytest.raises(RuntimeError, match="spilled"):
+        module.prefill_probabilities(score, live)
