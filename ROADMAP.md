@@ -44,16 +44,13 @@ Keep the [production baseline](https://github.com/n1024829/vllm-mi250/milestone/
 
 ### Mistral 5 Nano multi-GPU performance
 
-[Milestone 11](https://github.com/n1024829/vllm-mi250/milestone/11) asks which layout gives the fastest reply and which serves eight users best on four MI250 modules (eight GCDs). These are targets for one node. Keep the single-MI210 objectives in [#109](https://github.com/n1024829/vllm-mi250/issues/109) and [#391](https://github.com/n1024829/vllm-mi250/issues/391) independent.
+[Milestone 11](https://github.com/n1024829/vllm-mi250/milestone/11) starts with **one request on one MI250 versus one MI210**. In [#510](https://github.com/n1024829/vllm-mi250/issues/510), rerun the fastest qualified MI210 TP1 graph and compare it with TP2 on both dies of the same verified MI250 module. Measure one MI250 die at TP1 separately to isolate the effect of using both dies.
 
-| Workload | Configurations to compare | Target-only goal | Official MTP stretch goal |
-|---|---|---:|---:|
-| [One request](https://github.com/n1024829/vllm-mi250/issues/500) | TP1 control, then TP2, TP4 and TP8 on each short [#104](https://github.com/n1024829/vllm-mi250/issues/104) fixture | ≥100 tokens/s | 150 tokens/s |
-| [Eight simultaneous requests](https://github.com/n1024829/vllm-mi250/issues/501) | Eight independent TP1 replicas versus four TP2 replicas with two requests each | ≥400 tokens/s aggregate | 600 tokens/s aggregate |
+Use the same installed build, checkpoint and [#104](https://github.com/n1024829/vllm-mi250/issues/104) protocol with graph replay on, MTP and prefix reuse off. Require the same TP2 profile to beat MI210 TP1 beyond measured noise on both English and code in each launch order and both clean passes. Publish per-case medians, ranges and speedup ratios. Replica throughput and two-MI210 tests cannot establish this result.
 
-**Start in parallel.** Check the rank layout and logical replay in [#489](https://github.com/n1024829/vllm-mi250/issues/489). Capture Nano TP2 with RCCL on two MI210s in [#490](https://github.com/n1024829/vllm-mi250/issues/490) against the [eager control](https://github.com/n1024829/vllm-mi250/pull/163). Develop the replica benchmark in [#494](https://github.com/n1024829/vllm-mi250/issues/494) independently. Use the [Flash TP8 work](https://github.com/n1024829/vllm-mi250/issues/185) where the interfaces match. Pin the revisions used and validate each adaptation with Nano weights and histories.
+**Until [#510](https://github.com/n1024829/vllm-mi250/issues/510) passes, keep Nano tensor parallelism at TP2.** Start with rank layout and replay in [#489](https://github.com/n1024829/vllm-mi250/issues/489) and graph capture with RCCL on two MI210s in [#490](https://github.com/n1024829/vllm-mi250/issues/490) against the [eager control](https://github.com/n1024829/vllm-mi250/pull/163). Use traces to choose the TP2 changes below. If results are inconclusive or slower, keep the control and resolve the bottleneck before starting TP4 or TP8. Reuse [Flash components](https://github.com/n1024829/vllm-mi250/issues/185) at TP2 where the interfaces match. Pin the revisions and validate each adaptation with Nano weights and histories.
 
-| Nano experiment | Flash work to reuse | What changes for Nano |
+| TP2 experiment | Flash work to reuse | What changes for Nano |
 |---|---|---|
 | Recurrent projections and state [#491](https://github.com/n1024829/vllm-mi250/issues/491) | [#238](https://github.com/n1024829/vllm-mi250/pull/238) and [#255](https://github.com/n1024829/vllm-mi250/pull/255) | Partition 24 heads, including all three updates per head. |
 | Vocabulary [#492](https://github.com/n1024829/vllm-mi250/issues/492) | [#241](https://github.com/n1024829/vllm-mi250/pull/241) and [#253](https://github.com/n1024829/vllm-mi250/pull/253) | Score 262,144 rows of width 3,072. Check global ties and sampling separately. |
@@ -61,9 +58,16 @@ Keep the [production baseline](https://github.com/n1024829/vllm-mi250/milestone/
 | Shared and dense feed-forward layers [#495](https://github.com/n1024829/vllm-mi250/issues/495) | [#231](https://github.com/n1024829/vllm-mi250/pull/231) and [#233](https://github.com/n1024829/vllm-mi250/pull/233) | Preserve Nano ranking, gains and MXFP8 preparation. |
 | Sparse attention [#496](https://github.com/n1024829/vllm-mi250/issues/496) | [#243](https://github.com/n1024829/vllm-mi250/pull/243) and [#250](https://github.com/n1024829/vllm-mi250/pull/250) | Split 16 query heads. Keep index selection and packed pages replicated. |
 
+**Four-module targets.** After the single-module win, validate TP4 then TP8 in [#498](https://github.com/n1024829/vllm-mi250/issues/498) before wider single-request qualification. The replica benchmark in [#494](https://github.com/n1024829/vllm-mi250/issues/494) can proceed independently at lower priority. Keep the single-MI210 objectives in [#109](https://github.com/n1024829/vllm-mi250/issues/109) and [#391](https://github.com/n1024829/vllm-mi250/issues/391) independent.
+
+| Workload | Configurations to compare | Target-only goal | Official MTP stretch goal |
+|---|---|---:|---:|
+| [One request](https://github.com/n1024829/vllm-mi250/issues/500) | TP1 control, then TP2, TP4 and TP8 on each short [#104](https://github.com/n1024829/vllm-mi250/issues/104) fixture | ≥100 tokens/s | 150 tokens/s |
+| [Eight simultaneous requests](https://github.com/n1024829/vllm-mi250/issues/501) | Eight independent TP1 replicas versus four TP2 replicas with two requests each | ≥400 tokens/s aggregate | 600 tokens/s aggregate |
+
 Test passing components one at a time in [#498](https://github.com/n1024829/vllm-mi250/issues/498) using the [Flash integration checks](https://github.com/n1024829/vllm-mi250/pull/245). Compare [distributed official MTP](https://github.com/n1024829/vllm-mi250/issues/499) with the same target after [#392](https://github.com/n1024829/vllm-mi250/issues/392). Retain the [numerical and timing controls](docs/decisions/0002-numerical-qualification.md#nano-multi-gpu-qualification). Publish measured profiles, limits and rollback in [#502](https://github.com/n1024829/vllm-mi250/issues/502).
 
-**Hardware scope.** Use offline checks and [MI210-only Slurm submissions](CONTRIBUTING.md#gpu-access) for development. Full-node claims require separate Nano authorisation and actual MI250 results. The Flash exception in [#195](https://github.com/n1024829/vllm-mi250/issues/195) covers Flash only.
+**Hardware scope.** Use offline checks and [MI210-only Slurm submissions](CONTRIBUTING.md#gpu-access) for development. Both single-module and full-node measurements require separate Nano authorisation and real MI250 hardware. The Flash exception in [#195](https://github.com/n1024829/vllm-mi250/issues/195) covers Flash only.
 
 ### Mistral 5 Flash
 
