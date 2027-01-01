@@ -11,7 +11,7 @@ from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5 import mistral5_store as store
 from vllm_cdna2.models.mistral5 import mistral5_target as target
 from vllm_cdna2.models.mistral5 import mistral5_vocab as vocab
-from vllm_cdna2.models.mistral5_flash import history, real_draft, replay, verification
+from vllm_cdna2.models.mistral5_flash import MAX_ALIGNED_POSITIONS, history, real_draft, replay, verification
 from vllm_cdna2.models.mistral5_flash.mi210 import _error
 
 
@@ -74,8 +74,8 @@ def _pinned_step(model, token, position, observe):
 
 def capture(inputs, output, manifest, *, pinned=False):
     cfg, weights, bank, trace, hidden = inputs
-    if pinned and len(trace["rows"]) > 8:
-        raise ValueError("Pinned CPU capture supports at most eight positions")
+    if pinned and len(trace["rows"]) > MAX_ALIGNED_POSITIONS:
+        raise ValueError("Pinned CPU capture supports at most ten positions")
     model = history.Flash(bank, cfg, weights["tok_embeddings.weight"])
     values = {}
     for position, row in enumerate(trace["rows"]):
@@ -114,8 +114,8 @@ def generate(data, reference, mode, *, draft_controls=None):
     from vllm_cdna2.models.mistral5_flash.ordered import backend
 
     cfg, weights, bank, trace, hidden = data
-    if mode == "aligned" and len(trace["rows"]) > 8:
-        raise ValueError("Aligned Flash replay currently covers at most eight positions")
+    if mode == "aligned" and len(trace["rows"]) > MAX_ALIGNED_POSITIONS:
+        raise ValueError("Aligned Flash replay currently covers at most ten positions")
     ops = cpu if mode == "cpu" else backend(mode)
     device = torch.device("cpu") if ops is cpu else ops.state
     transfer = (lambda t: t) if ops is cpu else ops.transfer

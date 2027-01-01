@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5 import mistral5_fast as fast
-from vllm_cdna2.models.mistral5_flash import expert_panel
+from vllm_cdna2.models.mistral5_flash import MAX_ALIGNED_POSITIONS, expert_panel
 from vllm_cdna2.models.mistral5_flash.ordered import Ordered
 from vllm_cdna2.models.mistral5_nano import ordered_fp32, ordered_sigmoid
 
@@ -69,12 +69,19 @@ def draft_width():
 
 def short_attention(q, k, v, *, width=16):
     """The frozen target uses 16 lanes. A live draft may use a serial dot."""
-    if q.shape != (32, 256) or not 1 <= len(k) <= 8 or k.shape != (len(k), 256) or k.shape != v.shape:
-        raise ValueError("Expected one to eight chronological Flash rows")
+    if (
+        q.shape != (32, 256)
+        or not 1 <= len(k) <= MAX_ALIGNED_POSITIONS
+        or k.shape != (len(k), 256)
+        or k.shape != v.shape
+    ):
+        raise ValueError("Expected one to ten chronological Flash rows")
     if width not in (1, 16) or (width == 1 and len(k) > 3):
         raise ValueError("Unexpected Flash attention reduction")
-    score = F.pad(_scores(q, k, width) / 16, (0, 8 - len(k)))
-    live = torch.arange(8, device=q.device) < len(k)
+    # The shared AVX2 softmax reduces eight lanes at a time.
+    padded = ((len(k) + 7) // 8) * 8
+    score = F.pad(_scores(q, k, width) / 16, (0, padded - len(k)))
+    live = torch.arange(padded, device=q.device) < len(k)
     prob = ordered_sigmoid.vector_softmax(score[None], live[None])[0, :, : len(k)]
     out = torch.zeros_like(q, dtype=torch.float32)
     for i in range(len(k)):

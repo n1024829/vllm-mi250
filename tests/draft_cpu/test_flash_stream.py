@@ -167,8 +167,8 @@ def test_pinned_cpu_attention_uses_sixteen_lanes():
     from vllm_cdna2.models.mistral5_flash import aligned, pinned_cpu
 
     gen = torch.Generator().manual_seed(103)
-    q, k, v = [torch.randn(n, 256, generator=gen).bfloat16() for n in (32, 8, 8)]
-    for length in (1, 2, 3, 7, 8):
+    q, k, v = [torch.randn(n, 256, generator=gen).bfloat16() for n in (32, 10, 10)]
+    for length in (1, 2, 3, 7, 8, 9, 10):
         scores = aligned._scores(q, k[:length], 16)
         expected = ((scores / 16).softmax(-1) @ v[:length].float()).bfloat16()
         assert torch.equal(pinned_cpu.Arithmetic.attention(q, k[:length], v[:length]), expected)

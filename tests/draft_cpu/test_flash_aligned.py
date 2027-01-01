@@ -48,7 +48,7 @@ def test_gain_normalization_has_a_fixed_order():
     assert torch.equal(gains[0], (s.double() / total.double()).float() * 3.16)
 
 
-@pytest.mark.parametrize("width", [1, 2, 3, 4, 8])
+@pytest.mark.parametrize("width", [1, 2, 3, 4, 8, 9, 10])
 def test_short_attention_uses_strided_cache_and_every_row(width):
     gen = torch.Generator().manual_seed(512)
     q = torch.randn(32, 256, generator=gen).bfloat16()
@@ -63,8 +63,18 @@ def test_short_attention_uses_strided_cache_and_every_row(width):
             assert torch.equal(out, v.bfloat16().expand_as(out))
 
 
+@pytest.mark.parametrize("length", [9, 10])
+def test_second_attention_vector_contributes_to_denominator_and_value(length):
+    q = torch.zeros(32, 256)
+    k = torch.zeros(length, 256)
+    v = torch.zeros_like(k)
+    v[8:] = 1
+    expected = torch.full_like(q, (length - 8) / length).bfloat16()
+    assert torch.equal(aligned.short_attention(q, k, v), expected)
+
+
 def test_short_attention_rejects_an_untested_window():
-    rows = torch.zeros(9, 256)
+    rows = torch.zeros(11, 256)
     with pytest.raises(ValueError, match="chronological"):
         aligned.short_attention(torch.zeros(32, 256), rows, rows)
 
@@ -128,8 +138,10 @@ def test_aligned_stream_option_and_length_bound(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", args)
     with pytest.raises(ValueError, match="Changed Flash manifest"):
         stream.main()
-    with pytest.raises(ValueError, match="eight positions"):
-        stream.generate((None, None, None, {"rows": [{}] * 9}, None), {}, "aligned")
+    with pytest.raises(ValueError, match="ten positions"):
+        stream.capture((None, None, None, {"rows": [{}] * 11}, None), None, None, pinned=True)
+    with pytest.raises(ValueError, match="ten positions"):
+        stream.generate((None, None, None, {"rows": [{}] * 11}, None), {}, "aligned")
 
 
 @pytest.mark.parametrize("width", [1536, 7168])

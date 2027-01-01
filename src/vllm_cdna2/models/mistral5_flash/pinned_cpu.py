@@ -5,6 +5,7 @@ import torch
 
 from vllm_cdna2.models.mistral5 import mistral5_cpu as cpu
 from vllm_cdna2.models.mistral5 import mistral5_fast as fast
+from vllm_cdna2.models.mistral5_flash import MAX_ALIGNED_POSITIONS
 
 
 def panel_dot(row, matrix):
@@ -52,7 +53,12 @@ class Arithmetic:
 
     @staticmethod
     def attention(q, k, v):
-        if q.shape != (32, 256) or not 1 <= len(k) <= 8 or k.shape != (len(k), 256) or k.shape != v.shape:
+        if (
+            q.shape != (32, 256)
+            or not 1 <= len(k) <= MAX_ALIGNED_POSITIONS
+            or k.shape != (len(k), 256)
+            or k.shape != v.shape
+        ):
             raise ValueError("Expected short Flash attention")
         # Match the reference host's 16 independent accumulators. Keep the CPU
         # softmax and value product independent of the aligned device kernels.
