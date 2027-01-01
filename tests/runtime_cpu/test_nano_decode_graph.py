@@ -296,6 +296,53 @@ def cached_router_config(monkeypatch):
     return binding_config(monkeypatch, "1", "1", 0, "1")
 
 
+@pytest.mark.parametrize("depth", [0, 1])
+def test_manual_graph_owner(monkeypatch, depth):
+    from vllm.v1.attention.backend import AttentionCGSupport
+
+    from vllm_cdna2.models.mistral5_nano import integration, short_graph
+
+    if depth:
+        monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+        monkeypatch.delenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", raising=False)
+        monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
+        cfg = binding_config(monkeypatch, "0", "1", depth, "0")
+    else:
+        cfg = cached_router_config(monkeypatch)
+        monkeypatch.setenv(short_graph.FLAG, "narrow")
+
+    target = integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+    assert target.decode_graph.rows == depth + 1
+    assert target.decode_graph.owner is None and target.decode_graph.replay_count == 0
+    assert integration.Builder.get_cudagraph_support(cfg, None) == AttentionCGSupport.NEVER
+    if depth:
+        draft = integration.CDNA2NanoMTP(vllm_config=cfg, prefix="draft")
+        assert target.zero_graph is None and target.model.batch_mtp_gdp
+        assert draft.decode_graph is draft.zero_graph is None
+        assert not draft.model.batch_mtp_gdp
+        assert list(draft.names.values()) == ["draft.model.layers.72.attention"]
+    else:
+        assert target.short_graph.narrow and target.zero_graph is None
+
+
+@pytest.mark.parametrize("depth,manual", [(0, True), (0, False), (1, True), (1, False)])
+def test_non_eager_rejected_before_weights_or_capture(monkeypatch, depth, manual):
+    from vllm_cdna2.models.mistral5_nano import integration
+
+    flag = "1" if manual and not depth else "0"
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1" if manual and depth else "0")
+    cfg = binding_config(monkeypatch, flag, "1", depth, "0")
+    cfg.model_config.enforce_eager = False
+    monkeypatch.setattr(integration, "Bank", lambda *args: pytest.fail("Allocated weights"))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: pytest.fail("Accessed device"))
+    with pytest.raises(ValueError, match="Nano requires eager"):
+        integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+    if depth:
+        with pytest.raises(ValueError, match="Nano requires eager"):
+            integration.CDNA2NanoMTP(vllm_config=cfg, prefix="draft")
+    assert not cfg.compilation_config.static_forward_context
+
+
 def test_cached_router_graph_and_rollback(monkeypatch):
     from vllm_cdna2.models.mistral5_nano import integration, vocab_head
 
