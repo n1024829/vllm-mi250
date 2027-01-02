@@ -231,3 +231,21 @@ def test_mini_target_profile(tmp_path, monkeypatch, profile):
             serve.serve_command(settings | changes)
     with pytest.raises(ValueError):
         serve.serve_command(settings, max_model_len=serve.MINI_256K)
+
+
+def test_mini_long_image_control(tmp_path):
+    from vllm_cdna2.models.inkling2_mini import mini_long
+
+    command = mini_long.image_target_contract(23456, model=str(tmp_path))["command"]
+    args = make_arg_parser(FlexibleArgumentParser()).parse_args(command[2:])
+    validate_parsed_serve_args(args)
+    assert args.model_tag == str(tmp_path) and not args.speculative_config
+    assert args.limit_mm_per_prompt == {"image": dict(count=1, width=640, height=640)}
+    assert args.mm_processor_cache_gb == 0 and args.tensor_parallel_size == 1
+    assert args.kv_cache_dtype == "bfloat16" and args.block_size == 32
+    assert args.max_model_len == 262928 and args.max_num_seqs == 2
+    assert args.max_num_batched_tokens == 4096 and args.long_prefill_token_threshold == 64
+    assert args.enable_chunked_prefill and args.async_scheduling and args.async_scheduling_depth == 2
+    assert args.scheduler_cls is None and args.gpu_memory_utilization == 0.92
+    assert args.enable_prefix_caching and args.prefix_cache_retention_interval == 0
+    assert args.enable_prompt_tokens_details and not args.enable_extensible_kv_cache

@@ -161,19 +161,59 @@ def _validate_command_inputs(profile_name, tp, sampler, port, model):
         raise ValueError(f"Unknown Mini DSpark sampler: {sampler!r}")
     if profile.probabilistic_only and sampler != "probabilistic":
         raise ValueError(f"Profile {profile.name} requires probabilistic sampling")
+    _validate_endpoint(port, model)
+    return profile
+
+
+def _validate_endpoint(port, model):
     _strict_int(port, "port", minimum=1024, maximum=65535)
     if not isinstance(model, str) or not model or model.strip() != model:
         raise ValueError("Invalid Mini model path")
-    return profile
 
 
 def serve_command(profile_name, tp, sampler, port, *, model=DEFAULT_MODEL):
     """Build the exact ``vllm serve`` argv for one explicit long profile."""
     profile = _validate_command_inputs(profile_name, tp, sampler, port, model)
+    command = _base_command(profile, tp, port, model, image_limit=0)
+    command.extend(
+        [
+            "--speculative-config",
+            json.dumps(
+                {
+                    "method": "dspark",
+                    "model": model,
+                    "num_speculative_tokens": 7,
+                    "draft_sample_method": sampler,
+                    "rejection_sample_method": "standard",
+                    "use_local_argmax_reduction": False,
+                    "kv_cache_dtype": "bfloat16",
+                    "attention_backend": "TRITON_ATTN",
+                },
+                separators=(",", ":"),
+            ),
+        ]
+    )
+    if profile.scheduler_cls is not None:
+        command.extend(["--scheduler-cls", profile.scheduler_cls])
+    return command
+
+
+def image_target_contract(port, *, model=DEFAULT_MODEL, base_env=None, evidence_dir=None):
+    """Build the isolated TP1 one-still control for 256K chat qualification."""
+    profile = _long_profile("256k-chat")
+    _validate_endpoint(port, model)
+    env = serve_env(profile.name, base_env, evidence_dir=evidence_dir)
+    env["VLLM_MAX_IMAGE_PIXELS"] = "409600"
+    command = _base_command(profile, 1, port, model, image_limit=dict(count=1, width=640, height=640))
+    command.extend(["--mm-processor-cache-gb", "0"])
+    return {"command": command, "env": env}
+
+
+def _base_command(profile, tp, port, model, *, image_limit):
     slots = profile.slots_for(tp)
     capture = capture_request_sizes(profile, tp)
     long_prefill = profile.long_prefill_threshold or 0
-    command = [
+    return [
         "vllm",
         "serve",
         model,
@@ -200,7 +240,7 @@ def serve_command(profile_name, tp, sampler, port, *, model=DEFAULT_MODEL):
         str(tp),
         "--disable-custom-all-reduce",
         "--limit-mm-per-prompt",
-        '{"image":0}',
+        json.dumps({"image": image_limit}, separators=(",", ":")),
         "--dtype",
         "bfloat16",
         "--kv-cache-dtype",
@@ -243,24 +283,7 @@ def serve_command(profile_name, tp, sampler, port, *, model=DEFAULT_MODEL):
             },
             separators=(",", ":"),
         ),
-        "--speculative-config",
-        json.dumps(
-            {
-                "method": "dspark",
-                "model": model,
-                "num_speculative_tokens": 7,
-                "draft_sample_method": sampler,
-                "rejection_sample_method": "standard",
-                "use_local_argmax_reduction": False,
-                "kv_cache_dtype": "bfloat16",
-                "attention_backend": "TRITON_ATTN",
-            },
-            separators=(",", ":"),
-        ),
     ]
-    if profile.scheduler_cls is not None:
-        command.extend(["--scheduler-cls", profile.scheduler_cls])
-    return command
 
 
 def serve_env(profile_name, base=None, *, evidence_dir=None):
@@ -601,6 +624,39 @@ def _geometry_error(profile, message):
     if profile.caveat:
         raise ValueError(f"{message}. {profile.caveat}")
     raise ValueError(message)
+
+
+def validate_image_prompt(prompt_ids, *, width, height, suffix_tokens, reply_tokens):
+    """Check expanded Inkling2 IDs before sending one still in a 256K chat.
+
+    The caller renders the history and its continuation with the locked
+    tokenizer. Only the continuation can spend the suffix reserve.
+    """
+    _strict_int(width, "width", maximum=640)
+    _strict_int(height, "height", maximum=640)
+    _strict_int(suffix_tokens, "suffix_tokens", minimum=0)
+    _strict_int(reply_tokens, "reply_tokens")
+    geometry = validate_request_geometry(
+        "256k-chat",
+        input_tokens=len(prompt_ids) - suffix_tokens,
+        suffix_tokens=suffix_tokens,
+        reply_tokens=reply_tokens,
+        role="producer",
+    )
+    marker, pad = 200005, 200054
+    patches = ((width + 39) // 40) * ((height + 39) // 40)
+    if prompt_ids.count(marker) != 1 or prompt_ids.count(pad) != patches:
+        raise ValueError("Expected one image with the exact Mini patch count")
+    offset = prompt_ids.index(marker)
+    end = offset + 1 + patches
+    if end > geometry["input_tokens"] or any(token != pad for token in prompt_ids[offset + 1 : end]):
+        raise ValueError("Expected a contiguous image span inside the history")
+    return dict(
+        geometry,
+        image_offset=offset,
+        image_tokens=1 + patches,
+        text_tokens=geometry["input_tokens"] - 1 - patches,
+    )
 
 
 def validate_request_geometry(
