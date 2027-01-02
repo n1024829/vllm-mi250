@@ -160,3 +160,69 @@ def test_mini_inline_image_limits_and_recovery():
         padded[:41, :81] = _raw(pixels)
         expected = torch.stack([padded[y : y + 40, x : x + 40] for y in (0, 40) for x in (0, 40, 80)])
         assert torch.equal(out["mm_kwargs"].get_data()["vision_pixels"], expected)
+
+
+def test_mini_two_stills_in_prompt_order():
+    from vllm.exceptions import VLLMValidationError
+    from vllm.v1.engine.input_processor import InputProcessor
+
+    from vllm_cdna2.models.inkling2_mini.processing import MiniProcessingInfo
+
+    def make_info(limit, length=4096, cache=0):
+        config = MultiModalConfig(limit_per_prompt={"image": limit}, mm_processor_cache_gb=cache)
+        model = SimpleNamespace(
+            model="inkling2",
+            multimodal_config=config,
+            get_multimodal_config=lambda: config,
+            max_model_len=length,
+            runner_type="generate",
+        )
+        return MiniProcessingInfo(InputProcessingContext(model, None))
+
+    limit = dict(count=2, width=640, height=640)
+    for other in (make_info(2), make_info(limit, length=262928), make_info(limit, cache=1)):
+        assert other.get_supported_mm_limits() == {"image": 1}
+    info = make_info(limit)
+    assert info.get_supported_mm_limits() == {"image": 2}
+    processor = Inkling2MultiModalProcessor(info, Inkling2DummyInputsBuilder(info))
+    model = info.ctx.model_config
+    dummy = processor.get_dummy_inputs(4096, {"image": 2}, model.multimodal_config.limit_per_prompt)
+    assert [dummy.mm_data_items["image"].get_image_size(i) for i in range(2)] == [(640, 640)] * 2
+    engine = SimpleNamespace(model_config=model, supports_mm_inputs=True, skip_prompt_length_check=False)
+    wide = Image.new("RGB", (81, 41), "red")
+    tall = Image.new("RGB", (39, 121), "blue")
+    maximum = Image.new("RGB", (640, 640), "green")
+    for images in ([wide, tall, wide], [tall, Image.new("RGB", (641, 1))]):
+        with pytest.raises(VLLMValidationError):
+            info.parse_mm_data({"image": images})
+
+    prompt = [200000, IMAGE_MARKER_ID, 200004, 42, IMAGE_MARKER_ID, 200010]
+    for pair in ([wide, tall], [tall, wide], [wide, wide], [maximum, maximum]):
+        separate = [Inkling2ImageProcessor().preprocess([image]) for image in pair]
+        a, b = [len(item["vision_pixels"]) for item in separate]
+        inputs = ProcessorInputs(prompt=prompt.copy(), mm_data_items=info.parse_mm_data({"image": pair}))
+        out = processor.apply(inputs, TimingContext(enabled=False))
+        assert out["prompt_token_ids"] == (
+            prompt[:2] + [IMAGE_PAD_ID] * a + prompt[2:5] + [IMAGE_PAD_ID] * b + prompt[5:]
+        )
+        first, second = out["mm_placeholders"]["image"]
+        assert (first.offset, second.offset) == (1, 4 + a)
+        for span, size in ((first, a), (second, b)):
+            assert span.is_embed.tolist() == [False] + [True] * size
+        data = out["mm_kwargs"].get_data()
+        for key in ("vision_pixels", "vision_grid_thw"):
+            assert torch.equal(data[key], torch.cat([item[key] for item in separate]))
+
+    assert (a, b) == (256, 256)
+    for length in (4096, 4095):
+        tokens = prompt + [42] * (length - len(prompt) - 512)
+        inputs = ProcessorInputs(
+            prompt=tokens, mm_data_items=info.parse_mm_data({"image": [maximum, maximum]})
+        )
+        ids = processor.apply(inputs, TimingContext(enabled=False))["prompt_token_ids"]
+        assert len(ids) == length
+        if length == 4096:
+            with pytest.raises(VLLMValidationError):
+                InputProcessor._validate_prompt_len(engine, len(ids), "decoder")
+        else:
+            InputProcessor._validate_prompt_len(engine, len(ids), "decoder")

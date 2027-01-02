@@ -54,6 +54,13 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
         if direct or joint.ARM is not None:
             joint.validate_target(vllm_config)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
+        if self.visual is not None:
+            from vllm_cdna2.models.inkling2_mini.processing import two_image_profile
+
+            if two_image_profile(vllm_config.model_config):
+                if vllm_config.compilation_config.cudagraph_mm_encoder:
+                    raise ValueError("Mini two-image projections require eager vision encoding")
+                self.visual.per_image_linears = True
         if not all(isinstance(layer.mlp, Cdna2MoE) for layer in self.model.layers):
             raise RuntimeError("Unexpected expert implementation for CDNA 2 Mini")
         formats = constructed_formats(self.model.layers, quant.formats)
