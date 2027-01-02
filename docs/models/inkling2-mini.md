@@ -8,8 +8,9 @@ On one 64 GiB MI210, two independent histories each reused 262,144 cached tokens
 
 The opt-in [image profile](../../configs/mini-image-4k.yaml) was tested
 on one MI210 with one still image per request, TP1, BF16 KV,
-512-token prefill chunks and decode graphs. Keep speculation and prefix
-caching off. The 4K and 256K text profiles still accept zero images.
+512-token prefill chunks and decode graphs. The target-only comparison
+below keeps speculation and prefix caching off. See the [DSpark checks](#one-image-with-the-bundled-dspark)
+for the optional speculative server. The 4K and 256K text profiles still accept zero images.
 
 Each side must be at most 640 pixels. Count one marker plus
 `ceil(width / 40) × ceil(height / 40)` visual positions in the 4,096-token
@@ -145,6 +146,149 @@ with [mini-4k.yaml](../../configs/mini-4k.yaml). Verify the encoder is absent,
 the image request returns HTTP 400 and the greedy text control repeats its
 original token IDs and stop. The control asks “What is 2 + 3? Reply with
 only the digit.” with the same generation settings.
+
+### One image with the bundled DSpark
+
+Use the colour example above with a fresh server on one MI210. Use the TP1,
+BF16 KV and 512-token chunk settings in `mini-image-4k.yaml`. Leave prefix
+caching off. Set `VLLM_USE_RUST_FRONTEND=0` in the container for
+request validation. Use only the seven-token DSpark bundled with the locked
+Mini checkpoint. For temperature zero, append these arguments to the image
+server command.
+
+~~~sh
+--mm-processor-cache-gb 0 \
+  --speculative-config '{"method":"dspark","draft_sample_method":"greedy"}'
+~~~
+
+Both DSpark modes require the processor cache disabled. In job 13334,
+a rejected request populated sender metadata without delivering the
+pixels to the engine. The next valid request for that image failed with
+HTTP 500. Disabling this cache keeps the pixels available on retry.
+Use the same cache setting for the matched image target.
+
+For probabilistic verification, restart with the following arguments.
+
+~~~sh
+--mm-processor-cache-gb 0 \
+  --speculative-config '{"method":"dspark","draft_sample_method":"probabilistic"}'
+~~~
+
+Use seed 447 and leave penalties, token filters and custom logits processors
+off. To reproduce the sampled prompt that crosses the chunk boundary, add
+these lines after constructing `body` in the client.
+
+~~~python
+parts.insert(0, dict(type="text", text="Ignore this filler:" + " word" * 448 + "\n"))
+body.update(max_tokens=128, temperature=1.0, top_p=1.0, top_k=-1, min_p=0.0)
+~~~
+
+The temperature must match the server mode for all requests, including
+text. A mismatched temperature or a nonzero presence penalty returned
+HTTP 400 in both modes. Keep these profiles experimental. DSpark evidence
+covers serial 480×320 PNGs with prompts up to 581 tokens. The full-context
+and 640×640 checks above apply only to the target. Concurrent image
+requests, tools, multiple images and longer contexts remain unqualified.
+
+#### MI210 correctness on 1 January 2027
+
+At `44204faf`, [jobs 13339 and 13366](https://github.com/n1024829/vllm-mi250/pull/530#issuecomment-8292618976)
+ran the greedy servers in both orders. Each matched all 23 responses from
+job 13320, including every prompt and output ID through the natural stop.
+Each scored 8/8 on the visual tasks. Both recovered after interruption,
+reusing the released slot for blue and then answering red correctly.
+
+[Job 13342](https://github.com/n1024829/vllm-mi250/pull/530#issuecomment-8287756778)
+split the image positions 469–564 across token 512. The 96 projected rows
+reached the target unchanged. All 48 target attention cache checks matched
+across servers on both chunks. Four target feature taps matched the draft
+inputs. All three draft KV checks and the last valid recurrent anchor
+matched recomputation with the same operators. The first chunk requested
+zero proposals. All 32 seven-step calls replayed decode graphs.
+The verifier accepted 91 of 182 proposals before stop trimming, excluding
+three retired blocks.
+
+[Jobs 13357 and 13363](https://github.com/n1024829/vllm-mi250/pull/530#issuecomment-8292201508)
+repeated the boundary test at temperature one in both orders. Both servers
+answered red, blue, red and agreed on the first distribution and token
+`200001`. Output lengths through the natural stop were 49/45/49 on the
+target and 43/49/43 with DSpark. Each reproduced its own IDs. Over five
+common rows per request through divergence, the largest observed-token
+log probability gap was 0.000004451 nat (limit 0.02) and the largest total
+variation was 0.000001710 (limit 0.01).
+
+Each pass reproduced 184 target and 357 proposal probabilities within
+relative error 1e-10 and all 139 decisions including retired work. Four
+frozen one-step distribution checks passed with 8,192 draws each. Across
+42 live blocks, 39 included a rejection and 93 of 294 proposals were
+accepted before trimming. Peak sampled device memory reached 64,399,536,128
+bytes with DSpark. The [run log](https://github.com/n1024829/vllm-mi250/pull/530)
+records build hashes, the incomplete shutdown in 13345 and the failed
+probability readback in 13348. The later runs changed how the observer
+measured probabilities and retained the original bounds.
+
+#### Serial image timing on 1–2 January 2027
+
+At `44204faf`, DSpark returned the first ID later in both orders, then
+finished the request sooner. These diagnostic measurements cover the eight
+480×320 fixtures with greedy sampling, one request at a time. Each server
+warmed up once per fixture and then ran two groups of eight. Each matched
+all 24 reference responses and stops. The 16 measured requests produced
+754 IDs per server. DSpark accepted 536 of 1,568 verified proposals in
+224 steps per order. Neither server saw preemption or cache hits.
+
+Times are in milliseconds. Decode counts IDs after the first through the
+final token event, including the stop. Values show the median and range
+over 16 requests. Inclusive engine prefill uses the two group means.
+
+| First server and job | Metric | Target | DSpark |
+| --- | --- | --- | --- |
+| [Target, 13369](https://github.com/n1024829/vllm-mi250/pull/530#issuecomment-8293371759) | First ID | 168.55 (157.95–170.96) | 182.98 (164.02–190.57) |
+| Target, 13369 | Decode IDs/s | 36.00 (35.99–36.02) | 65.99 (61.37–76.75) |
+| Target, 13369 | Full request | 1414.21 (1223.79–1671.59) | 881.57 (711.44–1030.41) |
+| Target, 13369 | Inclusive prefill | 143.95 (143.82–144.08) | 139.27 (137.98–140.55) |
+| Target, 13369 | Sampled peak HBM, bytes | 63,720,718,336 | 63,847,006,208 |
+| [DSpark, 13382](https://github.com/n1024829/vllm-mi250/pull/530#issuecomment-8294283745) | First ID | 166.33 (157.49–170.20) | 189.92 (176.07–193.47) |
+| DSpark, 13382 | Decode IDs/s | 36.27 (36.20–36.42) | 65.94 (61.36–76.79) |
+| DSpark, 13382 | Full request | 1402.33 (1213.22–1655.95) | 888.54 (723.10–1034.60) |
+| DSpark, 13382 | Inclusive prefill | 141.12 (141.06–141.18) | 145.59 (145.55–145.63) |
+| DSpark, 13382 | Sampled peak HBM, bytes | 63,720,710,144 | 63,847,010,304 |
+
+The paired DSpark to target decode rate ratio was
+1.833 (1.704–2.131) with the target first and
+1.817 (1.692–2.118) with DSpark first. These short serial tests
+do not establish production throughput.
+
+#### Image preprocessing, vision and decoder prefill on 2 January 2027
+
+Separate runs at `44204faf` used the same serial workload and synchronized
+the device around each vision and target decoder call. Each request
+produced 96 BF16 patches and 96 projected rows before the decoder processed
+all 123–125 prompt positions. The decoder measurement includes feature
+taps when enabled. Every stream matched the reference through its stop.
+
+The table shows wall time in milliseconds, median and range over 16
+requests per server after eight warmups. These stages exclude media
+loading, input merge, logits, draft execution and sampling. Synchronization
+changes the workload, so keep these times separate from first-token latency.
+
+| First server and job | Stage | Target | DSpark |
+| --- | --- | --- | --- |
+| [Target, 13385](https://github.com/n1024829/vllm-mi250/pull/530#issuecomment-8294663962) | CPU preprocessing | 7.25 (1.82–7.85) | 7.20 (2.32–7.86) |
+| Target, 13385 | Vision through projection | 14.03 (13.81–14.29) | 12.82 (12.72–13.04) |
+| Target, 13385 | Target decoder forward | 119.13 (118.19–122.12) | 116.67 (115.39–118.96) |
+| [DSpark, 13388](https://github.com/n1024829/vllm-mi250/pull/530#issuecomment-8295024420) | CPU preprocessing | 6.97 (1.92–7.80) | 6.88 (2.36–7.51) |
+| DSpark, 13388 | Vision through projection | 13.87 (13.59–14.22) | 14.91 (14.21–15.24) |
+| DSpark, 13388 | Target decoder forward | 121.73 (120.77–127.18) | 121.70 (120.69–124.61) |
+
+#### Rollback
+
+To restore image target-only serving, restart without `--speculative-config`,
+keep the processor cache disabled and repeat the greedy colour comparison.
+For text-only rollback also remove `--mm-processor-cache-gb` and the pixel
+override, then restart with `mini-4k.yaml`. In both launch orders the fresh
+text server rejected the image with HTTP 400 and returned `5` with the same
+51 token IDs and stop.
 
 ## Mooncake offload contract and MI210 qualification
 
