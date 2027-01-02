@@ -23,11 +23,14 @@ _STEPS = tuple(_steps())
 class ResidualChain:
     """Consume each fused read exactly once, including at the final readout."""
 
-    def __init__(self, bank):
+    def __init__(self, bank, *, rows=1):
         from vllm_cdna2.models.mistral5_nano.ordered_wide import wide
 
         if bank.tp != 1 or len(bank.ordered.reader) != 101 or len(bank.ordered.writer) != 72:
             raise RuntimeError("Unexpected Nano residual tables")
+        if type(rows) is not int or rows not in (1, 2):
+            raise RuntimeError("Unexpected Nano residual width")
+        self.rows = rows
         self.bank = bank
         self.wide = wide
         self.pending = None
@@ -41,7 +44,12 @@ class ResidualChain:
 
     def wide_read(self, streams, logits, weight, eps):
         expected, norm = self._reader(self.reads + self.writes)
-        if streams.shape != (1, 3, 3072) or eps != 1.0e-5 or logits is not expected or weight is not norm:
+        if (
+            streams.shape != (self.rows, 3, 3072)
+            or eps != 1.0e-5
+            or logits is not expected
+            or weight is not norm
+        ):
             raise RuntimeError("Wrong Nano residual reader")
         if self.pending is None:
             gain = self.bank.ordered.reader[logits.data_ptr()]
@@ -62,8 +70,8 @@ class ResidualChain:
             or key != _STEPS[index]
             or bank is not self.bank
             or limit != 0.1
-            or streams.shape != (1, 3, 3072)
-            or update.shape != (1, 3072)
+            or streams.shape != (self.rows, 3, 3072)
+            or update.shape != (self.rows, 3072)
             or self.pending is not None
         ):
             raise RuntimeError("Wrong Nano residual writer")

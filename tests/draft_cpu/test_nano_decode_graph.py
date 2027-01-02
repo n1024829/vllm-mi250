@@ -346,10 +346,15 @@ def test_restart_stream_change_and_head_replacement(engine, monkeypatch):
     assert restarted.replay_count == 0 and restarted.body is not g.body
 
 
+@pytest.mark.parametrize("end,panels", [(10, False), (10, True), (129, True)])
 @pytest.mark.parametrize("batch_reads", [True, False])
-def test_verification_replay_selects_live_snapshot_and_writes_both_rows(engine, monkeypatch, batch_reads):
+def test_verification_replay_selects_live_snapshot_and_writes_both_rows(
+    engine, monkeypatch, batch_reads, end, panels
+):
     t = engine
     g = dg.DecodeGraph(verify=True, batch_reads=batch_reads)
+    if panels:
+        g.mtp_panels = NS(forward=Mock(side_effect=lambda bank, fn, x: fn(x)), replays=0)
     monkeypatch.setattr(g, "eligible_shape", lambda x: x.shape == (2, 1))
     monkeypatch.setattr(g, "new_replay", lambda: Frozen(warmup=True))
     t.pool = (torch.arange(16.0).view(4, 4, 1), torch.arange(4.0).view(4, 1))
@@ -368,8 +373,8 @@ def test_verification_replay_selects_live_snapshot_and_writes_both_rows(engine, 
     for step, (slots, incoming) in enumerate([([1, 2], 1), ([1, 2], 2), ([2, 3], 1), ([2, 3], 2)]):
         t.m.spec_state_indices_tensor = torch.tensor([slots])
         t.m.num_accepted_tokens = torch.tensor([incoming])
-        t.s = batch(10 + step)
-        t.s.ends = torch.tensor([9 + step, 10 + step], dtype=torch.int32)
+        t.s = batch(end + step)
+        t.s.ends = torch.tensor([end - 1 + step, end + step], dtype=torch.int32)
         t.s.requests = torch.zeros(2, dtype=torch.int32)
         t.s.slots = torch.cat((t.s.slots - 1, t.s.slots))
         x = torch.tensor([[2.0], [3.0]])
@@ -385,6 +390,10 @@ def test_verification_replay_selects_live_snapshot_and_writes_both_rows(engine, 
     t.m.num_accepted_tokens.fill_(3)
     assert torch.equal(g(t, x), x) and t.eager == 1
     assert g.replay_count == 3
+    if panels:
+        assert g.mtp_panels.replays == (3 if end <= 128 else 0)
+        # Frozen calls the captured Python closure on each synthetic replay.
+        assert g.mtp_panels.forward.call_count == (4 if end <= 128 else 0)
 
 
 @pytest.mark.parametrize("slots", [[0, 1], [1, 1], [1, 3]])

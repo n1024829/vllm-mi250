@@ -296,12 +296,18 @@ def block(w, p, kind, moe, streams, cache, meta, reduce, *, residual=None):
 def target(w, embeddings, lookup, reduce):
     math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
     short = getattr(math, "short_graph", None)
+    panels = getattr(w, "mtp_panels", None)
+    owner = short if short is not None and short.active and short.residual else None
+    if panels is not None and panels.residual:
+        if short is not None or len(embeddings) != 2:
+            raise RuntimeError("Unexpected Nano verification residual binding")
+        owner = panels
     residual = None
-    if short is not None and short.active and short.residual:
+    if owner is not None:
         from vllm_cdna2.models.mistral5_nano.short_residual import ResidualChain
 
         # A failed or invalidated capture cannot leave a tensor on the next pass.
-        math = residual = ResidualChain(w)
+        math = residual = ResidualChain(w, rows=2 if owner is panels else 1)
     streams = embeddings[:, None, :].expand(-1, 3, -1)
     for i, kind, moe in layers():
         pool, meta = lookup(i) if kind != "-" else (None, None)
@@ -310,5 +316,5 @@ def target(w, embeddings, lookup, reduce):
         streams, w["wide_residual_readout.read_logit"], w["norm.weight"], config()["norm_eps"]
     )
     if residual is not None:
-        short.residual_counts = residual.finish()
+        owner.residual_counts = residual.finish()
     return output

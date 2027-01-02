@@ -122,6 +122,7 @@ class Bank(nn.Module):
         self.tiles = tiles
         # Explicit parity runs only. The normal prefill path stays batched.
         self.serial_projections = False
+        self.mtp_panels = None
         self.row_w2 = False
         self.ordered = None
         self.precise_bf16 = False
@@ -151,7 +152,12 @@ class Bank(nn.Module):
         return self.values[key]
 
     def linear(self, x, name, activate=False):
-        if self.serial_projections and len(x) > 1 and not (self.ordered and len(x) > 16):
+        panels = getattr(self, "mtp_panels", None)
+        paired = panels is not None and name in panels.names
+        if paired:
+            if len(x) != 2 or activate or not x.is_cuda:
+                raise RuntimeError("Expected two Nano verification rows")
+        elif self.serial_projections and len(x) > 1 and not (self.ordered and len(x) > 16):
             # Keep the same reduction as decode, including at the 4/5-row
             # GEMV/MFMA boundary and before quantising the shared activation.
             return torch.cat([self.linear(row, name, activate) for row in x.split(1)])
@@ -197,7 +203,9 @@ class Bank(nn.Module):
             raw, codes, mode = w, self.clamp.view(torch.uint8), "bf16"
         projector = self.ordered.project if self.ordered else None
         short = getattr(self.ordered, "short_graph", None)
-        if short is not None:
+        if paired:
+            projector = panels.projector(name, raw)
+        elif short is not None:
             projector = short.projector(name, raw, projector)
         out = x.new_empty((len(x), len(raw)))
         linear(
