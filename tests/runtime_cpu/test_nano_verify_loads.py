@@ -72,3 +72,41 @@ def test_reject_invalid_operands(monkeypatch):
     ):
         with pytest.raises(ValueError, match="Expected two contiguous"):
             launch(inputs, matrices, 32)
+
+
+def test_ordered_window_snapshots(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    from tests.helpers.nano_verify_gdp import check_window
+    from vllm_cdna2.models.mistral5_nano import ordered_device, ordered_mv, verify_gdp
+
+    # Keep real projection packing, tables, history and slot updates. Replace
+    # only device arithmetic with deterministic row-dependent CPU operations.
+    calls = []
+
+    def project(x, weight):
+        calls.append(len(weight))
+        return (x[:, :1].float() * weight.T.float()).bfloat16()
+
+    def launch(x, weights, groups):
+        assert groups == 32 and tuple(map(len, weights)) == verify_gdp.ROWS
+        y = x[:, :1].float() * torch.cat(weights).T.float()
+        return y, SimpleNamespace(n_spills=0)
+
+    def recurrent(state, q, k, v, beta, decay, *, divide):
+        assert divide
+        updated = state * decay[:, None, None] + q[:, None].float() + k[:, :1].float()
+        updated += (v[:, 0].float() * beta[:, :1])[:, :, None]
+        return updated[:, :, 0].bfloat16(), updated
+
+    monkeypatch.setattr(torch.Tensor, "is_cuda", True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(ordered_mv, "project", project)
+    monkeypatch.setattr(verify_gdp, "launch", launch)
+    monkeypatch.setattr(ordered_device, "recurrent", recurrent)
+    monkeypatch.setattr(ordered_device, "rms", lambda x, w: (x * w).bfloat16())
+    check_window("cpu")
+    # Only the output projection remains separate in the shared arm.
+    assert calls == [*verify_gdp.ROWS, 3072, 3072] * 4

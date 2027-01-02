@@ -373,3 +373,35 @@ def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
     with pytest.raises(ValueError, match="MXFP4 stream"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+def test_shared_gdp_only_binds_batched_depth_one_target(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import integration as api
+
+    def bind(depth=1):
+        return check_binding(monkeypatch, "0", "1", depth, True, "0", verify=True)
+
+    key = "VLLM_CDNA2_NANO_MTP_SHARED_GDP"
+    monkeypatch.setenv(key, "1")
+    with pytest.raises(ValueError, match="Shared Nano GDP"):
+        bind()
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    with pytest.raises(ValueError, match="Shared Nano GDP"):
+        bind()
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "1")
+    target = bind()
+    assert len(target.decode_graph.verification_reads.windows) == 32
+    assert target.zero_graph.verification_reads is None
+    draft = api.CDNA2NanoMTP(vllm_config=binding_config(monkeypatch, "0", "1", 1, "0"))
+    assert draft.decode_graph is None and not draft.model.batch_mtp_gdp
+    monkeypatch.setenv(key, "true")
+    with pytest.raises(ValueError, match="Shared Nano GDP"):
+        bind()
+    monkeypatch.delenv(key)
+    assert bind().decode_graph.verification_reads is None
+    monkeypatch.setenv(key, "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_ZERO_GRAPH", "0")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_DEPTH", "2")
+    with pytest.raises(ValueError, match="Shared Nano GDP"):
+        bind(2)

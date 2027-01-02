@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Instance-local replay for ordered target decode and bounded verification on an eager host."""
 
+from functools import partial
+
 import torch
 
 from vllm_cdna2.models.mistral5_nano import model
@@ -91,10 +93,51 @@ def single_row(x):
     return x.shape == (1, 3072) and x.dtype == torch.bfloat16 and x.is_cuda
 
 
+class VerificationReads:
+    """Bind the two-row projections only while building a validated verifier graph."""
+
+    def __init__(self):
+        self.windows = tuple(f"layers.{i}.attention." for i, kind, _ in layers() if kind == "M")
+        self.calls = self.warmups = self.captures = 0
+
+    def run(self, bank, forward, x):
+        tables = bank.ordered
+        if not bank.batch_mtp_gdp or getattr(tables, "verification_reads", None) is not None:
+            raise RuntimeError("Invalid shared Nano verification binding")
+        self.calls = 0
+        tables.verification_reads = self
+        try:
+            result = forward(x)
+            if self.calls != len(self.windows):
+                raise RuntimeError("Incomplete shared Nano verification dispatch")
+            if torch.cuda.is_current_stream_capturing():
+                self.captures += 1
+            else:
+                self.warmups += 1
+            return result
+        finally:
+            tables.verification_reads = None
+
+    def project(self, bank, prefix, x):
+        if self.calls >= len(self.windows) or prefix != self.windows[self.calls]:
+            raise RuntimeError("Unexpected shared Nano verification layer")
+        from vllm_cdna2.models.mistral5_nano.verify_gdp import project
+
+        names = ("wq", "wk", "wv", "w_beta", "w_decay", "wo_gate")
+        result = project(x, [bank[prefix + name + ".weight"] for name in names], 32)
+        self.calls += 1
+        return result
+
+
 class DecodeGraph:
     """One serialized vLLM target, one resident body and one vocabulary graph."""
 
-    def __init__(self, *, verify=False, medium=False, batch_reads=False, zero=False, four=False):
+    def __init__(
+        self, *, verify=False, medium=False, batch_reads=False, zero=False, four=False, shared_gdp=False
+    ):
+        if shared_gdp and (verify != 1 or zero or four):
+            raise ValueError("Shared Nano GDP requires a two-row verifier")
+        self.verification_reads = VerificationReads() if shared_gdp else None
         if four and (verify or zero):
             raise ValueError("Four-slot replay requires target only")
         self.four = four
@@ -197,6 +240,9 @@ class DecodeGraph:
 
         def forward(buf):
             return model.target(bank, buf, prepared.__getitem__, target.reduce)
+
+        if self.verification_reads is not None:
+            forward = partial(self.verification_reads.run, bank, forward)
 
         fusion = getattr(bank.ordered, "fusion", None)
         experiments = getattr(bank.ordered, "experiments", None)

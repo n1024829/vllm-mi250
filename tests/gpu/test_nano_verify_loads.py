@@ -71,3 +71,9 @@ def test_both_rows(offset):
         launch(x.repeat(2, 1), weights, 16)
     with pytest.raises(ValueError, match="Expected two contiguous"):
         launch(x, weights[::-1], 32)
+
+
+def test_shared_gdp_window_replay():
+    from tests.helpers.nano_verify_gdp import check_window
+
+    check_window("cuda")
