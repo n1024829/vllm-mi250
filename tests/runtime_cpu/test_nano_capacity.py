@@ -169,3 +169,38 @@ def test_abort_and_queued_refill(chunk):
             assert req.status == RequestStatus.FINISHED_ABORTED
         slot.release()
     assert not engine.requests
+
+
+def test_block_override_disables_extensible_cache(monkeypatch):
+    """The capped pressure worker uses a different allocator from the uncapped control."""
+    from vllm import platforms
+    from vllm.config import CacheConfig, VllmConfig
+
+    monkeypatch.setattr(platforms, "current_platform", NS(is_cuda_alike=lambda: True, is_rocm=lambda: True))
+
+    def resolve(blocks, requested=None):
+        cache = CacheConfig(num_gpu_blocks_override=blocks, enable_extensible_kv_cache=requested)
+        cfg = NS(cache_config=cache, kv_transfer_config=None, parallel_config=NS(enable_elastic_ep=False))
+        VllmConfig._resolve_extensible_kv_cache(cfg)
+        return cache.enable_extensible_kv_cache
+
+    assert resolve(None) is True
+    assert resolve(192) is False
+    with pytest.raises(ValueError, match="num_gpu_blocks_override"):
+        resolve(192, True)
+
+
+def test_capped_rocm_storage_is_page_aligned(monkeypatch):
+    """Check backing bytes without allocating the pressure fixture on a device."""
+    import torch
+    from vllm.v1.worker import utils
+
+    from scripts.nano_cache_budget import plan
+
+    monkeypatch.setattr(utils, "current_platform", NS(is_rocm=lambda: True))
+    raw = plan([262144])["pool_bytes"]
+    assert raw == 1427374080
+    for requested, size in ((raw, raw), (raw + 1, raw + 4096)):
+        buf = utils._allocate_kv_cache_buffer(requested, torch.device("meta"))
+        assert buf.dtype == torch.int8
+        assert buf.untyped_storage().nbytes() == size

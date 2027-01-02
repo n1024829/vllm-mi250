@@ -4,8 +4,8 @@ One 262,016-token prompt plus 128 forced outputs needs **192 blocks**
 under the [target-only packing rule](2026-12-28-nano-cache-memory.md).
 The sparse group needs 187 pages, each with 1,408 positions. Each of
 four recurrent groups needs one page for the whole sequence. Reserve
-block zero. At 7,434,240 bytes per block the minimum mapping rounds
-up to 1,428,160,512 bytes. This excludes the model, scratch, allocator
+block zero. At 7,434,240 bytes per block, 192 blocks require
+1,427,374,080 bytes before allocator rounding. This excludes the model, scratch, allocator
 slack and any graph reservations.
 
 ## What the original workers actually mapped
@@ -53,9 +53,25 @@ With the context fixed at 262,144, the pinned cache planner reserves
 block zero before checking whether one full request fits. At both chunk
 sizes it rejected `num_gpu_blocks_override=191` during planning and
 accepted 192. The five BLHNC views each start at byte zero and share
-one 1,427,374,080-byte backing allocation. With the historical 2 MiB
-mapping granule this rounds to 1,428,160,512 bytes. Verify the actual
-commitment on device before sending a long request.
+one 1,427,374,080-byte backing allocation. The installed allocator depends on how that budget is requested.
+
+The pinned runtime disables extensible KV storage whenever
+`num_gpu_blocks_override` is set. Explicitly requesting both raises an
+error. The ROCm static allocator pads its request to 4096 bytes. A
+meta-tensor check returned 1,427,374,080 storage bytes for the exact cap
+and one extra 4096-byte page when the request grew by one byte. These
+are allocation requests. Actual allocator blocks and reserved segments
+must be measured on device.
+
+With the uncapped extensible allocator, 192 blocks would map
+1,428,160,512 bytes at the historical 2 MiB granularity. For that worker
+check the actual committed block count, segment stride, granularity and
+mapped bytes. For the capped worker require one shared static storage
+and locate its live block in the PyTorch memory snapshot. Record requested
+bytes, allocated block size and enclosing segment size separately. The
+segment may also contain unrelated allocations. Never add static storage
+to a live allocator total that already includes it. Check all views and
+committed lengths before any long input.
 
 The scheduler test deliberately bypasses startup admission. Given a
 191-block pool, full-input reservation left the long request waiting
