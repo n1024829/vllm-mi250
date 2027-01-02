@@ -93,7 +93,8 @@ def check(device, rows, n):
                 **OPTIONS,
             )
         else:
-            _, kernel = replay()
+            prep, kernel = replay()
+            assert prep.n_spills == kernel.n_spills == 0
             assert "v_dot4_i32_i8" in kernel.asm["amdgcn"]
         assert torch.equal(q.cpu(), codes)
         assert torch.equal(steps.cpu(), scales)
@@ -113,7 +114,9 @@ def check_pack(device):
     expected, scales = quantize(x)
     q = torch.empty_like(expected, device=device)
     steps = torch.empty_like(scales, device=device)
-    pack[(steps.numel(),)](x.to(device), q, steps, **OPTIONS)
+    kernel = pack[(steps.numel(),)](x.to(device), q, steps, **OPTIONS)
+    if device != "cpu":
+        assert kernel.n_spills == 0
     assert torch.equal(q.cpu(), expected)
     assert torch.equal(steps.cpu(), scales)
 
