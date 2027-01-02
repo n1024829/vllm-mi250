@@ -28,6 +28,24 @@ Use [ADR 0002](docs/decisions/0002-numerical-qualification.md) alongside [publis
 
 Each milestone description holds its objective and exit criteria. No milestone has a due date. Close a milestone only when every exit criterion is met and evidenced; move incomplete scope to an explicit follow-up milestone at review.
 
+### Mistral 5 Nano on CDNA2
+
+[Upstream PR #75856](https://github.com/vllm-project/vllm/pull/75856) tested MI300X with three official proposals. At [9441a9f](https://github.com/vllm-project/vllm/blob/9441a9feb7ec748f80301dd030c88fc4470f7da0/vllm/model_executor/layers/sparse_attn_indexer.py#L1708), the AITER-free sparse indexer requires CDNA3 or newer. Its results combine different hardware, compilation, graph replay and speculation. Measure each change on MI210 with the pinned plugin.
+
+**Production baseline · milestone 2.** Use [#392](https://github.com/n1024829/vllm-mi250/issues/392) for official MTP correctness and rollback. Check reasoning effort, streaming and tool calls in [#472](https://github.com/n1024829/vllm-mi250/issues/472). Establish a reproducible GSM8K reference in [#473](https://github.com/n1024829/vllm-mi250/issues/473). Publish coverage and limitations through [#393](https://github.com/n1024829/vllm-mi250/issues/393). Keep [#389](https://github.com/n1024829/vllm-mi250/issues/389) and [#390](https://github.com/n1024829/vllm-mi250/issues/390) responsible for long histories. A benchmark score cannot extend the 4K serving limit.
+
+**Performance · milestone 3.** Keep the [fixed workload](https://github.com/n1024829/vllm-mi250/issues/104) and the **>50 tokens/s target-only** objective in [#109](https://github.com/n1024829/vllm-mi250/issues/109). Separately, can official MTP beat the fastest qualified target on both prompts in both launch orders and both clean passes? Compare [complete rounds](docs/decisions/0002-numerical-qualification.md#nano-speculative-decoding) with the same target and report any loss.
+
+| Priority | Comparison | Work and dependencies |
+|---|---|---|
+| P0 | Reduce the cost of verifying two rows | Start from [the depth-one comparison](https://github.com/n1024829/vllm-mi250/pull/324). Integrate [shared GDP reads](docs/research/2026-12-31-nano-verify-loads.md) in [#466](https://github.com/n1024829/vllm-mi250/issues/466), test vocabulary reuse in [#467](https://github.com/n1024829/vllm-mi250/issues/467) and adapt narrow projections, residuals and routing in [#468](https://github.com/n1024829/vllm-mi250/issues/468). Combine passing changes under [#79](https://github.com/n1024829/vllm-mi250/issues/79). |
+| P1 | Remove repeated work during exact sparse selection | Prepare each query once in [#469](https://github.com/n1024829/vllm-mi250/issues/469). Test a stable top-2,048 merge in [#470](https://github.com/n1024829/vllm-mi250/issues/470) with scoring fixed. Keep approximate selection in [#408](https://github.com/n1024829/vllm-mi250/issues/408) separate. |
+| P1 | Isolate compilation and capture | Compare target compilation, decode-only capture and independent draft replay in [#471](https://github.com/n1024829/vllm-mi250/issues/471). Keep the target-only geometry checks in [#80](https://github.com/n1024829/vllm-mi250/issues/80). |
+| P2 | Test a third official proposal | Use [#475](https://github.com/n1024829/vllm-mi250/issues/475) only after [#392](https://github.com/n1024829/vllm-mi250/issues/392) and the two-row studies establish the supported control and round costs. Preserve every possible committed prefix. |
+| P2 | Improve grouped expert prefill | Compare the schedule in [upstream PR #75880](https://github.com/vllm-project/vllm/pull/75880) against packed full chunks and ordered tails in [#474](https://github.com/n1024829/vllm-mi250/issues/474). Measure the complete [#391](https://github.com/n1024829/vllm-mi250/issues/391) workload. |
+
+**Runtime · milestone 6.** Use the adapter inventory in [#70](https://github.com/n1024829/vllm-mi250/issues/70) to assess upstream Mistral 5 when available. Record missing model registration on 0.36 and check both the platform guard and paged-logits dispatch on gfx90a. Retain the plugin until installed parity, capacity and rollback pass. Keep the runtime decision in [#59](https://github.com/n1024829/vllm-mi250/issues/59) and [PR #67](https://github.com/n1024829/vllm-mi250/pull/67) independent.
+
 ### Mistral 5 Nano precision experiments
 
 [Milestone 3](https://github.com/n1024829/vllm-mi250/milestone/3) asks which changes improve time to first token, decode or usable capacity on MI210. [ADR 0003](docs/decisions/0003-nano-format-quality.md) defines a separate research comparison against emulated Blackwell formats. It cannot qualify production or establish measured Blackwell parity. Keep the [earlier decisions and evidence](docs/research/2026-12-31-nano-precision-review.md) with each comparison.

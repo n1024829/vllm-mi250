@@ -36,6 +36,18 @@ Use [ADR 0003](0003-nano-format-quality.md) for a prospective comparison against
 2. **Diagnostic only.** After those checks, a bounded performance screen may precede full quality evaluation. Record failed exact comparisons, errors, workload and timing together. Use this to decide whether to continue. No serving, promotion or end-to-end speedup claim follows from a screen.
 3. **Qualification.** Pass the declared mode's checks before collecting claimable timings. Run two clean passes and uninstrumented comparisons in both launch orders. Report medians and ranges for prefill, time to first token, steady decode, memory and relevant concurrency. Compare against the best qualified control on the same workload. Verify rollback by disabling the candidate, rebuilding affected caches and graphs and rerunning the reference. Keep the reference if gains fall within noise or quality is inconclusive.
 
+### Nano speculative decoding
+
+Qualify the [official verifier](https://github.com/n1024829/vllm-mi250/issues/392) against its fixed target before claiming a gain. For each supported depth, check every accepted prefix, correction, bonus and final partial window. Compare convolution history, recurrent snapshots, sparse pages, output and stops after rejection, cancellation and slot reuse. A four-row verification window belongs to one request. Four independent requests need separate isolation tests.
+
+Use [the delivery protocol](https://github.com/n1024829/vllm-mi250/pull/324) for the [Nano comparisons](../../ROADMAP.md#mistral-5-nano-on-cdna2). Count proposals reached and accepted by position, rounds through stop and actual replays. Count only delivered tokens. Include discarded lookahead in elapsed cost. Divide the matched target’s first-to-last delivery interval by the speculative round count to find the break-even time per round. Recompute it whenever the target or delivery pattern changes.
+
+Hold kernels fixed when comparing manual replay, compiled target, decode-only graphs and independently captured draft execution. Verify which operations were compiled and replayed. Record cold startup, first-token latency, steady decode, total elapsed time and peak memory. Measure stage costs separately from uninstrumented delivery. Include vocabulary time only once when sampling already includes it.
+
+### Nano endpoint and reasoning checks
+
+Pin the tokenizer, template, reasoning settings, parsers, sampling and output budget. Check streamed and complete final answers, structured tool arguments and recovery after an invalid request using inert tools. For [GSM8K](https://github.com/n1024829/vllm-mi250/issues/473), report the harness, five-shot examples, coverage, exclusions, invalid answers and truncations. Keep raw and visible grades distinct. An external score supplements the registered distribution, natural-stop and retrieval checks. It cannot establish cross-device parity.
+
 ### Inkling 2 Mini image input
 
 Qualify each [image workload](../../ROADMAP.md#inkling-2-mini-image-input) against an image-conditioned control. Use text-only runs to check regressions and rollback. A successful text run cannot establish that the model used the image.
