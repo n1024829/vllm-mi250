@@ -290,6 +290,148 @@ override, then restart with `mini-4k.yaml`. In both launch orders the fresh
 text server rejected the image with HTTP 400 and returned `5` with the same
 51 token IDs and stop.
 
+## Experimental two-image chat at 4K
+
+Use [mini-two-images-4k.yaml](../../configs/mini-two-images-4k.yaml)
+on one MI210 with TP1 and the locked Mini target. Keep speculation,
+prefix caching and the processor cache off. Use the same
+`VLLM_MAX_IMAGE_PIXELS=409600` override as for one image. The override
+applies to each image. Each side must also fit within 640 pixels.
+
+Count the marker and padded visual positions for each image separately.
+Two 480×320 stills use 194 positions. Two 640×640 stills use 514
+positions and 819,200 pixels, leaving 3,582 positions for rendered text,
+chat framing and output combined. Keep the 512-token chunk size and
+four-slot limit. The encoder runs eagerly.
+
+### Vision comparison on 2 January 2027
+
+MI210 job 13394 failed the exact repeated-image check before reaching
+the largest repeated pair. Diagnostic job 13397 traced the difference
+to BF16 linear calls on packed rows. The two-image profile now runs
+these projections separately for each image while keeping attention
+packed. The one-image profile retains its original path.
+
+Job 13410 at `5fce190f` verified all 422 locked BF16 tensors. Each
+single encode made 95 linear calls and each pair made 190, with 23
+non-causal `flash_attn_varlen_func` calls in either case. All ten
+projected spans across five pairs matched separate encodes exactly.
+The pairs were AB, BA, AA, AC and DD. A was 41×81 pixels, B and C
+were different 121×39 inputs and D was 640×640 (height × width).
+Reversing the pair preserved placement. Changing only the second
+image changed its projection and left the first unchanged. Both
+repeated pairs matched exactly, including two 640×640 inputs.
+
+Against the [dense reference](../../tests/helpers/mini_image_reference.py),
+worst per-row relative L2 was 0.019233 for encoder output and 0.016421
+for projection, within 0.05. Normalized patches and merged positions
+matched exactly. Peak allocation for this component check was
+2,686,544,896 bytes.
+
+### Ordered answers and capacity on 2 January 2027
+
+MI210 jobs 13410 and 13413 used commit
+`5fce190f35d5b30441107cda8a3fe73468b16d98`, Mini revision
+`fcd43a4241eb71e9f56f5f4d4bb125438cc613d9`, vLLM
+`0.35.0+rocm101` and BF16 KV. The SIF SHA256 was
+`e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`
+and the installed wheel SHA256 was
+`e563b65d85d419afff5032b28cb8f7c06ac9125c3e2401a9591caf0666c797bb`.
+
+Job 13413 started two fresh servers with the two-image profile.
+The example below produced the same 245 prompt IDs for all four pairs.
+Each serial encode used two separate sequences of length 385 and
+returned 192 BF16 rows. Both servers returned identical greedy IDs
+and natural stops for each pair.
+
+| First square | Second square | Answer | Output tokens |
+|---|---|---|---:|
+| Red | Blue | `red blue` | 48 |
+| Blue | Red | `blue red` | 48 |
+| Red | Red | `red red` | 42 |
+| Blue | Blue | `blue blue` | 42 |
+
+On each server, two reversed pairs and a text request overlapped on
+three distinct slots. All three matched their serial controls. One
+server encoded both pairs in one 384-row batch. After a stream was
+cancelled at its first token, the scheduler removed the request and
+the worker released the slot. The next request reused it and returned
+`blue red` with the original IDs. A third image returned HTTP 400 and
+the next valid pair also matched exactly.
+
+Two 640×640 images fit in a 4,095-token prompt with one output token.
+A 4,096-token prompt requesting one more token returned HTTP 400.
+The next 4,095-token request repeated the original IDs and length stop.
+This checks capacity only. Both servers recorded zero preemptions and
+graceful worker exits.
+
+| Two-image server | Peak HBM sampled every 100 ms (bytes) | Peak allocated (bytes) | Peak reserved (bytes) |
+|---|---:|---:|---:|
+| First | 64,497,082,368 | 63,041,494,528 | 63,579,357,184 |
+| Second | 64,283,201,536 | 63,041,898,496 | 63,365,447,680 |
+
+The one-image restart rejected a pair and reproduced the single-image
+IDs and stops for blue and red. Both text-only runs rejected images and
+returned `5` with the same 51 output IDs and stop as job 13320. All
+servers completed API shutdown. The initial text and single-image runs
+each logged a shared-memory cleanup warning. Sampled HBM returned to
+the initial level before the next model loaded. Sampling ended during
+final text teardown. Only the two-image workers explicitly logged
+graceful exit. These checks cover target-only correctness at 4K.
+Graph replay, speed, DSpark with two images and longer contexts remain
+unverified for this profile.
+
+### Send two interleaved images
+
+Start the server as in the [colour comparison](#reproduce-the-colour-comparison)
+using the two-image configuration. Keep the imports and `url, model`
+line from that client and replace the rest with the following code.
+
+~~~python
+def square(colour):
+    image = Image.new("RGB", (480, 320), "white")
+    ImageDraw.Draw(image).rectangle((115, 35, 364, 284), fill=colour)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    data = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    return {"type": "image_url", "image_url": {"url": data}}
+
+
+question = (
+    "What color is each square? Reply with only the two color words "
+    "in image order, separated by a space."
+)
+for first, second in (("red", "blue"), ("blue", "red"), ("red", "red"), ("blue", "blue")):
+    parts = [
+        {"type": "text", "text": "First image:"},
+        square(first),
+        {"type": "text", "text": "Second image:"},
+        square(second),
+        {"type": "text", "text": question},
+    ]
+    body = dict(
+        model=model, messages=[dict(role="user", content=parts)],
+        temperature=0, seed=447, reasoning_effort="none",
+        max_tokens=256, return_token_ids=True,
+    )
+    request = urllib.request.Request(
+        url + "/v1/chat/completions", json.dumps(body).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=300) as response:
+        choice, = json.load(response)["choices"]
+    answer = choice["message"]["content"]
+    print(first, second, answer, choice["finish_reason"])
+    assert choice["finish_reason"] == "stop"
+    assert answer.strip().casefold() == first + " " + second
+~~~
+
+For one-image rollback, restart with `mini-image-4k.yaml` and the
+same per-image pixel override. Check that the pair returns HTTP 400
+and that the one-image client still answers both colours. For text
+rollback, remove the override, restart with `mini-4k.yaml` and verify
+image rejection and the original greedy text IDs and stop.
+
 ## Mooncake offload contract and MI210 qualification
 
 Off default. [The shared Mooncake contract](../guides/mooncake-offload-contract.md)
