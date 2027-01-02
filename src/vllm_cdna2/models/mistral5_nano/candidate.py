@@ -439,7 +439,25 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
     return name if name is not None else "wide16_expert128"
 
 
+def prefill_softmax_enabled(cfg, kernel):
+    """The isolated QKV profile already requires the TP1 target graph without MTP."""
+    flag = "VLLM_CDNA2_NANO_PREFILL_SOFTMAX"
+    value = os.getenv(flag, "0")
+    if value not in ("0", "1"):
+        raise ValueError(f"Expected {flag}=0 or 1")
+    if value == "1" and (
+        kernel != "wide16_expert128_qkv"
+        or cfg.model_config.max_model_len != 4096
+        or cfg.scheduler_config.max_num_batched_tokens != 512
+        or cfg.scheduler_config.max_num_seqs != 1
+        or getattr(cfg.scheduler_config, "enable_chunked_prefill", False) is not True
+    ):
+        raise ValueError(f"{flag} requires single-request 4K QKV prefill with 512-token chunks")
+    return value == "1"
+
+
 class Ordered(Tables):
+    prefill_softmax = False
     context_limit = 4096
     wide_read = Tables.read
     wide_write = Tables.write
@@ -561,7 +579,10 @@ class Ordered(Tables):
         ):
             from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk
 
-            result = attention_chunk(pages, batch, q, ids, count, self.lut)
+            if self.prefill_softmax and count == TOP:
+                result = attention_chunk(pages, batch, q, ids, count, self.lut, fused_softmax=True)
+            else:
+                result = attention_chunk(pages, batch, q, ids, count, self.lut)
             self.prefill_count += 1
             return result
         outputs = []

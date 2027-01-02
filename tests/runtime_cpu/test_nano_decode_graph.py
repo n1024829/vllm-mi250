@@ -373,3 +373,67 @@ def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
     with pytest.raises(ValueError, match="MXFP4 stream"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+@pytest.mark.parametrize("value", [None, "0", "1"])
+def test_prefill_softmax_bound_once(monkeypatch, value):
+    from vllm_cdna2.models.mistral5_nano import candidate, integration
+
+    flag = "VLLM_CDNA2_NANO_PREFILL_SOFTMAX"
+    monkeypatch.delenv(flag, raising=False)
+    if value is not None:
+        monkeypatch.setenv(flag, value)
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128_qkv")
+    cfg = binding_config(monkeypatch, "1", "1", 0, "1", slots=1)
+
+    class Bank:
+        def load(self, weights):
+            pass
+
+        def __getitem__(self, name):
+            return torch.zeros(1, 1)
+
+    monkeypatch.setattr(integration, "Bank", lambda *args: Bank())
+    monkeypatch.setattr(candidate, "Ordered", lambda bank, *, prefill: NS(prefill=prefill))
+    target = integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+    monkeypatch.setenv(flag, "0" if value == "1" else "1")
+    target.load_weights([])
+    assert target.model.ordered.prefill_softmax is (value == "1")
+    assert target.decode_graph.rows == 1 and not target.decode_graph.four
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["flag", "kernel", "limit", "chunk", "slots", "unchunked", "mtp", "prefix", "four", "tp2", "fusion"],
+)
+def test_prefill_softmax_rejects_other_profiles(monkeypatch, change):
+    from vllm_cdna2.models.mistral5_nano import candidate, integration
+
+    cfg = binding_config(monkeypatch, "1", "1", int(change == "mtp"), "1", slots=1)
+    monkeypatch.setattr(integration, "Bank", lambda *args: pytest.fail("Allocated before validation"))
+    monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_SOFTMAX", "true" if change == "flag" else "1")
+    monkeypatch.setenv(candidate.PREFILL_KERNEL, "wide16_expert128_qkv")
+    if change == "kernel":
+        monkeypatch.delenv(candidate.PREFILL_KERNEL)
+    if change == "limit":
+        cfg.model_config.max_model_len = 2048
+    if change == "chunk":
+        cfg.scheduler_config.max_num_batched_tokens = 256
+    if change == "slots":
+        cfg.scheduler_config.max_num_seqs = 2
+    if change == "unchunked":
+        cfg.scheduler_config.enable_chunked_prefill = False
+    if change == "prefix":
+        cfg.cache_config.enable_prefix_caching = True
+    if change == "four":
+        cfg.scheduler_config.max_num_seqs = 4
+        monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+        monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
+        monkeypatch.setenv("VLLM_CDNA2_NANO_PREFILL_4K", "0")
+        monkeypatch.setenv(candidate.PREFILL_KERNEL, candidate.C4_RECURRENT)
+    if change == "tp2":
+        monkeypatch.setattr(integration, "get_tensor_model_parallel_world_size", lambda: 2)
+    if change == "fusion":
+        monkeypatch.setenv("VLLM_CDNA2_NANO_CONV_SILU", "1")
+    with pytest.raises(ValueError, match="Nano|NANO"):
+        integration.CDNA2NanoForCausalLM(vllm_config=cfg)

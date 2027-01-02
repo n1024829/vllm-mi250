@@ -101,3 +101,27 @@ def probabilities(score, live):
     if kernel.n_spills:
         raise RuntimeError("Nano short graph softmax spilled")
     return result
+
+
+def prefill_probabilities(score, live):
+    """One wave per head, including a partial slice of a larger prefill."""
+    if (
+        score.ndim != 3
+        or not 1 <= len(score) <= 64
+        or score.shape[1:] != (16, 2048)
+        or score.dtype != torch.float32
+        or not score.is_cuda
+        or live.shape != (len(score), 2048)
+        or live.dtype != torch.bool
+        or live.device != score.device
+        or not score.is_contiguous()
+        or not live.is_contiguous()
+    ):
+        raise ValueError("Invalid Nano prefill probability inputs")
+    result = torch.empty_like(score)
+    kernel = _softmax[(len(score) * 16,)](
+        score, live, result, 2048, _HIGH, _LOW, _POLY, allow_flush_denorm=False, **OPTS
+    )
+    if kernel.n_spills:
+        raise RuntimeError("Nano prefill softmax spilled")
+    return result

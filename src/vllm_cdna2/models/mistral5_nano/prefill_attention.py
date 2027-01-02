@@ -75,7 +75,7 @@ def _product(A, B, Out, Lengths, N: tl.constexpr, SCORE: tl.constexpr):
         tl.store(Out + row * width + col, (acc + other).to(tl.bfloat16))
 
 
-def attention_chunk(pages, batch, q, ids, count, lut):
+def attention_chunk(pages, batch, q, ids, count, lut, *, fused_softmax=False):
     if (
         count not in (64, 128, 256, 512, 1024, TOP)
         or q.shape != (len(batch.slots), 16, 256)
@@ -84,6 +84,13 @@ def attention_chunk(pages, batch, q, ids, count, lut):
         or pages.draft
     ):
         raise ValueError("Expected packed target attention rows")
+    softmax = vector_softmax
+    if fused_softmax:
+        if count != TOP or len(q) <= 16 or torch.cuda.is_current_stream_capturing():
+            raise ValueError("Expected uncaptured Nano prefill at 2048 keys")
+        from vllm_cdna2.models.mistral5_nano.short_softmax import prefill_probabilities
+
+        softmax = prefill_probabilities
     # Score consumes K before mix needs V. Reuse one allocation on the
     # current stream for [query, dim, key] then [query, key, dim].
     size = min(64, len(q))
@@ -104,7 +111,7 @@ def attention_chunk(pages, batch, q, ids, count, lut):
         # the real zero length and must never read its stale KV scratch.
         live[:, 0] |= pad
         _product[(n, 16, count // 64)](q[sl].contiguous(), scratch, scores, lengths, count, True, **OPTS)
-        prob = vector_softmax(scores[:n], live)
+        prob = softmax(scores[:n], live)
         unpack(*args, False, **OPTS)
         _product[(n, 16, 4)](prob, scratch, result[sl], lengths, count, False, **OPTS)
         del prob
