@@ -24,6 +24,7 @@ def mini_worker(monkeypatch, tmp_path):
 
     class Target:
         def __init__(self, *, vllm_config, prefix):
+            self.visual = getattr(vllm_config, "visual", None)
             self.model = NS(layers=layers)
             self.text_config = vllm_config.model_config.hf_config.text_config
 
@@ -179,3 +180,21 @@ def test_reject_incompatible_request(mini_worker, field, value):
     with pytest.raises(ValueError, match="Mini fusion|Mini DSpark"):
         mini_worker.start("A", "A")
     mini_worker.table.assert_not_called()
+
+
+def test_mini_vision_dispatch(mini_worker, monkeypatch):
+    config = mini_worker.config
+    config.speculative_config = None
+    config.visual = NS(per_image_linears=False)
+    config.compilation_config = NS(cudagraph_mm_encoder=True)
+    processing = NS(two_image_profile=lambda model: model.two_images)
+    monkeypatch.setitem(sys.modules, "vllm_cdna2.models.inkling2_mini.processing", processing)
+    config.model_config.two_images = False
+    mini_worker.start(None, None)
+    assert not config.visual.per_image_linears
+    config.model_config.two_images = True
+    with pytest.raises(ValueError, match="eager vision"):
+        mini_worker.start(None, None)
+    config.compilation_config.cudagraph_mm_encoder = False
+    mini_worker.start(None, None)
+    assert config.visual.per_image_linears

@@ -19,22 +19,22 @@ def _validate_still(width, height, animated):
         )
 
 
+def two_image_profile(model):
+    mm = model.get_multimodal_config()
+    image = mm.limit_per_prompt.get("image")
+    return (
+        image is not None
+        and image.count == 2
+        and (image.width, image.height) == (MAX_SIDE, MAX_SIDE)
+        and model.max_model_len == 4096
+        and not mm.enable_mm_embeds
+        and mm.mm_processor_cache_gb == 0
+    )
+
+
 class MiniProcessingInfo(Inkling2ProcessingInfo):
     def get_supported_mm_limits(self):
-        # Keep the existing limit for defaults and for other context sizes.
-        model = self.ctx.model_config
-        mm = model.get_multimodal_config()
-        image = mm.limit_per_prompt.get("image")
-        if (
-            image is not None
-            and image.count == 2
-            and (image.width, image.height) == (MAX_SIDE, MAX_SIDE)
-            and model.max_model_len == 4096
-            and not mm.enable_mm_embeds
-            and mm.mm_processor_cache_gb == 0
-        ):
-            return {"image": 2}
-        return {"image": 1}
+        return {"image": 2 if two_image_profile(self.ctx.model_config) else 1}
 
     def parse_mm_data(self, mm_data, *, validate=True):
         items = super().parse_mm_data(mm_data, validate=validate)

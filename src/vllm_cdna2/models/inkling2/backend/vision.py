@@ -47,6 +47,16 @@ class VisionMetadata(NamedTuple):
     pool_rows: torch.Tensor
     cu_seqlens: torch.Tensor
     max_seqlen: int
+    # Eager Mini only. Each transformer sequence includes one CLS row.
+    image_lengths: tuple[int, ...] = ()
+
+
+def _project(layer: nn.Linear, x: torch.Tensor, lengths: tuple[int, ...]) -> torch.Tensor:
+    # Packed BF16 GEMMs on MI210 can round identical rows differently at
+    # different offsets. Use the single-image GEMM shapes, then repack for attention.
+    if not lengths:
+        return layer(x)
+    return torch.cat([layer(part) for part in x.split(lengths)])
 
 
 class Inkling2VisionAttention(nn.Module):
@@ -58,7 +68,7 @@ class Inkling2VisionAttention(nn.Module):
         self.out_proj = _linear(width, width)
 
     def forward(self, hidden: torch.Tensor, metadata: VisionMetadata) -> torch.Tensor:
-        qkv = self.qkv_proj(hidden)
+        qkv = _project(self.qkv_proj, hidden, metadata.image_lengths)
         apply_rotary_qk_(qkv, metadata.meta, self.num_heads)
         q, k, v = qkv.view(-1, 3, self.num_heads, self.head_dim).unbind(1)
         out = flash_attn_varlen_func(
@@ -72,7 +82,7 @@ class Inkling2VisionAttention(nn.Module):
             softmax_scale=self.head_dim**-0.5,
             causal=False,
         )
-        return self.out_proj(out.view(hidden.shape))
+        return _project(self.out_proj, out.view(hidden.shape), metadata.image_lengths)
 
 
 class Inkling2VisionMLP(nn.Module):
@@ -81,8 +91,9 @@ class Inkling2VisionMLP(nn.Module):
         self.c_fc = _linear(width, intermediate_size)
         self.c_proj = _linear(intermediate_size, width)
 
-    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
-        return self.c_proj(F.gelu(self.c_fc(hidden)))
+    def forward(self, hidden: torch.Tensor, lengths: tuple[int, ...]) -> torch.Tensor:
+        expanded = _project(self.c_fc, hidden, lengths)
+        return _project(self.c_proj, F.gelu(expanded), lengths)
 
 
 class Inkling2VisionLayerScale(nn.Module):
@@ -115,7 +126,7 @@ class Inkling2VisionLayer(nn.Module):
         """
         attn = self.self_attn(normed, metadata)
         normed = scaled_residual_norm_(hidden, attn, self.ls_1.gamma, self.ln_2)
-        mlp = self.mlp(normed)
+        mlp = self.mlp(normed, metadata.image_lengths)
         return scaled_residual_norm_(hidden, mlp, self.ls_2.gamma, next_norm)
 
 
@@ -147,6 +158,7 @@ class Inkling2VisionEncoder(nn.Module):
 
     def __init__(self, config: Mapping[str, Any], text_hidden_size: int) -> None:
         super().__init__()
+        self.per_image_linears = False
         self.patch_size = config["native_patch_size"]
         self.merge_size = config["adapter_merge_size"]
         self.posemb_grid_size = config["posemb_grid_size"]
@@ -204,7 +216,10 @@ class Inkling2VisionEncoder(nn.Module):
         meta_t, patch_rows_t, offsets_t, pool_t, cu_t = packed_t.split(sizes)
         # The reference's bound on the tokens of any one image.
         max_seqlen = max(257, num_tokens - len(lengths) + 1)
-        return VisionMetadata(meta_t.view(-1, 4), patch_rows_t, offsets_t, pool_t, cu_t, max_seqlen)
+        image_lengths = tuple(lengths) if self.per_image_linears and len(lengths) > 1 else ()
+        return VisionMetadata(
+            meta_t.view(-1, 4), patch_rows_t, offsets_t, pool_t, cu_t, max_seqlen, image_lengths
+        )
 
     def forward(self, pixels: torch.Tensor, grid_thw: torch.Tensor) -> torch.Tensor:
         side = self.patch_size * self.merge_size
@@ -228,9 +243,10 @@ class Inkling2VisionEncoder(nn.Module):
             _PROCESSOR_CLIP_STD,
             _CLIP_STD,
         )
+        patch_lengths = tuple(n - 1 for n in metadata.image_lengths)
         g = self.posemb_grid_size
         hidden, normed = embed_tokens(
-            embeddings.patch_embedding(patches),
+            _project(embeddings.patch_embedding, patches, patch_lengths),
             metadata.patch_rows,
             embeddings.position_embedding.view(g, g, -1),
             metadata.meta,
@@ -245,7 +261,9 @@ class Inkling2VisionEncoder(nn.Module):
             normed = layer(hidden, normed, metadata, next_norm)
         pooled = hidden.index_select(0, metadata.pool_rows)
         pooled = pooled.view(-1, self.merge_size**2 * hidden.shape[-1])
-        return self.proj_out(F.gelu(self.proj_in(pooled)))
+        merged_lengths = tuple(n // self.merge_size**2 for n in patch_lengths)
+        projected = _project(self.proj_in, pooled, merged_lengths)
+        return _project(self.proj_out, F.gelu(projected), merged_lengths)
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Load `model.visual.*` checkpoint tensors with that prefix stripped."""
