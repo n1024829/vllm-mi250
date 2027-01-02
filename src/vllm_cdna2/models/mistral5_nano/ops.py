@@ -259,3 +259,36 @@ def attend(
     inv = 1.0 / tl.maximum(z, 1.0)
     tl.store(Out + x, (a * inv).to(tl.bfloat16))
     tl.store(Out + x + 128, (b * inv).to(tl.bfloat16))
+
+
+@triton.jit
+def sparse_topk(Scores, Ends, Previous, Output, start, width, FINAL: tl.constexpr):
+    """Rank one scalar score tile. Only non-final tiles spill packed winners."""
+    row = tl.program_id(0)
+    col = tl.arange(0, 4096)
+    pos = start + col
+    scores = tl.load(Scores + row * width + col, col < width, other=-float("inf"))
+    bits = scores.to(tl.uint32, bitcast=True)
+    # Map finite FP32 to unsigned increasing order, canonicalizing both zeros.
+    magnitude = bits & 0x7FFFFFFF
+    bits = tl.where(magnitude == 0, 0, bits)
+    rank = bits ^ tl.where((bits & 0x80000000) != 0, 0xFFFFFFFF, 0x80000000)
+    # Paged.check bounds absolute positions to 20 bits. Earlier wins ties.
+    key = (rank.to(tl.int64) << 20) | (0xFFFFF - pos).to(tl.int64)
+    live = pos < tl.load(Ends + row)
+    # Propagate any malformed score to the first result, even across tiles.
+    valid = tl.where(live, magnitude < 0x7F800000, bits == 0xFF800000)
+    key = tl.where(valid, tl.where(live, key, 0), 1 << 52)
+    winners = tl.topk(key, 2048)
+    dst = tl.arange(0, 2048)
+    if Previous is not None:
+        # Bitonic split of two descending lists. Each discarded minimum
+        # has at least 2048 keys ahead of it in the combined ordering.
+        other = tl.load(Previous + row * 2048 + (2047 - dst))
+        winners = tl.sort(tl.maximum(winners, other), descending=True)
+    if FINAL:
+        ids = 0xFFFFF - (winners.to(tl.int32) & 0xFFFFF)
+        ids = tl.where(winners == 0, -1, ids)
+        tl.store(Output + row * 2048 + dst, tl.where(winners == (1 << 52), -2, ids))
+    else:
+        tl.store(Output + row * 2048 + dst, winners)
