@@ -158,20 +158,25 @@ def run_turns(engine, turns, *, cancel=None):
                     and tokens == ref["tokens"][: len(tokens)],
                     "Wrong Nano prefix, hit or decision",
                 )
-                if not row.finished and (rid != cancel or not tokens):
+                if not row.finished and not tokens:
                     continue
-                cancelled = rid == cancel
-                require(row.finished != cancelled and tokens, "Missing live Nano cancellation or completion")
                 scores = [float(d[t].logprob) for d, t in zip(out.logprobs, tokens, strict=True)]
-                if cancelled:
-                    engine.abort_request([rid])
-                    ref = dict(
-                        tokens=ref["tokens"][: len(tokens)], scores=ref["scores"][: len(tokens)], finish=None
-                    )
+                cancelled = rid == cancel
                 result = dict(
                     tokens=tokens, scores=scores, finish=out.finish_reason, reused=hit, cancelled=cancelled
                 )
-                check_pair(result, ref)
+                if not row.finished:
+                    # Check cumulative scores before the next engine step can replace them.
+                    prefix = dict(
+                        tokens=ref["tokens"][: len(tokens)], scores=ref["scores"][: len(tokens)], finish=None
+                    )
+                    check_pair(result, prefix)
+                    if not cancelled:
+                        continue
+                    engine.abort_request([rid])
+                else:
+                    require(not cancelled, "Missing live Nano cancellation")
+                    check_pair(result, ref)
                 results[rid] = result
                 del pending[rid]
         require(overlap and not pending, "Missing joint Nano progress")

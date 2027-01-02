@@ -309,3 +309,20 @@ def test_scored_turns_and_bad_receipts(monkeypatch):
     engine.score = -1.0
     engine.vllm_config.cache_config.enable_prefix_caching = False
     assert reuse.run_turns(engine, {"off": (cold, [1] * BLOCK + [2], 0, ref)})["off"]["reused"] == 0
+
+
+@pytest.mark.parametrize("bad_score", [float("nan"), -1.11])
+def test_bad_live_score_cannot_be_hidden_by_a_correct_final_row(monkeypatch, bad_score):
+    class Transient(Stream):
+        def step(self):
+            rows = super().step()
+            if not rows[0].finished:
+                rows[0].outputs[0].logprobs[0][11].logprob = bad_score
+            return rows
+
+    engine = Transient(config(monkeypatch, 4))
+    ref = dict(tokens=[11, 11], scores=[-1.0, -1.0], finish="length")
+    turns = {str(i): (Session(), [1] * BLOCK + [i], BLOCK, ref) for i in range(4)}
+    with pytest.raises(ValueError, match="scores"):
+        reuse.run_turns(engine, turns)
+    assert set(engine.cancelled) == turns.keys() and not engine.live
