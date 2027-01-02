@@ -1,11 +1,21 @@
 """Check the shape of each BF16 projection with device kernels stubbed."""
 
+from importlib.util import find_spec, module_from_spec
+
 import torch
 
 
 @torch.inference_mode()
 def test_per_image_projections_keep_attention_packed(monkeypatch):
-    from vllm_cdna2.models.inkling2.backend import vision
+    from vllm.v1.attention.backends import fa_utils
+
+    # CPU vLLM omits FlashAttention. Load a private copy so the stub cannot
+    # leak into other tests via the cached vision module.
+    spec = find_spec("vllm_cdna2.models.inkling2.backend.vision")
+    vision = module_from_spec(spec)
+    with monkeypatch.context() as imports:
+        imports.setattr(fa_utils, "flash_attn_varlen_func", None, raising=False)
+        spec.loader.exec_module(vision)
 
     config = dict(
         native_patch_size=2,
