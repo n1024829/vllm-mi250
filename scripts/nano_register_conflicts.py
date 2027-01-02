@@ -1,5 +1,8 @@
 """Matched 16K Nano histories for the early same-unit distractor diagnostic."""
 
+import re
+
+from scripts.nano_continuation import _validate
 from scripts.nano_register_pairs import CAP, LENGTH, _records
 from scripts.nano_register_placement import CODE, COUNT, FIRST, WIDTH
 from scripts.nano_retrieval import _prompt, _record
@@ -75,3 +78,25 @@ def fixtures(tokenizer):
     if len({item["sha256"] for item in cases.values()}) != len(ORDER):
         raise ValueError("Duplicate conflict history")
     return {name: cases[name] for name in ORDER}
+
+
+def diagnose(row, answer, token_bytes):
+    """Describe copying and closure, independently of the raw and visible grades."""
+    _validate(row, CAP)
+    if not re.fullmatch("[0-9]{6}", answer):
+        raise ValueError("Invalid requested code")
+    # Match across token boundaries, even if a capped output ends mid-character.
+    output = b"".join(token_bytes(t) if t >= 1000 else b"|" for t in row["tokens"])
+    codes = re.findall(rb"(?<![0-9])[0-9]{6}(?![0-9])", output)
+
+    def ranks(token):
+        return [
+            next((rank for rank, (t, _) in enumerate(pair, 1) if t == token), None) for pair in row["top_two"]
+        ]
+
+    return dict(
+        first_code=codes[0].decode("ascii") if codes else None,
+        requested_count=codes.count(answer.encode("ascii")),
+        close_ranks=ranks(35),
+        eos_ranks=ranks(2),
+    )

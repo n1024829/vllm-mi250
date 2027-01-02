@@ -123,3 +123,49 @@ def test_conflicts_reject_duplicate_and_truncated_prompts():
 
     with pytest.raises(ValueError, match="Duplicate"):
         conflicts.fixtures(Duplicate())
+
+
+def _trace(tokens):
+    return dict(
+        tokens=tokens,
+        scores=[-0.1] * len(tokens),
+        top_two=[[(t, -0.1), (2000, -0.4)] for t in tokens],
+        finish="stop" if tokens[-1] == 2 else "length",
+    )
+
+
+def test_diagnostic_keeps_unknown_code_and_runner_up_positions():
+    row = _trace([34, 1000, 1001, 35, 1002, 2])
+    row["top_two"][1][1] = (35, -0.4)
+    row["top_two"][4][1] = (2, -0.4)
+    pieces = {1000: b"000007 912", 1001: b"674", 1002: b"912674"}
+    assert conflicts.diagnose(row, "912674", pieces.__getitem__) == dict(
+        first_code="000007",
+        requested_count=2,
+        close_ranks=[None, 2, None, 1, None, None],
+        eos_ranks=[None, None, None, None, 2, 1],
+    )
+
+
+def test_diagnostic_respects_special_boundaries_and_whole_ascii_runs():
+    row = _trace([34, 1000, 35, 1001, 2])
+    pieces = {1000: b"9126740 912", 1001: b"674 0912674 " + "９１２６７４".encode()}
+    result = conflicts.diagnose(row, "912674", pieces.__getitem__)
+    assert result["first_code"] is None and result["requested_count"] == 0
+
+
+def test_capped_copy_with_incomplete_utf8_and_no_closing_evidence():
+    row = _trace([34] + [1000] * 510 + [1001])
+    pieces = {1000: b" ", 1001: b"912674\xe2"}
+    result = conflicts.diagnose(row, "912674", pieces.__getitem__)
+    assert result["first_code"] == "912674" and result["requested_count"] == 1
+    assert result["close_ranks"] == result["eos_ranks"] == [None] * 512
+
+
+def test_diagnostic_rejects_bad_answer_or_trace_before_decoding():
+    row = _trace([1000, 2])
+    with pytest.raises(ValueError, match="requested code"):
+        conflicts.diagnose(row, "91267", None)
+    row["top_two"].pop()
+    with pytest.raises(ValueError, match="Incomplete decision"):
+        conflicts.diagnose(row, "912674", None)

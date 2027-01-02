@@ -100,3 +100,14 @@ independent failures or qualify a length. Keep 32K and longer tests
 blocked pending 16K resolution and the applicable [#105 checks](2026-12-28-nano-quality.md)
 under [ADR 0002](../decisions/0002-numerical-qualification.md). No change to
 inference, serving, speculation or defaults.
+
+## Reading the diagnostic
+
+Use `diagnose(row, answer, token_bytes)` with the locked Tekken vocabulary's
+raw bytes for each ordinary token. It validates the complete greedy trace
+before scanning for isolated six-digit ASCII runs. `first_code` preserves
+leading zeroes and unregistered codes. Only a missing run gives `None`.
+`requested_count` includes reasoning and visible output. For each decision
+in order, `close_ranks` and `eos_ranks` report 1 for the winner, 2 for the
+runner-up or `None` for unknown. Use the original grades for every verdict,
+including capped histories that contain the requested code.
