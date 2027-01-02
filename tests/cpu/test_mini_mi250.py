@@ -873,7 +873,7 @@ def proposal_provenance():
 
 def tp_allocation_env(tp=2, mask=None):
     if mask is None:
-        mask = "0,1"
+        mask = ",".join(str(rank) for rank in range(tp))
     return {
         "SLURM_JOB_ID": "12345",
         "SLURM_JOB_PARTITION": "MI250",
@@ -1290,7 +1290,7 @@ def build_tp_evidence(evidence, tp=2, mask=None, reference=False, inventory=None
     else:
         save(evidence / "parity.json", inv.build_parity_record(evidence, records))
     if inventory is not None:
-        save(evidence / "placement.json", inv.validate_tp2_placement(worker_summary, inventory))
+        save(evidence / "placement.json", inv.validate_tp_placement(worker_summary, inventory, tp))
     inv._write_manifest(evidence, gate)
     return evidence
 
@@ -1343,7 +1343,7 @@ def test_cli_review_output_override(tmp_path):
 
 @pytest.mark.parametrize(
     "tp,mask",
-    [(2, "0,1"), (2, "4,5")],
+    [(2, "0,1"), (2, "4,5"), (4, "6,7,0,1")],
 )
 def test_tp_allocation_accepts_subset_or_full_mi250(tp, mask):
     env = tp_allocation_env(tp, mask)
@@ -1359,7 +1359,7 @@ def test_tp_allocation_accepts_subset_or_full_mi250(tp, mask):
 
 @pytest.mark.parametrize(
     "tp,mask",
-    [(2, "0,1"), (2, "4,5")],
+    [(2, "0,1"), (2, "4,5"), (4, "6,7,0,1")],
 )
 def test_tp_allocation_derives_missing_rocr_mask(tp, mask):
     env = tp_allocation_env(tp, mask)
@@ -1373,6 +1373,9 @@ def test_tp_allocation_derives_missing_rocr_mask(tp, mask):
 @pytest.mark.parametrize(
     "tp,change",
     [
+        (4, {"SLURM_GPUS_ON_NODE": "2"}),
+        (4, {"ROCR_VISIBLE_DEVICES": "0,1,3,2"}),
+        (4, {"SLURM_JOB_PARTITION": "MI210"}),
         (2, {"SLURM_GPUS_ON_NODE": "4"}),
         (2, {"SLURM_GPUS_ON_NODE": "2", "SLURM_JOB_GPUS": "0"}),
         (2, {"SLURM_GPUS_ON_NODE": "2", "SLURM_JOB_GPUS": "0,1,2"}),
@@ -1449,7 +1452,7 @@ def test_stop_process_group_escalates_to_kill(tmp_path):
     assert process.returncode == -signal.SIGKILL
 
 
-@pytest.mark.parametrize("tp", [2])
+@pytest.mark.parametrize("tp", [2, 4])
 def test_worker_environment_validation(tp):
     record = inv.validate_worker_environment(worker_env(tp, rank=tp - 1), "electra018", tp=tp)
     assert record["rank"] == tp - 1 and record["world_size"] == tp
@@ -1467,7 +1470,7 @@ def test_worker_environment_validation(tp):
 
 
 def test_collective_vectors_are_exact_and_exercise_all_states():
-    for tp in (2,):
+    for tp in (2, 4):
         assert inv.collective_values(tp, 0, "restored") == inv.collective_values(tp, 0, "initial")
         assert inv.collective_values(tp, 0, "changed") != inv.collective_values(tp, 0, "initial")
         assert len({tuple(inv.collective_values(tp, rank, "initial")) for rank in range(tp)}) == tp
@@ -1540,9 +1543,10 @@ def test_completion_summary_accepts_valid_and_rejects_mutations():
             inv.completion_summary(bad)
 
 
-def test_server_command_and_config_reject_drift():
-    command = inv.expected_server_command(2, 23456)
-    config = inv.server_command_config(command, 2)
+@pytest.mark.parametrize("tp", [2, 4])
+def test_server_command_and_config_reject_drift(tp):
+    command = inv.expected_server_command(tp, 23456)
+    config = inv.server_command_config(command, tp)
     assert config["port"] == 23456 and config["host"] == "127.0.0.1"
     assert config["cudagraph_mode"] == "FULL_DECODE_ONLY"
     assert config["prefill_cudagraph_capture_token_sizes"] == []
@@ -1555,9 +1559,9 @@ def test_server_command_and_config_reject_drift():
         broken = list(command)
         broken[index] = bad
         with pytest.raises(ValueError):
-            inv.server_command_config(broken, 2)
+            inv.server_command_config(broken, tp)
     with pytest.raises(ValueError):
-        inv.server_command_config(command[:-1], 2)
+        inv.server_command_config(command[:-1], tp)
 
 
 def test_rank_memory_mapping_rejects_missing_or_mismatched_rank():
@@ -1593,6 +1597,68 @@ def test_review_accepts_valid_tp_attempt(tmp_path, tp):
     assert result["summary"]["memory"]["available"] is True
     assert result["summary"]["worker_phase"]["bdfs"] == [bdf(rank) for rank in range(tp)]
     assert inv.review_attempt(attempt, f"tp{tp}", inventory=inventory_for(attempt)) == result
+
+
+def test_tp4_review_maps_all_ranks_and_requires_reference(tmp_path):
+    missing = make_tp_attempt(tmp_path, tp=4, name="missing")
+    result = inv.review_attempt(missing, "tp4", inventory=inventory_for(missing))
+    assert result["status"] == "fail"
+    assert any("matched TP1 reference" in reason for reason in result["failures"])
+    attempt = make_tp_attempt(tmp_path, tp=4, mask="6,7,0,1", reference=True)
+    inventory = inventory_for(attempt)
+    result = inv.review_attempt(attempt, "tp4", inventory=inventory)
+    assert result["status"] == "pass", result["failures"]
+    summary = result["summary"]
+    assert summary["placement"]["rank_packages"] == ["package3", "package3", "package0", "package0"]
+    assert not summary["placement"]["intra_package"]
+    assert summary["parity"]["status"] == "matched"
+    assert summary["graphs"]["observed"]
+    assert summary["completion"]["recovery"]
+    assert summary["draft"]["scheduler"]["rollback_positions"] > 0
+    assert summary["memory"]["available"]
+    assert inv.review_attempt(attempt, "tp4", inventory=inventory) == result
+
+
+@pytest.mark.parametrize(
+    "path,change",
+    [
+        ("rank-3/joint.json", lambda d: d.update(layout=inv.TP2_LAYOUT)),
+        ("rank-3/joint.json", lambda d: d["bound"].update(draft=2)),
+        ("placement.json", lambda d: d["rank_packages"].reverse()),
+        ("memory.json", lambda d: d.update(available=False, ranks={}, reason="missing")),
+        ("graphs.json", lambda d: d.update(observed=False)),
+    ],
+)
+def test_tp4_rejects_altered_evidence(tmp_path, path, change):
+    attempt = make_tp_attempt(tmp_path, tp=4, reference=True)
+    mutate_json(attempt / path, change)
+    rewrite_manifest(attempt, "tp4")
+    result = inv.review_attempt(attempt, "tp4", inventory=inventory_for(attempt))
+    assert result["status"] == "fail"
+    assert not any("manifest" in reason.lower() for reason in result["failures"])
+
+
+def test_tp4_review_rejects_mixed_worker_streams(tmp_path):
+    attempt = make_tp_attempt(tmp_path, tp=4, reference=True)
+    (attempt / "verifier-routes.jsonl").write_text("{}\n", encoding="utf-8")
+    rewrite_manifest(attempt, "tp4")
+    result = inv.review_attempt(attempt, "tp4", inventory=inventory_for(attempt))
+    assert result["status"] == "fail"
+    assert any("Mixed TP1" in reason for reason in result["failures"])
+
+
+def test_tp4_requires_independent_layout_and_matching_masks(monkeypatch):
+    from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
+
+    assert inv.expected_tp_layout(4) == inv.TP4_LAYOUT
+    monkeypatch.setattr(joint, "layout", lambda *args: inv.TP2_LAYOUT)
+    with pytest.raises(ValueError, match="pinned gate geometry"):
+        inv.expected_tp_layout(4)
+    for mask in ("0,1", "0,1,2,2", "0,1,2,8"):
+        with pytest.raises(ValueError):
+            inv.validate_allocation(tp_allocation_env(4, mask), "electra018", gate="tp4")
+    with pytest.raises(ValueError):
+        inv.expected_server_command(8, 23456)
 
 
 def test_tp2_placement_reports_intra_and_cross_package(tmp_path):
@@ -1636,7 +1702,7 @@ def test_tp2_placement_rejects_inventory_mismatch_and_tamper(tmp_path):
     package_map = inv.load_inventory_package_map(inventory)
     package_map["die_bdfs"] = [bdf(1), bdf(0), *package_map["die_bdfs"][2:]]
     with pytest.raises(ValueError, match="worker BDF differs"):
-        inv.compare_tp2_package_map(worker_summary, package_map)
+        inv.compare_tp_package_map(worker_summary, package_map, 2)
 
     placement_path = attempt / "placement.json"
     placement = json.loads(placement_path.read_text(encoding="utf-8"))

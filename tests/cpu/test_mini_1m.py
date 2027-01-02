@@ -13,7 +13,7 @@ import pytest
 
 from scripts import mini_1m as runner
 from vllm_cdna2.io import read, rows, save, save_rows
-from vllm_cdna2.models.inkling2_mini import mini_kv_dspark, mini_long, mini_profiles
+from vllm_cdna2.models.inkling2_mini import mini_long, mini_profiles
 
 PORT = 24000
 DIGESTS = [
@@ -58,8 +58,7 @@ def test_offline_only(monkeypatch):
     for tp in (1, 3, 8, True):
         with pytest.raises(ValueError):
             runner.plan(tp, "greedy", PORT)
-    with pytest.raises(ValueError):
-        mini_kv_dspark.layout("bf16", 4)
+    assert not mini_profiles.allows_tp(1048576, 4)
     monkeypatch.setenv(mini_profiles.PROFILE_ENV, "1m-shared")
     with pytest.raises(ValueError):
         mini_profiles.selected_profile()

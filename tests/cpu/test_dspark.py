@@ -210,7 +210,7 @@ def test_config_and_worker_contract():
                 dspark.validate_spec(spec, capture)
 
 
-@pytest.mark.parametrize("tp", [1, 2])
+@pytest.mark.parametrize("tp", [1, 2, 4])
 def test_tp_parallel_contract(tp, monkeypatch):
     c = dspark.profile()
     hf = NS(
@@ -250,7 +250,7 @@ def test_tp_parallel_contract(tp, monkeypatch):
     dspark.validate_spec(spec, capture)
     for owner, key, value in [
         (parallel, "tensor_parallel_size", 3),
-        (parallel, "tensor_parallel_size", 4),
+        (parallel, "tensor_parallel_size", 4.0),
         (parallel, "tensor_parallel_size", 8),
         (parallel, "tensor_parallel_size", 16),
         (parallel, "pipeline_parallel_size", 2),
@@ -272,7 +272,11 @@ def test_tp_parallel_contract(tp, monkeypatch):
         with pytest.raises(ValueError):
             dspark.validate_spec(spec, capture)
         monkeypatch.setenv("VLLM_CDNA2_MINI_PROFILE", "256k-shared")
-        dspark.validate_spec(spec, capture)
+        if tp == 2:
+            dspark.validate_spec(spec, capture)
+        else:
+            with pytest.raises(ValueError):
+                dspark.validate_spec(spec, capture)
 
 
 def binding_fixture():

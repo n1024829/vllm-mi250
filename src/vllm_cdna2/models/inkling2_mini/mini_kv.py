@@ -2,6 +2,7 @@
 
 from vllm_cdna2 import mooncake
 from vllm_cdna2.catalog import MINI, models
+from vllm_cdna2.models.inkling2_mini import mini_profiles
 
 
 def validate(config, enabled, *, allow_transfer: bool = False, dspark=False):
@@ -28,10 +29,11 @@ def validate(config, enabled, *, allow_transfer: bool = False, dspark=False):
         "rel_extent",
         "d_rel",
     )
-    allowed_tp = (1, 2) if dspark else (1,)
+    allowed_tp = mini_profiles.ALLOWED_TP if dspark else (1,)
     if (
         enabled != "1"
         or config.speculative_config is not None
+        or type(parallel.tensor_parallel_size) is not int
         or parallel.tensor_parallel_size not in allowed_tp
         or parallel.pipeline_parallel_size != 1
         or getattr(parallel, "data_parallel_size", 1) != 1
@@ -50,5 +52,7 @@ def validate(config, enabled, *, allow_transfer: bool = False, dspark=False):
         or any(getattr(text, k) != expected[k] for k in fields)
     ):
         if dspark:
-            raise ValueError("Expected opt-in Mini DSpark TP1/TP2, BF16 model, 32-token base and hybrid KV")
+            raise ValueError(
+                "Expected opt-in Mini DSpark TP1/TP2/TP4, BF16 model, 32-token base and hybrid KV"
+            )
         raise ValueError("Expected opt-in ordinary Mini TP1, BF16 model, 32-token base and hybrid KV")

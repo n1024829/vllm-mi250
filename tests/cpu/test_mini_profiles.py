@@ -17,7 +17,7 @@ from vllm_cdna2.plugin import METHOD
 @pytest.mark.parametrize(
     "name,length,inputs,suffix,reply,inflight,batch,prefix,retention,replay,slots",
     [
-        ("4k", 4096, 4096, 0, 0, 0, 512, False, None, None, {1: 4, 2: 4}),
+        ("4k", 4096, 4096, 0, 0, 0, 512, False, None, None, {1: 4, 2: 4, 4: 4}),
         (
             "256k-chat",
             262928,
@@ -61,7 +61,7 @@ def test_profile_geometry(
     assert profile.prefix_caching is prefix
     assert profile.retention_interval == retention
     assert profile.replay_boundary == replay
-    assert profile.allowed_tp == (1, 2)
+    assert profile.allowed_tp == tuple(slots)
     for tp, expected in slots.items():
         assert profile.slots_for(tp) == expected
     if name == "4k":
@@ -71,7 +71,7 @@ def test_profile_geometry(
         assert profile.replay_prompt_tokens == (None if replay is None else inputs + suffix)
         assert profile.implicit_tp == (1,)
     if name == "4k":
-        assert profile.implicit_tp == (1, 2)
+        assert profile.implicit_tp == (1, 2, 4)
     assert profile.max_model_len < profile.position_limit
 
 
@@ -141,16 +141,17 @@ def test_invalid_4k_and_position_limit_profiles_reject():
     for name in ("4k", "256k-shared"):
         with pytest.raises(ValueError, match="TP"):
             mini_profiles.profile(name).slots_for(3)
-        with pytest.raises(ValueError, match="TP"):
-            mini_profiles.profile(name).slots_for(4)
+    with pytest.raises(ValueError, match="TP"):
+        mini_profiles.profile("256k-shared").slots_for(4)
 
 
 def test_profile_admission_gating(monkeypatch):
     monkeypatch.delenv(mini_profiles.PROFILE_ENV, raising=False)
     assert mini_profiles.allows_tp(4096, 1)
     assert mini_profiles.allows_tp(4096, 2)
+    assert mini_profiles.allows_tp(4096, 4)
     for length, tp in (
-        (4096, 4),
+        (4096, 4.0),
         (4096, 8),
         (262928, 2),
         (262928, 4),
@@ -173,6 +174,7 @@ def test_profile_admission_gating(monkeypatch):
     monkeypatch.setenv(mini_profiles.PROFILE_ENV, "4k")
     assert mini_profiles.allows_tp(4096, 1)
     assert mini_profiles.allows_tp(4096, 2)
+    assert mini_profiles.allows_tp(4096, 4)
     assert not mini_profiles.allows_tp(262928, 1)
 
 

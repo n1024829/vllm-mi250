@@ -60,12 +60,14 @@ def validate_spec(spec, capture, *, sampler="greedy"):
         target.hf_config.model_type != "inkling2_loop"
         or target.quantization != METHOD
         or target.hf_config.text_config.num_loop_passes != 3
+        or type(tp) is not int
         or tp not in mini_profiles.ALLOWED_TP
         or (tp > 1 and not mini_profiles.allows_tp(getattr(target, "max_model_len", 4096), tp))
         or getattr(parallel, "data_parallel_size", 1) != 1
         or parallel.pipeline_parallel_size != 1
         or getattr(parallel, "decode_context_parallel_size", 1) != 1
         or getattr(parallel, "prefill_context_parallel_size", 1) != 1
+        or type(spec.draft_tensor_parallel_size) is not int
         or spec.draft_tensor_parallel_size != tp
         or spec.num_speculative_tokens != c["block_size"] - 1
         or spec.method != "dspark"

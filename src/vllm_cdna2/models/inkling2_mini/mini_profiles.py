@@ -1,7 +1,7 @@
 """Explicit Mini DSpark context, scheduler, cache and replay profile geometry.
 
 The profiles here are offline contracts only. They describe the existing 4K and
-256K TP1 profiles plus explicit 256K TP2 long-context geometry. Selecting an
+256K TP1 profiles, direct 4K TP2/TP4 and explicit 256K TP2 geometry. Selecting an
 explicit profile is opt-in and does not change any serving default or
 ``configs/`` file.
 """
@@ -13,7 +13,8 @@ PROFILE_ENV = "VLLM_CDNA2_MINI_PROFILE"
 BLOCK_SIZE = 32
 POSITION_LIMIT = 1048576
 SHARED_SCHEDULER = "vllm_cdna2.models.inkling2_mini.mini_shared.SharedPrefixScheduler"
-ALLOWED_TP = (1, 2)
+ALLOWED_TP = (1, 2, 4)
+LONG_TP = (1, 2)
 
 
 def _strict_int(value, name, *, minimum=1):
@@ -105,7 +106,9 @@ class MiniDSparkProfile:
             or self.implicit_tp
         ):
             raise ValueError("Expected explicit 1M geometry and position-limit caveat")
-        supported = (2, 4) if offline else ALLOWED_TP
+        supported = ALLOWED_TP if self.max_model_len == 4096 else LONG_TP
+        if offline:
+            supported = (2, 4)
         if (
             not self.allowed_tp
             or any(type(tp) is not int or tp not in supported for tp in self.allowed_tp)
@@ -207,8 +210,8 @@ _PROFILES = (
         slots=4,
         batch_tokens=512,
         prefix_caching=False,
-        allowed_tp=(1, 2),
-        implicit_tp=(1, 2),
+        allowed_tp=ALLOWED_TP,
+        implicit_tp=ALLOWED_TP,
     ),
     MiniDSparkProfile(
         name="256k-chat",
@@ -221,7 +224,7 @@ _PROFILES = (
         tp_slots=((2, 2),),
         batch_tokens=4096,
         prefix_caching=True,
-        allowed_tp=(1, 2),
+        allowed_tp=LONG_TP,
         implicit_tp=(1,),
         retention_interval=0,
         gpu_memory_utilization=0.92,
@@ -241,7 +244,7 @@ _PROFILES = (
         tp_slots=((2, 2),),
         batch_tokens=4096,
         prefix_caching=True,
-        allowed_tp=(1, 2),
+        allowed_tp=LONG_TP,
         implicit_tp=(1,),
         retention_interval=16384,
         scheduler_cls=SHARED_SCHEDULER,
@@ -273,7 +276,7 @@ def profiles_for_length(length):
 
 
 def implicit_profiles(length, tp):
-    if tp not in ALLOWED_TP:
+    if type(tp) is not int or tp not in ALLOWED_TP:
         return ()
     return tuple(
         profile for profile in _PROFILES if profile.max_model_len == length and tp in profile.implicit_tp
@@ -281,7 +284,7 @@ def implicit_profiles(length, tp):
 
 
 def allows_tp(length, tp):
-    if tp not in ALLOWED_TP:
+    if type(tp) is not int or tp not in ALLOWED_TP:
         return False
     selected = selected_profile()
     if selected is not None:

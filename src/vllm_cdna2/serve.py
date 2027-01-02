@@ -515,9 +515,9 @@ def mini_dspark_command(sampler, length, *, bundled=False, tp=1):
         raise ValueError("Expected a Mini DSpark sampler and supported context")
     long = length == MINI_256K
     if type(tp) is not int or tp not in mini_profiles.ALLOWED_TP:
-        raise ValueError("Expected Mini DSpark TP1 or TP2")
+        raise ValueError("Expected Mini DSpark TP1, TP2 or TP4")
     if tp > 1 and long:
-        raise ValueError("Mini DSpark TP2 supports only the direct 4096-token profile, not 256K")
+        raise ValueError("Mini DSpark TP2/TP4 supports only the direct 4096-token profile, not 256K")
     if type(bundled) is not bool or (bundled and long):
         raise ValueError("Bundled Mini serving requires the 4096-token profile")
     trial = dict(
@@ -689,7 +689,7 @@ def _serve_args(trial, spec, max_model_len, retention, response_policy, *, captu
 def worker_evidence(trial, output, formats, version):
     tp = trial.get("tp")
     if type(tp) is not int or tp not in mini_profiles.ALLOWED_TP:
-        raise ValueError("Expected Mini tensor-parallel size TP1 or TP2")
+        raise ValueError("Expected Mini tensor-parallel size TP1, TP2 or TP4")
     output = Path(output)
     expected = [f"worker-{rank}.json" for rank in range(tp)]
     extra = (

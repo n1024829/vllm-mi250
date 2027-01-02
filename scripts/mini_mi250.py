@@ -1,4 +1,4 @@
-"""Fail-closed MI250 Phase 1 inventory and TP2 gate with offline review.
+"""Fail-closed MI250 Phase 1 inventory and TP2/TP4 gates with offline review.
 
 No torch, vLLM or transformers module is imported until a device worker or
 engine path actually needs it. ``--help`` and ``review`` stay pure CPU.
@@ -28,9 +28,9 @@ from vllm_cdna2.io import append, digest, read, rows, save, save_rows, sha
 
 SCHEMA_VERSION = 1
 GATE = "inventory"
-TP_GATES = ("tp2",)
-TP_SIZES = (2,)
-TP_COUNT_WORDS = {2: "two"}
+TP_GATES = ("tp2", "tp4")
+TP_SIZES = (2, 4)
+TP_COUNT_WORDS = {2: "two", 4: "four"}
 PINNED_REVISION = "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9"
 PINNED_TARGET_SHA256 = "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
 PINNED_MTP_SHA256 = "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"
@@ -43,7 +43,7 @@ EXPECTED_PACKAGES = 4
 EXPECTED_DIES_PER_PACKAGE = 2
 GPU_IDS = tuple(range(EXPECTED_GPU_COUNT))
 GPU_MASK = ",".join(str(index) for index in GPU_IDS)
-GATE_GPU_COUNTS = {"inventory": 8, "tp2": 2}
+GATE_GPU_COUNTS = {"inventory": 8, "tp2": 2, "tp4": 4}
 ALL_PAIRS = tuple((a, b) for a in GPU_IDS for b in GPU_IDS if a < b)
 XGMI_LINK_TYPE = 11
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -127,7 +127,7 @@ TOOL_COMMANDS = (
 OPTIONAL_SOURCES = ("rocminfo", "amd-smi", "rocm-smi", "lspci")
 NON_RESULTS = [
     "No model weights were loaded on GPU; no serving, correctness, capacity or performance result is implied.",
-    "Inventory evidence covers one allocated eight-die MI250 node only; TP2 placement, 256K context profiles and sampler behavior remain unqualified.",
+    "Inventory evidence covers one allocated eight-die MI250 node only; TP2/TP4 placement, 256K context profiles and sampler behavior remain unqualified.",
 ]
 PACKAGE_SOURCE_PRIORITY = {
     "amd-smi:oam_id": 0,
@@ -200,7 +200,7 @@ def allocation_error(environment, hostname=None, gate=GATE, *, gpus=None):
         count = gate_gpu_count(gate)
     else:
         if type(gpus) is not int or gpus not in TP_SIZES:
-            raise ValueError("Expected two GPUs")
+            raise ValueError("Expected two or four GPUs")
         count = gpus
     host = socket.gethostname().split(".")[0] if hostname is None else hostname
     if not re.fullmatch(r"[1-9][0-9]*", str(environment.get("SLURM_JOB_ID", ""))):
@@ -266,7 +266,7 @@ def validate_allocation(environment, hostname=None, gate=GATE, *, gpus=None):
     }
     if gpus is not None:
         if type(gpus) is not int or gpus not in TP_SIZES:
-            raise ValueError("Expected two GPUs")
+            raise ValueError("Expected two or four GPUs")
         count = gpus
         effective_gate = f"tp{count}"
     else:
@@ -289,7 +289,7 @@ def validate_allocation(environment, hostname=None, gate=GATE, *, gpus=None):
 def validate_worker_environment(environment, hostname=None, tp=4):
     """Validate one single-node torchrun rank environment within a TP allocation."""
     if type(tp) is not int or tp not in TP_SIZES:
-        raise ValueError("Expected TP2")
+        raise ValueError("Expected TP2 or TP4")
     gate = f"tp{tp}"
     allocation = validate_allocation(environment, hostname, gate=gate)
     values = {}
@@ -424,9 +424,9 @@ FORBIDDEN_SERVER_ENV = (
     "VLLM_CDNA2_TEACHER_TILE_DIAGNOSTIC",
 )
 TP_NON_RESULTS = [
-    "Phase 1 TP2 evidence covers only the direct 4096-token greedy profile on one MI250 node; "
+    "Phase 1 TP2/TP4 evidence covers only the direct 4096-token greedy profile on one MI250 node; "
     "256K profiles, probabilistic sampling, topology choice and performance are not qualified.",
-    "TP2 intra-package placement is established only by comparing recorded worker rank BDFs with the "
+    "TP2/TP4 placement is established only by comparing recorded worker rank BDFs with the "
     "passed inventory package map; it is never inferred from the Slurm GPU mask.",
 ]
 PROMPT_TOKENS = 1024
@@ -487,25 +487,30 @@ TP2_LAYOUT = {
 }
 
 
-def expected_tp2_layout():
-    """Return the TP2 BF16 KV layout, cross-checking the runtime helper when it supports TP."""
-    try:
-        from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
+TP4_LAYOUT = {
+    "full": ["bfloat16", [2, 64, 256]],
+    "local": ["bfloat16", [2, 64, 256]],
+    "draft": ["bfloat16", [2, 64, 256]],
+    "conv": ["bfloat16", [2, 4, 4096]],
+}
 
-        layout = json.loads(json.dumps(joint.layout("bf16", 2)))
-    except TypeError:
-        return json.loads(json.dumps(TP2_LAYOUT))
-    if layout != TP2_LAYOUT:
-        raise ValueError("Runtime TP2 KV layout differs from the pinned gate geometry")
+
+def expected_tp_layout(tp):
+    """Check the runtime against independently pinned BF16 page shapes."""
+    from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
+
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2 or TP4")
+    layout = json.loads(json.dumps(joint.layout("bf16", tp)))
+    if layout != {2: TP2_LAYOUT, 4: TP4_LAYOUT}[tp]:
+        raise ValueError(f"Runtime TP{tp} KV layout differs from the pinned gate geometry")
     return layout
 
 
 def expected_joint_receipt(tp, rank, sampler="greedy"):
     if sampler not in ("greedy", "probabilistic"):
         raise ValueError("Unexpected sampler")
-    if tp != 2:
-        raise ValueError("Expected TP2")
-    layout = expected_tp2_layout()
+    layout = expected_tp_layout(tp)
     return {
         "target": "bf16",
         "sampler": sampler,
@@ -529,7 +534,7 @@ def canonical_collective_dtype(name):
 
 def collective_values(tp, rank, stage="initial"):
     if type(tp) is not int or tp not in TP_SIZES:
-        raise ValueError("Expected TP2")
+        raise ValueError("Expected TP2 or TP4")
     if type(rank) is not int or not 0 <= rank < tp:
         raise ValueError("Invalid tensor-parallel rank")
     if stage not in COLLECTIVE_STAGES:
@@ -553,7 +558,7 @@ def collective_expected(tp, stage="initial"):
 
 def collective_case_specs(tp):
     if type(tp) is not int or tp not in TP_SIZES:
-        raise ValueError("Expected TP2")
+        raise ValueError("Expected TP2 or TP4")
     return [(dtype, stage) for dtype in COLLECTIVE_DTYPES for stage in COLLECTIVE_STAGES]
 
 
@@ -2100,7 +2105,7 @@ def _exercise_attention(torch, rank):
 def worker_identity_record(environment, tp):
     """Build the top-level worker identity from the validated rank environment."""
     if type(tp) is not int or tp not in TP_SIZES:
-        raise ValueError("Expected TP2 worker")
+        raise ValueError("Expected TP2 or TP4 worker")
     gate = f"tp{tp}"
     return {
         "schema_version": SCHEMA_VERSION,
@@ -2119,8 +2124,8 @@ def worker_identity_record(environment, tp):
 
 
 def worker(tp, output):
-    if tp not in TP_SIZES:
-        raise ValueError("Expected TP2 worker")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2 or TP4 worker")
     gate = f"tp{tp}"
     out = Path(output)
     rank = None
@@ -2383,8 +2388,8 @@ class _MemorySampler:
 
 
 def _prepare_tp_output(out, tp):
-    if tp not in TP_SIZES:
-        raise ValueError("Expected TP2")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2 or TP4")
     if out.exists():
         if not out.is_dir():
             raise FileExistsError(f"Use a fresh TP evidence directory: {out}")
@@ -2434,9 +2439,11 @@ def stop_process_group(
 
 
 def tp_gate(tp, model, output, reference=None, inventory=None):
-    if tp not in TP_SIZES:
-        raise ValueError("Expected TP2 gate")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2 or TP4 gate")
     gate = f"tp{tp}"
+    if tp == 4 and (reference is None or inventory is None):
+        raise ValueError("TP4 requires a TP1 reference and reviewed inventory")
     out = Path(output)
     _prepare_tp_output(out, tp)
     events = out / "events.jsonl"
@@ -2482,7 +2489,7 @@ def tp_gate(tp, model, output, reference=None, inventory=None):
         )
         append(events, {"event": "progress", "gate": gate, "stage": stage})
         stage = "placement"
-        placement = validate_tp2_placement(worker_summary, inventory)
+        placement = validate_tp_placement(worker_summary, inventory, tp)
         save(out / "placement.json", placement)
         append(events, {"event": "progress", "gate": gate, "stage": stage})
         stage = "server"
@@ -2587,10 +2594,10 @@ def tp_gate(tp, model, output, reference=None, inventory=None):
             root_runtime=identity_summary["runtime"],
             root_devices=identity_summary["devices"],
         )
-        if validate_tp2_placement(worker_summary, inventory) != placement:
-            raise ValueError("TP2 placement evidence changed during validation")
+        if validate_tp_placement(worker_summary, inventory, tp) != placement:
+            raise ValueError("TP placement evidence changed during validation")
         if read(out / "placement.json") != placement:
-            raise ValueError("TP2 placement evidence mismatch")
+            raise ValueError("TP placement evidence mismatch")
         validate_engine_receipts(out, gate, identity_summary)
         if analyze_draft_evidence(out, tp) != draft_summary:
             raise ValueError("Draft evidence changed during validation")
@@ -2598,7 +2605,7 @@ def tp_gate(tp, model, output, reference=None, inventory=None):
             raise ValueError("Completion evidence changed during validation")
         validate_graphs(out, tp)
         validate_memory(out, gate, worker_summary)
-        validate_parity(out, records)
+        validate_parity(out, records, tp)
         identity["status"] = "complete"
         identity["failure"] = None
         append(events, {"event": "complete", "status": "complete"})
@@ -2944,17 +2951,11 @@ def validate_worker_phase(worker_dir, gate, *, root_provenance=None, root_runtim
 
 
 def expected_server_command(tp, port):
-    if tp != 2:
-        raise ValueError("Expected TP2")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2 or TP4")
     from vllm_cdna2 import serve
 
-    try:
-        command = list(serve.mini_dspark_command("greedy", 4096, bundled=True, tp=tp))
-    except TypeError:
-        # #327 owns the TP-aware serve signature; the TP2 4K command only changes the TP flag.
-        command = list(serve.mini_dspark_command("greedy", 4096, bundled=True))
-        index = command.index("--tensor-parallel-size")
-        command[index + 1] = "2"
+    command = list(serve.mini_dspark_command("greedy", 4096, bundled=True, tp=tp))
     index = command.index("--port")
     command[index + 1] = str(port)
     return command
@@ -3212,31 +3213,12 @@ def completion_summary(records):
     }
 
 
-def _rank_directories(evidence_dir, tp):
-    """Validate and return per-rank DSpark evidence directories without mixing TP1 files."""
-    evidence_dir = Path(evidence_dir)
-    expected = [evidence_dir / f"rank-{rank}" for rank in range(tp)]
-    if not all(path.is_dir() for path in expected):
-        raise ValueError("Incomplete per-rank DSpark evidence")
-    extra = sorted(
-        path.name
-        for path in evidence_dir.iterdir()
-        if path.is_dir() and re.fullmatch(r"rank-[0-9]+", path.name) and path not in expected
-    )
-    if extra:
-        raise ValueError("Unexpected per-rank DSpark evidence")
-    for name in draft_evidence_root_files():
-        if (evidence_dir / name).exists():
-            raise ValueError("Mixed TP1 and per-rank DSpark evidence")
-    return expected
-
-
 def analyze_draft_evidence(evidence_dir, tp):
     from vllm_cdna2.models.inkling2_mini import draft_evidence
 
     evidence_dir = Path(evidence_dir)
-    if tp not in TP_SIZES:
-        raise ValueError("Expected TP2")
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2 or TP4")
     marker_path = evidence_dir / "draft-observe.json"
     phase_path = evidence_dir / "draft-phase.json"
     schedule_path = evidence_dir / "draft-schedule.jsonl"
@@ -3322,7 +3304,7 @@ def analyze_draft_evidence(evidence_dir, tp):
                 if type(slot["computed"]) is not int or slot["computed"] < 0:
                     raise ValueError("Invalid returned computed position")
 
-    directories = _rank_directories(evidence_dir, tp)
+    directories = draft_evidence.worker_directories(evidence_dir, tp)
     rank_summaries = []
     first_signatures = None
     issue_phases = [event["phase"] for event in issued]
@@ -3685,6 +3667,8 @@ def validate_memory(evidence_dir, gate, worker_summary):
     if not isinstance(record, dict) or record.get("schema_version") != SCHEMA_VERSION:
         raise ValueError("Malformed memory evidence")
     if record.get("available") is False:
+        if tp == 4:
+            raise ValueError("TP4 requires per-rank HBM evidence")
         if not isinstance(record.get("reason"), str) or not record["reason"].strip():
             raise ValueError("Unavailable memory evidence lacks a reason")
         if record.get("ranks") not in ({}, None):
@@ -3848,7 +3832,7 @@ def build_parity_record(evidence_dir, records, reference_path=None):
     }
 
 
-def validate_parity(evidence_dir, records):
+def validate_parity(evidence_dir, records, tp):
     evidence_dir = Path(evidence_dir)
     path = evidence_dir / "parity.json"
     if not path.is_file():
@@ -3860,6 +3844,8 @@ def validate_parity(evidence_dir, records):
         raise ValueError("Parity case digests mismatch requests")
     status = recorded.get("status")
     if status == "not-compared":
+        if tp == 4:
+            raise ValueError("TP4 requires a matched TP1 reference")
         if (
             recorded.get("reference") is not None
             or recorded.get("compared_cases") != 0
@@ -3908,6 +3894,7 @@ def validate_parity(evidence_dir, records):
 
 def validate_engine_receipts(evidence_dir, gate, identity_summary):
     from vllm_cdna2.models.inkling2 import dspark
+    from vllm_cdna2.models.inkling2_mini import draft_evidence
 
     evidence_dir = Path(evidence_dir)
     tp = gate_gpu_count(gate)
@@ -3967,19 +3954,8 @@ def validate_engine_receipts(evidence_dir, gate, identity_summary):
         ):
             raise ValueError(f"Worker {rank} ROCr visibility mismatch")
         worker_records.append(record)
-    rank_dir_names = sorted(
-        path.name
-        for path in evidence_dir.iterdir()
-        if path.is_dir() and re.fullmatch(r"rank-[0-9]+", path.name)
-    )
-    if rank_dir_names != sorted(f"rank-{rank}" for rank in range(tp)):
-        raise ValueError("Missing or unexpected per-rank DSpark evidence directories")
-    for name in draft_evidence_root_files():
-        if (evidence_dir / name).exists():
-            raise ValueError("TP evidence contains unexpected root TP1 worker file")
     receipts = []
-    for rank in range(tp):
-        rank_dir = evidence_dir / f"rank-{rank}"
+    for rank, rank_dir in enumerate(draft_evidence.worker_directories(evidence_dir, tp)):
         draft_path = rank_dir / "draft.json"
         joint_path = rank_dir / "joint.json"
         if not draft_path.is_file() or not joint_path.is_file():
@@ -3999,10 +3975,6 @@ def validate_engine_receipts(evidence_dir, gate, identity_summary):
         ],
         "receipts": receipts,
     }
-
-
-def draft_evidence_root_files():
-    return ("draft.json", "joint.json", "draft-calls.jsonl", "draft-worker.jsonl", "draft-execution.json")
 
 
 def validate_manifest(attempt, gate):
@@ -4754,7 +4726,7 @@ def load_inventory_package_map(path):
     if isinstance(path, dict):
         return _package_map_from_topology_document(path)
     if path is None:
-        raise ValueError("Missing inventory package map for TP2 placement")
+        raise ValueError("Missing inventory package map for TP placement")
     path = Path(path)
     if path.is_dir():
         evidence_dir, _ = resolve_evidence(path)
@@ -4762,7 +4734,7 @@ def load_inventory_package_map(path):
         identity_path = evidence_dir / "identity.json"
         topology_path = evidence_dir / "topology.json"
         if not identity_path.is_file() or not topology_path.is_file():
-            raise ValueError("Incomplete inventory evidence for TP2 placement")
+            raise ValueError("Incomplete inventory evidence for TP placement")
         identity = read(identity_path)
         if (
             not isinstance(identity, dict)
@@ -4771,7 +4743,7 @@ def load_inventory_package_map(path):
             or identity.get("status") != "complete"
             or identity.get("failure") is not None
         ):
-            raise ValueError("Inventory evidence is not complete for TP2 placement")
+            raise ValueError("Inventory evidence is not complete for TP placement")
         topology = read(topology_path)
         summary = validate_topology(topology, validate_devices(identity.get("devices")), GATE)
         return _package_map_from_topology_summary(summary)
@@ -4780,21 +4752,23 @@ def load_inventory_package_map(path):
     document = read(path)
     if isinstance(document, dict) and isinstance(document.get("summary"), dict):
         if document.get("status") != "pass" or document.get("gate") != GATE:
-            raise ValueError("Inventory review is not qualified for TP2 placement")
+            raise ValueError("Inventory review is not qualified for TP placement")
         return _package_map_from_topology_summary(document["summary"].get("topology"))
     return _package_map_from_topology_document(document)
 
 
-def compare_tp2_package_map(worker_summary, package_map):
+def compare_tp_package_map(worker_summary, package_map, tp):
     """Compare worker rank BDFs with the inventory package map without inferring from the mask."""
+    if type(tp) is not int or tp not in TP_SIZES:
+        raise ValueError("Expected TP2 or TP4")
     if not isinstance(worker_summary, dict):
-        raise ValueError("Missing TP2 worker summary")
+        raise ValueError("Missing TP worker summary")
     bdfs = [normalize_bdf(value) for value in worker_summary.get("bdfs", [])]
     placements = worker_summary.get("placements", [])
-    if len(bdfs) != 2 or any(value is None for value in bdfs) or len(set(bdfs)) != 2:
-        raise ValueError("Missing or duplicate TP2 worker rank BDFs")
-    if not isinstance(placements, list) or len(placements) != 2:
-        raise ValueError("Missing TP2 worker placements")
+    if len(bdfs) != tp or any(value is None for value in bdfs) or len(set(bdfs)) != tp:
+        raise ValueError("Missing or duplicate TP worker rank BDFs")
+    if not isinstance(placements, list) or len(placements) != tp:
+        raise ValueError("Missing TP worker placements")
     packages = package_map["packages"]
     die_bdfs = package_map["die_bdfs"]
     if len(die_bdfs) != EXPECTED_GPU_COUNT or len(packages) != EXPECTED_PACKAGES:
@@ -4812,11 +4786,11 @@ def compare_tp2_package_map(worker_summary, package_map):
         if bdf not in bdf_to_package:
             raise ValueError(f"Rank-{rank} worker BDF is absent from the inventory package map")
         rank_packages.append(bdf_to_package[bdf])
-    intra_package = rank_packages[0] == rank_packages[1]
+    intra_package = len(set(rank_packages)) == 1
     return {
         "schema_version": SCHEMA_VERSION,
-        "gate": "tp2",
-        "tp": 2,
+        "gate": f"tp{tp}",
+        "tp": tp,
         "worker_bdfs": bdfs,
         "placements": list(placements),
         "rank_packages": rank_packages,
@@ -4826,11 +4800,11 @@ def compare_tp2_package_map(worker_summary, package_map):
     }
 
 
-def validate_tp2_placement(worker_summary, inventory):
+def validate_tp_placement(worker_summary, inventory, tp):
     if inventory is None:
-        raise ValueError("Missing inventory package map for TP2 placement")
+        raise ValueError("Missing inventory package map for TP placement")
     package_map = load_inventory_package_map(inventory)
-    return compare_tp2_package_map(worker_summary, package_map)
+    return compare_tp_package_map(worker_summary, package_map, tp)
 
 
 GATE_REVIEWERS = {
@@ -4925,12 +4899,14 @@ def review_tp_attempt(attempt, gate, inventory=None):
             failures.append(str(exc))
         if worker_summary is not None:
             try:
-                placement = validate_tp2_placement(worker_summary, inventory)
+                placement = validate_tp_placement(worker_summary, inventory, tp)
                 placement_path = evidence_dir / "placement.json"
+                if tp == 4 and not placement_path.is_file():
+                    raise ValueError("Missing TP4 placement evidence")
                 if placement_path.is_file() and read(placement_path) != placement:
-                    raise ValueError("TP2 placement evidence mismatch")
+                    raise ValueError("TP placement evidence mismatch")
                 summary["placement"] = placement
-                if not placement["intra_package"]:
+                if tp == 2 and not placement["intra_package"]:
                     warnings.append("TP2 ranks landed on different inventory packages")
             except Exception as exc:
                 failures.append(str(exc))
@@ -4943,7 +4919,7 @@ def review_tp_attempt(attempt, gate, inventory=None):
                 failures.append(str(exc))
         if records is not None:
             try:
-                parity = validate_parity(evidence_dir, records)
+                parity = validate_parity(evidence_dir, records, tp)
                 summary["parity"] = parity
                 if parity["status"] == "not-compared":
                     warnings.append(f"TP1 greedy parity not compared: {parity['reason']}")
@@ -5091,10 +5067,10 @@ def main(argv=None):
     review_parser = subparsers.add_parser(
         "review", help="Review an inventory or TP attempt offline without torch or vLLM"
     )
-    review_parser.add_argument("--gate", choices=("inventory", "tp2"), default="inventory")
+    review_parser.add_argument("--gate", choices=("inventory", *TP_GATES), default="inventory")
     review_parser.add_argument("--attempt", type=Path, required=True)
     review_parser.add_argument(
-        "--inventory", type=Path, help="Reviewed MI250 inventory attempt or evidence directory for TP2"
+        "--inventory", type=Path, help="Reviewed MI250 inventory attempt or evidence directory for TP2 or TP4"
     )
     review_parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
