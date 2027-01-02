@@ -96,3 +96,67 @@ def test_placeholder_expansion(processor):
     data = out["mm_kwargs"].get_data()
     assert data["vision_pixels"].shape == (7, 40, 40, 3)
     assert data["vision_grid_thw"].tolist() == [[1, 2, 3], [1, 1, 1]]
+
+
+def test_mini_inline_image_limits_and_recovery():
+    from vllm.exceptions import VLLMValidationError
+    from vllm.multimodal.media.image import ImageMediaIO
+    from vllm.v1.engine.input_processor import InputProcessor
+
+    from vllm_cdna2.models.inkling2_mini.processing import MiniProcessingInfo
+
+    config = MultiModalConfig(limit_per_prompt={"image": dict(count=1, width=640, height=640)})
+    model = SimpleNamespace(
+        model="inkling2",
+        multimodal_config=config,
+        get_multimodal_config=lambda: config,
+        max_model_len=4096,
+        runner_type="generate",
+    )
+    info = MiniProcessingInfo(InputProcessingContext(model, None))
+    processor = Inkling2MultiModalProcessor(info, Inkling2DummyInputsBuilder(info))
+    loader = ImageMediaIO()
+    pixels = np.random.default_rng(447).integers(0, 256, (41, 81, 3), dtype=np.uint8)
+    image = loader.load_bytes(_png(Image.fromarray(pixels)))
+    with pytest.raises(ValueError, match="Failed to load image"):
+        loader.load_bytes(b"corrupt")
+    animation = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(
+        animation, format="GIF", save_all=True, append_images=[Image.new("RGB", (8, 8), "red")]
+    )
+    for images in (
+        [image, image],
+        [Image.new("RGB", (641, 1))],
+        [Image.new("RGB", (1, 641))],
+        [loader.load_bytes(animation.getvalue())],
+    ):
+        with pytest.raises(VLLMValidationError):
+            info.parse_mm_data({"image": images})
+
+    maximum = loader.load_bytes(_png(Image.new("RGB", (640, 640))))
+    inputs = ProcessorInputs(prompt=[IMAGE_MARKER_ID], mm_data_items=info.parse_mm_data({"image": [maximum]}))
+    out = processor.apply(inputs, TimingContext(enabled=False))
+    assert out["prompt_token_ids"] == [IMAGE_MARKER_ID] + [IMAGE_PAD_ID] * 256
+    assert out["mm_kwargs"].get_data()["vision_grid_thw"].tolist() == [[1, 16, 16]]
+    dummy = processor.get_dummy_inputs(4096, {"image": 1}, config.limit_per_prompt)
+    assert dummy.mm_data_items["image"].get_image_size(0) == (640, 640)
+
+    engine = SimpleNamespace(model_config=model, supports_mm_inputs=True, skip_prompt_length_check=False)
+    for length in (4097, 4096, 4095):
+        prompt = [200000, IMAGE_MARKER_ID] + [42] * (length - 8)
+        inputs = ProcessorInputs(prompt=prompt, mm_data_items=info.parse_mm_data({"image": [image]}))
+        out = processor.apply(inputs, TimingContext(enabled=False))
+        ids = out["prompt_token_ids"]
+        assert len(ids) == length
+        assert ids == prompt[:2] + [IMAGE_PAD_ID] * 6 + prompt[2:]
+        (span,) = out["mm_placeholders"]["image"]
+        assert span.offset == 1 and span.is_embed.tolist() == [False] + [True] * 6
+        if length >= 4096:
+            with pytest.raises(VLLMValidationError):
+                InputProcessor._validate_prompt_len(engine, len(ids), "decoder")
+        else:
+            InputProcessor._validate_prompt_len(engine, len(ids), "decoder")
+        padded = torch.full((80, 120, 3), -1, dtype=torch.bfloat16)
+        padded[:41, :81] = _raw(pixels)
+        expected = torch.stack([padded[y : y + 40, x : x + 40] for y in (0, 40) for x in (0, 40, 80)])
+        assert torch.equal(out["mm_kwargs"].get_data()["vision_pixels"], expected)
