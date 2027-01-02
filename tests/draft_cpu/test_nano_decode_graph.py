@@ -3,7 +3,7 @@
 import sys
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
@@ -726,3 +726,88 @@ def test_short_graph_only_groups_the_small_width(engine, monkeypatch):
     assert sequence == [True, True, False, False, True, True]
     assert (short.warmups, short.captures, short.replays) == (2, 2, 4)
     assert graph.replay_count == ops.fusion.replays == ops.experiments.replays == 6
+
+
+def test_packed_decode_scope(engine, monkeypatch):
+    from scripts import nano_packed_decode as study
+
+    pages, meta, q, ids, lut = study.buffers(study.TOP, "cpu")
+    engine.pages = pages
+    engine.decode_graph.packed_decode = True
+    op = engine.model.ordered = object.__new__(candidate.Ordered)
+    op.prefill_kernel = "wide16_expert128_qkv"
+    op.prefill, op.prefill_count, op.lut = True, 0, lut
+    events = []
+
+    def forward(bank, x, lookup, reduce):
+        for i, kind, _ in dg.layers():
+            if kind == "*":
+                pool, m = lookup(i)
+                op.attend(pool, m, q, None, None, None, None)
+        return x
+
+    def packed(pool, m, query, selected, count, table):
+        assert pool is pages and query is q and selected is ids and table is lut
+        assert count == study.TOP and m.maximum == 4096
+        events.append(("packed", m.ends.item(), m.slots.item()))
+        return q
+
+    def gather(pool, m, selected, start, count):
+        assert pool is pages and selected.is_set_to(ids) and start == 0
+        events.append((count, m.ends.item(), m.slots.item()))
+        return None, None
+
+    monkeypatch.setattr(model, "target", forward)
+    monkeypatch.setattr(pages, "write", lambda *_: events.append("write"))
+    monkeypatch.setattr(pages, "select", lambda *_: events.append("select") or ids)
+    package = candidate.__package__ + "."
+    monkeypatch.setitem(sys.modules, package + "prefill_attention", NS(attention_chunk=packed))
+    monkeypatch.setattr(candidate, "gather", gather)
+    monkeypatch.setitem(sys.modules, package + "ordered_attention", NS(attend_rows=lambda *a, **kw: q))
+    g = engine.decode_graph
+    for i, (end, path) in enumerate(
+        [
+            (128, 128),
+            (2048, 2048),
+            (2049, "packed"),
+            (2050, "packed"),
+            (4096, "packed"),
+            (4096, 2048),
+            (128, 128),
+            (3969, "packed"),
+            (4096, 2048),
+        ]
+    ):
+        case = study.Case(study.TOP, end, bool(i % 2))
+        slot = case.slot(end - 1)
+        engine.s = sparse.Batch(
+            torch.tensor([case.table], dtype=torch.int32),
+            torch.tensor([slot]),
+            meta.requests,
+            torch.tensor([end], dtype=torch.int32),
+            end,
+        )
+        engine.s.is_prefilling = torch.tensor([i == 5])
+        engine.model.observer = object() if i == 8 else None
+        events.clear()
+        g(engine, torch.ones(1, 1))
+        assert events == ["write", "select", (path, end, slot)] * 8
+        assert op._packed_sites is None and op.prefill_count == 0
+    assert g.replay_count == 2
+
+
+def test_packed_decode_guard_cleanup(monkeypatch):
+    monkeypatch.setitem(sys.modules, candidate.__package__ + ".ordered_attention", NS(attend_rows=None))
+    from scripts import nano_packed_decode as study
+
+    pages, m, q, _, _ = study.buffers(study.TOP, "cpu")
+    op = object.__new__(candidate.Ordered)
+    op.prefill_kernel = "wide16_expert128_qkv"
+    with pytest.raises(RuntimeError, match="eight"):
+        op.bind_packed_decode(lambda _: None)(None)
+    with pytest.raises(RuntimeError, match="binding"):
+        op.bind_packed_decode(op.bind_packed_decode(lambda _: None))(None)
+    for field, value in (("index_mode", "mfma"), ("p", 256)):
+        with patch.object(pages, field, value), pytest.raises(ValueError, match="scalar"):
+            op.bind_packed_decode(lambda _: op.attend(pages, m, q, None, None, None, None))(None)
+        assert op._packed_sites is None

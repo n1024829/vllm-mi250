@@ -541,6 +541,25 @@ class Ordered(Tables):
             state = snapshot[0]
         return torch.cat(outputs), torch.cat(history), torch.cat(states)
 
+    # None outside a 4096-wide graph body. A real decode runs during warmup,
+    # before stream capture, so is_current_stream_capturing alone cannot gate it.
+    _packed_sites = None
+
+    def bind_packed_decode(self, forward):
+        def run(buf):
+            if self._packed_sites is not None or self.prefill_kernel != "wide16_expert128_qkv":
+                raise RuntimeError("Invalid packed Nano decode binding")
+            self._packed_sites = 0
+            try:
+                result = forward(buf)
+                if self._packed_sites != 8:
+                    raise RuntimeError("Expected eight packed Nano attention calls")
+                return result
+            finally:
+                self._packed_sites = None
+
+        return run
+
     def attend(self, pages, batch, q, kv, iq, key, weights):
         from vllm_cdna2.models.mistral5_nano.ordered_attention import attend_rows
 
@@ -550,8 +569,19 @@ class Ordered(Tables):
             or q.shape != (len(batch.slots), 16, 256)
         ):
             raise ValueError(f"Expected TP1 target queries within {self.context_limit} positions")
+        packed = self._packed_sites is not None
+        if packed and (
+            batch.maximum != 4096 or len(q) != 1 or pages.index_mode != "scalar" or pages.p != 1408
+        ):
+            raise ValueError("Expected one packed Nano decode row with scalar selection and 1408-token pages")
         pages.write(batch, key, kv)
         ids = pages.select(batch, iq, weights)
+        if packed:
+            from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk
+
+            result = attention_chunk(pages, batch, q, ids, TOP, self.lut)
+            self._packed_sites += 1
+            return result
         count = min(TOP, 1 << (max(16, batch.maximum) - 1).bit_length())
         if (
             16 < len(ids) <= 512
