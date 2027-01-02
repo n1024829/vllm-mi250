@@ -8,6 +8,22 @@ Work is organised as GitHub milestones, issues and pull requests.
 - An **issue** is the smallest independently reviewable deliverable, with a definition of done, acceptance criteria and at most one milestone. Record scope, non-goals, dependencies and acceptance evidence there. Do not duplicate milestone or roadmap status in the issue. If an outcome needs several increments, split it into separately claimable sub-issues under a parent or tracking issue. A tracking issue is closed only when all its acceptance criteria pass, not by a partial PR.
 - A **pull request** implements exactly one issue and closes it with `Closes #N`. Use `Refs #N` only for a parent or tracking issue or other related context, never instead of the closing link. Assign the PR to yourself and set the milestone. Keep it short-lived; land increments behind opt-in flags rather than keeping a multi-week integration PR.
 
+### Work queue
+
+Both contributors and all autonomous sessions use the same states across models. Preserve priority, milestone and unrelated labels. Use at most one of the three status labels on each item.
+
+| State | How to recognise it | Next action |
+| --- | --- | --- |
+| Available | Unassigned issue with no status label | Check the latest handover and claim it when work starts. |
+| Waiting for a GPU | `waiting-for-gpu` on the issue and any draft PR | The next test can run under the current access rules. Include it in automatic scheduling even when another job occupies the node. |
+| Blocked | `blocked` with a specific unresolved prerequisite | Link the dependency, missing permission, technical failure or decision and state what will clear it. |
+| Active | An operator has claimed the issue | Remove queue labels when resuming. Keep ownership through submission, monitoring and evidence checks. |
+| Ready for review | `ready-for-review` on the issue and a non-draft PR | Review the exact revision. Keep completed work out of the experiment queue, including negative results. |
+
+Use `is:issue is:open no:assignee -label:blocked -label:ready-for-review` for available work, including GPU candidates. Check existing branches, PRs and Slurm receipts before claiming. Reuse the same PR. For an eligible GPU candidate, claim and verify ownership immediately before starting work, then follow [Slurm node isolation](#slurm-node-isolation). A queued or running job already has an operator. Never submit a duplicate.
+
+When a dependency finishes or a GPU allocation ends, reassess affected issues and PRs. Before declaring the queue empty, also inspect open `blocked` items and parked drafts. Check the latest evidence and whether the required revision is usable. If a bounded diagnostic can run, name its scope and retain later qualification gates explicitly. Remove stale holds on both records, replace outdated handover text and record the next step. Leave unclaimed work unassigned. Never clear another operator's claim or bypass a failed check, sealed evaluation, retry limit or hardware restriction.
+
 ### Starting and pausing work
 
 **An assignee means work is under way.** Create issues unassigned. Use milestones, priorities and dependencies to plan the queue. Leave tracking issues and future steps unassigned when starting a child issue.
@@ -15,14 +31,14 @@ Work is organised as GitHub milestones, issues and pull requests.
 1. **Check for overlap.** Read the issue and handover, then check assignees, branches, open PRs and any jobs or receipts. Coordinate with an existing operator before proceeding, even if you share a GitHub account.
 2. **Claim just the issue you are starting.** From the checkout, run `python scripts/start_issue.py N` with the issue number as your first step when starting or resuming work. Do this before investigation, edits or GPU submission. The command uses the current GitHub CLI account and repository, adds only your login and verifies the result. If using a fork, set `GH_REPO` to the upstream repository. You can also assign yourself directly on GitHub and refresh to verify.
 3. **Verify ownership.** Proceed only when you are the sole assignee on the open issue. GitHub allows concurrent assignments. If two people claim the same issue, stop, agree who continues and have the other contributor remove their own claim. Recheck before pushing. Record dependencies and shared-interface changes on the issue.
-4. **Release parked work.** Keep your claim while working, monitoring jobs or following up on review. When you stop work on an open issue, record the branch, revision, evidence, outstanding checks and next step. Mark dependencies or missing hardware with `blocked` where applicable. Remove yourself in GitHub or with `gh issue edit N --remove-assignee @me`. Leave the issue open and preserve the branch. Whoever resumes claims it then.
+4. **Release parked work.** Keep your claim while working, monitoring jobs or following up on review. When you stop work on an open issue, record the branch, revision, evidence, outstanding checks and next step. Apply the [work queue](#work-queue) status and remove yourself from the issue and any parked draft. Leave the issue open and preserve the branch. Whoever resumes claims it then.
 
 ### Branches and review
 
 Start from main on `dev/<outcome>` unless the issue names an existing branch. Keep existing branch names. Use an outcome in the title, such as “Reduce Nano time to first token”. Keep roadmap IDs and priorities in the issue body or labels. Recheck against current main before final qualification.
 
 - **Open PRs when they are ready.** Any number of PRs may be open per contributor, including drafts and PRs awaiting hardware. Progress at pace; there is no PR count limit and waiting PRs do not block new work.
-- **Keep blocked work moving.** A PR missing required hardware qualification stays in draft with the `blocked` label and the outstanding check stated on the PR. An issue waiting on a dependency records the blocker and `blocked` label on the issue. A fully qualified PR awaiting review can stay ready. All three cases allow independent work to continue.
+- **Keep unfinished PRs in draft.** List the remaining checks. Use the [work queue](#work-queue) to distinguish a scheduling wait from a technical blocker. Keep the issue and PR current when a job starts, finishes or is handed back.
 - **Review does not gate starting new work.** Request review when a PR is ready for the other contributor and continue with other work while waiting. Never force-push.
 
 ### Shared kernel handoff
@@ -61,7 +77,7 @@ python -m pytest --tier draft_cpu
 uv build
 ~~~
 
-Run runtime_cpu in the pinned image when available. Use --tier for collection isolation. Report missing coverage, uncertainties, pass thresholds, rollback and estimated GPU minutes before marking an item ready-gpu. Docs-only changes need no GPU.
+Run runtime_cpu in the pinned image when available. Use --tier for collection isolation. Report missing coverage, uncertainties, pass thresholds, rollback and estimated GPU minutes before marking an item `waiting-for-gpu`. Docs-only changes need no GPU.
 
 ## GPU access
 
@@ -70,6 +86,18 @@ Submit project GPU jobs, including retries, through `sbatch` on the AMD cluster 
 Routine isolated AMD Slurm tests require no per-job approval or separate pre-run review. This supersedes older blanket PR, review and approval instructions for those experiments. Preserve technical prerequisites, pinned images and wheels, checkpoint integrity, resource budgets, stop conditions, process isolation and rollback. Review privileged, shared deployment or access changes separately. Other GPU use, including interactive allocations, other clusters and rentals, still requires explicit per-run approval.
 
 Automatic repairs are permitted within the assigned outcome. On the login host, use at most 16 logical CPUs in total across all sessions. Run at nice +15 or lower priority and obey stricter site limits. Use compute allocations or CI for heavy builds, tests and checkpoint preparation. Keep private data on permitted infrastructure. Verify the installed controller's limits and repair setting. If unsuitable, use the direct development loop without changing shared settings.
+
+### Slurm node isolation
+
+Both contributors must coordinate across all accounts, sessions and models. Keep separate CPU-only and GPU allocations off the same node for their entire lifetimes, including builds, diagnostics and cleanup. CPU work inside the GPU allocation is fine.
+
+1. **Before submission**, check running and pending jobs for both contributors with `squeue`. Include CPU-only jobs and check the nodes available to each partition. Request `sbatch --exclusive` for GPU benchmarks wherever site policy permits. Preserve the approved GPU count, partition and resource budget.
+2. **Separate conflicting jobs.** Use disjoint node sets or serialise with `--dependency=afterany:<jobid>[:<jobid>...]` covering every conflicting allocation. Verify the submitted dependency and placement constraints with `scontrol show job`. A queue snapshot alone cannot prevent a later collision. If isolation is unavailable, defer the job. Keep any existing success dependencies in force.
+3. **Verify the run.** Check actual placement at startup. Afterwards use `sacct` to compare node lists, start and end times, states and exit codes across allocations, including CPU jobs. Record the job IDs and isolation evidence on the PR. Reject overlapping or unverifiable runs as evidence of isolated performance.
+
+If a job receives SIGKILL within a few seconds of another allocation ending on the same node, flag a **suspected infrastructure failure**. Record the time gap and check for timeout, memory and cancellation evidence. Timing alone cannot identify the cause. Keep the original failure and partial records separate.
+
+Where the run protocol permits, changing to verified isolation is sufficient for a fresh retry. Record the placement change before submission. Restart from clean workers and caches with the same revision, inputs, settings, numerical checks, timing criteria, stop conditions and rollback. Never pool interrupted samples, retry a numerical failure on this basis or bypass a retry limit or sealed evaluation.
 
 ## Review and merge
 
