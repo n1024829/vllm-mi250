@@ -45,8 +45,8 @@ class Sharded(gdp.LayerZero):
     heads = gdp.HEADS // RANKS
     parts = tuple(n // RANKS for n in gdp.PARTS)
 
-    def __init__(self, t, cfg, rank):
-        super().__init__(split(t, rank), cfg, fused=False)
+    def __init__(self, t, cfg, rank, *, capture=True, ordered_keys=False):
+        super().__init__(split(t, rank), cfg, fused=False, capture=capture, ordered_keys=ordered_keys)
 
     @staticmethod
     def readout(x, weight):
