@@ -189,3 +189,22 @@ On the EPYC 9534 repeat the isolated projection with the same PyTorch build, AVX
 The input and tile byte hashes matched in both processes, respectively `fc670ca67ba52422d8f4f054be84b8e9b4a601b2cfc35654f6b25eed1c866281` and `2b12ba85f48cb5f0be02c6d53c744eba0223635d0842b24a5c3a7bb17a51984e`. Only this one output differed from the pinned panel control in the three failing combinations. These settings are diagnostic. Do not select an expert or a reduction based on the position.
 
 The jobs in this section used CPU only, source imports without an installed project wheel, checkpoint `418b84aa0a1f4c912fe220f544f515a44b259389`, runtime SHA256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`, PyTorch 2.13.0+rocm10.1.0, six PyTorch threads and one OpenBLAS thread unless noted otherwise. The new nine-position CPU continuation is diagnostic. Keep the eight-position code control for rollback. Generate a separate, consistent nine-position reference on a host matching the original attention and BF16 reductions before claiming aligned target agreement. One-MI210 replay and production qualification remain open. No new GPU timing, memory or serving claim.
+
+## First eligible third proposal on MI210 · 2 January 2027
+
+Job 13461 replayed both **frozen** code histories with `real_draft --mode mi210` at `ba2d091610a2481bbea7f2d9a3f7994a7b245dfe`. Use the original eight-position manifest and control above, then the nine-position manifest from 13308 with the pinned draft control from 13312. Check the SHA256 of each input and the complete depth summary against its own CPU control. Neither run executed the target transformer.
+
+One exclusive MI210, 11:55:20–11:58:18 UTC. Startup placement and all-user accounting showed no other allocation on the node. Checkpoint `418b84aa0a1f4c912fe220f544f515a44b259389`, image SHA256 `e8557794215a41e7cf6c1ef58a727e376e24e08b8f14222694066ec323f8ae96`, installed 0.2.0 wheel SHA256 `af28d6d4fe71cb69afddc60c6641c967f1136fd9f75a926d35b1fc70e48dd966`. PyTorch 2.13.0+rocm10.1.0, HIP 7.16.26385, AVX2 ATen, two OpenMP threads and one OpenBLAS thread. All 114 focused CPU tests passed.
+
+| Frozen positions | Checked tensors | Accepted / proposed at depths 1, 2, 3 | Target decisions | Vocabulary calls | Peak allocated / reserved bytes |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 8 | 75 | 1/3, 2/6, 2/8 | 6 | 23 | 12,749,130,240 / 14,373,879,808 |
+| 9 | 84 | 2/4, 2/6, 3/9 | 7 | 26 | 12,749,145,600 / 14,373,879,808 |
+
+Gate, attention and expert dispatch counts each matched the proposal totals of 17 and 19. Ordered routes and all greedy IDs agreed. On nine rows the emitted continuation was **1049 1046 1049 1046 1049 1046 1049**. At depth three, two rejected windows produced corrections 1046 and 1049. The final window accepted 1046, 1049 and 1046 with bonus 1049. The third slot was eligible once. Depth two ended with one target-only token.
+
+For each history all six rejection fallbacks rebuilt the clean cache exactly. Hidden and KV errors were zero, including provisional pairs and the final committed cache at all depths. Both histories had peak absolute logit error 1.04905e-5, logit relative L2 2.01613e-7, selected log probability error 3.01663e-4 and target score error against the trace 5.02863e-7 (rounded up).
+
+Report SHA256 for eight positions `77369b0efa2d5ca1ff5aa1c7be5a7976ffc136287f0784f4244130b7ea4de8e1` and nine positions `ec1263883c449e42486fab40cab7e0699923b94157bf2a323d6134f173a99892`.
+
+Keep the original eight-position control and target-only fallback. The ninth target state still has the cross-host discrepancy above. Preserve failures 13311 and 13312 and require a consistent nine-position CPU target reference before retrying aligned live verification. Serving remains disabled. No throughput or live capacity claim.
