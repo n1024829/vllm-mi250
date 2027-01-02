@@ -48,9 +48,11 @@ class Inkling2LoopForConditionalGeneration(LoopModel):
             raise ValueError("CDNA 2 Mini requires the plugin quantisation method")
         validate_loop_config(vllm_config.model_config.hf_config.text_config)
         from vllm_cdna2.models.inkling2_mini import mini_kv_dspark as joint
-        from vllm_cdna2.models.inkling2_mini.processing import validate_large_profile
 
-        validate_large_profile(vllm_config)
+        if getattr(vllm_config.model_config, "multimodal_config", None) is not None:
+            from vllm_cdna2.models.inkling2_mini.processing import validate_large_profile
+
+            validate_large_profile(vllm_config)
         joint.validate_offload(vllm_config)
         direct = joint.direct(vllm_config.speculative_config)
         if direct or joint.ARM is not None:
