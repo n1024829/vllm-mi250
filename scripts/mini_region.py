@@ -28,11 +28,11 @@ def number(x):
     return type(x) in (float, int) and -1e6 <= x <= 1e6
 
 
-def geometry(width, height, x1, y1, x2, y2, resolution):
+def geometry(width, height, x1, y1, x2, y2, resolution, *, limit=SIDE):
     if (
         type(resolution) is not int
         or resolution < 40
-        or resolution > SIDE
+        or resolution > limit
         or not all(map(number, (width, height, x1, y1, x2, y2)))
         or not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height)
         or min(x2 - x1, y2 - y1) < 1
@@ -44,6 +44,8 @@ def geometry(width, height, x1, y1, x2, y2, resolution):
 
 
 class Drawing:
+    render_limit = SIDE
+
     def __init__(self, data):
         if type(data) is not bytes or not 0 < len(data) <= MAX_BYTES:
             raise ValueError("Expected bounded document bytes")
@@ -92,7 +94,9 @@ class Drawing:
     def inspect_region(self, page, x1, y1, x2, y2, resolution):
         p = self.page(page)
         rect = p.rect
-        scale, size, tokens = geometry(rect.width, rect.height, x1, y1, x2, y2, resolution)
+        scale, size, tokens = geometry(
+            rect.width, rect.height, x1, y1, x2, y2, resolution, limit=self.render_limit
+        )
         self._reserve(tokens)
         clip = self.pdf.Rect(x1, y1, x2, y2)
         transform = self.pdf.Matrix(scale, 0, 0, scale, -x1 * scale, -y1 * scale)
