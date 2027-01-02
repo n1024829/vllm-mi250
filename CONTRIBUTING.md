@@ -99,6 +99,15 @@ If a job receives SIGKILL within a few seconds of another allocation ending on t
 
 Where the run protocol permits, changing to verified isolation is sufficient for a fresh retry. Record the placement change before submission. Restart from clean workers and caches with the same revision, inputs, settings, numerical checks, timing criteria, stop conditions and rollback. Never pool interrupted samples, retry a numerical failure on this basis or bypass a retry limit or sealed evaluation.
 
+#### MI210 allocation verification
+
+For fresh exclusive single-GPU Nano runs on a 64-CPU node, use [the interval check](scripts/slurm_isolation.py) in both the receipt reader and independent audit. Pin its revision and the adapter before submission. Keep the startup, queue, receipt, hash and experiment checks. Run `python -m pytest --tier cpu tests/cpu/test_slurm_isolation.py` and the local fault suite first.
+
+- Save the original all-user, all-partition queue and allocation snapshots, including CPU jobs, earlier starts and retained terminal rows. Use the full accounting window and an independent fresh query. Verify visibility, command success, cluster, time zone and completeness. Expand node lists with Slurm. Match each allocated queue row uniquely to accounting by job, partition, state, actual start and nodes, plus actual end for terminal rows. Stop on ambiguity, truncation, requeues, unsupported rows or missing evidence. Never infer separation from queue disappearance.
+- Import `Allocation` and `verify_isolation` from `scripts.slurm_isolation`. Build the expected successful target independently from the verified receipt. Pass both complete post-run accounting snapshots to `verify_isolation(target, recorded, audit)` as sequences of allocations before deduplication. Use decimal job ID strings, canonical expanded node tuples, actual UTC epoch seconds, full state, exit code and allocated CPU and GPU counts. Require explicit evidence for zero GPUs. A pending job has empty placement and no actual times, exit or resources. A running job has no actual end or final exit. Never use submit, eligible or predicted times.
+- Require the unique target in both snapshots. Every other allocation sharing a node must end strictly before the target starts or start strictly after it ends. A pending record must resolve in the audit. Count the whole recorded second for a separate failed CPU-only job on that node with nonzero exit status and equal start and end. Reject all other nonpositive durations. Touching seconds fail.
+- Stop on any exception or disagreement. Preserve both snapshots and the original verdict. Never rescore a stopped run with a revised verifier. A fresh attempt requires its own registration within the existing limits.
+
 ## Review and merge
 
 For each ready PR, the contributor chooses one independent model reviewer. Use a separate session that did not implement the change. Any model or tool is eligible, including a Codex subagent such as Sol or Terra. No specific GitHub account is required. If no independent reviewer is available, leave review pending.
