@@ -472,8 +472,9 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
         raise ValueError("Expected a nonnegative, block-aligned retention interval")
     if "target_profile" in trial:
         profile = trial["target_profile"]
+        slots = 1 if profile == "mini-image-2048-4k" else 4
         if (
-            profile not in ("mini-4k", "mini-image-4k")
+            profile not in ("mini-4k", "mini-image-4k", "mini-image-2048-4k")
             or max_model_len != 4096
             or retention
             or response_policy is not None
@@ -486,7 +487,8 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
             or trial.get("mode") != "decode-graph"
             or trial.get("kv_cache_dtype", "auto") not in ("auto", "bfloat16")
             or trial.get("num_speculative_tokens", 0) != 0
-            or trial.get("max_seqs", 4) != 4
+            or type(trial.get("max_seqs", slots)) is not int
+            or trial.get("max_seqs", slots) != slots
             or trial.get("chunk_budget", 512) != 512
         ):
             raise ValueError("Expected a Mini TP1 target-only 4K profile")
@@ -781,6 +783,8 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
     if trial.get("target_profile") == "mini-image-4k":
         env["VLLM_MAX_IMAGE_PIXELS"] = "409600"
+    elif trial.get("target_profile") == "mini-image-2048-4k":
+        env["VLLM_MAX_IMAGE_PIXELS"] = "4194304"
     env.pop("VLLM_CDNA2_DSPARK_VARIANT", None)
     env.pop("VLLM_CDNA2_MINI_WIDTH", None)
     env.pop("VLLM_CDNA2_CONV_TAIL", None)

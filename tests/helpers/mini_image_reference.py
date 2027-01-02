@@ -113,7 +113,7 @@ def check_merge(actual, projected, table, scale, eps):
 
 
 @torch.inference_mode()
-def run(root):
+def run(root, *, large=False):
     from PIL import Image
     from vllm.models.inkling2.processing import Inkling2ImageProcessor
 
@@ -137,7 +137,10 @@ def run(root):
     flash = vision.flash_attn_varlen_func
     print("Testing", flash.__module__, flash.__name__)
     generator = torch.Generator().manual_seed(447)
-    for h, w in ((41, 81), (640, 640)):
+    fixtures = [(41, 81), (640, 640)]
+    if large:
+        fixtures.extend([(720, 1280), (1080, 1920), (1921, 1081), (2048, 2048)])
+    for h, w in fixtures:
         rgb = torch.randint(256, (h, w, 3), dtype=torch.uint8, generator=generator)
         data = Inkling2ImageProcessor().preprocess([Image.fromarray(rgb.numpy())])
         pixels = data["vision_pixels"].cuda()
@@ -173,4 +176,8 @@ def run(root):
 
 
 if __name__ == "__main__":
-    run(Path("/model"))
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--large", action="store_true", help="Include the opt-in 2048-pixel profile")
+    run(Path("/model"), large=parser.parse_args().large)

@@ -156,7 +156,7 @@ def test_snapshot_files_opened(tmp_path, monkeypatch):
         assert opened == [tmp_path / name]
 
 
-@pytest.mark.parametrize("profile", ["mini-4k", "mini-image-4k"])
+@pytest.mark.parametrize("profile", ["mini-4k", "mini-image-4k", "mini-image-2048-4k"])
 def test_mini_target_profile(tmp_path, monkeypatch, profile):
     from vllm_cdna2 import serve
     from vllm_cdna2.models.mistral5_nano.mini_4k import trial
@@ -166,15 +166,22 @@ def test_mini_target_profile(tmp_path, monkeypatch, profile):
     argv = serve.serve_command(settings)
     args = make_arg_parser(FlexibleArgumentParser()).parse_args(argv[2:])
     validate_parsed_serve_args(args)
+    large = profile == "mini-image-2048-4k"
+    side = 2048 if large else 640
     assert args.limit_mm_per_prompt == {
-        "image": 0 if profile == "mini-4k" else dict(count=1, width=640, height=640)
+        "image": 0 if profile == "mini-4k" else dict(count=1, width=side, height=side)
     }
     assert (
         args.tensor_parallel_size,
         args.max_model_len,
         args.max_num_batched_tokens,
         args.max_num_seqs,
-    ) == (1, 4096, 512, 4)
+    ) == (1, 4096, 512, 1 if large else 4)
+    if large:
+        assert args.enable_chunked_prefill and not args.disable_chunked_mm_input
+        assert args.mm_processor_cache_gb == 0
+        with pytest.raises(ValueError):
+            serve.serve_command(settings | dict(max_seqs=4))
     assert not args.speculative_config and not args.enable_prefix_caching
     for changes in (
         dict(tp=2),
