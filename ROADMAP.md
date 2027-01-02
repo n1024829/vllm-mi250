@@ -55,6 +55,15 @@ Warm up before capture. Keep buffer addresses stable and vary inputs, routes, le
 
 Profile verified graphs as each component lands. Compare one opt-in change at a time against the same graph workload under [ADR 0002](docs/decisions/0002-numerical-qualification.md). Separate capture cost, prefill, first-token latency and steady decode. Keep MI210 component timings diagnostic. Set [production performance targets](https://github.com/n1024829/vllm-mi250/issues/108) from measured resident replica results in both launch orders with medians, ranges and peak memory. Current [Slurm submissions](CONTRIBUTING.md#gpu-access) remain MI210-only.
 
+#### Expert layouts and static placement
+
+Keep flat TP8 as the [production baseline](https://github.com/n1024829/vllm-mi250/milestone/4) and rollback path. The two [performance studies](https://github.com/n1024829/vllm-mi250/milestone/5) can start independently. Neither gates baseline qualification.
+
+- [#529](https://github.com/n1024829/vllm-mi250/issues/529) supplies shared per-step routing traces and tests static placement on held-out coding tasks. Start with fixtures while resident traces are unavailable. Preserve which experts fire together so the comparison captures the busiest die at each step.
+- [#528](https://github.com/n1024829/vllm-mi250/issues/528) compares flat TP8, stock DP4 × TP2 with EP8, and a proposed TP2 × EP4 split within each MI250 package. Account for actual collectives, worst-rank memory and concurrency. Recommend a custom experiment only if the projected end-to-end gain over the best feasible existing layout reaches 10% on a predeclared workload and exceeds uncertainty.
+
+The threshold guides investment. A speed claim still requires [Flash layout qualification](docs/decisions/0002-numerical-qualification.md#flash-expert-layouts) and measured results.
+
 ### Inkling 2 Mini image input
 
 The [image work queue](https://github.com/n1024829/vllm-mi250/issues/445) covers opt-in still images in chat under [Mini production targets](https://github.com/n1024829/vllm-mi250/milestone/10). The existing [4K](configs/mini-4k.yaml), [256K chat](configs/mini-256k.yaml) and [256K shared](configs/mini-shared-256k.yaml) profiles keep their zero-image limit. Text serving remains independent of image qualification.
