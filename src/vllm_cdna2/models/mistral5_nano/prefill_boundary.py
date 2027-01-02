@@ -192,6 +192,7 @@ def check_device(order, expected, enabled):
     )
     op = object.__new__(candidate.Ordered)
     op.prefill, op.prefill_count = enabled, 0
+    op.prefill_kernel = "off"
     op.lut = torch.arange(256, dtype=torch.uint8).view(cpu.FP8).float().cuda()
     original = ordered_sigmoid.vector_softmax
     captured = []

@@ -155,7 +155,9 @@ def test_compile_graph_sparse_index():
     assert compiled.asm["hsaco"]
 
 
-@pytest.mark.parametrize("kernel", ["wide16_expert128", "wide16_expert128_recurrent"])
+@pytest.mark.parametrize(
+    "kernel", ["wide16_expert128", "wide16_expert128_recurrent", "wide16_expert128_recurrent_sparse"]
+)
 def test_four_prefill_graph_is_explicit(monkeypatch, kernel):
     from vllm_cdna2.models.mistral5_nano.candidate import PREFILL_KERNEL
 

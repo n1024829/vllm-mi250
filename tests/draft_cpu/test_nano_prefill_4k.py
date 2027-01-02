@@ -41,11 +41,11 @@ def ordered(monkeypatch):
     return obj
 
 
-@pytest.mark.parametrize("four", [False, True])
-def test_chunk_history_and_short_peer(monkeypatch, ordered, four):
-    if four:
+@pytest.mark.parametrize("kernel", [None, candidate.C4_RECURRENT, candidate.C4_SPARSE])
+def test_chunk_history_and_short_peer(monkeypatch, ordered, kernel):
+    if kernel:
         ordered.prefill = False
-        ordered.prefill_kernel = "wide16_expert128_recurrent"
+        ordered.prefill_kernel = kernel
     # Exercise the actual scheduling and commit code with a small, order-sensitive
     # recurrence. The runtime tier independently tests the production kernels.
     optimized = []
@@ -97,7 +97,13 @@ def test_chunk_history_and_short_peer(monkeypatch, ordered, four):
 @pytest.mark.parametrize("capturing", [False, True])
 @pytest.mark.parametrize(
     "enabled,kernel",
-    [(True, "off"), (False, "off"), (False, "wide16_expert128"), (False, "wide16_expert128_recurrent")],
+    [
+        (True, "off"),
+        (False, "off"),
+        (False, "wide16_expert128"),
+        (False, candidate.C4_RECURRENT),
+        (False, candidate.C4_SPARSE),
+    ],
 )
 def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled, kernel):
     ordered.prefill_kernel = kernel
@@ -115,8 +121,8 @@ def test_dispatch_evidence(monkeypatch, ordered, capturing, enabled, kernel):
         pages = NS(draft=False, write=lambda *args: None, select=lambda *args: torch.empty(n, 2048))
         q = torch.zeros(n, 16, 256)
         eligible = not capturing and n > 16
-        recurrent = eligible and (ordered.prefill or kernel == "wide16_expert128_recurrent")
-        sparse = eligible and ordered.prefill
+        recurrent = eligible and (ordered.prefill or kernel in (candidate.C4_RECURRENT, candidate.C4_SPARSE))
+        sparse = eligible and (ordered.prefill or kernel == candidate.C4_SPARSE)
         assert (ordered.window(None, "", q, None, None) is marker) == recurrent
         calls += int(recurrent)
         assert ordered.prefill_count == calls
@@ -208,3 +214,59 @@ def test_batched_gdp_selects_one_window_with_all_snapshots(ordered, monkeypatch,
     assert calls[1:] == [(1, False)] * width
     for actual, ref in zip(result, expected, strict=True):
         assert torch.equal(actual, ref)
+
+
+def test_four_slot_packed_addresses_after_refill():
+    from tests.helpers.nano_c4_sparse import mixed_steps
+    from vllm_cdna2.models.mistral5_nano.sparse import TOP, Paged
+
+    cache, steps = mixed_steps("cpu")
+    pages = Paged(cache, False)
+    for batch, (_, kv, iq, key, weights) in steps:
+        pages.write(batch, key, kv)
+        ids = pages.select(batch, iq, weights)
+        # Long requests must retain a nontrivial ranking. Short peers must
+        # use chronological order regardless of their scalar scores.
+        assert (ids[0, 1:] < ids[0, :-1]).any()
+        for start in range(0, len(ids), 64):
+            part = ids[start : start + 64]
+            blocks, offsets, pad, live = candidate.locations(pages, batch, part, start, TOP, packed=True)
+            for i, selected in enumerate(part):
+                end = int(batch.ends[start + i])
+                req = int(batch.requests[start + i])
+                assert pad[i] == (req == -1)
+                assert torch.equal(live[i], torch.arange(TOP) < end)
+                if not end:
+                    assert not blocks[i].any()
+                    continue
+                pos = selected.long() if end > TOP else torch.arange(end)
+                assert pos.unique().numel() == min(end, TOP)
+                assert torch.equal(blocks[i, live[i]], batch.table[req, pos // pages.p])
+                assert torch.equal(offsets[i, live[i]], pos % pages.p)
+        assert (pages.cache[0] == 255).all()
+
+
+@pytest.mark.parametrize(
+    "n,maximum,packed",
+    [
+        (1, 4096, False),
+        (4, 4096, False),
+        (16, 4096, False),
+        (17, 32, False),
+        (17, 33, True),
+        (512, 4096, True),
+        (513, 4096, False),
+    ],
+)
+def test_four_sparse_attention_bounds(monkeypatch, ordered, n, maximum, packed):
+    ordered.prefill = False
+    ordered.prefill_kernel = candidate.C4_SPARSE
+    marker = object()
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill_attention", NS(attention_chunk=lambda *args: marker))
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_attention", NS(attend_rows=lambda q, *args, **kw: q))
+    monkeypatch.setattr(candidate, "gather", lambda *args: (None, None))
+    batch = NS(maximum=maximum, slots=range(n))
+    pages = NS(draft=False, write=lambda *args: None, select=lambda *args: range(n))
+    q = torch.empty(n, 16, 256, device="meta")
+    assert (ordered.attend(pages, batch, q, None, None, None, None) is marker) == packed
+    assert ordered.prefill_count == int(packed)

@@ -355,7 +355,9 @@ def mxfp4_layout(tiles, single, tile, reuse, *, fusion=None):
 
 PREFILL_KERNEL = "VLLM_CDNA2_NANO_PREFILL_KERNEL"
 C4_RECURRENT = "wide16_expert128_recurrent"
-WIDE_EXPERT_KERNELS = ("wide16_expert128", "wide16_expert128_qkv", C4_RECURRENT)
+C4_SPARSE = "wide16_expert128_recurrent_sparse"
+C4_KERNELS = ("wide16_expert128", C4_RECURRENT, C4_SPARSE)
+WIDE_EXPERT_KERNELS = (*C4_KERNELS, "wide16_expert128_qkv")
 MV_TILES = {
     "mv2": 2,
     "mv4": 4,
@@ -365,6 +367,7 @@ MV_TILES = {
     "wide16_expert128": 16,
     "wide16_expert128_qkv": 16,
     C4_RECURRENT: 16,
+    C4_SPARSE: 16,
 }
 
 
@@ -402,12 +405,12 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
         raise ValueError(
             "Ordered Nano QKV prefill requires the single-request 4K graph with C4 and long context off"
         )
-    # The four-slot graph keeps sparse prefill off. Only the explicit
-    # recurrent variant may chunk GDP windows within individual requests.
-    if name == C4_RECURRENT and prefill:
+    # Four-slot variants select recurrence and attention independently
+    # of the single-request PREFILL_4K switch.
+    if name in (C4_RECURRENT, C4_SPARSE) and prefill:
         raise ValueError(f"{PREFILL_KERNEL}={name} requires the four-slot graph")
     if not prefill and not (
-        name in ("wide16_expert128", C4_RECURRENT)
+        name in C4_KERNELS
         and os.getenv("VLLM_CDNA2_NANO_C4_EAGER") == "1"
         and os.getenv("VLLM_CDNA2_NANO_C4_GRAPH") == "1"
         and os.getenv("VLLM_CDNA2_NANO_4K") == "1"
@@ -515,7 +518,7 @@ class Ordered(Tables):
     def window(self, w, a, x, conv, state):
         if (
             16 < len(x) <= 512
-            and (self.prefill or self.prefill_kernel == C4_RECURRENT)
+            and (self.prefill or self.prefill_kernel in (C4_RECURRENT, C4_SPARSE))
             and not torch.cuda.is_current_stream_capturing()
         ):
             from vllm_cdna2.models.mistral5_nano.prefill import recurrent_chunk
@@ -556,7 +559,7 @@ class Ordered(Tables):
         if (
             16 < len(ids) <= 512
             and count >= 64
-            and self.prefill
+            and (self.prefill or self.prefill_kernel == C4_SPARSE)
             and not torch.cuda.is_current_stream_capturing()
         ):
             from vllm_cdna2.models.mistral5_nano.prefill_attention import attention_chunk

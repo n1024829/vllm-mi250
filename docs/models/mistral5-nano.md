@@ -128,19 +128,24 @@ and start a new worker. Explicit `off` also disables the 16-token path.
 
 ### Experimental four-slot recurrence
 
-The installed option still needs [MI210 qualification](https://github.com/n1024829/vllm-mi250/issues/297).
+The [installed recurrence comparison](../research/2026-12-31-nano-installed-recurrence.md) covers four simultaneous requests.
 Use the ordered TP1 target with four slots, 4,096 positions, a 512-token
 scheduler budget and chunked prefill enabled in vLLM. Keep scalar indexing,
 the standard expert layout, no speculation and no prefix caching.
 
 Set `VLLM_CDNA2_NANO_4K=1`, `VLLM_CDNA2_NANO_GRAPH_4K=1`,
 `VLLM_CDNA2_NANO_C4_EAGER=1` and `VLLM_CDNA2_NANO_C4_GRAPH=1`.
-Keep `VLLM_CDNA2_NANO_PREFILL_4K=0` so sparse prefill stays disabled.
+Keep the single-request switch `VLLM_CDNA2_NANO_PREFILL_4K=0`.
 Start a fresh worker with
 `VLLM_CDNA2_NANO_PREFILL_KERNEL=wide16_expert128_recurrent`.
 This adds ordered recurrent chunks to the wide projections and streamed
 experts. Eligibility depends on each request's window of 17–512 rows.
 Graph capture and decode keep their original recurrence.
+
+The [unqualified packed attention experiment](../research/2027-01-01-nano-c4-sparse.md)
+uses `VLLM_CDNA2_NANO_PREFILL_KERNEL=wide16_expert128_recurrent_sparse`
+for mixed prefill batches. Restart with `wide16_expert128_recurrent` to
+restore ordered gather while keeping recurrence enabled.
 
 Restart with `VLLM_CDNA2_NANO_PREFILL_KERNEL=wide16_expert128` to disable
 only recurrent chunks. Unset the variable and restart to restore the
