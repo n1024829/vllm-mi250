@@ -208,3 +208,69 @@ def test_batched_gdp_selects_one_window_with_all_snapshots(ordered, monkeypatch,
     assert calls[1:] == [(1, False)] * width
     for actual, ref in zip(result, expected, strict=True):
         assert torch.equal(actual, ref)
+
+
+@pytest.mark.parametrize("tail", [504, 384])
+def test_prefill_conv_dispatch_and_history(monkeypatch, ordered, tail):
+    # Exercise GDP chunk selection and slot writes independently of the device arithmetic.
+    calls = []
+    ordered.convolution = "vector"
+    ordered.prefill_kernel = "wide16_expert128_qkv"
+    bank = NS(ordered=ordered, serial_projections=True)
+    taps = torch.ones(2, 4, dtype=torch.bfloat16)
+
+    def fused(history, kernel):
+        assert kernel is taps
+        calls.append(len(history) - 3)
+        return history[3:].clone()
+
+    def window(self, bank, name, x, past, state, *, prefill=None):
+        out, saved = self._mix(past, x, taps, release=prefill is not None)
+        assert torch.equal(saved.view(torch.int16), torch.cat((past[1:], x)).view(torch.int16))
+        return out, saved, state[None]
+
+    monkeypatch.setitem(sys.modules, PACKAGE + "ordered_fusion", NS(conv_silu=fused))
+    monkeypatch.setitem(sys.modules, PACKAGE + "prefill", NS(recurrent_chunk=object()))
+    monkeypatch.setattr(Tables, "window", window)
+    rng = torch.Generator().manual_seed(516)
+    pools = [(torch.ones(2, 3, 2, dtype=torch.bfloat16), torch.zeros(2, 1)) for _ in range(32)]
+    for enabled in (True, False):
+        ordered.prefill_conv = enabled
+        calls.clear()
+        past = torch.zeros(3, 2, dtype=torch.bfloat16)
+        for i, n in enumerate([512] * 7 + [tail, 1]):
+            x = torch.randn(n, 2, generator=rng).bfloat16()
+            meta = NS(
+                non_spec_state_indices_tensor=torch.tensor([1]),
+                non_spec_query_start_loc=torch.tensor([0, n]),
+                non_spec_token_indx=None,
+                has_initial_state=[i > 0],
+                spec_state_indices_tensor=None,
+            )
+            expected, history = Tables._mix(ordered, past, x, taps)
+            for pool in pools:
+                y = model.gdp(bank, "", x, pool, meta)
+                assert torch.equal(y, x if enabled and n > 1 else expected)
+                assert torch.equal(pool[0][1].view(torch.int16), history[-3:].view(torch.int16))
+                assert (pool[0][0] == 1).all()
+            past = history[-3:]
+        assert calls == ([512] * 224 + [tail] * 32 if enabled else [])
+
+
+def test_prefill_conv_boundaries(monkeypatch, ordered):
+    ordered.convolution = "vector"
+    ordered.prefill_conv = True
+    fused = []
+    monkeypatch.setitem(
+        sys.modules, PACKAGE + "ordered_fusion", NS(conv_silu=lambda h, k: fused.append(len(h) - 3))
+    )
+    x = torch.ones(513, 2, dtype=torch.bfloat16)
+    taps = torch.ones(2, 4, dtype=torch.bfloat16)
+    for n, release in [(1, False), (2, False), (16, True), (17, False), (512, False)]:
+        out, _ = ordered._mix(x[:3], x[:n], taps, release=release)
+        assert torch.equal(out, Tables._mix(ordered, x[:3], x[:n], taps)[0])
+    ordered._mix(x[:3], x[:17], taps, release=True)
+    for h, n in [(2, 17), (4, 17), (3, 513)]:
+        with pytest.raises(ValueError, match="prefill convolution"):
+            ordered._mix(x[:h], x[:n], taps, release=True)
+    assert fused == [17]

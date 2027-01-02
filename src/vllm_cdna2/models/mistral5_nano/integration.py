@@ -305,6 +305,7 @@ class Nano(nn.Module):
             fusion_options,
             mxfp4_layout,
             mxfp4_options,
+            prefill_conv_enabled,
             prefill_kernel,
         )
 
@@ -335,6 +336,7 @@ class Nano(nn.Module):
         elif any(experiments):
             raise ValueError("Nano experiments require the ordered 4K target")
         selected_prefill = prefill_kernel(self.prefill, tiles, single, tile, reuse)
+        self.prefill_conv = prefill_conv_enabled(cfg, selected_prefill)
         short = os.getenv("VLLM_CDNA2_NANO_SHORT_GRAPH", "0")
         if short != "0":
             from vllm_cdna2.models.mistral5_nano.short_graph import configure
@@ -413,6 +415,7 @@ class Nano(nn.Module):
                 elif plan is None:
                     self.model.ordered = Ordered(self.model, prefill=self.prefill)
                     self.model.ordered.context_limit = self.context_limit
+                    self.model.ordered.prefill_conv = self.prefill_conv
                 else:
                     from vllm_cdna2.models.mistral5_nano import finalist_model
 
