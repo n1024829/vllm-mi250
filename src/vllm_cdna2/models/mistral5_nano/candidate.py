@@ -439,6 +439,24 @@ def prefill_kernel(prefill, tiles, single, tile, reuse):
     return name if name is not None else "wide16_expert128"
 
 
+def prefill_signed_enabled(cfg, kernel):
+    """The isolated QKV profile already requires the TP1 target graph without MTP."""
+    flag = "VLLM_CDNA2_NANO_PREFILL_SIGNED"
+    value = os.getenv(flag, "0")
+    if value not in ("0", "1"):
+        raise ValueError(f"Expected {flag}=0 or 1")
+    if value == "1" and (
+        kernel != "wide16_expert128_qkv"
+        or os.getenv("VLLM_CDNA2_NANO_PREFILL_CONV", "0") != "0"
+        or cfg.model_config.max_model_len != 4096
+        or cfg.scheduler_config.max_num_batched_tokens != 512
+        or cfg.scheduler_config.max_num_seqs != 1
+        or getattr(cfg.scheduler_config, "enable_chunked_prefill", False) is not True
+    ):
+        raise ValueError(f"{flag} requires single-request 4K QKV prefill with 512-token chunks")
+    return value == "1"
+
+
 class Ordered(Tables):
     context_limit = 4096
     wide_read = Tables.read
