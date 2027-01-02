@@ -143,6 +143,37 @@ def test_direct_probabilistic(monkeypatch, tmp_path, arm, slots):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("sampler", ["greedy", "probabilistic"])
+def test_direct_image_admission(tmp_path, monkeypatch, sampler):
+    spec = direct_spec(tmp_path, sampler)
+    target = spec.target_model_config
+    image = NS(count=1, width=640, height=640)
+    mm = target.multimodal_config = NS(
+        get_limit_per_prompt=lambda modality: image.count,
+        limit_per_prompt={"image": image},
+        enable_mm_embeds=False,
+        mm_processor_cache_gb=0,
+    )
+    with monkeypatch.context() as patch, pytest.raises(ValueError, match="--mm-processor-cache-gb 0"):
+        patch.setattr(mm, "mm_processor_cache_gb", 4)
+        joint.configure_admission(spec)
+    assert target.logits_processors is None
+    joint.configure_admission(spec)
+    assert target.logits_processors == [joint.GREEDY_IMAGE_POLICY if sampler == "greedy" else joint.POLICY]
+    for obj, key, bad in (
+        (mm, "enable_mm_embeds", True),
+        (target, "model", str(tmp_path / "other")),
+        (image, "count", 2),
+        (image, "width", 320),
+    ):
+        with monkeypatch.context() as patch, pytest.raises(ValueError, match="one-image"):
+            patch.setattr(obj, key, bad)
+            joint.configure_admission(spec)
+    with pytest.raises(ValueError, match="one-image"):
+        spec.draft_tensor_parallel_size = spec.target_parallel_config.tensor_parallel_size = 2
+        joint.configure_admission(spec)
+
+
 def test_direct_draft_isolation(tmp_path, monkeypatch):
     spec = direct_spec(tmp_path)
     spec.model = spec.draft_model_config.model = str(tmp_path / "mtp")
