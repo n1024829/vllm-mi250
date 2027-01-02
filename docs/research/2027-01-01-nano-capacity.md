@@ -47,12 +47,22 @@ multiple of the two group sizes. This does not change the sparse stride.
 The corrected 512-token probe also resolved the groups from the Nano
 model with stand-ins for hardware and unloaded weights.
 
-At 191 total blocks full-input reservation left the long request waiting
-on its first step. This is **no progress**, not a clean API rejection.
-Cancel the waiting request before testing short recovery. At 192, all
-191 usable blocks were occupied by the last prompt chunk. The final
-output token ends the request without being fed back, so the last
-computed position count is 262,143.
+### Startup admission and scheduler pressure · 2 January 2027
+
+With the context fixed at 262,144, the pinned cache planner reserves
+block zero before checking whether one full request fits. At both chunk
+sizes it rejected `num_gpu_blocks_override=191` during planning and
+accepted 192. The five BLHNC views each start at byte zero and share
+one 1,427,374,080-byte backing allocation. With the historical 2 MiB
+mapping granule this rounds to 1,428,160,512 bytes. Verify the actual
+commitment on device before sending a long request.
+
+The scheduler test deliberately bypasses startup admission. Given a
+191-block pool, full-input reservation left the long request waiting
+on its first step. Cancel the waiting request before testing short
+recovery. At 192, all 191 usable blocks were occupied by the last
+prompt chunk. The final output token ends the request without being
+fed back, so the last computed position count is 262,143.
 
 Both 512 and 256 passed on CPU. With 192 blocks the scheduler
 cancelled the first request before its last prompt chunk and the second

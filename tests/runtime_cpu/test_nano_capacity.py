@@ -7,11 +7,9 @@ import pytest
 from scripts.nano_capacity import Slot
 
 
-def scheduler(chunk, blocks):
+def cache_inputs(chunk):
     from vllm.config import CacheConfig, SchedulerConfig
-    from vllm.v1.core.kv_cache_utils import resolve_kv_cache_block_sizes
-    from vllm.v1.core.sched.scheduler import Scheduler
-    from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheGroup
+    from vllm.v1.kv_cache_interface import KVCacheGroup
 
     from vllm_cdna2.models.mistral5_nano import integration as api
 
@@ -20,6 +18,7 @@ def scheduler(chunk, blocks):
         cache_config=CacheConfig(enable_prefix_caching=False, mamba_block_size=length),
         model_config=NS(
             max_model_len=length,
+            original_max_model_len=length,
             uses_mrope=False,
             multimodal_config=None,
             is_encoder_decoder=False,
@@ -28,7 +27,13 @@ def scheduler(chunk, blocks):
             supports_multimodal_inputs=False,
             return_sampling_mask=False,
         ),
-        parallel_config=NS(decode_context_parallel_size=1, pipeline_parallel_size=1, data_parallel_index=0),
+        attention_config=NS(hisparse_config=None),
+        parallel_config=NS(
+            tensor_parallel_size=1,
+            decode_context_parallel_size=1,
+            pipeline_parallel_size=1,
+            data_parallel_index=0,
+        ),
         scheduler_config=SchedulerConfig(
             is_encoder_decoder=False,
             max_model_len=length,
@@ -57,16 +62,53 @@ def scheduler(chunk, blocks):
         ec_events_config=None,
     )
     cache = cfg.cache_config
-    cache.num_gpu_blocks = blocks
+    cache.kv_cache_layout = "BLHNC"
     cache.block_size = api.CDNA2NanoForCausalLM.get_packed_hybrid_block_size(cfg, 660, 887808, 16)
     groups = []
+    configs = {}
     for group in range(5):
         layers = {}
         for index in range(8):
             layer = api.RecurrentLayer(0) if group else api.SparseLayer(False)
             layers[f"layer.{group}.{index}"] = layer.get_kv_cache_config(cfg)
+        configs.update(layers)
         groups.append(KVCacheGroup.from_layers(layers))
     assert [g.page_size_bytes for g in groups] == [7434240] + [7102464] * 4
+    return cfg, configs, groups
+
+
+@pytest.mark.parametrize("chunk", [512, 256])
+def test_planner_block_override(chunk):
+    from vllm.v1.core.kv_cache_planning import get_kv_cache_configs
+
+    cfg, layers, groups = cache_inputs(chunk)
+    # Give the planner ample memory so only the explicit cap limits admission.
+    available = [5 * 2**30]
+    cfg.cache_config.num_gpu_blocks_override = 191
+    with pytest.raises(ValueError, match="larger than the available KV cache memory"):
+        get_kv_cache_configs(cfg, [layers], available, groups)
+
+    cfg.cache_config.num_gpu_blocks_override = 192
+    (spec,) = get_kv_cache_configs(cfg, [layers], available, groups)
+    assert spec.num_blocks == 192
+    # Five views alias the same block-outer allocation, including block zero.
+    views = spec.kv_cache_tensors
+    assert len(views) == 5
+    assert {name for view in views for name in view.layers} == set(layers)
+    for view in views:
+        assert len(view.layers) == 8 and view.offset == 0
+        assert view.block_stride == 7434240
+        assert view.size == 192 * view.block_stride
+
+
+def scheduler(chunk, blocks):
+    from vllm.v1.core.kv_cache_utils import resolve_kv_cache_block_sizes
+    from vllm.v1.core.sched.scheduler import Scheduler
+    from vllm.v1.kv_cache_interface import KVCacheConfig
+
+    # Bypass startup admission to exercise a scheduler with one block missing.
+    cfg, _, groups = cache_inputs(chunk)
+    cfg.cache_config.num_gpu_blocks = blocks
     spec = KVCacheConfig(blocks, [], groups)
     return Scheduler(
         cfg, spec, NS(accept_tokens=lambda *args, **kwargs: True), *resolve_kv_cache_block_sizes(spec, cfg)
