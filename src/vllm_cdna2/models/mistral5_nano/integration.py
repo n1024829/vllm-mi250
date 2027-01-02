@@ -31,7 +31,7 @@ from vllm.v1.kv_cache_layout import KVCacheLayout
 from vllm.v1.worker.gpu.spec_decode.mtp.config import MTPSpeculatorConfig
 
 from vllm_cdna2 import mooncake
-from vllm_cdna2.models.mistral5_nano import model
+from vllm_cdna2.models.mistral5_nano import model, prefix_reuse
 from vllm_cdna2.models.mistral5_nano.layout import hf_config, layers, petit_tiles
 from vllm_cdna2.models.mistral5_nano.sparse import Batch, Paged, page_bytes
 from vllm_cdna2.models.mistral5_nano.weights import Bank
@@ -98,15 +98,18 @@ class SparseLayer(nn.Module, AttentionLayerBase):
     supports_dcp = False
     num_heads = 16
 
-    def __init__(self, draft):
+    def __init__(self, draft, *, local_prefix=False):
         super().__init__()
         self.is_draft_layer = draft
+        self.local_prefix = local_prefix
         self.kv_cache = None
 
     def get_attn_backend(self):
         return Backend
 
     def get_kv_cache_config(self, vllm_config):
+        if self.local_prefix:
+            prefix_reuse.check_layout(vllm_config.cache_config)
         spec = AttentionSpec(
             block_size=vllm_config.cache_config.block_size,
             num_kv_heads=1,
@@ -162,9 +165,10 @@ class Nano(nn.Module):
         cfg = vllm_config
         parallel = cfg.parallel_config
         mooncake_offload = mooncake.opt_in()
+        self.local_prefix = prefix_reuse.enabled(cfg, draft=self.draft, mooncake=mooncake_offload)
         if (
             not cfg.model_config.enforce_eager
-            or (cfg.cache_config.enable_prefix_caching and not mooncake_offload)
+            or (cfg.cache_config.enable_prefix_caching and not (mooncake_offload or self.local_prefix))
             or (getattr(cfg, "kv_transfer_config", None) is not None and not mooncake_offload)
             or cfg.cache_config.use_replayssm
             or cfg.model_config.dtype != torch.bfloat16
@@ -178,6 +182,8 @@ class Nano(nn.Module):
             # Hybrid block/mamba sizes are aligned after model construction.
             mooncake.validate_nano_model_config(cfg, draft=self.draft, require_resolved_layout=False)
         self.tp = get_tensor_model_parallel_world_size()
+        if self.local_prefix and self.tp != 1:
+            raise ValueError("Local Nano prefix reuse requires TP1")
         if self.tp not in (1, 2):
             raise ValueError("Nano requires TP1 or TP2")
         if self.tp == 2 and cfg.num_speculative_tokens not in (0, 1):
@@ -391,7 +397,11 @@ class Nano(nn.Module):
             name = f"{prefix + '.' if prefix else ''}model.layers.{72 if self.draft else i}.attention"
             if name in context:
                 raise ValueError(f"Duplicate Nano cache layer {name}")
-            layer = RecurrentLayer(cfg.num_speculative_tokens) if kind == "M" else SparseLayer(self.draft)
+            layer = (
+                RecurrentLayer(cfg.num_speculative_tokens)
+                if kind == "M"
+                else SparseLayer(self.draft, local_prefix=self.local_prefix)
+            )
             self.cache_layers[str(i)] = context[name] = layer
             self.names[i] = name
 
