@@ -90,13 +90,13 @@ def test_length_rejection():
 def summaries():
     # Keep the actual million-token digests, including the reader marker.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(mini_long, "recipe_digest", lru_cache(maxsize=3)(mini_long.recipe_digest))
+        patch.setattr(mini_long, "recipe_digest", lru_cache(maxsize=4)(mini_long.recipe_digest))
         yield
 
 
-def records(tp, sampler, ttft=720):
+def records(tp, sampler, ttft=720, *, full_reply=False):
     result = []
-    for i, entry in enumerate(runner.plan_entries(tp)):
+    for i, entry in enumerate(runner.plan_entries(tp, full_reply=full_reply)):
         negative = i == 2
         start = i * 1000
         first = start + (ttft if i == 0 else 0)
@@ -107,7 +107,7 @@ def records(tp, sampler, ttft=720):
             first=first,
             last=first + (0 if negative else 1),
             end=first + 2,
-            output_tokens=0 if negative else 32,
+            output_tokens=0 if negative else entry["cap"],
             finish_reason=None if negative else "length",
             status="rejected" if negative else "complete",
         )
@@ -316,3 +316,48 @@ def test_wrong_server_contract():
     args["command"][args["command"].index("--max-num-seqs") + 1] = "1"
     with pytest.raises(ValueError):
         mini_long.validate_serve_contract(**args)
+
+
+@pytest.mark.usefixtures("summaries")
+@pytest.mark.parametrize("tp,hit", [(2, 1047776), (4, 1047744)])
+@pytest.mark.parametrize("sampler", ["greedy", "probabilistic"])
+def test_full_reply_branch_and_recovery(tp, hit, sampler, tmp_path, monkeypatch):
+    plan = runner.plan(tp, sampler, PORT, full_reply=True)
+    assert plan["scope"] == "full-reply-requests-only"
+    cold, warm, negative, branch = plan["requests"]
+    assert [r["cap"] for r in plan["requests"]] == [256, 256, 1, 256]
+    assert [r["recipe"]["prompt_sha256"] for r in (cold, warm, negative)] == DIGESTS
+    assert cold["recipe"]["length"] + cold["cap"] + 32 == 1048576
+    assert warm["recipe"]["markers"] == [[1047776, 0]]
+    assert branch["recipe"]["markers"] == [[1047776, 1]]
+    assert branch["recipe"]["prompt_sha256"] not in DIGESTS
+    assert warm["expected_cached_tokens"] == branch["expected_cached_tokens"] == hit
+    assert branch["draft_replay_boundary"] == 1047776
+    root = tmp_path / "fresh"
+    rows = records(tp, sampler, full_reply=True)
+    calls = []
+
+    def capture(url, **kwargs):
+        calls.append((kwargs["cap"], kwargs["expect_rejection"]))
+        return rows[len(calls) - 1]
+
+    monkeypatch.setattr(runner, "_long_completion_request", capture)
+    result = runner.run(root, tp, sampler, PORT, full_reply=True)
+    assert result == runner.review(root, tp, sampler, PORT, full_reply=True)
+    assert result["scope"] == plan["scope"] and not result["device_claim"]
+    assert calls == [(256, False), (256, False), (1, True), (256, False)]
+    with pytest.raises(ValueError):
+        runner.review(root, tp, sampler, PORT)
+    with pytest.raises(ValueError):
+        runner.completion_summary(rows[:-1], tp, sampler, full_reply=True)
+    for index, key, value in [
+        (0, "completion_tokens", 32),
+        (1, "finish_reason", "stop"),
+        (2, "http_status", 200),
+        (3, "cached_tokens", 0),
+        (3, "prompt_sha256", warm["recipe"]["prompt_sha256"]),
+    ]:
+        changed = rows.copy()
+        changed[index] = rows[index] | {key: value}
+        with pytest.raises(ValueError):
+            runner.completion_summary(changed, tp, sampler, full_reply=True)

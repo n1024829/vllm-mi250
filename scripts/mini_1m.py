@@ -25,7 +25,10 @@ LIMIT_ERROR = "context-length-exceeded"
 FILES = ("plan.json", "requests.jsonl", "summary.json")
 
 
-def plan_entries(tp):
+def plan_entries(tp, *, full_reply=False):
+    if type(full_reply) is not bool:
+        raise ValueError("Expected a boolean full-reply flag")
+    cap = PROFILE.reply_tokens if full_reply else CAP
     capacity = mini_long.kv_capacity(PROFILE, tp)
     alignment = math.lcm(mini_long.BLOCK_SIZE, capacity["layout"]["full"]["block_tokens"])
     prefix = PROFILE.input_tokens
@@ -51,12 +54,25 @@ def plan_entries(tp):
             None,
         ),
     )
+    if full_reply:
+        # Keep the original three cases intact. Change the first suffix token
+        # again so a warm retry cannot simply replay the previous reader.
+        cases += (
+            (
+                "post-rejection-branch",
+                "reader",
+                mini_long.PromptRecipe(
+                    PRODUCER_SEED, prefix + mini_long.READER_SUFFIX_TOKENS, markers=((prefix, 1),)
+                ),
+                prefix // alignment * alignment,
+            ),
+        )
     entries = []
     for index, (case, role, recipe, cached) in enumerate(cases):
         negative = role == "negative"
         if not negative:
             mini_long.validate_request_geometry(
-                PROFILE, prompt_tokens=recipe.length, reply_tokens=CAP, role=role
+                PROFILE, prompt_tokens=recipe.length, reply_tokens=cap, role=role
             )
         entries.append(
             dict(
@@ -64,7 +80,7 @@ def plan_entries(tp):
                 role=role,
                 phase=f"measured-{index}",
                 recipe=recipe,
-                cap=1 if negative else CAP,
+                cap=1 if negative else cap,
                 expected_cached_tokens=cached,
                 draft_replay_boundary=prefix if role == "reader" else None,
             )
@@ -72,25 +88,28 @@ def plan_entries(tp):
     return entries
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=4)
 def _recipe(recipe):
     return canonical(mini_long.recipe_summary(recipe))
 
 
-def plan(tp, sampler, port):
+def plan(tp, sampler, port, *, full_reply=False):
     server = mini_long.serve_contract(PROFILE, tp, sampler, port, evidence_dir="evidence")
     config = mini_long.validate_serve_contract(
         **server, profile_name=PROFILE.name, tp=tp, sampler=sampler, port=port, evidence_dir="evidence"
     )
     return dict(
         schema_version=1,
-        scope="requests-only",
+        scope="full-reply-requests-only" if full_reply else "requests-only",
         server=server,
         config=config,
         capacity=mini_long.kv_capacity(PROFILE, tp),
         caveat=PROFILE.caveat,
         cold_limit_s=LIMIT_S,
-        requests=[dict(entry, recipe=json.loads(_recipe(entry["recipe"]))) for entry in plan_entries(tp)],
+        requests=[
+            dict(entry, recipe=json.loads(_recipe(entry["recipe"])))
+            for entry in plan_entries(tp, full_reply=full_reply)
+        ],
     )
 
 
@@ -291,12 +310,12 @@ def _long_completion_request(
     return finish_row("complete" if complete else "failed", min(token_count, cap))
 
 
-def completion_summary(records, tp, sampler):
+def completion_summary(records, tp, sampler, *, full_reply=False):
     """Rebuild every accepted field. Unknown fields and token arrays cannot pass."""
     if sampler not in mini_long.SAMPLERS:
         raise ValueError("Unknown sampler")
     previous = 0
-    for entry, row in zip(plan_entries(tp), records, strict=True):
+    for entry, row in zip(plan_entries(tp, full_reply=full_reply), records, strict=True):
         negative = entry["role"] == "negative"
         times = row["timings"]
         if times["start"] < previous:
@@ -311,7 +330,7 @@ def completion_summary(records, tp, sampler):
             first=times["first"],
             last=times["last"],
             end=times["end"],
-            output_tokens=0 if negative else CAP,
+            output_tokens=0 if negative else entry["cap"],
             finish_reason=None if negative else "length",
             status="rejected" if negative else "complete",
         )
@@ -331,7 +350,7 @@ def completion_summary(records, tp, sampler):
     if ttft > LIMIT_S:
         raise ValueError("Cold prefill exceeded 720 seconds")
     return dict(
-        scope="requests-only",
+        scope="full-reply-requests-only" if full_reply else "requests-only",
         device_claim=False,
         tp=tp,
         sampler=sampler,
@@ -345,7 +364,7 @@ def manifest(root):
     return dict(schema_version=1, files={name: sha(root / name) for name in FILES})
 
 
-def review(root, tp, sampler, port):
+def review(root, tp, sampler, port, *, full_reply=False):
     if root.is_symlink() or {p.name for p in root.iterdir()} != {*FILES, "manifest.json"}:
         raise ValueError("Unexpected or incomplete evidence directory")
     for path in root.iterdir():
@@ -363,22 +382,22 @@ def review(root, tp, sampler, port):
             raise ValueError(f"Invalid {name}")
 
     verify("manifest.json", manifest(root))
-    verify("plan.json", plan(tp, sampler, port))
+    verify("plan.json", plan(tp, sampler, port, full_reply=full_reply))
     records = [
         json.loads(line, object_pairs_hook=unique)
         for line in (root / "requests.jsonl").read_text().splitlines()
     ]
-    result = completion_summary(records, tp, sampler)
+    result = completion_summary(records, tp, sampler, full_reply=full_reply)
     verify("summary.json", result)
     return result
 
 
-def run(root, tp, sampler, port):
-    protocol = plan(tp, sampler, port)
+def run(root, tp, sampler, port, *, full_reply=False):
+    protocol = plan(tp, sampler, port, full_reply=full_reply)
     root.mkdir(mode=0o700)
     save(root / "plan.json", protocol)
     records = []
-    for entry in plan_entries(tp):
+    for entry in plan_entries(tp, full_reply=full_reply):
         negative = entry["role"] == "negative"
         row = _long_completion_request(
             f"http://{mini_long.HOST}:{port}",
@@ -395,9 +414,9 @@ def run(root, tp, sampler, port):
             or (entry["role"] == "producer" and row["timings"]["ttft_s"] > LIMIT_S)
         ):
             raise ValueError(f"Failed {entry['case']}")
-    save(root / "summary.json", completion_summary(records, tp, sampler))
+    save(root / "summary.json", completion_summary(records, tp, sampler, full_reply=full_reply))
     save(root / "manifest.json", manifest(root))
-    return review(root, tp, sampler, port)
+    return review(root, tp, sampler, port, full_reply=full_reply)
 
 
 def main():
@@ -407,14 +426,17 @@ def main():
     parser.add_argument("--sampler", choices=mini_long.SAMPLERS, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--attempt", type=Path)
+    parser.add_argument(
+        "--full-reply", action="store_true", help="Force 256 tokens and check a new branch after rejection"
+    )
     args = parser.parse_args()
     if (args.action == "plan") != (args.attempt is None):
         parser.error("--attempt is required only for run and review")
     if args.action == "plan":
-        result = plan(args.tp, args.sampler, args.port)
+        result = plan(args.tp, args.sampler, args.port, full_reply=args.full_reply)
     else:
         action = run if args.action == "run" else review
-        result = action(args.attempt, args.tp, args.sampler, args.port)
+        result = action(args.attempt, args.tp, args.sampler, args.port, full_reply=args.full_reply)
     print(canonical(result))
 
 
