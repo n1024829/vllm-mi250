@@ -63,3 +63,23 @@ CPU job 13309 ran the first revision above with the three real histories, two th
 Job 13315 repeated the CPU experiment at `85cda09` with the extended native code history from [PR 96](https://github.com/n1024829/vllm-mi250/pull/96), manifest SHA256 `f481ad1478466093e7bc53a9b673401828ce5a583f06aef27d37aac82049f165` and layer file SHA256 `7ae9d7bba7797cd798b5fb6626b358ad466b0b78370d72f3c5c7af8b8a59ee18`. All 35 live rows across 11 launches, including repeats, matched an independent chronological reconstruction of GDP outputs, recurrent state, causal attention and packed pages. Padding produced zero GDP and attention output. Grouping matched the independent layout, including 32 groups for a full eight-row bucket and ten for the following single decode row. Reusing the slot after all eight prefill rows preserved both final requests exactly.
 
 These are CPU component controls on teacher inputs. They do not resolve the separate ninth-position pinned target route failure in PR 96. The new schedules still need one-MI210 graph replay, W1 verification, pool and timing measurements and integrated time to first token. No new GPU memory or speed claims.
+
+## Single-MI210 cancellation and first decode · 2 January 2027
+
+Slurm 13460 tested `f8badd3f71fc00aef5a134cb3ce3be687839d210` on one exclusive MI210. The startup snapshot showed only that job on the allocated node. All-user accounting showed 13456 ended at 11:48:53 UTC, then 13460 ran from 11:50:20 to 11:54:10 UTC with 64 CPUs, one GPU, no overlapping allocations and exit 0. Wheel SHA256 `0be7003aaba09aae8ca17b850c01dfd9a1c9fe70b5f71a3d4c1939cde87f74f1`. The runtime, checkpoint, PyTorch and HIP versions match 13271. All 39 focused CPU tests passed in the allocation.
+
+Run the installed `check_prefill` twice with the three verified histories above. Keep French and the held-out oracle fixed. First use the original code (7 + 1), then the extended native code (8 + 1). The two processes each executed all eleven launches, covering 33 and 35 live rows including repeats. Both passed exact expert grouping, prepared operands, FP8 page, committed length and inactive-slot checks. GDP output and W1 were exact. Maximum relative L2 was 5.084e-5 for attention and 1.749e-7 for recurrent memory. Both runs matched the private pools and overall memory peaks from 13275, with 377,784,320 allocated and 404,750,336 reserved bytes.
+
+### Diagnostic component replay
+
+Each entry gives median µs (min–max) for 20 event pairs. Forward and reverse describe the timing sweep. The combined chunk preserves the four graphs' dependency order in both sweeps. Input copies, reset, upstream projections, the rest of the model and scheduling are excluded.
+
+| Component | 7 forward | 7 reverse | 8 forward | 8 reverse |
+| --- | ---: | ---: | ---: | ---: |
+| GDP | 102.88 (93.44–112.80) | 104.96 (86.24–113.12) | 102.48 (94.08–123.68) | 104.16 (97.76–118.24) |
+| Attention | 235.44 (210.24–365.60) | 236.40 (219.52–268.96) | 234.72 (217.44–259.20) | 239.52 (212.48–263.20) |
+| Grouping | 225.68 (218.88–246.72) | 225.12 (215.36–238.88) | 224.40 (217.12–243.20) | 223.44 (212.16–243.68) |
+| W1 | 81.36 (78.56–85.76) | 80.56 (78.88–88.48) | 80.24 (78.88–85.92) | 80.88 (78.72–84.16) |
+| Combined | 592.00 (580.64–605.44) | 594.08 (585.12–606.08) | 596.40 (585.44–713.92) | 598.48 (583.84–608.32) |
+
+Report SHA256 for seven rows was `330cee75146f3808e03cb22e41367a22625de63b97e09c1cd3d9a013e59c5357`. For eight rows it was `2daa66f40540789981091712bebeed38a5eb68c99095435d65d0908b903b8f6a`. Use the chronological CPU state for rollback. Integrated TTFT still requires a verified resident target under #190. These short teacher inputs leave long contexts, complete model prefill and serving unqualified.
