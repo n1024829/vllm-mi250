@@ -13,6 +13,20 @@ Use [ADR 0002](docs/decisions/0002-numerical-qualification.md) alongside [publis
 - Define shared acceptance criteria and model-specific fixtures and limits before evaluating performance candidates.
 - Keep kernel experiment results on the issue and pull request for that outcome. Measure prefill and decode separately.
 
+## Tool calls and reasoning effort
+
+Each production milestone requires evidence from the installed chat endpoint. Use [one shared suite](https://github.com/n1024829/vllm-mi250/issues/484) with model-specific parsers, templates and expectations. Run the [full 4K checks](docs/decisions/0002-numerical-qualification.md#production-chat-api) on the target alone and with each supported official decoder. Repeat a smaller set at every claimed long context and concurrency level.
+
+| Milestone | Required evidence before promotion |
+|---|---|
+| Mini baseline · 1 | Extend the [existing HTTP tests](tests/model/test_serving.py) in [#486](https://github.com/n1024829/vllm-mi250/issues/486). Check official DSpark, including probabilistic serving, and shared prefixes through 256K at TP2. Publish limits in [#331](https://github.com/n1024829/vllm-mi250/issues/331). |
+| Nano baseline · 2 | Use [#472](https://github.com/n1024829/vllm-mi250/issues/472) for 4K including four mixed requests. Run single-request regressions through 256K in [#390](https://github.com/n1024829/vllm-mi250/issues/390) as each length passes [retrieval](https://github.com/n1024829/vllm-mi250/issues/389) and capacity checks. Keep MTP within [#392](https://github.com/n1024829/vllm-mi250/issues/392) and publish results in [#393](https://github.com/n1024829/vllm-mi250/issues/393). |
+| Flash baseline · 4 | Run [#485](https://github.com/n1024829/vllm-mi250/issues/485) on the resident eight-rank replica during [#195](https://github.com/n1024829/vllm-mi250/issues/195) before enabling public serving. MI210 component results remain diagnostic. |
+| Runtime upgrade · 6 | Compare Mini and Nano on the pinned, candidate and restored runtimes in [#59](https://github.com/n1024829/vllm-mi250/issues/59) and [PR 67](https://github.com/n1024829/vllm-mi250/pull/67). Recheck affected profiles before changing the lock or removing adapters in [#70](https://github.com/n1024829/vllm-mi250/issues/70). |
+| Mini production targets · 10 | Repeat the reduced suite at 1M on TP2 and TP4 in [#334](https://github.com/n1024829/vllm-mi250/issues/334) within the admitted slots and token reserves. Publish evidence in [#335](https://github.com/n1024829/vllm-mi250/issues/335). Qualify image and tool combinations separately if advertised. |
+
+A broken advertised feature or missing evidence blocks promotion of that profile. Publish the support matrix, per-effort results, limitations and rollback. Keep benchmark targets, context limits and numerical checks intact.
+
 ## Milestones
 
 - [Inkling 2 Mini - production baseline](https://github.com/n1024829/vllm-mi250/milestone/1)
