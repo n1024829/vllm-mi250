@@ -8,8 +8,8 @@ from vllm_cdna2.kernels.common.mxfp4.weights import _weights
 from vllm_cdna2.models.mistral5.mistral5_ops import _e4m3_rne
 
 
-def index_config(page, mfma):
-    return dict(P=page, B=32 if mfma else 8, MFMA=mfma)
+def index_config(page, mfma, prepared=False):
+    return dict(P=page, B=32 if mfma else 8, MFMA=mfma, PREPARED=prepared)
 
 
 def index_options(mfma):
@@ -19,8 +19,29 @@ def index_options(mfma):
     return dict(OPTIONS, num_warps=8) if mfma else OPTIONS
 
 
-def launch_index(cache, q, weights, table, requests, ends, scores, start, page, mfma):
-    cfg = index_config(page, mfma)
+def prepare_index(q):
+    import torch
+
+    if q.ndim != 3 or q.shape[1:] != (4, 128) or q.dtype != torch.bfloat16:
+        raise ValueError("Expected four BF16 index heads")
+    packed = q.new_empty((len(q), 528), dtype=torch.uint8)
+    encode_queries[(len(q), 4)](q, packed, *q.stride(), **index_options(False))
+    return packed
+
+
+def launch_index(cache, q, weights, table, requests, ends, scores, start, page, mfma, *, prepared=False):
+    if prepared:
+        import torch
+
+        if (
+            mfma
+            or q.shape != (len(scores), 528)
+            or q.dtype != torch.uint8
+            or not q.is_contiguous()
+            or q.storage_offset() % 4
+        ):
+            raise ValueError("Expected aligned prepared scalar queries")
+    cfg = index_config(page, mfma, prepared)
     width = scores.shape[1]
     index_scores[(scores.shape[0], triton.cdiv(width, cfg["B"]))](
         cache,
@@ -96,6 +117,19 @@ def _encode(x, INDEX: tl.constexpr):
 
 
 @triton.jit
+def encode_queries(Q, Packed, row_stride, head_stride, col_stride):
+    # One row holds four 128-byte heads followed by their four FP32 scales.
+    i = tl.program_id(0).to(tl.int64)
+    h = tl.program_id(1)
+    col = tl.arange(0, 128)
+    x = tl.load(Q + i * row_stride + h * head_stride + col * col_stride)
+    code, scale = _encode(x.to(tl.float32), True)
+    row = Packed + i * 528
+    tl.store(row + h * 128 + col, code)
+    tl.store((row + 512).to(tl.pointer_type(tl.float32)) + h, scale)
+
+
+@triton.jit
 def _decode(raw):
     u = raw.to(tl.int32)
     mag = u & 127
@@ -158,6 +192,7 @@ def index_scores(
     P: tl.constexpr,
     B: tl.constexpr,
     MFMA: tl.constexpr = False,
+    PREPARED: tl.constexpr = False,
 ):
     # The 2049th query at a stride of 2**20 crosses INT32_MAX.
     i = tl.program_id(0).to(tl.int64)
@@ -186,7 +221,12 @@ def index_scores(
         k = _decode(data)
         scores = tl.full((B,), 0.0, tl.float32)
         for h in tl.static_range(4):
-            q, qs = _encode(tl.load(Q + (i * 4 + h) * 128 + col).to(tl.float32), True)
+            if PREPARED:
+                packed = Q + i * 528
+                q = tl.load(packed + h * 128 + col)
+                qs = tl.load((packed + 512).to(tl.pointer_type(tl.float32)) + h)
+            else:
+                q, qs = _encode(tl.load(Q + (i * 4 + h) * 128 + col).to(tl.float32), True)
             dot = tl.sum(k * _decode(q)[None, :], 1)
             w = tl.load(Weights + i * 4 + h).to(tl.float32)
             scores += tl.maximum(dot, 0.0) * (qs * w)

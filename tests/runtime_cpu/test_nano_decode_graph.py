@@ -127,16 +127,25 @@ def test_builder_retains_single_row_prefill():
     assert batch.is_prefilling.item() and batch.ends.item() == 513
 
 
-def test_compile_graph_sparse_index():
+@pytest.mark.parametrize("prepared", [False, True])
+def test_compile_graph_sparse_index(prepared):
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from vllm_cdna2.models.mistral5_nano.ops import index_config, index_options, index_scores
+    from vllm_cdna2.models.mistral5_nano.ops import encode_queries, index_config, index_options, index_scores
+
+    target = GPUTarget("hip", "gfx90a", 64)
+    if prepared:
+        inputs = dict(Q="*bf16", Packed="*u8", row_stride="i32", head_stride="i32", col_stride="i32")
+        packed = triton.compile(
+            ASTSource(fn=encode_queries, signature=inputs), target=target, options=index_options(False)
+        )
+        assert packed.asm["hsaco"]
 
     signature = dict(
         Cache="*u8",
-        Q="*bf16",
+        Q="*u8" if prepared else "*bf16",
         Weights="*bf16",
         Table="*i32",
         Req="*i32",
@@ -148,8 +157,8 @@ def test_compile_graph_sparse_index():
         score_stride="i32",
     )
     compiled = triton.compile(
-        ASTSource(fn=index_scores, signature=signature, constexprs=index_config(256, False)),
-        target=GPUTarget("hip", "gfx90a", 64),
+        ASTSource(fn=index_scores, signature=signature, constexprs=index_config(256, False, prepared)),
+        target=target,
         options=index_options(False),
     )
     assert compiled.asm["hsaco"]

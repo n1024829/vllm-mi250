@@ -675,7 +675,7 @@ def test_reset_qualification_state_rollback():
 
 @pytest.mark.parametrize(
     "index,graph",
-    [("scalar", 1), ("mfma", 0), ("mfma", 1)],
+    [("scalar", 1), ("mfma", 0), ("mfma", 1), ("prepared", 1)],
 )
 def test_review_accepts_supported_candidate_configs(tmp_path, index, graph):
     config = pc.validate_config(candidate_index=index, graph=graph)

@@ -52,13 +52,14 @@ def test_nano_profile_matches_loader(tmp_path):
             assert getattr(parsed, key) == value, key
 
 
-def test_multirow_kernel_interpreter():
+@pytest.mark.parametrize("helper", ["nano_prefill.py", "nano_sparse_query.py"])
+def test_multirow_kernel_interpreter(helper):
     import os
     import subprocess
     import sys
     from pathlib import Path
 
-    path = Path(__file__).parents[1] / "helpers" / "nano_prefill.py"
+    path = Path(__file__).parents[1] / "helpers" / helper
     subprocess.run(
         [sys.executable, str(path)], env={**os.environ, "TRITON_INTERPRET": "1"}, timeout=120, check=True
     )

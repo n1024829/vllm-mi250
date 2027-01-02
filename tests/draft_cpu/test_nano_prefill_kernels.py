@@ -98,6 +98,11 @@ def test_invalid_kernel(monkeypatch, name):
         candidate.prefill_kernel(True, (0, 0), None, 16, False)
 
 
+def test_prepared_index_keeps_ordered_prefill(monkeypatch):
+    monkeypatch.setenv("VLLM_CDNA2_NANO_INDEX", "prepared")
+    assert candidate.prefill_kernel(True, (0, 0), None, 16, False) == "wide16_expert128"
+
+
 def test_prefill_required_and_layout_conflicts(monkeypatch):
     monkeypatch.setenv(candidate.PREFILL_KERNEL, "expert128")
     with pytest.raises(ValueError, match="ordered 4K prefill"):
