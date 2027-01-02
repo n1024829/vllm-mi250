@@ -173,6 +173,7 @@ def run(root, *, large=False):
         compare("projection", actual, projected, 0.05)
         check_merge(actual, projected, table, scale, models()[MINI]["config"]["text_config"]["rms_norm_eps"])
     print("Vision gate passed, peak allocated bytes", torch.cuda.max_memory_allocated())
+    return encoder, vision, fixtures
 
 
 if __name__ == "__main__":
