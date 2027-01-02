@@ -68,6 +68,18 @@ The [image work queue](https://github.com/n1024829/vllm-mi250/issues/445) covers
 
 Preserve [vision weights](docs/decisions/0001-preserve-publisher-precision.md#inkling-2-mini-vision-weights) and apply the [image checks](docs/decisions/0002-numerical-qualification.md#inkling-2-mini-image-input) to each combination separately. Publish tested limits, example requests and rollback in the [Mini guide](docs/models/inkling2-mini.md). Keep untested combinations disabled.
 
+#### Larger images and technical drawings
+
+These [milestone 10](https://github.com/n1024829/vllm-mi250/milestone/10) targets build on the initial 640 × 640 test. They leave its acceptance criteria unchanged. [ADR 0004](docs/decisions/0004-mini-image-resolution.md) separates the pixels in a source drawing from the pixels and tokens admitted in one request.
+
+| Priority | Outcome | Qualification |
+|---|---|---|
+| P1 | [Score OCR and drawing accuracy](https://github.com/n1024829/vllm-mi250/issues/456) | Compare the same labels, dimensions, tolerances and leaders at 640, 1280, 2048 and 4096 pixels and in detail crops. |
+| P1 | [Support up to 2048 pixels per side](https://github.com/n1024829/vllm-mi250/issues/458) after [one image at 4K](https://github.com/n1024829/vllm-mi250/issues/447) | Preserve aspect ratio. Test portraits, screenshots and boundary sizes. Aim for a 2048-pixel overview in the optional client. |
+| P1 | [Test native images up to 4096 pixels per side](https://github.com/n1024829/vllm-mi250/issues/462) after the 2048 tests | Qualify a larger context and measure peak memory at full size. A square image alone takes 10,609 visual positions. |
+| P2 | [Profile large-image attention](https://github.com/n1024829/vllm-mi250/issues/460), [reuse embeddings across turns](https://github.com/n1024829/vllm-mi250/issues/459) and [batch independent tiles](https://github.com/n1024829/vllm-mi250/issues/457) | Compare each change separately with the stock, uncached or serial path. Reuse [multi-image ordering and request budgets](https://github.com/n1024829/vllm-mi250/issues/449). |
+| P2 | [Inspect source regions](https://github.com/n1024829/vllm-mi250/issues/461) and [reconcile a whole page](https://github.com/n1024829/vllm-mi250/issues/463) | Keep PDF handling and tool calls in an optional client. Compare targeted zoom with overlapping tiles on the same drawings. |
+
 ## Retired objectives
 
 Inkling 2 Small and Amazon Ergo are not active objectives. Add them as new milestones if work resumes.
