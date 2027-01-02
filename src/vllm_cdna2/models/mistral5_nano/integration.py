@@ -194,7 +194,7 @@ class Nano(nn.Module):
         from vllm_cdna2.models.mistral5_nano import vocab_head
 
         self.vocab_head_mode = vocab_head.options()
-        if self.vocab_head_mode == vocab_head.MTP_CACHED_FP32:
+        if self.vocab_head_mode == vocab_head.MTP_PREFIX_FP32:
             vocab_head.check_mtp_profile(cfg, self.tp)
         elif self.vocab_head_mode != vocab_head.OFF and (self.tp != 1 or cfg.num_speculative_tokens):
             raise ValueError("Nano cached vocabulary head requires TP1 without speculation")
@@ -406,7 +406,7 @@ class Nano(nn.Module):
             self.lm_head = Vocabulary(self.model["output.weight"])
             if self.vocab_head_mode != vocab_head.OFF:
                 vocab_head.prepare(self.lm_head, self.vocab_head_mode)
-                if self.vocab_head_mode == vocab_head.MTP_CACHED_FP32:
+                if self.vocab_head_mode == vocab_head.MTP_PREFIX_FP32:
                     # vLLM shares both modules with the native draft. Bind their
                     # lifetimes without registering the cache a second time.
                     self.model.embed_tokens._vocab_head_source = self.lm_head._vocab_head_source
@@ -459,7 +459,7 @@ class Nano(nn.Module):
     def _logits(self, hidden_states):
         from vllm_cdna2.models.mistral5_nano import vocab_head
 
-        if self.vocab_head_mode == vocab_head.MTP_CACHED_FP32:
+        if self.vocab_head_mode == vocab_head.MTP_PREFIX_FP32:
             return vocab_head.logits(hidden_states, self.lm_head, self.vocab_head_mode, model=self)
         if self.vocab_head_mode == vocab_head.OFF:
             x = hidden_states.float()

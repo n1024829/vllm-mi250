@@ -148,13 +148,24 @@ def write(root, arms):
 def test_selector_defaults_values_and_memory_cost(monkeypatch):
     monkeypatch.delenv(vocab_head.FLAG, raising=False)
     assert vocab_head.options() == vocab_head.OFF
-    assert vocab_head.MODES == (vocab_head.OFF, vocab_head.CACHED_FP32, vocab_head.MTP_CACHED_FP32)
+    assert vocab_head.MODES == (vocab_head.OFF, vocab_head.CACHED_FP32, vocab_head.MTP_PREFIX_FP32)
     assert not hasattr(vocab_head, "TILED_BF16")
     assert not hasattr(vocab_head, "tiled_reference")
     for mode in vocab_head.MODES:
         monkeypatch.setenv(vocab_head.FLAG, mode)
         assert vocab_head.options() == mode
-    for bad in ("", "1", "0", "cached", "tiled", "tiled_bf16", "Off", " cached_fp32", "both"):
+    for bad in (
+        "mtp_cached_fp32",
+        "",
+        "1",
+        "0",
+        "cached",
+        "tiled",
+        "tiled_bf16",
+        "Off",
+        " cached_fp32",
+        "both",
+    ):
         monkeypatch.setenv(vocab_head.FLAG, bad)
         with pytest.raises(ValueError, match=vocab_head.FLAG):
             vocab_head.options()
@@ -177,7 +188,7 @@ def test_selector_and_review_imports_stay_light():
         "from vllm_cdna2.models.mistral5_nano import vocab_head\n"
         "from scripts import nano_vocab_head as runner\n"
         "assert vocab_head.options() == 'off'\n"
-        "assert vocab_head.MODES == ('off', 'cached_fp32', 'mtp_cached_fp32')\n"
+        "assert vocab_head.MODES == ('off', 'cached_fp32', 'mtp_prefix_fp32')\n"
         "assert not {'torch', 'triton', 'vllm',\n"
         "    'vllm_cdna2.models.mistral5_nano.vocab_head_kernel'}.intersection(sys.modules)\n"
     )
@@ -408,3 +419,18 @@ def test_arm_environment_preserves_slurm_visibility():
         runner.arm_environment({}, "bad-1")
     with pytest.raises(ValueError, match="Unknown arm"):
         runner.arm_environment({}, "tiled-1")
+
+
+@pytest.mark.parametrize(
+    "rows,kept", [(4097, 4096), (8192, 4096), (8193, 4096), (16384, 8192), (262144, 131072)]
+)
+def test_mtp_prefix_storage(rows, kept):
+    assert vocab_head.prefix_rows(rows) == kept
+    if rows == 262144:
+        assert vocab_head.cache_bytes((kept, 3072)) == 1536 * 2**20
+
+
+@pytest.mark.parametrize("rows", [0, 4096, True, 8192.0])
+def test_mtp_prefix_requires_multiple_tiles(rows):
+    with pytest.raises(ValueError, match="two Nano"):
+        vocab_head.prefix_rows(rows)

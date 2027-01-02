@@ -249,7 +249,7 @@ class DecodeGraph:
         self.failed = True
         # Replay bypasses Python projection checks. Pin the captured storage
         # through invalidate() and recheck both aliases and versions every time.
-        if getattr(target, "vocab_head_mode", None) == vocab_head.MTP_CACHED_FP32:
+        if getattr(target, "vocab_head_mode", None) == vocab_head.MTP_PREFIX_FP32:
             weight = vocab_head.mtp_cache(target)
             if self.mtp_weight is not None and weight is not self.mtp_weight:
                 raise RuntimeError("Nano MTP projection changed during replay")

@@ -5,8 +5,8 @@ import os
 FLAG = "VLLM_CDNA2_NANO_VOCAB_HEAD"
 OFF = "off"
 CACHED_FP32 = "cached_fp32"
-MTP_CACHED_FP32 = "mtp_cached_fp32"
-MODES = (OFF, CACHED_FP32, MTP_CACHED_FP32)
+MTP_PREFIX_FP32 = "mtp_prefix_fp32"
+MODES = (OFF, CACHED_FP32, MTP_PREFIX_FP32)
 CACHE_ATTR = "fp32_weight"
 SOURCE_ATTR = "_vocab_head_source"
 FP32_BYTES = 4
@@ -132,6 +132,13 @@ def _source(weight, cache, torch):
     )
 
 
+def prefix_rows(rows):
+    """Cache half the projection tiles, leaving any short final tile uncached."""
+    if type(rows) is not int or rows <= 4096:
+        raise ValueError("Expected at least two Nano vocabulary tiles")
+    return ((rows + 4095) // 4096 // 2) * 4096
+
+
 def prepare(head, mode, *, available_bytes=None):
     """Prepare the selected derived state once at load without touching the BF16 head."""
     check_mode(mode)
@@ -141,18 +148,19 @@ def prepare(head, mode, *, available_bytes=None):
     torch = _check_weight(weight)
     if hasattr(head, CACHE_ATTR) or hasattr(head, SOURCE_ATTR):
         raise RuntimeError("Nano vocabulary head was already prepared")
-    required = cache_bytes(tuple(weight.shape))
+    selected = weight[: prefix_rows(len(weight))] if mode == MTP_PREFIX_FP32 else weight
+    required = cache_bytes(tuple(selected.shape))
     free = available_bytes if available_bytes is not None else device_free_bytes(weight)
     if free is not None and free < required:
         raise MemoryError(f"Nano cached FP32 head requires {required} bytes; only {free} bytes are available")
     before = (weight.data_ptr(), weight._version)
     try:
-        cache = weight.detach().to(dtype=torch.float32, copy=True)
+        cache = selected.detach().to(dtype=torch.float32, copy=True)
     except (RuntimeError, MemoryError) as exc:
         raise MemoryError(f"Nano cached FP32 head allocation failed for {required} bytes") from exc
     if (
         cache.dtype != torch.float32
-        or cache.shape != weight.shape
+        or cache.shape != selected.shape
         or cache.numel() * FP32_BYTES != required
         or cache.device != weight.device
         or not cache.is_contiguous()
@@ -175,7 +183,7 @@ def release(head):
     return present
 
 
-def _cached(head, weight):
+def _cached(head, weight, *, prefix=False):
     import torch
 
     if CACHE_ATTR not in getattr(head, "_buffers", {}):
@@ -184,11 +192,12 @@ def _cached(head, weight):
     source = getattr(head, SOURCE_ATTR, None)
     if source is None:
         raise RuntimeError("Nano cached FP32 head metadata is missing")
+    rows = prefix_rows(len(weight)) if prefix else len(weight)
     if source != _source(weight, cache, torch):
         raise RuntimeError("Nano cached FP32 head is stale or its source weight changed")
     if (
         cache.dtype != torch.float32
-        or cache.shape != weight.shape
+        or cache.shape != (rows, weight.shape[1])
         or cache.device != weight.device
         or not cache.is_contiguous()
         or cache.untyped_storage().data_ptr() == weight.untyped_storage().data_ptr()
@@ -203,7 +212,7 @@ def mtp_cache(model):
     source = getattr(model.model.embed_tokens, SOURCE_ATTR, None)
     if source is None or source is not getattr(head, SOURCE_ATTR, None):
         raise RuntimeError("Missing or stale Nano MTP vocabulary binding, restart the engine")
-    return _cached(head, head.weight)
+    return _cached(head, head.weight, prefix=True)
 
 
 def receipt(head):
@@ -215,7 +224,7 @@ def receipt(head):
     valid = False
     if present and weight is not None:
         try:
-            _cached(head, weight)
+            _cached(head, weight, prefix=cache.shape != weight.shape)
             valid = True
         except (RuntimeError, ValueError, AttributeError, TypeError):
             valid = False
@@ -245,10 +254,14 @@ def logits(hidden_states, head, mode, *, model=None):
         return _original(hidden_states, weight)
     torch = _check_weight(weight)
     _check_hidden(hidden_states, weight)
-    if mode == MTP_CACHED_FP32:
+    if mode == MTP_PREFIX_FP32:
         if model is None or model.lm_head is not head:
             raise RuntimeError("Expected a shared Nano MTP vocabulary binding")
-        # Identical tile boundaries and reduction shapes. float() is a no-op on FP32.
-        return _original(hidden_states, mtp_cache(model))
+        cache = mtp_cache(model)
+        # Keep the original grouping and one final concatenation. Only the
+        # prefix shares FP32 storage. Each suffix tile is converted as needed.
+        x = hidden_states.float()
+        tiles = (*cache.split(4096), *weight[len(cache) :].split(4096))
+        return torch.cat([torch.nn.functional.linear(x, tile.float()) for tile in tiles], -1)
     cache = _cached(head, weight)
     return torch.nn.functional.linear(hidden_states.float(), cache)

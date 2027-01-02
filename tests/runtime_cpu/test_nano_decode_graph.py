@@ -378,7 +378,7 @@ def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):
 def mtp_vocab_config(monkeypatch, *, tp=1, depth=1):
     from vllm_cdna2.models.mistral5_nano import vocab_head
 
-    monkeypatch.setenv(vocab_head.FLAG, vocab_head.MTP_CACHED_FP32)
+    monkeypatch.setenv(vocab_head.FLAG, vocab_head.MTP_PREFIX_FP32)
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
     monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
     cfg = binding_config(monkeypatch, "0", "1", depth, "0", tp=tp)
@@ -447,26 +447,32 @@ def shared_vocab(monkeypatch, weight, *, cached=True):
 def test_mtp_vocab_projection_uses_cache_tiles(monkeypatch):
     from vllm_cdna2.models.mistral5_nano import vocab_head
 
-    target, draft = shared_vocab(monkeypatch, torch.randn(4103, 32).bfloat16())
+    target, draft = shared_vocab(monkeypatch, torch.randn(4 * 4096 + 7, 32).bfloat16())
     cache = vocab_head.mtp_cache(target)
+    assert cache.shape == (8192, 32) and cache.untyped_storage().nbytes() == 8192 * 32 * 4
     linear = torch.nn.functional.linear
     calls = []
 
     def record(x, tile):
-        assert tile.untyped_storage().data_ptr() == cache.untyped_storage().data_ptr()
+        offset = len(calls) % 5 * 4096
+        cached = tile.untyped_storage().data_ptr() == cache.untyped_storage().data_ptr()
+        assert cached == (offset < len(cache))
+        assert torch.equal(tile, target.lm_head.weight[offset : offset + 4096].float())
         calls.append((len(x), len(tile), tile.storage_offset()))
         return linear(x, tile)
 
     monkeypatch.setattr(torch.nn.functional, "linear", record)
     hidden = torch.randn(2, 32).bfloat16()
-    target.compute_logits(hidden)
-    assert calls == [(1, 4096, 0), (1, 7, 4096 * 32)] * 2
-    calls.clear()
-    target._logits(hidden)
-    assert calls == [(2, 4096, 0), (2, 7, 4096 * 32)]
-    calls.clear()
-    draft.compute_logits(hidden)
-    assert calls == [(2, 4096, 0), (2, 7, 4096 * 32)]
+    for fn, width in ((target.compute_logits, 1), (target._logits, 2), (draft.compute_logits, 2)):
+        calls.clear()
+        fn(hidden)
+        assert calls == [
+            (width, 4096, 0),
+            (width, 4096, 4096 * 32),
+            (width, 4096, 0),
+            (width, 4096, 0),
+            (width, 7, 0),
+        ] * (2 // width)
 
 
 def test_mtp_vocab_shared_load_and_rollback(monkeypatch):
@@ -474,16 +480,18 @@ def test_mtp_vocab_shared_load_and_rollback(monkeypatch):
 
     weight = torch.randn(4103, 32).bfloat16()
     original = weight.clone()
-    monkeypatch.setattr(vocab_head, "device_free_bytes", lambda w: w.numel() * 4 - 1)
+    monkeypatch.setattr(vocab_head, "device_free_bytes", lambda w: 4096 * 32 * 4 - 1)
     with pytest.raises(MemoryError):
         shared_vocab(monkeypatch, weight)
-    monkeypatch.setattr(vocab_head, "device_free_bytes", lambda w: w.numel() * 4)
+    monkeypatch.setattr(vocab_head, "device_free_bytes", lambda w: 4096 * 32 * 4)
     control = shared_vocab(monkeypatch, weight, cached=False)
     target, draft = shared_vocab(monkeypatch, weight)
     cache = vocab_head.mtp_cache(target)
     assert cache is vocab_head.mtp_cache(draft)
     assert cache.numel() * cache.element_size() == vocab_head.receipt(target.lm_head)["cache_bytes"]
-    assert torch.equal(cache, original.float())
+    assert torch.equal(cache, original[:4096].float())
+    with pytest.raises(RuntimeError, match="layout"):
+        vocab_head.logits(torch.zeros(1, 32), target.lm_head, vocab_head.CACHED_FP32)
     assert vocab_head.receipt(draft.lm_head)["persistent_excluded"]
     hidden = torch.randn(2, 32).bfloat16()
     for model, baseline in zip((target, draft), control, strict=True):
@@ -496,7 +504,7 @@ def test_mtp_vocab_shared_load_and_rollback(monkeypatch):
         draft.compute_logits(hidden)
     draft.lm_head = target.lm_head
     vocab_head.release(target.lm_head)
-    vocab_head.prepare(target.lm_head, vocab_head.MTP_CACHED_FP32)
+    vocab_head.prepare(target.lm_head, vocab_head.MTP_PREFIX_FP32)
     for model in (target, draft):
         with pytest.raises(RuntimeError, match="binding"):
             model.compute_logits(hidden)
@@ -514,7 +522,7 @@ def test_mtp_vocab_checks_before_graph_replay(monkeypatch, fault):
     from vllm_cdna2.models.mistral5_nano import vocab_head
     from vllm_cdna2.models.mistral5_nano.ordered_graph import address
 
-    weight = torch.randn(12, 8).bfloat16()
+    weight = torch.randn(8192, 8).bfloat16()
     target, draft = shared_vocab(monkeypatch, weight)
     graph = target.decode_graph
     stream = Mock()
@@ -530,7 +538,7 @@ def test_mtp_vocab_checks_before_graph_replay(monkeypatch, fault):
     target.compute_logits(hidden)
     assert graph.mtp_weight is vocab_head.mtp_cache(draft)
     if fault == "weight":
-        weight.add_(1)
+        weight[-1].add_(1)
     elif fault == "cache":
         graph.mtp_weight.zero_()
     elif fault == "release":
