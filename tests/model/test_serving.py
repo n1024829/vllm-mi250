@@ -168,6 +168,7 @@ class TestMini(PrefixControls):
     def test_tool_choice(self, mode, server, checkpoint):
         from tests.helpers.inkling_api_contract import tool_choice
         from tests.helpers.inkling_api_preflight import _tokenizer
+        from tests.helpers.mini_effort import verify
 
         payload = read(Path(__file__).with_name("api_requests.json"))["tool"]
         selected = (
@@ -181,6 +182,8 @@ class TestMini(PrefixControls):
             dict(mini_frames.summary(result), contract=mini_frames.CONTRACT),
         )
         tokenizer = _tokenizer(str(checkpoint))
+        effort = verify(payload, tokenizer, result.get("prompt_token_ids"))
+        save(server[0] / f"choice-{mode}-effort.json", effort)
         evidence = tool_choice(result, tokenizer, mode)
         save(server[0] / f"choice-{mode}-check.json", evidence)
 
