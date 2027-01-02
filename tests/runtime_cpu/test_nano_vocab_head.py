@@ -45,7 +45,7 @@ def test_selector_and_off_path_do_not_import_torch_or_kernel():
         "import sys\n"
         "from vllm_cdna2.models.mistral5_nano import vocab_head\n"
         "assert vocab_head.options() == 'off'\n"
-        "assert vocab_head.MODES == ('off', 'cached_fp32')\n"
+        "assert vocab_head.MODES == ('off', 'cached_fp32', 'mtp_prefix_fp32')\n"
         "assert vocab_head.check_mode('cached_fp32') == 'cached_fp32'\n"
         "assert vocab_head.prepare(object(), 'off') is None\n"
         "assert not {'torch', 'triton', 'vllm',\n"
