@@ -33,13 +33,29 @@ Two independent passes measured unscored decode over 63 intervals per completion
 
 The 4K diagnostic used a separate prefill graph. Fusing convolution reduced median time to first token by 11.27–11.62% on 3,968- and 4,088-token inputs. Decode regressed by up to 1.01% on the 3,968-token input. [Expert computation](docs/research/2026-12-31-nano-conv-profile.md) remains the largest measured prefill cost. Both inputs fell short of the 500 prompt tokens/s target.
 
+### MI210 experiments through 2 January 2027
+
+These results come from separate development branches. The profiles and defaults on `main` are unchanged.
+
+**Nano short decode.** On the same English and code prompts, [sharing weight reads in the native depth-one MTP verifier](https://github.com/n1024829/vllm-mi250/pull/480) improved median decode by 12.51–13.21% over ordinary MTP. Across two passes and both launch orders, median decode with shared reads reached **15.00–15.82 tokens/s** and the `narrow` target alone reached **31.90–32.00 tokens/s**. All 72 timed requests reproduced the 64 expected IDs and length stops. The target-only worker also used different fusions and a cached FP32 vocabulary head.
+
+**Nano 4K prefill.** In an [installed model diagnostic with streamed experts](https://github.com/n1024829/vllm-mi250/pull/525#issuecomment-8302079077), fused softmax cut median time to first token by 4.01–4.21% across both inputs and launch orders. It reached **192.46–192.85 prompt tokens/s**, below the 500 target. All 24 timed outputs and stops matched, with unchanged peak allocation. Held-out quality and two qualification passes remain open. The faster grouped-expert result above used a separate graph.
+
+**Mini image chat.** These experimental profiles use one MI210 and keep image inputs separate from the text profiles.
+
+| Workload | Observed result |
+|---|---|
+| [One image at 4K](https://github.com/n1024829/vllm-mi250/blob/80292d2978305f21a4d04673b21cb3cf2dcabfdf/docs/models/inkling2-mini.md#one-image-with-the-bundled-dspark), greedy DSpark, serial diagnostic | Both launch orders matched all eight visual answers and natural stops. DSpark increased median time to first token by 14.43–23.59 ms but reduced median request time from **1.40–1.41 s to 0.88–0.89 s**. |
+| [Two images at 4K](https://github.com/n1024829/vllm-mi250/blob/47a36fbffa9bcd7a73c2f66b12845948a3c187aa/docs/models/inkling2-mini.md#ordered-answers-and-capacity-on-2-january-2027), target only | Two fresh servers returned all four colour pairs in order, including `red blue` and `blue red`. Two 640×640 images fit in a 4,095-token prompt with one output token. Cancellation, slot reuse and text rollback passed. |
+| [One image at 256K](https://github.com/n1024829/vllm-mi250/pull/537), target-only diagnostic | Mini identified red and blue at four image positions. Follow-ups reused all 262,144 history tokens without re-encoding the image. One run failed the cold-encode check when the encoder cache retained an image. Fresh workers passed. Concurrent capacity and eviction remain unverified. |
+
 ## Model support
 
 - [Inkling 2 Mini](docs/models/inkling2-mini.md) has a [target-only 4K baseline](configs/mini-4k.yaml) and experimental DSpark results at 4K and 256K. Existing profiles remain text-only while [image qualification](ROADMAP.md#inkling-2-mini-image-input) is underway.
 - [Mistral 5 Nano](docs/models/mistral5-nano.md) is experimental and opt-in. It serves two concurrent requests of up to 4,096 tokens each, including output. A [synthetic consistency check](https://github.com/n1024829/vllm-mi250/blob/9669bd5b48b3e5c92fde7ea68ed26c6b806a13d5/docs/research/2026-12-27-nano-consistency.md) reached 64K. [Independent 16K retrieval](docs/research/2026-12-29-nano-retrieval-pairs.md) remains unqualified.
 - [Mistral 5 Flash](docs/models/mistral5-flash.md) is under evaluation for [GPU-resident inference](ROADMAP.md#mistral-5-flash).
 
-### MI210 checks through 1 January 2027
+### Correctness and remaining limits
 
 **Mini keeps Q16 as the default.** At 4K, the [sliced Q8v reader](docs/research/2026-12-31-mini-q8-quality.md) and [native TP1 reader](docs/research/2026-12-31-mini-native-q8.md) matched Q16 on 3,968 full-vocabulary rows and 16 greedy decisions, including rollback. Peak allocation was 59.20 GiB. All configurations passed four of six chat prompts. JSON tool description and long recall hit the 128-token cap without a final answer.
 
@@ -47,9 +63,9 @@ The 4K diagnostic used a separate prefill graph. Fusing convolution reduced medi
 - [Target-only decode](docs/research/2027-01-01-mini-tp1-timing.md) matched all 48 greedy streams. Median throughput rose just 0.36–0.77% across both orders, below the 5% threshold at every prefix length.
 - [Greedy DSpark replay](docs/research/2027-01-01-mini-tp1-dspark.md) matched Q16 on all 352 full-attention visits. Three short prompts and one repeat reproduced all 256 target token IDs and four length stops.
 
-**Nano’s [packed BF16 head](https://github.com/n1024829/vllm-mi250/pull/433) remains in draft.** In a [single diagnostic pass](https://github.com/n1024829/vllm-mi250/blob/81042c774809a0c9fdf55a78c9ab33516a50c3fa/docs/research/2026-12-31-nano-packed-head.md), the packed head reached 34.26–34.28 tokens/s with 1.656 GiB less peak allocation than the cached FP32 head. Token IDs matched, with up to 0.000063 nat of top-two score drift. The [calibration check](https://github.com/n1024829/vllm-mi250/issues/430#issuecomment-8278390704) stopped on a rounding difference in the host verifier and passed unchanged in the job environment. Held-out quality and two clean passes remain outstanding.
+**Nano’s [packed BF16 head](https://github.com/n1024829/vllm-mi250/pull/433) remains in draft.** In a [single diagnostic pass](https://github.com/n1024829/vllm-mi250/blob/81042c774809a0c9fdf55a78c9ab33516a50c3fa/docs/research/2026-12-31-nano-packed-head.md), the packed head reached 34.26–34.28 tokens/s with 1.656 GiB less peak allocation than the cached FP32 head. Token IDs matched, with up to 0.000063 nat of top-two score drift. [Held-out evaluation stopped](https://github.com/n1024829/vllm-mi250/issues/430#issuecomment-8284381416) when the cached FP32 reference failed a graph capture check. The packed worker never ran in that evaluation. Quality and two clean passes remain outstanding.
 
-**Flash serving remains disabled.** On two short histories (code and French), [live MTP replay](https://github.com/n1024829/vllm-mi250/blob/a35e36e3a28cb06494f63e6a2072c0e5089618dc/docs/research/2026-12-31-flash-controls.md#live-code-and-french--job-13273) matched 12 target decisions, 840 layer outputs and all ten fallback prefixes. No round reached an eligible third draft slot. Serving capacity and throughput remain unverified.
+**Flash serving remains disabled.** [Live MTP replay on one MI210](https://github.com/n1024829/vllm-mi250/blob/ba2d091610a2481bbea7f2d9a3f7994a7b245dfe/docs/research/2026-12-31-flash-controls.md#mi210-live-replay--job-13270) matched 15 target decisions across three short histories. No GPU round reached a third eligible proposal. An [extended code history on CPU](https://github.com/n1024829/vllm-mi250/blob/ba2d091610a2481bbea7f2d9a3f7994a7b245dfe/docs/research/2026-12-31-flash-controls.md#extending-the-code-history--1-january-2027) accepted all three proposals in the final round, but cross-host numerical checks failed. Serving capacity and throughput remain unverified.
 
 ### Mooncake offload
 
