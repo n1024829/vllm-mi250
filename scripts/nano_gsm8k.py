@@ -119,29 +119,48 @@ def interval(correct, total):
     return [max(0.0, (centre - delta) / (total + z * z)), min(1.0, (centre + delta) / (total + z * z))]
 
 
+def checked_rows(cases, batch):
+    require(batch["protocol"] == protocol() and batch["rows"], "Wrong protocol or empty batch")
+    require(
+        isinstance(batch["job"], str)
+        and re.fullmatch(r"[1-9][0-9]*", batch["job"])
+        and batch["checkpoint"] == CHECKPOINT
+        and type(batch["peak_bytes"]) is int
+        and batch["peak_bytes"] > 0
+        and len(batch["controls"]) == 2
+        and all(type(gap) in (float, int) and 0 <= gap <= nf.ATOL for gap in batch["controls"])
+        and digest(batch["rows"]) == batch["rows_sha256"],
+        "Invalid target receipt",
+    )
+    for row in batch["rows"]:
+        i = row["index"]
+        require(type(i) is int and 0 <= i < len(cases), "Unknown index")
+        require(row["prompt"] == digest(cases[i][0]), "Changed prompt")
+        yield row
+
+
+def verify_range(cases, batch, start, end, job):
+    """Check a single capture without decoding or grading any answer."""
+    require(0 <= start < end <= len(cases) == COUNT, "Invalid range")
+    require(batch["job"] == job, "Wrong job")
+    require(len(batch["rows"]) == end - start, "Incomplete range")
+    for i, row in enumerate(checked_rows(cases, batch), start):
+        require(row["index"] == i, "Wrong question order")
+        validate(row["tokens"], row["finish"])
+    return dict(job=job, start=start, end=end, rows_sha256=batch["rows_sha256"])
+
+
 def summarize(tokenizer, cases, batches):
     seen = set()
     correct = [0, 0]
     invalid = [0, 0]
     truncated = 0
     for batch in batches:
-        require(batch["protocol"] == protocol() and batch["rows"], "Wrong protocol or empty batch")
-        require(
-            batch["job"].isdecimal()
-            and batch["checkpoint"] == CHECKPOINT
-            and type(batch["peak_bytes"]) is int
-            and batch["peak_bytes"] > 0
-            and len(batch["controls"]) == 2
-            and all(type(gap) in (float, int) and 0 <= gap <= nf.ATOL for gap in batch["controls"])
-            and digest(batch["rows"]) == batch["rows_sha256"],
-            "Invalid target receipt",
-        )
-        for row in batch["rows"]:
+        for row in checked_rows(cases, batch):
             i = row["index"]
-            require(type(i) is int and 0 <= i < len(cases) and i not in seen, "Duplicate or unknown index")
+            require(i not in seen, "Duplicate index")
             seen.add(i)
-            prompt, label = cases[i]
-            require(row["prompt"] == digest(prompt), "Changed prompt")
+            _, label = cases[i]
             values = answers(tokenizer, row["tokens"], row["finish"])
             if row["finish"] == "length":
                 truncated += 1
@@ -239,6 +258,11 @@ def main():
     run.add_argument("start", type=int)
     run.add_argument("end", type=int)
     run.add_argument("output", type=Path)
+    verify = actions.add_parser("verify")
+    verify.add_argument("job")
+    verify.add_argument("start", type=int)
+    verify.add_argument("end", type=int)
+    verify.add_argument("receipt", type=Path)
     actions.add_parser("score").add_argument("batches", nargs="+", type=Path)
     args = parser.parse_args()
     require(
@@ -265,7 +289,9 @@ def main():
 
     tokenizer = MistralTokenizer.from_pretrained(str(q.TOKENIZER))
     cases, report = inventory(args.data, tokenizer)
-    if args.action == "score":
+    if args.action == "verify":
+        report["verified"] = verify_range(cases, read(args.receipt), args.start, args.end, args.job)
+    elif args.action == "score":
         report["target"] = summarize(tokenizer, cases, (read(path) for path in args.batches))
     print(json.dumps(report, sort_keys=True))
 

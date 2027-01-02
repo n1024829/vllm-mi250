@@ -118,3 +118,39 @@ def test_incomplete_or_mixed_runs():
         ):
             with pytest.raises(ValueError):
                 g.summarize(Digits(), cases, batches)
+
+
+def test_verify_range_without_grading():
+    cases = [([1, 1000 + i], 3) for i in range(g.COUNT)]
+    rows = [record(2, [1003, 2]), record(3, [1003] * g.CAP)]
+    receipt = batch(rows)
+    with patch.object(g, "answers", side_effect=AssertionError("Unexpected grading")):
+        result = g.verify_range(cases, receipt, 2, 4, "1")
+    assert result == dict(start=2, end=4, job="1", rows_sha256=digest(rows))
+    with pytest.raises(ValueError, match="Incomplete coverage"):
+        g.summarize(Digits(), cases, [receipt])
+    for start, end, job in [(0, 2, "1"), (2, 4, "9"), (2, 5, "1"), (-1, 1, "1"), (2, 2, "1")]:
+        with pytest.raises(ValueError):
+            g.verify_range(cases, receipt, start, end, job)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda a, b: batch([a, a]),
+        lambda a, b: batch([b, a]),
+        lambda a, b: batch([dict(a, index=False), b]),
+        lambda a, b: batch([dict(a, prompt="wrong"), b]),
+        lambda a, b: batch([dict(a, finish="length"), b]),
+        lambda a, b: batch([dict(a, tokens=[2, 2]), b]),
+        lambda a, b: dict(batch([a, b]), controls=[0, 0.101]),
+        lambda a, b: dict(batch([a, b]), rows_sha256="changed"),
+        lambda a, b: dict(batch([a, b]), protocol={}),
+        lambda a, b: dict(batch([a, b]), job="0"),
+    ],
+)
+def test_bad_control_receipt(change):
+    cases = [([1, 1000 + i], 3) for i in range(g.COUNT)]
+    receipt = change(record(0, [1003, 2]), record(1, [1003, 2]))
+    with pytest.raises(ValueError):
+        g.verify_range(cases, receipt, 0, 2, receipt["job"])
