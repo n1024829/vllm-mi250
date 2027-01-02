@@ -4,6 +4,8 @@
 
 Applies to opt-in arithmetic experiments for Mistral 5 Nano, Mistral 5 Flash and Inkling 2 Mini. [ADR 0001](0001-preserve-publisher-precision.md) still governs checkpoint precision. These are test requirements. This decision adds no runtime switch and changes no serving default.
 
+[ADR 0005](0005-nano-performance-qualification.md) proposes a production review path for Nano reduction changes. Until a separate protocol is approved, keep the existing checks, including exact comparisons for registered workloads.
+
 ## Why
 
 Nano's [ordered projections](../../src/vllm_cdna2/models/mistral5_nano/ordered_mv.py) reproduce a particular summation order. Matrix instructions and parallel reductions can change rounding with the same operands and FP32 accumulation. The [grouped BF16 expert screen](../research/2026-12-25-nano-mxfp4.md) found differences but did not establish their effect on answers or throughput. Conversely, [Mini reader drift](../research/2026-12-22-mini-untuned-resolution.md) propagated through convolution history. A small local error alone cannot establish model quality.

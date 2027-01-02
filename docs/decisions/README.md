@@ -2,6 +2,8 @@
 
 Consult the relevant records before proposing or changing the architecture. Each record explains a decision, its scope and the evidence that would justify revisiting it.
 
+**Under review** · [0005 · Qualify Nano matrix reductions by model quality](0005-nano-performance-qualification.md) · Proposed 2 January 2027
+
 | Record | Status | Date |
 |---|---|---|
 | [0001 · Preserve publisher precision](0001-preserve-publisher-precision.md) | Accepted · scoped by 0003 for Nano research | 20 December 2026 |

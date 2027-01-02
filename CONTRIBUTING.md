@@ -62,6 +62,16 @@ One contributor writes each branch. The other can test an exact commit in an iso
 3. Inspect actual outputs and Slurm accounting. Repair failures on the same branch. Retry after a relevant change, respecting run-specific limits. Continue independent work while waiting. Prefer existing tools or direct Slurm over new infrastructure.
 4. Update one short log with date, commit, job, hardware, image and wheel identity, settings, result and next action. Link durable findings in docs/research where useful. Keep raw logs, credentials, checkpoints and private inputs outside Git. Report failures and narrow coverage honestly.
 
+### Performance experiments
+
+Use one outcome issue, branch and short experiment log for related variants, repairs and negative results. Keep separate deliverables independently reviewable. Reuse the installed worker and existing runners. Keep an exact rollback configuration and identify the strongest qualified control for each workload.
+
+1. **Screen on development inputs.** Declare the workload, changed operation, expected time or memory saving and stop rule. Check dispatch, invariant and numerical requirements under [ADR 0002](docs/decisions/0002-numerical-qualification.md#when-to-time-a-candidate). Report how many requests exercised the change and check fallback separately. Use diagnostic timing to retire changes too small to matter. Leave sealed inputs untouched.
+2. **Integrate once per workload.** Test retained changes together in the installed plugin. Attribute interactions with focused comparisons. Keep prefill, short decode, longer decode and concurrent serving results separate. A private graph result alone cannot qualify a configuration.
+3. **Qualify the finalist.** Run every required check on the integrated revision, including fresh quality inputs where required, both launch orders, two clean passes and rollback. Keep any stronger per-issue requirements, registered comparisons, retry limits and previous failures. Screening never waives a merge check.
+
+For each comparison record queue wait, allocated GPU-hours (sum allocated GPU count × elapsed hours per allocation, counting each allocation once), failed or retried allocation cost, dispatch coverage, peak memory and the change in request time or capacity. Separate infrastructure failures from numerical and performance results. Mark unavailable counters explicitly. Reuse the [allocation verifier](#mi210-allocation-verification) where applicable and retain independent accounting checks. Automate shared data collection in the runner used by the experiment.
+
 ## Before review
 
 Run the complete suite on the integrated candidate before merge. Reuse verified CI results for the same revision and environment. During iteration select the relevant subset. Use Python 3.11 or later. Install CPU PyTorch first for draft tests. From the checkout run
