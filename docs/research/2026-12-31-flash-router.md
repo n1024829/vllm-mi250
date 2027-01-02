@@ -118,3 +118,32 @@ A separate two-thread CPU check of the same key operands with eight lanes and a 
 | 6475 | −0.26660156567 | −0.267578125 | −0.265625 |
 
 The existing `--ordered-prefix` ends before the first MoE. These results do not extend its coverage to layer 49. Compare the actual key and convolution outputs and all rank residuals before attributing the 407 or 120 substitutions to this mechanism. No GPU ran these CPU diagnostics. There is no new peak HBM, latency or serving claim.
+
+## Captured key and dense projections on MI210 · 2 January 2027
+
+Job 13462 tested `922ea22b1d2e081417e517dfde88cc928b7664d1` on one exclusive MI210. This isolates projection arithmetic on fixed token-one inputs from 12837.20. No rank communication or target traversal occurs here.
+
+Use the CPU trace tensors and scores with SHA256 `317f7de67f57822ddb69ccb79a76c79b0570ce89deb1ea80f36fc5edbc8fe517` and `86baa4fb06343225d68fac47128667cf399432515da0f90893750dabc68ee475`. Check the mapped weight ranges against the four-position manifest above. For each graph warm up three times, capture both implementations, then replay on the real input, zeros and the original input. Require finite values, zeros and exact restoration.
+
+- For layers 2 and 49 use CPU `wide_read` on the saved input. Compare fused GPU QKV with `OrderedKeys`. Require identical GPU query and value outputs, BF16 keys equal to native CPU and both FP32 panel results equal to an independent CPU calculation. Restart at column 4096 for the remaining 1536 terms.
+- For layer 1 apply the CPU decode lane simulation to W1 and activate the BF16 result. Split the input and W2 into eight matching slices. Capture `target_graph.fp32` and `gdp_graph.ordered_partial` for each slice separately. Compare the ordered FP32 outputs before summation. Combine the returned contributions on CPU in serial and balanced order.
+- For each independent FP32 control, multiply in FP32, group successive columns in eights and take NumPy cumulative sums down the groups. Add lanes 0–3 to 4–7, then sum adjacent pairs and the final two values. Use the same order within each panel or rank.
+
+The 46 focused CPU tests passed. PyTorch 2.13.0+rocm10.1.0, HIP 7.16.26385, AVX2 ATen, two OpenMP threads and one OpenBLAS thread. Same runtime image and checkpoint as under Reproduction and limits. Installed 0.2.0 wheel SHA256 `f8e83d4a62be54e4a6bbd8f92675fbbaca1bbe4bf5958283a915e4a12a8c160d`. Private probe SHA256 `696232a6720ea83fe0e37138232c20c038c4d8eda3b36dcc747fabbbbe4f26d4`.
+
+### Results
+
+All four verified ranges matched. Both graphs for keys preserved Q and V exactly. The ordered implementation matched every native BF16 key and all four independent FP32 panels. All ten graphs passed the zero and restore checks.
+
+| Layer | Key words | Fused GPU differences from CPU | Changed indices | Ordered differences |
+| ---: | ---: | ---: | --- | ---: |
+| 2 | 15,360 | 2 | 8326, 14219 | 0 |
+| 49 | 15,360 | 3 | 5175, 6475, 12196 | 0 |
+
+At 8326 the GPU baseline stored 30.875 and the ordered result was 31. At 5175 the baseline was −3.15904617e-6 and the ordered result was −2.98023224e-6. At 6475 the values were −0.265625 and −0.267578125. The CPU lane simulation above missed 14219 and 12196 and gave a different baseline value at 5175.
+
+Each of the eight ordered GPU W2 contributions matched its independent FP32 control exactly. For both addition orders the baseline at 2687 was 0.0100402869284 and the ordered output was 0.0100402841344. After the BF16 store **zero** words differed between the two implementations in either comparison. The simulated W2 rounding change did not reproduce on these device partials.
+
+Startup and all-user accounting showed no other allocation on the node from 11:59:20 to 12:01:18 UTC. Peak allocated / reserved bytes were 810,549,248 / 819,986,432 for the probe. Report SHA256 `d2cdcdbeb4b3b58d64e84a13d61ea5ce917c91d5cd3d2d1ce1ac560ae1b94470`.
+
+Keep `--ordered-prefix` opt-in. Omit it and rebuild the graph to roll back. Layer 49 was tested separately and remains outside that flag. Preserve the integrated failure in 12837. Actual distributed inputs, convolutions and residuals are still needed to explain the changes to experts 407 and 120 at layers 58 and 65. No timing, distributed capacity or serving qualification.
