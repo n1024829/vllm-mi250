@@ -239,6 +239,7 @@ def test_mini_long_image_control(tmp_path):
     command = mini_long.image_target_contract(23456, model=str(tmp_path))["command"]
     args = make_arg_parser(FlexibleArgumentParser()).parse_args(command[2:])
     validate_parsed_serve_args(args)
+    assert args.middleware == [mini_long.IMAGE_ADMISSION]
     assert args.model_tag == str(tmp_path) and not args.speculative_config
     assert args.limit_mm_per_prompt == {"image": dict(count=1, width=640, height=640)}
     assert args.mm_processor_cache_gb == 0 and args.tensor_parallel_size == 1
@@ -249,3 +250,59 @@ def test_mini_long_image_control(tmp_path):
     assert args.scheduler_cls is None and args.gpu_memory_utilization == 0.92
     assert args.enable_prefix_caching and args.prefix_cache_retention_interval == 0
     assert args.enable_prompt_tokens_details and not args.enable_extensible_kv_cache
+
+
+def test_mini_long_image_admission():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+    from vllm.entrypoints.serve.exception_handling.register import init_exception_handler
+
+    from vllm_cdna2.models.inkling2_mini.image_admission import ImageChatAdmission
+
+    app = FastAPI()
+    app.state.args = NS(log_error_stack=False)
+    init_exception_handler(app)
+    app.add_middleware(ImageChatAdmission)
+    history = [42] * 64 + [200005] + [200054] * 256 + [42] * (262144 - 321)
+    suffix = [200001] + [42] * 511
+    prompt = dict(
+        prompt_token_ids=history + suffix,
+        mm_placeholders={"image": [NS(offset=64, length=257)]},
+        mm_hashes={"image": ["content:fixture"]},
+    )
+    dispatched = []
+
+    async def render(request):
+        return [], [prompt]
+
+    app.state.openai_serving_chat = NS(render_chat_request=render)
+
+    @app.post("/v1/chat/completions")
+    async def chat(request: ChatCompletionRequest):
+        await app.state.openai_serving_chat.render_chat_request(request)
+        dispatched.append(True)
+        return {}
+
+    with TestClient(app) as client:
+
+        def post(**params):
+            body = dict(messages=[dict(role="user", content="fixture")], **params)
+            return client.post("/v1/chat/completions", json=body).status_code
+
+        assert post(max_tokens=256) == 200
+        assert post(max_tokens=257) == post(max_completion_tokens=257) == 400
+        assert post(max_tokens=256, max_completion_tokens=1) == 400
+        assert post() == post(max_tokens=0) == 400
+        assert post(max_tokens=1, truncate_prompt_tokens=-1) == 400
+        assert post(max_tokens=1, n=2) == 400
+        assert client.post("/v1/chat/completions/batch").status_code == 400
+        for ids in (history + [42], history + suffix + [42], history + [42] + suffix[:-1]):
+            prompt["prompt_token_ids"] = ids
+            assert post(max_tokens=1) == 400
+        prompt["prompt_token_ids"] = history
+        prompt["mm_hashes"]["image"] = ["uuid:fixture"]
+        assert post(max_tokens=1) == 400
+        prompt["mm_hashes"]["image"] = ["content:fixture"]
+        assert post(max_completion_tokens=256) == 200
+        assert len(dispatched) == 2

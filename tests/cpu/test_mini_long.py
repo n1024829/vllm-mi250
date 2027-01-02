@@ -658,7 +658,7 @@ def test_long_image_target_is_separate_from_text():
     assert "VLLM_MAX_IMAGE_PIXELS" not in text["env"]
     expected = original[: original.index("--speculative-config")]
     expected[expected.index("--limit-mm-per-prompt") + 1] = _flag(argv, "--limit-mm-per-prompt")
-    assert argv == expected + ["--mm-processor-cache-gb", "0"]
+    assert argv == expected + ["--mm-processor-cache-gb", "0", "--middleware", long.IMAGE_ADMISSION]
     with pytest.raises(ValueError):
         long.validate_serve_contract(argv, target["env"])
     with pytest.raises(ValueError):

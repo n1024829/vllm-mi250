@@ -198,6 +198,9 @@ def serve_command(profile_name, tp, sampler, port, *, model=DEFAULT_MODEL):
     return command
 
 
+IMAGE_ADMISSION = "vllm_cdna2.models.inkling2_mini.image_admission.ImageChatAdmission"
+
+
 def image_target_contract(port, *, model=DEFAULT_MODEL, base_env=None, evidence_dir=None):
     """Build the isolated TP1 one-still control for 256K chat qualification."""
     profile = _long_profile("256k-chat")
@@ -205,7 +208,7 @@ def image_target_contract(port, *, model=DEFAULT_MODEL, base_env=None, evidence_
     env = serve_env(profile.name, base_env, evidence_dir=evidence_dir)
     env["VLLM_MAX_IMAGE_PIXELS"] = "409600"
     command = _base_command(profile, 1, port, model, image_limit=dict(count=1, width=640, height=640))
-    command.extend(["--mm-processor-cache-gb", "0"])
+    command.extend(["--mm-processor-cache-gb", "0", "--middleware", IMAGE_ADMISSION])
     return {"command": command, "env": env}
 
 
