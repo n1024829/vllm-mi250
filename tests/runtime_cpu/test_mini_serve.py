@@ -156,18 +156,22 @@ def test_snapshot_files_opened(tmp_path, monkeypatch):
         assert opened == [tmp_path / name]
 
 
-@pytest.mark.parametrize("profile", ["mini-4k", "mini-image-4k", "mini-image-2048-4k"])
+@pytest.mark.parametrize("profile", ["mini-4k", "mini-image-4k", "mini-image-2048-4k", "mini-image-4096-16k"])
 def test_mini_target_profile(tmp_path, monkeypatch, profile):
     from vllm_cdna2 import serve
     from vllm_cdna2.models.mistral5_nano.mini_4k import trial
 
     monkeypatch.chdir(Path(__file__).resolve().parents[2])
     settings = dict(trial(tmp_path), mode="decode-graph", target_profile=profile)
-    argv = serve.serve_command(settings)
+    native = profile == "mini-image-4096-16k"
+    context = 16384 if native else 4096
+    argv = serve.serve_command(settings, max_model_len=context)
+    with pytest.raises(ValueError):
+        serve.serve_command(settings, max_model_len=4096 if native else 16384)
     args = make_arg_parser(FlexibleArgumentParser()).parse_args(argv[2:])
     validate_parsed_serve_args(args)
-    large = profile == "mini-image-2048-4k"
-    side = 2048 if large else 640
+    large = native or profile == "mini-image-2048-4k"
+    side = 4096 if native else 2048 if large else 640
     assert args.limit_mm_per_prompt == {
         "image": 0 if profile == "mini-4k" else dict(count=1, width=side, height=side)
     }
@@ -176,12 +180,12 @@ def test_mini_target_profile(tmp_path, monkeypatch, profile):
         args.max_model_len,
         args.max_num_batched_tokens,
         args.max_num_seqs,
-    ) == (1, 4096, 512, 1 if large else 4)
+    ) == (1, context, 512, 1 if large else 4)
     if large:
         assert args.enable_chunked_prefill and not args.disable_chunked_mm_input
         assert args.mm_processor_cache_gb == 0
         with pytest.raises(ValueError):
-            serve.serve_command(settings | dict(max_seqs=4))
+            serve.serve_command(settings | dict(max_seqs=4), max_model_len=context)
     assert not args.speculative_config and not args.enable_prefix_caching
     for changes in (
         dict(tp=2),
@@ -192,6 +196,6 @@ def test_mini_target_profile(tmp_path, monkeypatch, profile):
         dict(prefix_cache=True),
     ):
         with pytest.raises(ValueError):
-            serve.serve_command(settings | changes)
+            serve.serve_command(settings | changes, max_model_len=context)
     with pytest.raises(ValueError):
         serve.serve_command(settings, max_model_len=serve.MINI_256K)
