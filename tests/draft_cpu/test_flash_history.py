@@ -206,3 +206,32 @@ def test_resume_prefix_with_sparse_and_recurrent_state(tmp_path):
     journal.pointer.with_name("state-1.safetensors").write_bytes(b"wrong")
     with pytest.raises(ValueError, match="continuation"):
         journal.restore(model(), [1])
+
+
+def test_normalization_versions_keep_the_same_greedy_token():
+    hidden = torch.ones(1, 1, dtype=torch.bfloat16)
+    head = torch.tensor([[1], [0], [0]], dtype=torch.bfloat16)
+    row = h.decision(hidden, head)
+    old = h.decision(hidden, head, schema=1)
+    assert row["token"] == old["token"] == 0
+    assert row["logprob"] == row["reference"]
+    assert old["logprob"] == float(head[:, 0].float().log_softmax(0)[0])
+
+
+def test_legacy_and_unknown_history_versions(monkeypatch, tmp_path):
+    fake_flash(monkeypatch)
+    out = tmp_path / "history"
+    report, _ = h.run(tmp_path, out)
+    assert report["schema"] == 2
+    path = out / "manifest.json"
+    report["schema"] = 1
+    for row in report["rows"]:
+        if "token" in row:
+            head = torch.eye(8, dtype=torch.bfloat16)
+            row.update(h.decision(head[5:6], head, schema=1))
+    save(path, report)
+    assert h.run(tmp_path, out, expected=sha(path))[0] == report
+    for invalid in (3, True):
+        save(path, dict(report, schema=invalid))
+        with pytest.raises(ValueError, match="schema"):
+            h.run(tmp_path, out, expected=sha(path))

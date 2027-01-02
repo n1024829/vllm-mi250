@@ -53,49 +53,61 @@ class Core:
         return {k[len(prefix) :]: self.get(k) for k in self.bank.core if k.startswith(prefix)}
 
 
-def _control(streams, t, cfg, kind, moe, state, route):
-    """Eager BF16 layers with independent, chronological attention and packed CPU experts."""
+def _control(streams, t, cfg, kind, moe, state, route, *, ops=cpu):
+    """Eager BF16 layers with independent, chronological attention and packed experts."""
+    arithmetic = getattr(ops, "arithmetic", cpu)
     eps = cfg["norm_eps"]
     retention = cfg["residual"]["wide_residual"]["retention"]["max_forget"]
     limit = cfg["squared_relu_tanh_clamp_scale"]
 
     def reader(key, norm):
-        return cpu.wide_read(streams, t[key + ".read_logit"], t[norm + ".weight"], eps)
+        return arithmetic.wide_read(streams, t[key + ".read_logit"], t[norm + ".weight"], eps)
 
     if moe:
         x = reader("shortcut_moe_reader", "shortcut_moe_pre_norm")
-        weights, ids = cpu.route(x.float() @ t["gate.weight"].float().T, t["router_biases"], cfg["moe"])
-        experts, local = route
+        if ops is cpu:
+            weights, ids = cpu.route(x.float() @ t["gate.weight"].float().T, t["router_biases"], cfg["moe"])
+        else:
+            weights, ids = ops.gate(x, t, cfg["moe"])
+        experts, local = route(ids[0].tolist()) if callable(route) else route
         if ids[0].tolist() != experts:
             raise ValueError("Changed expert order")
-        latent = cpu.linear(x, t, "routed_expert_down_proj")
+        latent = ops.linear(x, t, "routed_expert_down_proj")
         up, down = (cpu.bank(local, experts, p) for p in (1, 2))
-        words = cpu.expert_slots(latent, ids, experts, up, down, limit)
-        mixed = (words.float() * weights[..., None]).sum(1).to(cpu.BF)
-        normed = cpu.rms(mixed, t["routed_expert_norm.weight"], eps)
-        routed = cpu.linear(normed, t, "routed_expert_up_proj")
+        words = ops.expert_slots(latent, ids, experts, up, down, limit)
+        mixed = (
+            (words.float() * weights[..., None]).sum(1).to(cpu.BF)
+            if arithmetic is cpu
+            else arithmetic.mix(words, weights)
+        )
+        normed = arithmetic.rms(mixed, t["routed_expert_norm.weight"], eps)
+        routed = ops.linear(normed, t, "routed_expert_up_proj")
     if kind != "-":
         qx = reader("attention_connection.reader", "attention_norm")
         a = sub(t, "attention.")
         if kind == "M":
-            update, snapshots = cpu.gdp(qx, a, cfg, state)
+            update, snapshots = arithmetic.gdp(qx, a, cfg, state, project=ops.linear)
             state = snapshots[-1]
         else:
-            q = cpu.linear(qx, a, "wq").view(cfg["n_heads"], cfg["head_dim"]).float()
-            row = torch.cat((cpu.linear(qx, a, "wk"), cpu.linear(qx, a, "wv")), dim=1)
+            q = ops.linear(qx, a, "wq").view(cfg["n_heads"], cfg["head_dim"]).float()
+            row = torch.cat((ops.linear(qx, a, "wk"), ops.linear(qx, a, "wv")), dim=1)
             state.append(cpu.fp8_rows(row))
             keys, values = cpu.unpack_rows(torch.cat(state)).chunk(2, dim=1)
-            probs = (q @ keys.T / cfg["head_dim"] ** 0.5).softmax(-1)
-            update = cpu.linear((probs @ values).to(cpu.BF).reshape(1, -1), a, "wo")
-        streams = cpu.wide_write(streams, update, t, "attention_connection", retention)
+            if arithmetic is cpu:
+                probs = (q @ keys.T / cfg["head_dim"] ** 0.5).softmax(-1)
+                attended = (probs @ values).to(cpu.BF)
+            else:
+                attended = arithmetic.attention(q, keys, values)
+            update = ops.linear(attended.reshape(1, -1), a, "wo")
+        streams = arithmetic.wide_write(streams, update, t, "attention_connection", retention)
     if kind == "-" or moe:
         x = reader("ffn_connection.reader", "ffn_norm")
         key = "shared_experts" if moe else "ffn.ffn"
-        inner = cpu.activate(cpu.linear(x, t, key + ".w1"), limit, routed=False)
-        y = cpu.linear(inner, t, key + ".w2")
+        inner = arithmetic.activate(ops.linear(x, t, key + ".w1"), limit, routed=False)
+        y = ops.linear(inner, t, key + ".w2")
         if moe:
             y = y.float() + routed.float()
-        streams = cpu.wide_write(streams, y, t, "ffn_connection", retention)
+        streams = arithmetic.wide_write(streams, y, t, "ffn_connection", retention)
     return streams, state
 
 
@@ -111,7 +123,7 @@ class Flash:
             else:
                 self.states[i] = (None, None)
 
-    def step(self, token, position):
+    def step(self, token, position, *, observe=None):
         if (
             position != self.position
             or not 0 <= position < MAX_POSITIONS
@@ -138,6 +150,8 @@ class Flash:
             y, control = _control(y, raw, self.cfg, kind, moe, control, selected[0] if moe else None)
             if not torch.equal(x, y) or not torch.isfinite(y).all():
                 raise ValueError(f"Flash history mismatch at position {position}, layer {i}")
+            if observe is not None:
+                observe(i, x, routes.get(str(i)))
             self.states[i] = (state, control)
             del raw
         norm = self.core.get("norm.weight")
@@ -146,14 +160,15 @@ class Flash:
         return cpu.wide_read(x, weights, norm, self.cfg["norm_eps"]), digest(routes)
 
 
-def decision(hidden, weight):
+def decision(hidden, weight, *, schema=2):
     """Compare the tiled vocabulary head with an independent matrix-vector scan."""
     logits = vocab.logits(hidden, weight)[0]
     ref = torch.cat([torch.mv(rows.float(), hidden[0].float()) for rows in weight.split(512)])
     if not torch.isfinite(ref).all():
         raise ValueError("Nonfinite reference score")
     token = int(logits.argmax())
-    scores = logits.log_softmax(0)
+    # Schema 1 used FP32 normalization. Preserve its exact fixture digests.
+    scores = (logits.double() if schema == 2 else logits).log_softmax(0)
     reference = ref.double().log_softmax(0)
     error = float((reference - scores).abs().max())
     if token != int(ref.argmax()) or not error <= SCORE_TOLERANCE:
@@ -161,7 +176,7 @@ def decision(hidden, weight):
     return dict(token=token, logprob=float(scores[token]), reference=float(reference[token]), max_error=error)
 
 
-def generate(model, seed, count, weight, journal=None):
+def generate(model, seed, count, weight, journal=None, *, schema=2):
     if not seed or not 3 <= count or len(seed) + count - 1 > MAX_POSITIONS:
         raise ValueError("Need a nonempty prompt and at least three decisions within the position limit")
     tokens, hidden, rows = journal.restore(model, seed) if journal else (list(seed), [], [])
@@ -174,7 +189,7 @@ def generate(model, seed, count, weight, journal=None):
         hidden.append(h)
         row = dict(position=pos, input_id=tokens[pos], routes=routes, hidden=fingerprint(h))
         if pos >= len(seed) - 1:
-            choice = decision(h, weight)
+            choice = decision(h, weight, schema=schema)
             row.update(next_position=pos + 1, **choice)
             tokens.append(choice["token"])
         rows.append(row)
@@ -201,9 +216,13 @@ def run(root, out, *, prompt="1", count=3, budget=0, expected=None, wait=0, resu
         raise ValueError("Invalid Flash history settings")
     report = out / "manifest.json"
     tensor = out / "history.safetensors"
+    schema = 2
     if expected is not None:
         if budget or wait or resume is not None or sha(report) != expected:
             raise ValueError("Verification requires the original digest and offline mode")
+        schema = read(report)["schema"]
+        if type(schema) is not int or schema not in (1, 2):
+            raise ValueError("Unsupported Flash history schema")
     elif out.exists():
         raise FileExistsError("Use a fresh fixture directory")
     cfg, w, manifest = store.load(root, "flash")
@@ -254,12 +273,12 @@ def run(root, out, *, prompt="1", count=3, budget=0, expected=None, wait=0, resu
                 ],
             ],
         )
-    tokens, hidden, rows = generate(model, seed, count, head, journal)
+    tokens, hidden, rows = generate(model, seed, count, head, journal, schema=schema)
     if expected is None:
         out.mkdir(parents=True)
         save_file({"hidden": hidden.contiguous()}, str(tensor))
     result = dict(
-        schema=1,
+        schema=schema,
         threads=torch.get_num_threads(),
         torch_version=str(torch.__version__),
         model=manifest["model"],

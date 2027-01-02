@@ -20,8 +20,8 @@ def serial_sum(x):
 def rms_sum(x):
     """Four parallel groups of eight lanes, with 16 iterations per partial."""
     n = x.shape[-1]
-    if x.dtype != torch.float32 or n not in (64, 768, 1536, 3072):
-        raise ValueError("Unsupported Nano RMS input")
+    if x.dtype != torch.float32 or n not in (64, 768, 1536, 3072, 5632):
+        raise ValueError("Unsupported TP1 RMS input")
     groups = x.square().unflatten(-1, (n // 32, 4, 8))
     parts = [serial_sum(chunk.movedim(-3, -1)) for chunk in groups.split(16, -3)]
     lanes = sum(parts[1:], parts[0])

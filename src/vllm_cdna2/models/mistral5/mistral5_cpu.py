@@ -136,7 +136,9 @@ def expert_slots(x, ids, experts, up, down, limit):
         slots = [-1 if i == -1 else local[i] for i in ids.flatten().tolist()]
     except KeyError as exc:
         raise ValueError(f"Missing routed expert {exc}") from exc
-    routing = tuple(torch.tensor(a, dtype=torch.int32) for a in packed.align(slots, 0, len(local)))
+    routing = tuple(
+        torch.tensor(a, dtype=torch.int32, device=x.device) for a in packed.align(slots, 0, len(local))
+    )
 
     def project(a, pair, repeat):
         p = packed.Projection("mxfp4", len(local), pair[0].shape[1], a.shape[1], repeat)
@@ -216,8 +218,10 @@ def decay_logits(a_log, decay, dt_bias, lower_bound):
     return value if lower_bound is None else value.clamp_min(lower_bound)
 
 
-def gdp(x, tensors, config, initial=None):
+def gdp(x, tensors, config, initial=None, *, project=None):
     """GDP at a chunk boundary. Return a separate snapshot for each possible accepted prefix."""
+    if project is None:
+        project = linear
     g = config["gdp"]
     h, d, v, r = (g[key] for key in ("n_v_heads", "qk_head_dim", "v_head_dim", "num_householder"))
     width = g["conv_kernel_size"]
@@ -225,15 +229,18 @@ def gdp(x, tensors, config, initial=None):
         raise ValueError("Expected nonempty sequence with matching GDP head counts")
     dims = (h * d, h * r * d, h * r * v)
     if initial is None:
-        initial = GDPState(torch.zeros(width - 1, sum(dims), dtype=BF), torch.zeros(h, v, d))
+        initial = GDPState(
+            torch.zeros(width - 1, sum(dims), dtype=BF, device=x.device),
+            torch.zeros(h, v, d, device=x.device),
+        )
     if initial.conv.shape != (width - 1, sum(dims)) or initial.memory.shape != (h, v, d):
         raise ValueError("Unexpected GDP state")
     conv, memory = initial.conv, initial.memory
     weights = torch.cat([tensors[p + "_conv1d.weight"] for p in "qkv"]).float()
-    raw = torch.cat([linear(x, tensors, "w" + p) for p in "qkv"], dim=-1)
-    decay = linear(x, tensors, "w_decay")
-    beta = linear(x, tensors, "w_beta").view(-1, h, r).float()
-    gate = linear(x, tensors, "wo_gate").float().view(-1, h, v)
+    raw = torch.cat([project(x, tensors, "w" + p) for p in "qkv"], dim=-1)
+    decay = project(x, tensors, "w_decay")
+    beta = project(x, tensors, "w_beta").view(-1, h, r).float()
+    gate = project(x, tensors, "wo_gate").float().view(-1, h, v)
     outputs, snapshots = [], []
     for i, token in enumerate(raw):
         window = torch.cat((conv, token[None]))
@@ -251,4 +258,4 @@ def gdp(x, tensors, config, initial=None):
                 y.float() * F.silu(gate[i]), tensors["o_norm.weight"].view(h, v), config["norm_eps"]
             ).flatten()
         )
-    return linear(torch.stack(outputs), tensors, "wo"), snapshots
+    return project(torch.stack(outputs), tensors, "wo"), snapshots
