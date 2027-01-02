@@ -374,6 +374,9 @@ class Nano(nn.Module):
         panels = os.getenv("VLLM_CDNA2_NANO_MTP_PANELS", "0")
         if panels not in ("0", "1"):
             raise ValueError("Expected VLLM_CDNA2_NANO_MTP_PANELS=0 or 1")
+        residual = os.getenv("VLLM_CDNA2_NANO_MTP_RESIDUAL", "0")
+        if residual not in ("0", "1") or (residual == "1" and panels != "1"):
+            raise ValueError("VLLM_CDNA2_NANO_MTP_RESIDUAL requires two-row MTP panels")
         if panels == "1" and not self.draft:
             from vllm_cdna2.models.mistral5_nano import arithmetic
             from vllm_cdna2.models.mistral5_nano.mtp_panels import VerificationPanels
@@ -402,7 +405,7 @@ class Nano(nn.Module):
                 or finalist != "off"
             ):
                 raise ValueError("Nano MTP panels require the ordered depth-one 4K verification profile")
-            self.decode_graph.mtp_panels = VerificationPanels()
+            self.decode_graph.mtp_panels = VerificationPanels(residual=residual == "1")
         paired = os.getenv("VLLM_CDNA2_NANO_TP2_BATCH_VERIFY", "0")
         if paired not in ("0", "1") or (
             paired == "1" and (rows != "1" or ordered != "1" or cfg.num_speculative_tokens != 1)

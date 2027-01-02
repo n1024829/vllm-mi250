@@ -5,7 +5,9 @@ from vllm_cdna2.models.mistral5_nano.short_graph import NARROW_SITES, _panel_pla
 
 
 class VerificationPanels:
-    def __init__(self):
+    def __init__(self, *, residual=False):
+        self.residual = residual
+        self.residual_counts = None
         self.plan = tuple((name, shape) for name, shape in _panel_plan(True) if shape in NARROW_SITES)
         self.names = frozenset(name for name, _ in self.plan)
         self.calls = self.warmups = self.captures = self.replays = 0
@@ -21,11 +23,14 @@ class VerificationPanels:
         ):
             raise RuntimeError("Unexpected Nano verification panel binding")
         self.calls = 0
+        self.residual_counts = None
         bank.mtp_panels = self
         try:
             result = fn(x)
             if self.calls != len(self.plan):
                 raise RuntimeError("Incomplete Nano verification panel dispatch")
+            if self.residual and self.residual_counts != (72, 101, 72):
+                raise RuntimeError("Incomplete Nano verification residual dispatch")
             if torch.cuda.is_current_stream_capturing():
                 self.captures += 1
             else:

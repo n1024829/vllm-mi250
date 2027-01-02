@@ -423,3 +423,27 @@ def test_mtp_panels_require_ordinary_depth_one_control(monkeypatch):
             api.CDNA2NanoForCausalLM(vllm_config=cfg)
     monkeypatch.setenv(key, "0")
     assert build().decode_graph.mtp_panels is None
+
+
+def test_mtp_residual_requires_two_row_panels(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano import integration as api
+
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_GRAPH", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_BATCH_GDP", "1")
+    flag = "VLLM_CDNA2_NANO_MTP_RESIDUAL"
+
+    def build():
+        return check_binding(monkeypatch, "0", "1", 1, True, "0", verify=True)
+
+    monkeypatch.setenv(flag, "1")
+    with pytest.raises(ValueError, match="MTP_RESIDUAL"):
+        build()
+    monkeypatch.setenv("VLLM_CDNA2_NANO_MTP_PANELS", "1")
+    assert build().decode_graph.mtp_panels.residual
+    cfg = binding_config(monkeypatch, "0", "1", 1, "0")
+    assert api.CDNA2NanoMTP(vllm_config=cfg).decode_graph is None
+    monkeypatch.setenv(flag, "true")
+    with pytest.raises(ValueError, match="MTP_RESIDUAL"):
+        build()
+    monkeypatch.delenv(flag)
+    assert not build().decode_graph.mtp_panels.residual

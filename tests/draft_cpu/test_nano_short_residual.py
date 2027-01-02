@@ -103,3 +103,65 @@ def test_only_the_immediate_matching_consumer(bank, error):
             object() if error == "norm" else bank["layers.1.ffn_norm.weight"],
             1.0e-5,
         )
+
+
+def test_verification_chain_restarts_with_independent_rows(bank, monkeypatch):
+    from vllm_cdna2.models.mistral5_nano.mtp_panels import VerificationPanels
+
+    panels = VerificationPanels(residual=True)
+    bank.batch_mtp_gdp = bank.serial_projections = True
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    x = torch.tensor([2, 19])[:, None].expand(2, 3072)
+
+    def body(rows):
+        panels.calls = len(panels.plan)
+        return model.target(bank, rows, lambda i: (None, None), None)
+
+    with pytest.raises(RuntimeError, match="residual binding"):
+        panels.forward(bank, body, x)
+    del bank.ordered.short_graph
+
+    def abort(*_):
+        raise RuntimeError("interrupted after write")
+
+    bank.observer = abort
+    with pytest.raises(RuntimeError, match="interrupted"):
+        panels.forward(bank, body, x)
+    assert bank.mtp_panels is None and panels.residual_counts is None and len(bank.writes) == 1
+    bank.observer = None
+    for rows in (x, x.flip(0), x):
+        bank.calls.clear()
+        bank.writes.clear()
+        assert torch.equal(panels.forward(bank, body, rows), rows + 72)
+        assert panels.residual_counts == (72, 101, 72) and bank.mtp_panels is None
+        assert len(bank.calls) == 101 and len(set(bank.writes)) == 72
+
+    def missing(rows):
+        panels.calls = len(panels.plan)
+        return rows
+
+    with pytest.raises(RuntimeError, match="residual dispatch"):
+        panels.forward(bank, missing, x)
+    assert panels.residual_counts is None and panels.warmups == 3 and bank.mtp_panels is None
+    bank.ordered.wide_read = abort
+    with pytest.raises(RuntimeError, match="interrupted"):
+        body(x)
+
+
+@pytest.mark.parametrize("rows", [0, 3, True, 2.0])
+def test_invalid_residual_width(bank, rows):
+    with pytest.raises(RuntimeError, match="width"):
+        ResidualChain(bank, rows=rows)
+
+
+@pytest.mark.parametrize("rows,actual", [(1, 2), (2, 1)])
+def test_residual_rejects_other_graph_width(bank, rows, actual):
+    chain = ResidualChain(bank, rows=rows)
+    first = bank["layers.0.attention_connection.reader.read_logit"]
+    norm = bank["layers.0.attention_norm.weight"]
+    with pytest.raises(RuntimeError, match="reader"):
+        chain.wide_read(torch.zeros(actual, 3, 3072), first, norm, 1.0e-5)
+    streams = torch.zeros(rows, 3, 3072)
+    chain.wide_read(streams, first, norm, 1.0e-5)
+    with pytest.raises(RuntimeError, match="writer"):
+        chain.wide_write(streams, torch.zeros(actual, 3072), bank, "layers.0.attention_connection", 0.1)
