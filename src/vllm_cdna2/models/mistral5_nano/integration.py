@@ -205,6 +205,9 @@ class Nano(nn.Module):
         self.context_limit = context_limit(cfg, candidate=self.candidate)
         four = os.getenv("VLLM_CDNA2_NANO_C4_EAGER", "0")
         replay_four = os.getenv("VLLM_CDNA2_NANO_C4_GRAPH", "0")
+        shared_reads = os.getenv("VLLM_CDNA2_NANO_C4_READS", "0")
+        if shared_reads not in ("0", "1") or (shared_reads == "1" and replay_four != "1"):
+            raise ValueError("Nano C4 reads require the four-slot graph")
         if replay_four not in ("0", "1") or (replay_four == "1" and four != "1"):
             raise ValueError("Nano C4 graph requires four-slot admission")
         if four not in ("0", "1") or (
@@ -270,7 +273,10 @@ class Nano(nn.Module):
             from vllm_cdna2.models.mistral5_nano.decode_graph import DecodeGraph
 
             self.decode_graph = DecodeGraph(
-                medium=medium == "1", batch_reads=reads == "1", four=replay_four == "1"
+                medium=medium == "1",
+                batch_reads=reads == "1",
+                four=replay_four == "1",
+                shared_reads=shared_reads == "1",
             )
         if verify_graph not in ("0", "1") or (
             verify_graph == "1" and (flag != "1" or graph != "0" or cfg.num_speculative_tokens not in (1, 2))
@@ -360,6 +366,8 @@ class Nano(nn.Module):
                 reuse=reuse,
                 fusion=fusion,
             )
+        if shared_reads == "1" and selected_prefill != "wide16_expert128":
+            raise ValueError("Nano C4 reads require wide16_expert128")
         if replay_four == "1" and selected_prefill != "off":
             check_four_prefill(cfg)
         self.model = Bank(device, get_tensor_model_parallel_rank(), self.tp, self.draft, tiles)

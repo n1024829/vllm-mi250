@@ -373,3 +373,26 @@ def test_short_graph_does_not_enable_global_expert_stream(monkeypatch):
     monkeypatch.setenv(candidate.MXFP4_STREAM, "1")
     with pytest.raises(ValueError, match="MXFP4 stream"):
         integration.CDNA2NanoForCausalLM(vllm_config=cfg)
+
+
+def test_four_reads_require_isolated_installed_profile(monkeypatch):
+    from vllm_cdna2.models.mistral5_nano.candidate import PREFILL_KERNEL
+
+    key = "VLLM_CDNA2_NANO_C4_READS"
+    for value in ("1", "true", ""):
+        monkeypatch.setenv(key, value)
+        with pytest.raises(ValueError, match="C4 reads"):
+            check_binding(monkeypatch, "1", "1", 0, True, "0")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_EAGER", "1")
+    monkeypatch.setenv("VLLM_CDNA2_NANO_C4_GRAPH", "1")
+    monkeypatch.setenv(key, "1")
+    for kernel in ("off", "wide16_expert128_recurrent"):
+        monkeypatch.setenv(PREFILL_KERNEL, kernel)
+        with pytest.raises(ValueError, match="C4 reads"):
+            check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
+    monkeypatch.setenv(PREFILL_KERNEL, "wide16_expert128")
+    target = check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4)
+    assert target.decode_graph.shared_reads
+    monkeypatch.delenv(key)
+    assert target.decode_graph.shared_reads
+    assert not check_binding(monkeypatch, "1", "1", 0, True, "0", slots=4).decode_graph.shared_reads

@@ -92,7 +92,7 @@ def ffn(w, name, x):
     return w.linear(w.linear(x, name + ".w1"), name + ".w2", activate=True)
 
 
-def attention(w, p, x, pages, batch):
+def attention(w, p, x, pages, batch, *, four=None):
     a = p + "attention."
     idx = a + "indexer."
 
@@ -120,8 +120,9 @@ def attention(w, p, x, pages, batch):
     q = w.linear(x, a + "wq").view(-1, 16, 256)
     kv = torch.cat([w.linear(x, a + k) for k in ("wk", "wv")], -1)
     iq = w.linear(norm(x, "q_input_norm"), idx + "wq_b").view(-1, 4, 128)
-    key = norm(w.linear(x, idx + "wk"), "k_norm")
-    weights = w.linear(x, idx + "weights_proj")
+    index = w.linear if four is None else four.project
+    key = norm(index(x, idx + "wk"), "k_norm")
+    weights = index(x, idx + "weights_proj")
     if batch is None or not len(batch.slots):  # profiling or empty batch
         y = torch.zeros_like(q)
     else:
@@ -260,7 +261,7 @@ def gdp(w, p, x, pool, meta):
     return y
 
 
-def block(w, p, kind, moe, streams, cache, meta, reduce, *, residual=None):
+def block(w, p, kind, moe, streams, cache, meta, reduce, *, residual=None, four=None):
     routes = None
     math = residual or getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
 
@@ -274,7 +275,12 @@ def block(w, p, kind, moe, streams, cache, meta, reduce, *, residual=None):
         shortcut = read("shortcut_moe_reader", "shortcut_moe_pre_norm")
     if kind != "-":
         x = read("attention_connection.reader", "attention_norm")
-        if kind == "M" and isinstance(meta, torch.Tensor):
+        if four is not None:
+            if kind == "M":
+                update = four.recurrent(p, x, cache, meta)
+            else:
+                update = attention(w, p, x, cache, meta, four=four)
+        elif kind == "M" and isinstance(meta, torch.Tensor):
             from vllm_cdna2.models.mistral5_nano.ordered_graph import recurrent_one
 
             update = recurrent_one(w, p, x, cache, meta)
@@ -285,7 +291,10 @@ def block(w, p, kind, moe, streams, cache, meta, reduce, *, residual=None):
         x = read("ffn_connection.reader", "ffn_norm")
         update = ffn(w, p + ("shared_experts" if moe else "ffn.ffn"), x)
         if moe:
-            expert, routes = routed(w, p, shortcut, reduce)
+            if four is None:
+                expert, routes = routed(w, p, shortcut, reduce)
+            else:
+                expert, routes = four.routed(p, shortcut, reduce)
             update = update.float() + expert.float()
         streams = write(update, "ffn_connection")
     if getattr(w, "observer", None) is not None:
@@ -293,7 +302,7 @@ def block(w, p, kind, moe, streams, cache, meta, reduce, *, residual=None):
     return streams
 
 
-def target(w, embeddings, lookup, reduce):
+def target(w, embeddings, lookup, reduce, *, four=None):
     math = getattr(w, "ordered", None) or (stable if getattr(w, "stable_cpu", False) else cpu)
     short = getattr(math, "short_graph", None)
     residual = None
@@ -305,7 +314,9 @@ def target(w, embeddings, lookup, reduce):
     streams = embeddings[:, None, :].expand(-1, 3, -1)
     for i, kind, moe in layers():
         pool, meta = lookup(i) if kind != "-" else (None, None)
-        streams = block(w, f"layers.{i}.", kind, moe, streams, pool, meta, reduce, residual=residual)
+        streams = block(
+            w, f"layers.{i}.", kind, moe, streams, pool, meta, reduce, residual=residual, four=four
+        )
     output = math.wide_read(
         streams, w["wide_residual_readout.read_logit"], w["norm.weight"], config()["norm_eps"]
     )

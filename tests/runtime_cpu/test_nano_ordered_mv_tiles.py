@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("tile,width", [(2, 768), (4, 1536), (8, 3072), (16, 3072)])
+@pytest.mark.parametrize("tile,width", [(2, 768), (4, 768), (4, 1536), (4, 3072), (8, 3072), (16, 3072)])
 def test_compile_tiled_projection(tile, width):
     import triton
     from triton.backends.compiler import GPUTarget
@@ -72,3 +72,42 @@ def test_tiled_projection_interpreter():
     subprocess.run(
         [sys.executable, str(path)], env={**os.environ, "TRITON_INTERPRET": "1"}, timeout=180, check=True
     )
+
+
+def test_four_read_launches(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    from vllm_cdna2.models.mistral5_nano import four_reads, ordered_mv
+
+    class Input(torch.Tensor):
+        is_cuda = True
+
+    calls = []
+
+    class Record:
+        def __getitem__(self, grid):
+            def run(x, w, out, *args, **kwargs):
+                assert x.dtype == w.dtype == torch.uint16 and x.is_contiguous()
+                assert out.shape == (4, len(w)) and out.dtype == torch.float32
+                assert kwargs == dict(num_warps=1, num_stages=1, enable_fp_fusion=False)
+                calls.append((grid, args))
+                return SimpleNamespace(n_spills=spills)
+
+            return run
+
+    spills = 0
+    monkeypatch.setattr(ordered_mv, "ordered_mv_tiled", Record())
+    monkeypatch.setattr(ordered_mv, "ordered_mv", Record())
+    x = torch.empty(3072, 4, dtype=torch.bfloat16).T.as_subclass(Input)
+    w = torch.empty(128, 3072, dtype=torch.bfloat16)
+    four_reads.launch(x, w)
+    four_reads.launch(x, w[:4])
+    assert calls == [((16, 1), (128, 4, 3072, 4)), ((1, 4), (4, 3072))]
+    for bad in (x[:3], x.float(), x[:, :768]):
+        with pytest.raises(ValueError, match="four BF16"):
+            four_reads.launch(bad, w)
+    spills = 1
+    with pytest.raises(RuntimeError, match="spill"):
+        four_reads.launch(x, w)

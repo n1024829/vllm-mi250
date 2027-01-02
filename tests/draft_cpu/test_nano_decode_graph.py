@@ -546,7 +546,10 @@ def test_four_slot_graph_rejects_speculative_layouts(options):
         dg.DecodeGraph(four=True, **options)
 
 
-def test_four_row_partial_drain_and_resume(engine, monkeypatch):
+@pytest.mark.parametrize("shared", [False, True])
+def test_four_row_partial_drain_and_resume(engine, monkeypatch, shared):
+    from vllm_cdna2.models.mistral5_nano import four_reads
+
     class Input(torch.Tensor):
         is_cuda = True
 
@@ -555,8 +558,16 @@ def test_four_row_partial_drain_and_resume(engine, monkeypatch):
         return Frozen(warmup=warmup)
 
     monkeypatch.setattr(dg, "Replay", replay)
-    monkeypatch.setattr(model, "target", lambda bank, x, lookup, reduce: x)
-    g = dg.DecodeGraph(four=True)
+
+    def target(bank, x, lookup, reduce, *, four=None):
+        assert (four is not None) == (
+            shared and len(x) == 4 and g.inputs.limit == 128 and not engine.m.num_prefills
+        )
+        return x
+
+    monkeypatch.setattr(four_reads.FourReads, "finish", lambda self: None)
+    monkeypatch.setattr(model, "target", target)
+    g = dg.DecodeGraph(four=True, shared_reads=shared)
     engine.pool = (torch.zeros(5, 3, 1), torch.zeros(5, 1))
     engine.m.num_decodes = 4
     engine.m.non_spec_state_indices_tensor = torch.arange(1, 5)
@@ -579,12 +590,22 @@ def test_four_row_partial_drain_and_resume(engine, monkeypatch):
         assert g.body is body and not g.pending_head and not body.calls
     g(engine, x)
     assert g.body is body and body.calls == 1
+    assert (g.shared_bodies, g.shared_replays) == (2 * shared, int(shared))
+    engine.m.num_prefills = 1
+    assert g(engine, x) is x and not g.pending_head
+    engine.m.num_prefills = 0
+    engine.s.maximum = 129
+    engine.s.ends.fill_(129)
+    engine.s.slots += 119
+    g(engine, x)
+    assert g.inputs.limit == 2048 and g.body is not body
+    assert g.shared_bodies == 2 * shared
     engine.m.non_spec_state_indices_tensor[0] = 2
     with pytest.raises(ValueError, match="recurrent slot"):
         g.inputs.update(engine.lookup)
     engine.m, engine.s = recurrent(1), batch(10)
     g(engine, x[:1])
-    assert engine.stream.syncs == 1
+    assert engine.stream.syncs == 2
     assert g.rows == 1 and g.body is not body and g.body.warm and not g.body.calls
 
 
