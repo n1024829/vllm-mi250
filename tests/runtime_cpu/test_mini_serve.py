@@ -199,8 +199,10 @@ def test_snapshot_files_opened(tmp_path, monkeypatch):
         assert opened == [tmp_path / name]
 
 
-@pytest.mark.parametrize("profile", ["mini-4k", "mini-image-4k"])
-def test_mini_target_profile(tmp_path, monkeypatch, profile):
+@pytest.mark.parametrize(
+    ("profile", "count"), [("mini-4k", 0), ("mini-image-4k", 1), ("mini-two-images-4k", 2)]
+)
+def test_mini_target_profile(tmp_path, monkeypatch, profile, count):
     from vllm_cdna2 import serve
     from vllm_cdna2.models.mistral5_nano.mini_4k import trial
 
@@ -209,9 +211,9 @@ def test_mini_target_profile(tmp_path, monkeypatch, profile):
     argv = serve.serve_command(settings)
     args = make_arg_parser(FlexibleArgumentParser()).parse_args(argv[2:])
     validate_parsed_serve_args(args)
-    assert args.limit_mm_per_prompt == {
-        "image": 0 if profile == "mini-4k" else dict(count=1, width=640, height=640)
-    }
+    assert args.limit_mm_per_prompt == {"image": dict(count=count, width=640, height=640) if count else 0}
+    if count == 2:
+        assert args.mm_processor_cache_gb == 0
     assert (
         args.tensor_parallel_size,
         args.max_model_len,

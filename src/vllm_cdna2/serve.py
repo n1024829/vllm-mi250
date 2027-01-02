@@ -473,7 +473,7 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
     if "target_profile" in trial:
         profile = trial["target_profile"]
         if (
-            profile not in ("mini-4k", "mini-image-4k")
+            profile not in ("mini-4k", "mini-image-4k", "mini-two-images-4k")
             or max_model_len != 4096
             or retention
             or response_policy is not None
@@ -779,7 +779,7 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         response_policy=os.environ.get("VLLM_CDNA2_MINI_RESPONSE_POLICY"),
     )
     env = dict(os.environ, VLLM_USE_RUST_FRONTEND="0", HF_HUB_OFFLINE="1", VLLM_NO_USAGE_STATS="1")
-    if trial.get("target_profile") == "mini-image-4k":
+    if trial.get("target_profile") in ("mini-image-4k", "mini-two-images-4k"):
         env["VLLM_MAX_IMAGE_PIXELS"] = "409600"
     env.pop("VLLM_CDNA2_DSPARK_VARIANT", None)
     env.pop("VLLM_CDNA2_MINI_WIDTH", None)
