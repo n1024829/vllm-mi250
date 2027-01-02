@@ -643,3 +643,52 @@ def test_import_is_import_light():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_long_image_target_is_separate_from_text():
+    target = long.image_target_contract(23456, base_env={"VLLM_MAX_IMAGE_PIXELS": "999999"})
+    assert target["env"]["VLLM_MAX_IMAGE_PIXELS"] == "409600"
+    argv = target["command"]
+    assert "--speculative-config" not in argv
+    assert _flag(argv, "--mm-processor-cache-gb") == "0"
+    assert json.loads(_flag(argv, "--limit-mm-per-prompt")) == {"image": dict(count=1, width=640, height=640)}
+    text = long.serve_contract("256k-chat", 1, "probabilistic", 23456)
+    original = text["command"]
+    assert _flag(original, "--limit-mm-per-prompt") == '{"image":0}'
+    assert "VLLM_MAX_IMAGE_PIXELS" not in text["env"]
+    expected = original[: original.index("--speculative-config")]
+    expected[expected.index("--limit-mm-per-prompt") + 1] = _flag(argv, "--limit-mm-per-prompt")
+    assert argv == expected + ["--mm-processor-cache-gb", "0", "--middleware", long.IMAGE_ADMISSION]
+    with pytest.raises(ValueError):
+        long.validate_serve_contract(argv, target["env"])
+    with pytest.raises(ValueError):
+        long.image_target_contract(True)
+
+
+@pytest.mark.parametrize("width,height,span", [(41, 81, 7), (480, 320, 97), (640, 640, 257)])
+def test_long_image_history(width, height, span):
+    offset = 4094
+    ids = [42] * offset + [200005] + [200054] * (span - 1) + [42] * (262144 - offset - span + 512)
+    params = dict(width=width, height=height, suffix_tokens=512, reply_tokens=256)
+    record = long.validate_image_prompt(ids, **params)
+    assert record["total_tokens"] == 262928 and record["in_flight_tokens"] == 16
+    assert record["text_tokens"] == 262144 - span and record["image_tokens"] == span
+    assert record["image_offset"] == offset
+    with pytest.raises(ValueError, match="input tokens"):
+        long.validate_image_prompt(ids + [42], **params)
+    for change in (
+        dict(width=641),
+        dict(height=True),
+        dict(suffix_tokens=513),
+        dict(reply_tokens=257),
+        dict(reply_tokens=0),
+    ):
+        with pytest.raises(ValueError):
+            long.validate_image_prompt(ids, **(params | change))
+
+
+def test_long_image_rejects_bad_expansion():
+    marker, pad = 200005, 200054
+    for ids in ([marker], [marker, marker, pad, pad], [marker, pad, 42, pad, 42], [marker, pad, pad]):
+        with pytest.raises(ValueError):
+            long.validate_image_prompt(ids, width=41, height=40, suffix_tokens=1, reply_tokens=1)
