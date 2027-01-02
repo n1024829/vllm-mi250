@@ -14,7 +14,7 @@ import torch
 from torch import nn
 from vllm.distributed import tensor_model_parallel_all_reduce
 from vllm.models.inkling2.configs import Inkling2ModelConfig
-from vllm.models.inkling2.processing import Inkling2DummyInputsBuilder, Inkling2MultiModalProcessor
+from vllm.models.inkling2.processing import Inkling2MultiModalProcessor
 from vllm.multimodal import MULTIMODAL_REGISTRY
 
 from vllm_cdna2.models.inkling2.backend.model import (
@@ -25,7 +25,7 @@ from vllm_cdna2.models.inkling2.backend.model import (
 from vllm_cdna2.models.inkling2.backend.ops.attn_res import attn_res
 from vllm_cdna2.models.inkling2.backend.ops.loop import blend_rms_norm, grouped_linear, pair_rms_norm
 from vllm_cdna2.models.inkling2.quant import Inkling2QuantConfig
-from vllm_cdna2.models.inkling2_mini.processing import MiniProcessingInfo
+from vllm_cdna2.models.inkling2_mini.processing import MiniDummyInputsBuilder, MiniProcessingInfo
 
 LOOP_STREAMS = ("attn", "k", "v", "mlp")
 
@@ -358,7 +358,7 @@ class Inkling2LoopModel(Inkling2Model):
 @MULTIMODAL_REGISTRY.register_processor(
     Inkling2MultiModalProcessor,
     info=MiniProcessingInfo,
-    dummy_inputs=Inkling2DummyInputsBuilder,
+    dummy_inputs=MiniDummyInputsBuilder,
 )
 class Inkling2LoopForConditionalGeneration(Inkling2ForConditionalGeneration):
     """The `inkling2_loop` checkpoints' architecture name."""

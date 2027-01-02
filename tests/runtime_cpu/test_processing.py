@@ -162,15 +162,15 @@ def test_mini_inline_image_limits_and_recovery():
         assert torch.equal(out["mm_kwargs"].get_data()["vision_pixels"], expected)
 
 
-def _large_image_model():
+def _large_image_model(side=2048):
     mm = MultiModalConfig(
-        limit_per_prompt={"image": dict(count=1, width=2048, height=2048)}, mm_processor_cache_gb=0
+        limit_per_prompt={"image": dict(count=1, width=side, height=side)}, mm_processor_cache_gb=0
     )
     return SimpleNamespace(
         model="inkling2",
         multimodal_config=mm,
         get_multimodal_config=lambda: mm,
-        max_model_len=4096,
+        max_model_len=16384 if side == 4096 else 4096,
         runner_type="generate",
     )
 
@@ -188,12 +188,19 @@ def _large_image_model():
         (2041, 39),
         (2047, 2047),
         (2048, 2048),
+        (2560, 1440),
+        (3440, 1440),
+        (3840, 2160),
+        (2160, 3840),
+        (4095, 2161),
+        (4096, 4096),
     ],
 )
 def test_large_image_pixels_and_prompt(width, height):
     from vllm_cdna2.models.inkling2_mini.processing import MiniProcessingInfo
 
-    info = MiniProcessingInfo(InputProcessingContext(_large_image_model(), None))
+    side = 4096 if max(width, height) > 2048 else 2048
+    info = MiniProcessingInfo(InputProcessingContext(_large_image_model(side), None))
     processor = Inkling2MultiModalProcessor(info, Inkling2DummyInputsBuilder(info))
     image = Image.new("RGB", (width, height), (12, 34, 56))
     image.putpixel((width - 1, height - 1), (201, 202, 203))
@@ -215,32 +222,46 @@ def test_large_image_pixels_and_prompt(width, height):
     assert (patches[-1, y + 1 :] == -1).all() and (patches[-1, :, x + 1 :] == -1).all()
 
 
-def test_large_image_profiling_and_recovery():
+@pytest.mark.parametrize(
+    "side,grid,positions,encoder_rows,extra",
+    [(2048, 52, 2704, 10817, 1390), (4096, 103, 10609, 42437, 5773)],
+)
+def test_large_image_profiling_and_recovery(side, grid, positions, encoder_rows, extra):
     from vllm.exceptions import VLLMValidationError
     from vllm.multimodal.encoder_budget import MultiModalBudget
     from vllm.v1.engine.input_processor import InputProcessor
 
-    from vllm_cdna2.models.inkling2_mini.processing import MiniProcessingInfo
+    from vllm_cdna2.models.inkling2_mini.processing import MiniDummyInputsBuilder, MiniProcessingInfo
 
-    model = _large_image_model()
+    model = _large_image_model(side)
     info = MiniProcessingInfo(InputProcessingContext(model, None))
-    processor = Inkling2MultiModalProcessor(info, Inkling2DummyInputsBuilder(info))
+    processor = Inkling2MultiModalProcessor(info, MiniDummyInputsBuilder(info))
+    if side == 4096:
+        # Keep the upstream under-profiling failure visible.
+        options = model.multimodal_config.limit_per_prompt
+        upstream = Inkling2DummyInputsBuilder(info).get_dummy_mm_data(16384, {"image": 1}, options)
+        assert upstream["image"][0].size == (2048, 2048)
+        for length, count in [(10609, 1), (16384, 2)]:
+            with pytest.raises(ValueError, match="one full image"):
+                processor.get_dummy_inputs(length, {"image": count}, options)
     for image in (
-        Image.new("RGB", (2049, 1)),
-        Image.new("RGB", (1, 2049)),
-        MediaWithBytes(Image.new("RGB", (8, 8)), _png(Image.new("RGB", (2049, 2)))),
+        Image.new("RGB", (side + 1, 1)),
+        Image.new("RGB", (1, side + 1)),
+        MediaWithBytes(Image.new("RGB", (8, 8)), _png(Image.new("RGB", (side + 1, 2)))),
     ):
         with pytest.raises(VLLMValidationError):
             info.parse_mm_data({"image": [image]})
     with pytest.raises(VLLMValidationError):
         info.parse_mm_data({"image": [Image.new("RGB", (1, 1))] * 2})
-    dummy = processor.get_dummy_inputs(4096, {"image": 1}, model.multimodal_config.limit_per_prompt)
-    assert dummy.mm_data_items["image"].get_image_size(0) == (2048, 2048)
-    dummy.prompt = [IMAGE_MARKER_ID] + [42] * 1390
+    dummy = processor.get_dummy_inputs(
+        model.max_model_len, {"image": 1}, model.multimodal_config.limit_per_prompt
+    )
+    assert dummy.mm_data_items["image"].get_image_size(0) == (side, side)
+    dummy.prompt = [IMAGE_MARKER_ID] + [42] * extra
     out = processor.apply(dummy, TimingContext(enabled=False))
     (span,) = out["mm_placeholders"]["image"]
-    assert span.length == 2705 and int(span.is_embed.sum()) == 2704
-    assert 4 * int(span.is_embed.sum()) + 1 == 10817
+    assert span.length == positions + 1 and int(span.is_embed.sum()) == positions
+    assert 4 * int(span.is_embed.sum()) + 1 == encoder_rows
     sched = SimpleNamespace(
         disable_chunked_mm_input=False,
         enable_chunked_prefill=True,
@@ -252,27 +273,28 @@ def test_large_image_profiling_and_recovery():
     cfg = SimpleNamespace(model_config=model, scheduler_config=sched)
     registry = SimpleNamespace(create_processor=lambda model: processor)
     budget = MultiModalBudget(cfg, registry, enable_cache=False)
-    assert budget.mm_max_toks_per_item == {"image": 2704}
-    assert budget.encoder_compute_budget == budget.encoder_cache_size == 2704
+    assert budget.mm_max_toks_per_item == {"image": positions}
+    assert budget.encoder_compute_budget == budget.encoder_cache_size == positions
     (profile,) = budget.get_dummy_encoder_profile_inputs()
     modality, item = profile
     assert modality == "image"
-    assert item["vision_pixels"].data.shape == (2704, 40, 40, 3)
-    assert item["vision_grid_thw"].data.flatten().tolist() == [1, 52, 52]
+    assert item["vision_pixels"].data.shape == (positions, 40, 40, 3)
+    assert item["vision_grid_thw"].data.flatten().tolist() == [1, grid, grid]
     sched.disable_chunked_mm_input = True
     with pytest.raises(ValueError, match="Chunked MM input disabled"):
         MultiModalBudget(cfg, registry, enable_cache=False)
     engine = SimpleNamespace(model_config=model, supports_mm_inputs=True, skip_prompt_length_check=False)
-    assert len(out["prompt_token_ids"]) == 4095
+    assert len(out["prompt_token_ids"]) == model.max_model_len - 1
     with pytest.raises(VLLMValidationError):
-        InputProcessor._validate_prompt_len(engine, 4096, "decoder")
+        InputProcessor._validate_prompt_len(engine, model.max_model_len, "decoder")
     InputProcessor._validate_prompt_len(engine, len(out["prompt_token_ids"]), "decoder")
 
 
-def test_large_image_profile_guards(monkeypatch):
+@pytest.mark.parametrize("side", [2048, 4096])
+def test_large_image_profile_guards(monkeypatch, side):
     from vllm_cdna2.models.inkling2_mini.processing import validate_large_profile
 
-    model = _large_image_model()
+    model = _large_image_model(side)
     sched = SimpleNamespace(
         max_num_seqs=1,
         max_num_batched_tokens=512,
@@ -303,6 +325,17 @@ def test_large_image_profile_guards(monkeypatch):
         (cfg.cache_config, "enable_prefix_caching", True),
         (cfg.compilation_config, "cudagraph_mm_encoder", True),
     ):
-        with monkeypatch.context() as patch, pytest.raises(ValueError, match="Mini 2048"):
+        with monkeypatch.context() as patch, pytest.raises(ValueError, match=f"Mini {side}"):
             patch.setattr(obj, key, bad)
             validate_large_profile(cfg)
+
+
+def test_native_image_query_blocks_preserve_full_attention():
+    from tests.helpers.mini_image_reference import dense_attention
+
+    # A non-divisible tail and a distinctive final value catch causal or key tiling.
+    generator = torch.Generator().manual_seed(462)
+    q, k, v = torch.randn(3, 2, 37, 64, generator=generator).bfloat16().float()
+    v[:, -1] = 128
+    expected = (((q @ k.transpose(1, 2)) / 8).softmax(-1) @ v).bfloat16()
+    assert torch.equal(dense_attention(q, k, v, 8), expected)

@@ -460,8 +460,9 @@ MINI_SCAN_BUDGETS = (512, 1024, 2048, 4096, 8192, 16384)
 def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=None):
     """Keep long-context diagnostics separate from ordinary 4K trial configs."""
     spec = spec_args(trial)
+    native = trial.get("target_profile") == "mini-image-4096-16k"
     if type(max_model_len) is not int or max_model_len not in (
-        4096,
+        16384 if native else 4096,
         MINI_256K,
         MINI_CHAT_LEN,
         MINI_1M,
@@ -472,10 +473,10 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
         raise ValueError("Expected a nonnegative, block-aligned retention interval")
     if "target_profile" in trial:
         profile = trial["target_profile"]
-        slots = 1 if profile == "mini-image-2048-4k" else 4
+        slots = 1 if native or profile == "mini-image-2048-4k" else 4
         if (
-            profile not in ("mini-4k", "mini-image-4k", "mini-image-2048-4k")
-            or max_model_len != 4096
+            profile not in ("mini-4k", "mini-image-4k", "mini-image-2048-4k", "mini-image-4096-16k")
+            or max_model_len != (16384 if native else 4096)
             or retention
             or response_policy is not None
             or spec
@@ -491,7 +492,7 @@ def serve_command(trial, *, max_model_len=4096, retention=0, response_policy=Non
             or trial.get("max_seqs", slots) != slots
             or trial.get("chunk_budget", 512) != 512
         ):
-            raise ValueError("Expected a Mini TP1 target-only 4K profile")
+            raise ValueError("Expected a Mini TP1 target-only profile")
         # Let the selected YAML own the multimodal limit, including text rollback.
         return [
             "vllm",
@@ -785,6 +786,8 @@ def serving(trial, output, *, profile=False, engine=0, max_model_len=4096, reten
         env["VLLM_MAX_IMAGE_PIXELS"] = "409600"
     elif trial.get("target_profile") == "mini-image-2048-4k":
         env["VLLM_MAX_IMAGE_PIXELS"] = "4194304"
+    elif trial.get("target_profile") == "mini-image-4096-16k":
+        env["VLLM_MAX_IMAGE_PIXELS"] = "16777216"
     env.pop("VLLM_CDNA2_DSPARK_VARIANT", None)
     env.pop("VLLM_CDNA2_MINI_WIDTH", None)
     env.pop("VLLM_CDNA2_CONV_TAIL", None)

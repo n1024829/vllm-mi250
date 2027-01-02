@@ -37,7 +37,15 @@ def native_patches(rgb):
     return pixels.view(rows, 20, cols, 20, 3).transpose(1, 2).reshape(rows * cols, -1), rows, cols
 
 
-def reference(weights, patches, rows, cols):
+def dense_attention(q, k, v, query_rows):
+    """Bound score storage by splitting queries only. Every row still sees every key."""
+    keys = k.transpose(1, 2)
+    return torch.cat(
+        [(((block @ keys) / 8).softmax(-1) @ v).bfloat16() for block in q.split(query_rows, dim=1)], dim=1
+    )
+
+
+def reference(weights, patches, rows, cols, *, query_rows=None):
     """Use separate Q/K/V tensors, dense non-causal attention and explicit 2D coordinates."""
 
     def linear(x, key):
@@ -68,8 +76,7 @@ def reference(weights, patches, rows, cols):
         x = norm(hidden, key + "ln_1")
         q, k, v = [linear(x, key + f"self_attn.{name}_proj").view(-1, 16, 64) for name in "qkv"]
         q, k = (rotate(t).transpose(0, 1).float() for t in (q, k))
-        scores = (q @ k.transpose(1, 2)) / 8
-        attn = (scores.softmax(-1) @ v.transpose(0, 1).float()).bfloat16()
+        attn = dense_attention(q, k, v.transpose(0, 1).float(), query_rows or q.shape[1])
         update = linear(attn.transpose(0, 1).reshape(-1, 1024), key + "self_attn.out_proj")
         hidden = hidden + update * weights[key + "ls_1.gamma"]
         x = norm(hidden, key + "ln_2")
@@ -113,7 +120,7 @@ def check_merge(actual, projected, table, scale, eps):
 
 
 @torch.inference_mode()
-def run(root, *, large=False):
+def run(root, *, large=False, native=False):
     from PIL import Image
     from vllm.models.inkling2.processing import Inkling2ImageProcessor
 
@@ -140,6 +147,8 @@ def run(root, *, large=False):
     fixtures = [(41, 81), (640, 640)]
     if large:
         fixtures.extend([(720, 1280), (1080, 1920), (1921, 1081), (2048, 2048)])
+    if native:
+        fixtures.extend([(1440, 2560), (1440, 3440), (2160, 3840), (3840, 2160), (2161, 4095), (4096, 4096)])
     for h, w in fixtures:
         rgb = torch.randint(256, (h, w, 3), dtype=torch.uint8, generator=generator)
         data = Inkling2ImageProcessor().preprocess([Image.fromarray(rgb.numpy())])
@@ -168,7 +177,7 @@ def run(root, *, large=False):
         last.remove()
         print("Fixture", h, w, "visual tokens", len(actual))
         compare("native patches", seen["patches"], patches, 0)
-        pooled, projected = reference(weights, patches, rows, cols)
+        pooled, projected = reference(weights, patches, rows, cols, query_rows=512 if native else None)
         compare("encoder", seen["pooled"], pooled, 0.05)
         compare("projection", actual, projected, 0.05)
         check_merge(actual, projected, table, scale, models()[MINI]["config"]["text_config"]["rms_norm_eps"])
@@ -180,4 +189,8 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--large", action="store_true", help="Include the opt-in 2048-pixel profile")
-    run(Path("/model"), large=parser.parse_args().large)
+    parser.add_argument(
+        "--native", action="store_true", help="Check native inputs up to 4096 with bounded query blocks"
+    )
+    args = parser.parse_args()
+    run(Path("/model"), large=args.large, native=args.native)

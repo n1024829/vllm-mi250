@@ -4,32 +4,35 @@ from io import BytesIO
 
 from PIL import Image
 from vllm.exceptions import VLLMValidationError
-from vllm.models.inkling2.processing import Inkling2ProcessingInfo
+from vllm.models.inkling2.processing import Inkling2DummyInputsBuilder, Inkling2ProcessingInfo
 from vllm.multimodal.media import MediaWithBytes
 from vllm.multimodal.parse import ImageProcessorItems
 
 MAX_SIDE = 640
 LARGE_SIDE = 2048
+IMAGE_CONTEXTS = {LARGE_SIDE: 4096, 4096: 16384}
 
 
 def image_side(model):
     """Only the explicit square profiling budget raises the per-axis limit."""
     mm = model.multimodal_config
     image = mm.limit_per_prompt.get("image") if mm is not None else None
-    if image is None or (image.width, image.height) != (LARGE_SIDE, LARGE_SIDE):
+    if image is None or image.width not in IMAGE_CONTEXTS or image.height != image.width:
         return MAX_SIDE
+    context = IMAGE_CONTEXTS[image.width]
     if (
         image.count != 1
-        or model.max_model_len != 4096
+        or model.max_model_len != context
         or mm.enable_mm_embeds
         or mm.mm_processor_cache_gb != 0
     ):
-        raise ValueError("Mini 2048 requires one uncached pixel input at 4K")
-    return LARGE_SIDE
+        raise ValueError(f"Mini {image.width} requires one uncached pixel input at {context} tokens")
+    return image.width
 
 
 def validate_large_profile(config):
-    if image_side(config.model_config) != LARGE_SIDE:
+    side = image_side(config.model_config)
+    if side not in IMAGE_CONTEXTS:
         return
     sched = config.scheduler_config
     parallel = config.parallel_config
@@ -45,7 +48,7 @@ def validate_large_profile(config):
         or config.cache_config.enable_prefix_caching
         or config.compilation_config.cudagraph_mm_encoder
     ):
-        raise ValueError("Mini 2048 requires a single TP1 target slot with chunked input and eager vision")
+        raise ValueError(f"Mini {side} requires a single TP1 target slot with chunked input and eager vision")
 
 
 def _validate_still(side, width, height, animated):
@@ -54,6 +57,19 @@ def _validate_still(side, width, height, animated):
             f"Mini requires a still image up to {side} by {side} pixels.",
             parameter="image",
         )
+
+
+class MiniDummyInputsBuilder(Inkling2DummyInputsBuilder):
+    """The pinned builder silently caps the requested warm-up at 2048."""
+
+    def get_dummy_mm_data(self, seq_len, mm_counts, mm_options):
+        side = image_side(self.info.ctx.model_config)
+        count = mm_counts.get("image", 0)
+        if side != 4096 or count == 0:
+            return super().get_dummy_mm_data(seq_len, mm_counts, mm_options)
+        if count != 1 or seq_len < ((side + 39) // 40) ** 2 + 1:
+            raise ValueError("Mini 4096 profiling requires room for one full image and marker")
+        return {"image": self._get_dummy_images(width=side, height=side, num_images=1)}
 
 
 class MiniProcessingInfo(Inkling2ProcessingInfo):
